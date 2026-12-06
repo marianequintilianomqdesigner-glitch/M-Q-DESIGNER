@@ -1,5 +1,5 @@
 /**
- * Tipos centrais de layout responsivo e slots estruturais do M&Q DESIGNER.
+ * Tipos de layout responsivo e navegação estrutural da Etapa 0 — Mariane Quintiliano.
  */
 
 export type Breakpoint = 'mobile' | 'tablet' | 'desktop' | 'wide';
@@ -16,11 +16,12 @@ export interface ViewportMetrics {
   maxContainerWidthPx: number | null;
 }
 
-export type StructureSlotId = 'canvas' | 'tokens' | 'supabase';
+export type AppNavId = 'inicio' | 'servicos' | 'agendar' | 'perfil';
 
-export interface StructureSlot {
-  readonly id: StructureSlotId;
+export interface NavSlot {
+  readonly id: AppNavId;
   readonly label: string;
   readonly path: string;
+  readonly stageLabel: string;
   readonly summary: string;
 }

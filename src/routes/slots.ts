@@ -1,34 +1,43 @@
-import type { StructureSlot, StructureSlotId } from '../types/layout';
+import type { AppNavId, NavSlot } from '../types/layout';
 
 /**
- * Slots estruturais iniciais (sem telas de negócio).
- * Quando as telas do Figma forem criadas, registre cada rota aqui.
+ * Destinos estruturais base da Etapa 0 (MobileShell Bottom Bar + DesktopShell Sidebar).
  */
-export const STRUCTURE_SLOTS: readonly StructureSlot[] = [
+export const NAV_SLOTS: readonly NavSlot[] = [
   {
-    id: 'canvas',
-    label: 'Estrutura Base',
-    path: '#estrutura',
-    summary: 'Arquitetura de pastas, shell responsivo mobile/desktop e área de montagem das futuras telas.',
+    id: 'inicio',
+    label: 'Início',
+    path: '#inicio',
+    stageLabel: 'Etapa 0 · Fundação',
+    summary: 'Design System, layout 100dvh, PWA instalável e verificação da API Serverless.',
   },
   {
-    id: 'tokens',
-    label: 'Tokens Figma',
-    path: '#tokens',
-    summary: 'Variáveis CSS, tipografia, espaçamentos e grades preparadas para sincronizar com o Figma.',
+    id: 'servicos',
+    label: 'Serviços',
+    path: '#servicos',
+    stageLabel: 'Etapa 2 · Vitrine e Catálogo',
+    summary: 'Slot estrutural reservado para categorias (Manicure, Pedicure, Tranças, Cabelo) e mídia.',
   },
   {
-    id: 'supabase',
-    label: 'Camada Supabase',
-    path: '#supabase',
-    summary: 'Cliente TypeScript, tipagem de banco e wrapper de serviços prontos para as credenciais do projeto.',
+    id: 'agendar',
+    label: 'Agendar',
+    path: '#agendar',
+    stageLabel: 'Etapa 3 · Motor de Agenda',
+    summary: 'Slot estrutural reservado para o agendador em 3 passos e avisos no WhatsApp Business.',
+  },
+  {
+    id: 'perfil',
+    label: 'Perfil',
+    path: '#perfil',
+    stageLabel: 'Etapa 1 · Acesso e LGPD',
+    summary: 'Slot estrutural reservado para autenticação de clientes, consentimento LGPD e histórico.',
   },
 ] as const;
 
-export const DEFAULT_SLOT_ID: StructureSlotId = 'canvas';
+export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
 
-export function resolveSlotByHash(hash: string): StructureSlotId {
+export function resolveSlotByHash(hash: string): AppNavId {
   const normalized = hash.trim().toLowerCase();
-  const match = STRUCTURE_SLOTS.find((slot) => slot.path === normalized);
+  const match = NAV_SLOTS.find((slot) => slot.path === normalized);
   return match ? match.id : DEFAULT_SLOT_ID;
 }

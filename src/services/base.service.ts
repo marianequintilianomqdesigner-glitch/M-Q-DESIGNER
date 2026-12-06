@@ -1,4 +1,4 @@
-import { getSupabaseClient, type TypedSupabaseClient } from '../lib/supabase/client';
+import { getSupabaseClient, type TypedSupabaseClient } from '../lib/supabase';
 
 export interface ServiceError {
   readonly code: string;

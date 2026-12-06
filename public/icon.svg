@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Mariane Quintiliano — Monograma MQ">
+  <defs>
+    <linearGradient id="mqGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F2D27A" />
+      <stop offset="50%" stop-color="#D4AF55" />
+      <stop offset="100%" stop-color="#9E7B2C" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#1C1C1C" />
+  <rect x="34" y="34" width="444" height="444" rx="72" fill="none" stroke="url(#mqGold)" stroke-width="8" />
+  <rect x="52" y="52" width="408" height="408" rx="58" fill="none" stroke="#D4AF55" stroke-opacity="0.3" stroke-width="2" />
+  <text
+    x="256"
+    y="302"
+    text-anchor="middle"
+    fill="url(#mqGold)"
+    font-family="Georgia, 'Times New Roman', serif"
+    font-size="184"
+    font-weight="600"
+    letter-spacing="10"
+  >MQ</text>
+  <line x1="156" y1="348" x2="356" y2="348" stroke="url(#mqGold)" stroke-width="3" stroke-linecap="round" />
+</svg>

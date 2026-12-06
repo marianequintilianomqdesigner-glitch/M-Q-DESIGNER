@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Mariane Quintiliano — Nail Designer",
+  "short_name": "MQ Designer",
+  "description": "Plataforma web e PWA do estúdio Mariane Quintiliano — Nail Designer.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#1C1C1C",
+  "background_color": "#1C1C1C",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

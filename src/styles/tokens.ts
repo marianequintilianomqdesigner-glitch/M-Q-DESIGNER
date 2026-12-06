@@ -1,7 +1,6 @@
 /**
- * Tokens base de design preparados para sincronização 1:1 com Figma Variables.
- * Atualize estes valores (e as variáveis CSS correspondentes em src/index.css)
- * conforme o design system do M&Q DESIGNER evoluir no Figma.
+ * Design System Oficial — Mariane Quintiliano | Nail Designer (Etapa 0).
+ * Alinhado aos frames Figma Mobile (390x844) e Desktop (1440x900) em 100dvh sem scroll global.
  */
 
 export const BREAKPOINTS = {
@@ -11,137 +10,58 @@ export const BREAKPOINTS = {
   wide: 1440,
 } as const;
 
-export interface ColorToken {
+export interface OfficialColorToken {
   readonly name: string;
-  readonly cssVar: string;
-  readonly value: string;
-  readonly role: string;
+  readonly hex: string;
   readonly swatchClass: string;
+  readonly role: string;
 }
 
-export interface GridPreset {
-  readonly label: string;
-  readonly range: string;
-  readonly columns: number;
-  readonly marginPx: number;
-  readonly gutterPx: number;
-}
-
-export const COLOR_TOKENS: readonly ColorToken[] = [
+export const OFFICIAL_PALETTE: readonly OfficialColorToken[] = [
   {
-    name: 'Canvas Base',
-    cssVar: '--mq-canvas',
-    value: '#FAFAFA',
-    role: 'Fundo principal das telas (60%)',
-    swatchClass: 'bg-mq-canvas',
+    name: 'Preto Sofisticado',
+    hex: '#1C1C1C',
+    swatchClass: 'bg-mq-black',
+    role: 'Background principal, modais e bases de contraste profundo',
   },
   {
-    name: 'Superfície',
-    cssVar: '--mq-surface',
-    value: '#FFFFFF',
-    role: 'Containers, barra lateral e cabeçalho (30%)',
-    swatchClass: 'bg-mq-surface',
+    name: 'Chumbo Estrutural',
+    hex: '#2A2A2A',
+    swatchClass: 'bg-mq-charcoal',
+    role: 'Superfícies secundárias, cartões, formulários e barras',
   },
   {
-    name: 'Superfície Sutil',
-    cssVar: '--mq-surface-subtle',
-    value: '#F4F4F5',
-    role: 'Estados ativos e áreas de apoio',
-    swatchClass: 'bg-mq-surface-subtle',
+    name: 'Dourado Nobre',
+    hex: '#D4AF55',
+    swatchClass: 'bg-mq-gold',
+    role: 'Ações primárias, contornos ativos, seleções e realces',
   },
   {
-    name: 'Borda Hairline',
-    cssVar: '--mq-border',
-    value: '#E4E4E7',
-    role: 'Divisórias e contornos estruturais de 1px',
-    swatchClass: 'bg-mq-border',
+    name: 'Branco Suave',
+    hex: '#F7F7F5',
+    swatchClass: 'bg-mq-white',
+    role: 'Tipografia de alta legibilidade e ícones primários',
   },
   {
-    name: 'Texto Principal',
-    cssVar: '--mq-ink',
-    value: '#111827',
-    role: 'Títulos e leitura primária',
-    swatchClass: 'bg-mq-ink',
-  },
-  {
-    name: 'Texto Secundário',
-    cssVar: '--mq-ink-muted',
-    value: '#52525B',
-    role: 'Descrições e metadados de apoio',
-    swatchClass: 'bg-mq-ink-muted',
-  },
-  {
-    name: 'Destaque Primário',
-    cssVar: '--mq-accent',
-    value: '#18181B',
-    role: 'Ação principal e seleção ativa (10%)',
-    swatchClass: 'bg-mq-accent',
-  },
-  {
-    name: 'Foco Acessível',
-    cssVar: '--mq-focus',
-    value: '#2563EB',
-    role: 'Anel de foco via teclado (focus-visible)',
-    swatchClass: 'bg-mq-focus',
+    name: 'Dourado Metálico',
+    hex: '135deg · #F2D27A → #9E7B2C',
+    swatchClass: 'bg-mq-gold-metallic',
+    role: 'Monograma MQ, destaques nobres e assinaturas da marca',
   },
 ] as const;
 
-export const TYPOGRAPHY_TOKENS = [
-  {
-    token: 'Display',
-    font: 'Plus Jakarta Sans',
-    scale: '28px – 36px / 600',
-    usage: 'Títulos principais das futuras telas',
+export const SHELL_DIMENSIONS = {
+  mobile: {
+    viewport: '390×844',
+    topbarPx: 56,
+    bottomBarPx: 64,
+    contentCalc: 'calc(100dvh - 120px)',
+    touchTargetMinPx: 44,
   },
-  {
-    token: 'Título de Seção',
-    font: 'Plus Jakarta Sans',
-    scale: '18px – 20px / 600',
-    usage: 'Cabeçalhos de módulos e painéis',
+  desktop: {
+    viewport: '1440×900',
+    sidebarPx: 240,
+    topbarPx: 60,
+    contentCalc: 'calc(100dvh - 60px)',
   },
-  {
-    token: 'Corpo',
-    font: 'DM Sans',
-    scale: '15px – 16px / 400',
-    usage: 'Textos, formulários e conteúdo geral',
-  },
-  {
-    token: 'Técnico / Código',
-    font: 'JetBrains Mono',
-    scale: '12px – 13px / 400',
-    usage: 'Caminhos de arquivo, variáveis e números tabulares',
-  },
-] as const;
-
-export const GRID_PRESETS: readonly GridPreset[] = [
-  {
-    label: 'Mobile',
-    range: '< 768px',
-    columns: 4,
-    marginPx: 16,
-    gutterPx: 12,
-  },
-  {
-    label: 'Tablet',
-    range: '768px – 1023px',
-    columns: 8,
-    marginPx: 24,
-    gutterPx: 16,
-  },
-  {
-    label: 'Desktop',
-    range: '>= 1024px',
-    columns: 12,
-    marginPx: 32,
-    gutterPx: 24,
-  },
-] as const;
-
-export const SPACING_TOKENS = [
-  { name: 'space-1', rem: '0.25rem', px: 4, barWidthClass: 'w-2' },
-  { name: 'space-2', rem: '0.5rem', px: 8, barWidthClass: 'w-4' },
-  { name: 'space-4', rem: '1rem', px: 16, barWidthClass: 'w-8' },
-  { name: 'space-6', rem: '1.5rem', px: 24, barWidthClass: 'w-12' },
-  { name: 'space-8', rem: '2rem', px: 32, barWidthClass: 'w-16' },
-  { name: 'space-12', rem: '3rem', px: 48, barWidthClass: 'w-24' },
-] as const;
+} as const;

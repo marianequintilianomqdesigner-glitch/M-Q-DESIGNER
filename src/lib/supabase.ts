@@ -1,15 +1,17 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { appEnv, isSupabaseConfigured } from '../../config/env';
-import type { Database } from '../../types/database';
+import { appEnv, isSupabaseConfigured } from '../config/env';
+import type { Database } from '../types/database';
 
+/**
+ * Cliente público do Supabase para o Frontend.
+ * Utiliza exclusivamente import.meta.env.VITE_SUPABASE_URL e
+ * import.meta.env.VITE_SUPABASE_ANON_KEY (via appEnv).
+ * Nenhuma chave de service_role ou credencial privada é aceita no cliente.
+ */
 export type TypedSupabaseClient = SupabaseClient<Database>;
 
 let cachedClient: TypedSupabaseClient | null = null;
 
-/**
- * Retorna a instância singleton tipada do cliente Supabase, ou `null`
- * enquanto `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` não estiverem definidas.
- */
 export function getSupabaseClient(): TypedSupabaseClient | null {
   if (!isSupabaseConfigured(appEnv)) {
     return null;
@@ -33,15 +35,11 @@ export function getSupabaseClient(): TypedSupabaseClient | null {
   return cachedClient;
 }
 
-/**
- * Retorna o cliente Supabase garantindo sua inicialização.
- * Útil em serviços que exigem conexão ativa antes de executar consultas.
- */
 export function requireSupabaseClient(): TypedSupabaseClient {
   const client = getSupabaseClient();
   if (!client) {
     throw new Error(
-      'Supabase não configurado. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY no arquivo .env.',
+      'Supabase não configurado no frontend. Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.',
     );
   }
   return client;

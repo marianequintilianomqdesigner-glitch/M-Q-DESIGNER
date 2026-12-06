@@ -44,10 +44,11 @@ test('getViewportMetrics aligns with Figma 4, 8 and 12 column grids', () => {
   assert.equal(desktop.maxContainerWidthPx, 1200);
 });
 
-test('resolveSlotByHash resolves known structural hashes and falls back safely', () => {
-  assert.equal(resolveSlotByHash('#estrutura'), 'canvas');
-  assert.equal(resolveSlotByHash('#tokens'), 'tokens');
-  assert.equal(resolveSlotByHash('#supabase'), 'supabase');
-  assert.equal(resolveSlotByHash('#desconhecido'), 'canvas');
-  assert.equal(resolveSlotByHash(''), 'canvas');
+test('resolveSlotByHash resolves Etapa 0 navigation hashes and falls back safely', () => {
+  assert.equal(resolveSlotByHash('#inicio'), 'inicio');
+  assert.equal(resolveSlotByHash('#servicos'), 'servicos');
+  assert.equal(resolveSlotByHash('#agendar'), 'agendar');
+  assert.equal(resolveSlotByHash('#perfil'), 'perfil');
+  assert.equal(resolveSlotByHash('#desconhecido'), 'inicio');
+  assert.equal(resolveSlotByHash(''), 'inicio');
 });
