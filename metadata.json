@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "M&Q DESIGNER",
+  "description": "Estrutura inicial em React, Vite e TypeScript com tokens para Figma, responsividade mobile e desktop e integração preparada para Supabase.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
