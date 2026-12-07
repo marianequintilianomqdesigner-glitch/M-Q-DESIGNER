@@ -340,8 +340,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     if (!supabase) {
       setFeedback({
         type: 'info',
-        message:
-          'Configure o Supabase para enviar o link de redefinição de senha.',
+        message: 'Serviço de recuperação indisponível no momento.',
       });
       return;
     }
@@ -514,12 +513,15 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   // Tela Minimalista de Entrada e 2FA (Sem qualquer menção a cadastro público)
   return (
-    <div className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white">
+    <div
+      data-testid="admin-portal-login"
+      className="flex h-dvh w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white"
+    >
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         {/* Identidade Executiva Preto e Dourado com logotipo oficial */}
-        <header className="flex flex-col items-center border-b border-mq-border bg-mq-black px-6 py-6 text-center">
+        <header className="flex flex-col items-center border-b border-mq-border bg-mq-black px-6 py-5 text-center sm:py-6">
           <BrandLogo size="lg" />
-          <h1 className="mt-3.5 text-xl font-semibold text-mq-white">
+          <h1 className="mt-3 text-xl font-semibold text-mq-white">
             {authStep === 'credentials' && 'Acesso Administrativo'}
             {authStep === 'otp' && 'Verificação em Duas Etapas'}
             {authStep === 'forgot' && 'Redefinição de Credencial'}

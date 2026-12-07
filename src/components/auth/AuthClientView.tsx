@@ -33,7 +33,7 @@ interface AuthClientViewProps {
   readonly isMobile: boolean;
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
-  readonly onBack: () => void;
+  readonly onBack?: () => void;
   readonly onAuthenticated: () => void;
 }
 
@@ -148,8 +148,7 @@ export function AuthClientView({
     if (!supabase) {
       setFeedback({
         type: 'info',
-        message:
-          'Autenticação aguardando configuração do servidor para concluir o acesso.',
+        message: 'Serviço de autenticação indisponível no momento.',
       });
       return;
     }
@@ -264,7 +263,7 @@ export function AuthClientView({
       setFeedback({
         type: 'info',
         message:
-          'Dados validados (CPF, telefone e LGPD). Conecte o banco de dados para finalizar o cadastro.',
+          'Dados validados com sucesso. Serviço de cadastro indisponível no momento.',
       });
       return;
     }
@@ -342,7 +341,7 @@ export function AuthClientView({
     if (!supabase) {
       setFeedback({
         type: 'info',
-        message: 'Conecte o banco de dados para validar o código recebido.',
+        message: 'Serviço de confirmação indisponível no momento.',
       });
       return;
     }
@@ -433,7 +432,7 @@ export function AuthClientView({
     if (!supabase) {
       setFeedback({
         type: 'info',
-        message: 'Conecte o banco de dados para enviar o link de recuperação.',
+        message: 'Serviço de recuperação indisponível no momento.',
       });
       return;
     }
@@ -470,20 +469,25 @@ export function AuthClientView({
       data-testid="client-auth-screen"
       className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Barra superior minimalista com botão Voltar */}
-      <header className="flex h-[56px] shrink-0 items-center justify-between px-4 sm:px-6">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-xs font-medium text-mq-muted transition-colors duration-150 hover:text-mq-gold whitespace-nowrap shrink-0"
-        >
-          <ArrowLeft size={16} aria-hidden="true" />
-          <span>Voltar</span>
-        </button>
-      </header>
+      {onBack && (
+        <header className="flex h-[56px] shrink-0 items-center justify-between px-4 sm:px-6">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-xs font-medium text-mq-muted transition-colors duration-150 hover:text-mq-gold whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>Voltar</span>
+          </button>
+        </header>
+      )}
 
       {/* Área central perfeitamente enquadrada em 100dvh sem qualquer rolagem */}
-      <main className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 pb-6">
+      <main
+        className={`flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 ${
+          onBack ? 'pb-6' : 'py-4'
+        }`}
+      >
         <div
           className={`w-full ${cardWidthClass} rounded-xl border border-mq-gold/45 bg-mq-charcoal px-5 py-5 shadow-2xl sm:px-7 sm:py-6`}
         >

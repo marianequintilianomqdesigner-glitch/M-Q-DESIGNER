@@ -34,12 +34,11 @@ function isNonRootPathname(): boolean {
   return pathname !== '/' && pathname !== '/index.html';
 }
 
-function resolveInitialAuthOverlay(): 'login' | 'signup' | null {
-  if (typeof window === 'undefined') return null;
+function resolveInitialAuthTab(): 'login' | 'signup' {
+  if (typeof window === 'undefined') return 'login';
   const hash = window.location.hash.trim().toLowerCase();
-  if (hash === '#entrar' || hash === '#login') return 'login';
   if (hash === '#cadastro' || hash === '#criar-conta') return 'signup';
-  return null;
+  return 'login';
 }
 
 export default function App() {
@@ -59,12 +58,15 @@ export default function App() {
     return resolveSlotByHash(window.location.hash);
   });
 
-  // Tela dedicada de Login / Criar Conta (separada do slot Perfil)
-  const [authScreenMode, setAuthScreenMode] = useState<
-    'login' | 'signup' | null
-  >(() => resolveInitialAuthOverlay());
+  // Aba inicial da tela de acesso quando a cliente ainda não está autenticada
+  const [initialAuthTab, setInitialAuthTab] = useState<'login' | 'signup'>(() =>
+    resolveInitialAuthTab(),
+  );
 
   // Sessão da cliente autenticada e versão vigente dos Termos LGPD
+  const [authLoading, setAuthLoading] = useState<boolean>(() =>
+    Boolean(supabase),
+  );
   const [userSummary, setUserSummary] =
     useState<AuthenticatedClientSummary | null>(null);
   const [terms, setTerms] = useState<ActiveTermsVersion>(FALLBACK_LGPD_TERMS);
@@ -148,16 +150,21 @@ export default function App() {
     };
   }, [portalStatus.state]);
 
-  // Sincroniza sessão ativa do Supabase Auth para exibir perfil real quando logada
+  // Sincroniza sessão ativa do Supabase Auth para liberar o sistema apenas após login
   useEffect(() => {
     const client = supabase;
-    if (!client || portalStatus.state !== 'public') return;
+    if (!client) {
+      setAuthLoading(false);
+      return;
+    }
+    if (portalStatus.state !== 'public') return;
     let active = true;
 
     const hydrateProfile = async (currentSession: Session | null) => {
       if (!active) return;
       if (!currentSession?.user) {
         setUserSummary(null);
+        setAuthLoading(false);
         return;
       }
 
@@ -189,11 +196,20 @@ export default function App() {
       } else {
         setUserSummary(fallback);
       }
+      setAuthLoading(false);
     };
 
-    void client.auth.getSession().then(({ data }) => {
-      void hydrateProfile(data.session);
-    });
+    void client.auth
+      .getSession()
+      .then(({ data }) => {
+        void hydrateProfile(data.session);
+      })
+      .catch(() => {
+        if (active) {
+          setUserSummary(null);
+          setAuthLoading(false);
+        }
+      });
 
     const { data: subscription } = client.auth.onAuthStateChange(
       (_event, nextSession) => {
@@ -209,12 +225,15 @@ export default function App() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      const authMode = resolveInitialAuthOverlay();
-      if (authMode) {
-        setAuthScreenMode(authMode);
+      const hash = window.location.hash.trim().toLowerCase();
+      if (hash === '#cadastro' || hash === '#criar-conta') {
+        setInitialAuthTab('signup');
         return;
       }
-      setAuthScreenMode(null);
+      if (hash === '#entrar' || hash === '#login') {
+        setInitialAuthTab('login');
+        return;
+      }
       setActiveSlotId(resolveSlotByHash(window.location.hash));
     };
 
@@ -225,14 +244,14 @@ export default function App() {
   }, []);
 
   if (portalStatus.state === 'checking') {
-    return <div className="h-[100dvh] w-full overflow-hidden bg-mq-black" />;
+    return <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
   }
 
   if (portalStatus.state === 'admin') {
     return (
       <Suspense
         fallback={
-          <div className="h-[100dvh] w-full overflow-hidden bg-mq-black" />
+          <div className="h-dvh w-full overflow-hidden bg-mq-black" />
         }
       >
         <AdminPortalApp initialSubroute={portalStatus.subroute} />
@@ -240,8 +259,11 @@ export default function App() {
     );
   }
 
+  if (authLoading) {
+    return <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
+  }
+
   const handleSelectSlot = (slotId: AppNavId) => {
-    setAuthScreenMode(null);
     setActiveSlotId(slotId);
     const targetSlot = NAV_SLOTS.find((slot) => slot.id === slotId);
     if (targetSlot && typeof window !== 'undefined') {
@@ -249,23 +271,15 @@ export default function App() {
     }
   };
 
-  const handleOpenAuth = (initialTab: 'login' | 'signup' = 'login') => {
-    setAuthScreenMode(initialTab);
+  const handleOpenAuth = (tab: 'login' | 'signup' = 'login') => {
+    setInitialAuthTab(tab);
+    setUserSummary(null);
     if (typeof window !== 'undefined') {
       window.history.replaceState(
         null,
         '',
-        initialTab === 'signup' ? '#cadastro' : '#entrar',
+        tab === 'signup' ? '#cadastro' : '#entrar',
       );
-    }
-  };
-
-  const handleCloseAuth = () => {
-    setAuthScreenMode(null);
-    const targetSlot =
-      NAV_SLOTS.find((slot) => slot.id === activeSlotId) ?? NAV_SLOTS[0];
-    if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', targetSlot.path);
     }
   };
 
@@ -275,21 +289,23 @@ export default function App() {
       void client.auth.signOut();
     }
     setUserSummary(null);
-    handleSelectSlot('inicio');
+    setInitialAuthTab('login');
+    setActiveSlotId(DEFAULT_SLOT_ID);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/');
+    }
   };
 
-  // Tela dedicada de Login e Criar Conta (sem rolagem, com logo oficial)
-  if (authScreenMode) {
+  // Sem sessão ativa: exibe exclusivamente a tela de Login / Criar conta (sem menus ou ícones do sistema)
+  if (!userSummary) {
     return (
       <AuthClientView
-        initialMode={authScreenMode}
+        initialMode={initialAuthTab}
         isMobile={viewport.deviceMode === 'mobile'}
         terms={terms}
         termsLoading={termsLoading}
-        onBack={handleCloseAuth}
         onAuthenticated={() => {
-          setAuthScreenMode(null);
-          handleSelectSlot('perfil');
+          handleSelectSlot('inicio');
         }}
       />
     );
