@@ -123,7 +123,16 @@ export interface Database {
       >;
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      jwt_role: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
+      };
+      is_owner_or_admin: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };
