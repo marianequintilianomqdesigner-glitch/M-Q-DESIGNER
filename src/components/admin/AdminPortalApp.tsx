@@ -223,8 +223,29 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         ok?: boolean;
         verificationId?: string;
         expiresInSeconds?: number;
+        sessionToken?: string;
+        expiresAt?: string;
+        verifiedAdmin?: AdminUserInfo;
+        admin?: AdminUserInfo;
+        twoFactorSkipped?: boolean;
         error?: string;
       };
+
+      // Quando o envio de e-mail ainda não está configurado no servidor, a
+      // sessão já verificada é liberada e entra direto no portal.
+      if (response.ok && data.ok && data.admin) {
+        setSessionToken(data.sessionToken ?? null);
+        setSessionExpiresAt(data.expiresAt ?? null);
+        setAdminUser(data.admin);
+        setPassword('');
+        setOtpCode('');
+        setFeedback({
+          type: 'info',
+          message:
+            'Acesso liberado. A confirmação por código será exigida novamente assim que o envio de e-mails for configurado no servidor.',
+        });
+        return;
+      }
 
       if (!response.ok || !data.ok || !data.verificationId) {
         setFeedback({

@@ -282,47 +282,81 @@ export function AuthClientView({
       const normalizedCpf = formatCpf(stripDigits(cpf));
       const normalizedPhone = formatPhone(phone);
 
-      const { data, error } = await supabase.auth.signUp({
-        email: normalizedEmail,
-        password: signupPassword,
-        options: {
-          data: {
-            full_name: fullName.trim(),
-            cpf: normalizedCpf,
-            phone: normalizedPhone,
-            terms_version_id: terms.id,
-            lgpd_consent_version: terms.version,
-            lgpd_consented_at: new Date().toISOString(),
-          },
-        },
+      // Cadastro executado no servidor (/api/client/signup): a conta já nasce
+      // com o e-mail confirmado e o consentimento LGPD registrado, sem
+      // depender do envio de e-mails do Supabase Auth.
+      const signupResponse = await fetch('/api/client/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: fullName.trim(),
+          cpf: normalizedCpf,
+          phone: normalizedPhone,
+          email: normalizedEmail,
+          password: signupPassword,
+          termsVersionId: terms.id,
+        }),
       });
 
-      if (error) {
+      const signupData = (await signupResponse.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        consentRecorded?: boolean;
+      };
+
+      if (!signupResponse.ok || !signupData.ok) {
         setFeedback({
           type: 'error',
           message:
+            signupData.error ??
             'Não foi possível concluir o cadastro. Verifique se o e-mail, CPF ou telefone já está em uso.',
         });
         return;
       }
 
-      let recorded = false;
-      if (data.session?.access_token && data.user?.id) {
-        recorded = await persistLgpdConsent(
-          data.session.access_token,
-          data.user.id,
+      const client = supabase;
+      if (!client) {
+        setFeedback({
+          type: 'info',
+          message:
+            'Conta criada. Recarregue a página e entre com o e-mail e a senha cadastrados.',
+        });
+        return;
+      }
+
+      const { data: sessionData, error: sessionError } =
+        await client.auth.signInWithPassword({
+          email: normalizedEmail,
+          password: signupPassword,
+        });
+
+      if (sessionError || !sessionData.session) {
+        setPendingConsentRecorded(Boolean(signupData.consentRecorded));
+        setVerifyEmail(normalizedEmail);
+        setOtpCode('');
+        setMode('login');
+        setLoginEmail(normalizedEmail);
+        setFeedback({
+          type: 'success',
+          message:
+            'Conta criada com sucesso. Entre com o e-mail e a senha que você acabou de cadastrar.',
+        });
+        return;
+      }
+
+      if (
+        !signupData.consentRecorded &&
+        sessionData.session.access_token &&
+        sessionData.user?.id
+      ) {
+        await persistLgpdConsent(
+          sessionData.session.access_token,
+          sessionData.user.id,
           terms.id,
         );
       }
 
-      setPendingConsentRecorded(recorded);
-      setVerifyEmail(normalizedEmail);
-      setOtpCode('');
-      setMode('verify');
-      setFeedback({
-        type: 'success',
-        message: 'Enviamos um código de 6 dígitos para o seu e-mail.',
-      });
+      onAuthenticated();
     } finally {
       setSubmitting(false);
     }

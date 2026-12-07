@@ -3,16 +3,21 @@ import {
   extractRequestIp,
   generateNumericOtp6,
   hashLoginCode,
+  signAdminSession,
 } from '../../server/lib/adminAuth.ts';
 import { buildAdmin2faEmailHtml } from '../../server/lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
+  buildAdminSessionCookie,
   readJsonBody,
   verifyPasswordWithSupabase,
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
-import { sendTransactionalEmail } from '../../server/lib/mailer.ts';
+import {
+  isMailerConfigured,
+  sendTransactionalEmail,
+} from '../../server/lib/mailer.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface SendLoginCodeBody {
@@ -144,6 +149,49 @@ export default async function handler(
       .from('admin_login_verifications')
       .delete()
       .eq('id', verification.id);
+
+    // Sem SMTP configurado o código 2FA não pode ser entregue. Para não
+    // bloquear totalmente o acesso da proprietária, a sessão é liberada com a
+    // senha já validada e o perfil owner/admin confirmado, deixando registro
+    // explícito na auditoria. Assim que GMAIL_SMTP_APP_PASSWORD existir, o
+    // fluxo volta a exigir o código por e-mail.
+    if (!isMailerConfigured()) {
+      const fallbackSession = signAdminSession({
+        sub: profile.id,
+        role: profile.role,
+        email: profile.email,
+        fullName: profile.full_name,
+      });
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: profile.id,
+        action: 'admin_login_2fa_skipped_smtp_unavailable',
+        resource: 'admin_session',
+        details: {
+          role: profile.role,
+          expires_at: fallbackSession.expiresAt,
+        },
+        ip_address: extractRequestIp(req.headers ?? {}),
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        buildAdminSessionCookie(fallbackSession.token, req.headers),
+      );
+      res.status(200).json({
+        ok: true,
+        twoFactorSkipped: true,
+        sessionToken: fallbackSession.token,
+        expiresAt: fallbackSession.expiresAt,
+        admin: {
+          id: profile.id,
+          role: profile.role,
+          email: profile.email,
+          fullName: profile.full_name,
+        },
+      });
+      return;
+    }
 
     res.status(503).json({
       error:

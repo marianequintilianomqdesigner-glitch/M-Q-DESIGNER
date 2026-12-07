@@ -14,7 +14,7 @@ import revokeInviteHandler from './api/admin/revoke-invite.ts';
 import verifyInviteHandler from './api/admin/verify-invite.ts';
 import acceptInviteHandler from './api/admin/accept-invite.ts';
 import adminServicesHandler from './api/admin/services.ts';
-import recordConsentHandler from './api/client/record-consent.ts';
+import clientActionHandler from './api/client/[action].ts';
 import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -71,8 +71,9 @@ async function startServer() {
   app.all('/api/admin/services', async (req, res) => {
     await adminServicesHandler(req, res);
   });
-  app.all('/api/client/record-consent', async (req, res) => {
-    await recordConsentHandler(req, res);
+  app.all('/api/client/:action', async (req, res) => {
+    req.query = { ...req.query, action: String(req.params.action) };
+    await clientActionHandler(req, res);
   });
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html
