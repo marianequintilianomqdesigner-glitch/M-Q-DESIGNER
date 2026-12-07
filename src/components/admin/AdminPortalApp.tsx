@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { isValidEmail, stripDigits } from '../../utils/validators';
+import { BrandLogo } from '../brand/BrandLogo';
 import { AdminInviteRedemption } from './AdminInviteRedemption';
 import { AdminInvitesManager, type AdminUserInfo } from './AdminInvitesManager';
 
@@ -384,11 +385,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white">
         <header className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/60 bg-mq-black">
-              <span className="font-display text-base font-bold tracking-wider text-mq-gold">
-                MQ
-              </span>
-            </span>
+            <BrandLogo size="sm" />
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-mq-white">
                 Portal Administrativo
@@ -519,17 +516,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   return (
     <div className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white">
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
-        {/* Identidade Executiva Preto e Dourado */}
-        <header className="border-b border-mq-border bg-mq-black px-6 py-6 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-mq-gold/70 bg-mq-charcoal">
-            <span className="font-display text-xl font-bold tracking-wider text-mq-gold">
-              MQ
-            </span>
-          </div>
-          <p className="mt-3 text-[11px] font-medium tracking-[0.24em] text-mq-gold uppercase">
-            Mariane Quintiliano
-          </p>
-          <h1 className="mt-1 text-xl font-semibold text-mq-white">
+        {/* Identidade Executiva Preto e Dourado com logotipo oficial */}
+        <header className="flex flex-col items-center border-b border-mq-border bg-mq-black px-6 py-6 text-center">
+          <BrandLogo size="lg" />
+          <h1 className="mt-3.5 text-xl font-semibold text-mq-white">
             {authStep === 'credentials' && 'Acesso Administrativo'}
             {authStep === 'otp' && 'Verificação em Duas Etapas'}
             {authStep === 'forgot' && 'Redefinição de Credencial'}

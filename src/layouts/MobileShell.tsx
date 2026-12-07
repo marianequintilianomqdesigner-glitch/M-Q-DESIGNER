@@ -1,21 +1,34 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Calendar,
   Home,
+  LogIn,
+  LogOut,
+  Menu,
   Sparkles,
   User,
-  Wifi,
-  WifiOff,
+  X,
   type LucideIcon,
 } from 'lucide-react';
+import { BrandLogo } from '../components/brand/BrandLogo';
+import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import type { AppNavId, NavSlot } from '../types/layout';
+
+export interface AuthenticatedClientSummary {
+  readonly fullName: string;
+  readonly email: string;
+  readonly cpf: string;
+  readonly phone: string;
+}
 
 interface MobileShellProps {
   readonly slots: readonly NavSlot[];
   readonly activeSlotId: AppNavId;
   readonly onSelectSlot: (slotId: AppNavId) => void;
-  readonly isOnline: boolean;
+  readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
+  readonly onSignOut: () => void;
+  readonly user: AuthenticatedClientSummary | null;
   readonly children: ReactNode;
 }
 
@@ -30,62 +43,219 @@ export function MobileShell({
   slots,
   activeSlotId,
   onSelectSlot,
-  isOnline,
+  onOpenAuth,
+  onSignOut,
+  user,
   children,
 }: MobileShellProps) {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [drawerOpen]);
+
+  const handleSelectFromDrawer = (slotId: AppNavId) => {
+    onSelectSlot(slotId);
+    setDrawerOpen(false);
+  };
+
   return (
     <div
       data-testid="mobile-shell"
-      className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="relative flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Topbar fixa de 56px */}
-      <header className="flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4">
-        <a
-          href="#inicio"
-          onClick={(event) => {
-            event.preventDefault();
-            onSelectSlot('inicio');
-          }}
-          className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
-          aria-label="Mariane Quintiliano — Início"
-        >
-          <span className="bg-mq-gold-metallic flex h-8 w-8 items-center justify-center rounded-md font-display text-sm font-bold tracking-wider text-mq-black">
-            MQ
-          </span>
-          <span className="font-display text-lg font-semibold tracking-wide text-mq-white">
-            Mariane Quintiliano
-          </span>
-        </a>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <PWAInstallButton compact />
-          <div
-            aria-label={isOnline ? 'Conexão ativa' : 'Modo offline'}
-            className="flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
+      {/* Topbar fixa de 56px com botão de barra lateral, logo oficial e ações equivalentes ao desktop */}
+      <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-charcoal px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Abrir barra lateral"
+            aria-expanded={drawerOpen}
+            aria-controls="mobile-sidebar-drawer"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
           >
-            {isOnline ? (
-              <>
-                <Wifi size={14} className="text-mq-gold" aria-hidden="true" />
-                <span className="text-mq-muted">Online</span>
-              </>
-            ) : (
-              <>
-                <WifiOff size={14} className="text-amber-400" aria-hidden="true" />
-                <span className="text-amber-300">Offline</span>
-              </>
-            )}
-          </div>
+            <Menu size={20} aria-hidden="true" />
+          </button>
+
+          <a
+            href="#inicio"
+            onClick={(event) => {
+              event.preventDefault();
+              onSelectSlot('inicio');
+            }}
+            className="flex min-w-0 items-center gap-2"
+            aria-label="Mariane Quintiliano — Início"
+          >
+            <BrandLogo size="sm" />
+            <span className="truncate font-display text-base font-semibold tracking-wide text-mq-white">
+              Mariane Quintiliano
+            </span>
+          </a>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <NotificationsButton />
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => onSelectSlot('perfil')}
+              aria-label="Abrir perfil"
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                activeSlotId === 'perfil'
+                  ? 'border-mq-gold bg-mq-black text-mq-gold'
+                  : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
+              }`}
+            >
+              <User size={16} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenAuth('login')}
+              aria-label="Entrar na conta"
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0"
+            >
+              <LogIn size={15} aria-hidden="true" />
+              <span>Entrar</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Contêiner central dinâmico: calc(100dvh - 120px) sem scroll global */}
+      {/* Barra lateral (Drawer) inteligente para Mobile */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/75 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setDrawerOpen(false);
+            }
+          }}
+        >
+          <aside
+            id="mobile-sidebar-drawer"
+            aria-label="Barra lateral de navegação"
+            className="flex h-dvh w-[272px] max-w-[82vw] flex-col overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
+          >
+            <div className="flex h-[68px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <BrandLogo size="md" />
+                <div className="min-w-0">
+                  <p className="truncate font-display text-base font-semibold leading-tight text-mq-white">
+                    Mariane Quintiliano
+                  </p>
+                  <p className="text-[11px] font-medium tracking-wider text-mq-gold">
+                    Nail Designer
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Fechar barra lateral"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+
+            <nav
+              aria-label="Menu principal"
+              className="flex flex-1 flex-col gap-1.5 p-4"
+            >
+              {slots.map((slot) => {
+                const Icon = NAV_ICONS[slot.id];
+                const isActive = slot.id === activeSlotId;
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => handleSelectFromDrawer(slot.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg border px-3.5 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
+                        : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
+                    }`}
+                  >
+                    <Icon
+                      size={18}
+                      strokeWidth={isActive ? 2.1 : 1.75}
+                      aria-hidden="true"
+                    />
+                    <span>{slot.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="shrink-0 space-y-2.5 border-t border-mq-border p-4">
+              <PWAInstallButton />
+
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onSignOut();
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                >
+                  <LogOut size={15} aria-hidden="true" />
+                  <span>Sair da conta</span>
+                </button>
+              ) : (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onOpenAuth('login');
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                  >
+                    <LogIn size={15} aria-hidden="true" />
+                    <span>Entrar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onOpenAuth('signup');
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                  >
+                    Criar conta
+                  </button>
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Contêiner central dinâmico: calc(100dvh - 120px) sem rolagem */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black">
         {children}
       </main>
 
       {/* Bottom Navigation Bar fixa de 64px com alvos táteis >= 44px */}
       <nav
-        aria-label="Navegação principal mobile"
+        aria-label="Navegação inferior mobile"
         className="grid h-[64px] shrink-0 grid-cols-4 items-center border-t border-mq-border bg-mq-charcoal px-2"
       >
         {slots.map((slot) => {
@@ -107,7 +277,11 @@ export function MobileShell({
                   className="absolute top-0 h-0.5 w-7 rounded-full bg-mq-gold"
                 />
               )}
-              <Icon size={20} strokeWidth={isActive ? 2.2 : 1.75} aria-hidden="true" />
+              <Icon
+                size={20}
+                strokeWidth={isActive ? 2.2 : 1.75}
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-medium leading-none tracking-tight">
                 {slot.label}
               </span>

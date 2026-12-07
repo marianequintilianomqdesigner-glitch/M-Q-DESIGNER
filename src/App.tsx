@@ -1,11 +1,19 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
-import { FoundationWorkspace } from './components/workspace/FoundationWorkspace';
+import {
+  FALLBACK_LGPD_TERMS,
+  type ActiveTermsVersion,
+} from './components/auth/TermsModal';
+import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
 import { useBreakpoint } from './hooks/useBreakpoint';
-import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { DesktopShell, type HealthSummary } from './layouts/DesktopShell';
-import { MobileShell } from './layouts/MobileShell';
+import { DesktopShell } from './layouts/DesktopShell';
+import {
+  MobileShell,
+  type AuthenticatedClientSummary,
+} from './layouts/MobileShell';
+import { supabase } from './lib/supabase';
 import { DEFAULT_SLOT_ID, NAV_SLOTS, resolveSlotByHash } from './routes/slots';
 import type { AppNavId } from './types/layout';
 
@@ -15,34 +23,9 @@ const AdminPortalApp = lazy(() =>
   })),
 );
 
-interface HealthApiResponse {
-  status?: 'ok' | 'degraded';
-  timestamp?: string;
-  checks?: {
-    api?: string;
-    database?: string;
-    smtp?: string;
-  };
-}
-
 interface PortalCheckResponse {
   isAdminPortal?: boolean;
   subroute?: AdminPortalSubroute | null;
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  operational: 'Operacional',
-  connected: 'Conectado',
-  configured: 'Configurado',
-  not_configured: 'Aguardando variáveis (.env)',
-  unreachable: 'Indisponível',
-};
-
-function formatCheckLabel(raw: string | undefined): string {
-  if (!raw) {
-    return 'Indisponível';
-  }
-  return STATUS_LABELS[raw] ?? raw;
 }
 
 function isNonRootPathname(): boolean {
@@ -51,9 +34,16 @@ function isNonRootPathname(): boolean {
   return pathname !== '/' && pathname !== '/index.html';
 }
 
+function resolveInitialAuthOverlay(): 'login' | 'signup' | null {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash.trim().toLowerCase();
+  if (hash === '#entrar' || hash === '#login') return 'login';
+  if (hash === '#cadastro' || hash === '#criar-conta') return 'signup';
+  return null;
+}
+
 export default function App() {
   const viewport = useBreakpoint();
-  const isOnline = useOnlineStatus();
 
   // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
   const [portalStatus, setPortalStatus] = useState<
@@ -61,6 +51,24 @@ export default function App() {
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() => (isNonRootPathname() ? { state: 'checking' } : { state: 'public' }));
+
+  const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
+    if (typeof window === 'undefined') {
+      return DEFAULT_SLOT_ID;
+    }
+    return resolveSlotByHash(window.location.hash);
+  });
+
+  // Tela dedicada de Login / Criar Conta (separada do slot Perfil)
+  const [authScreenMode, setAuthScreenMode] = useState<
+    'login' | 'signup' | null
+  >(() => resolveInitialAuthOverlay());
+
+  // Sessão da cliente autenticada e versão vigente dos Termos LGPD
+  const [userSummary, setUserSummary] =
+    useState<AuthenticatedClientSummary | null>(null);
+  const [terms, setTerms] = useState<ActiveTermsVersion>(FALLBACK_LGPD_TERMS);
+  const [termsLoading, setTermsLoading] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isNonRootPathname()) {
@@ -102,73 +110,111 @@ export default function App() {
     };
   }, []);
 
-  const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
-    if (typeof window === 'undefined') {
-      return DEFAULT_SLOT_ID;
-    }
-    return resolveSlotByHash(window.location.hash);
-  });
+  // Carrega versão vigente dos Termos LGPD quando Supabase estiver ativo
+  useEffect(() => {
+    const client = supabase;
+    if (!client || portalStatus.state !== 'public') return;
+    let active = true;
 
-  const [health, setHealth] = useState<HealthSummary>({
-    status: 'idle',
-    api: 'Pendente',
-    database: 'Pendente',
-    smtp: 'Pendente',
-    checkedAt: null,
-  });
+    const loadCurrentTerms = async () => {
+      setTermsLoading(true);
+      try {
+        const { data, error } = await client
+          .from('terms_versions')
+          .select('id, version, content, published_at')
+          .eq('is_current', true)
+          .order('published_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-  const checkHealth = useCallback(async () => {
-    setHealth((prev) => ({ ...prev, status: 'loading' }));
+        if (active && !error && data) {
+          setTerms({
+            id: data.id,
+            version: data.version,
+            content: data.content,
+            publishedAt: data.published_at,
+          });
+        }
+      } finally {
+        if (active) {
+          setTermsLoading(false);
+        }
+      }
+    };
 
-    try {
-      const response = await fetch('/api/health', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
+    void loadCurrentTerms();
+    return () => {
+      active = false;
+    };
+  }, [portalStatus.state]);
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+  // Sincroniza sessão ativa do Supabase Auth para exibir perfil real quando logada
+  useEffect(() => {
+    const client = supabase;
+    if (!client || portalStatus.state !== 'public') return;
+    let active = true;
+
+    const hydrateProfile = async (currentSession: Session | null) => {
+      if (!active) return;
+      if (!currentSession?.user) {
+        setUserSummary(null);
+        return;
       }
 
-      const data = (await response.json()) as HealthApiResponse;
-      const checkedTime = new Date(
-        data.timestamp ?? Date.now(),
-      ).toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+      const meta = currentSession.user.user_metadata ?? {};
+      const fallback: AuthenticatedClientSummary = {
+        fullName:
+          typeof meta.full_name === 'string' && meta.full_name.trim()
+            ? meta.full_name
+            : 'Cliente',
+        email: currentSession.user.email ?? '',
+        cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
+        phone: typeof meta.phone === 'string' ? meta.phone : '',
+      };
 
-      setHealth({
-        status: data.status === 'degraded' ? 'degraded' : 'ok',
-        api: formatCheckLabel(data.checks?.api),
-        database: formatCheckLabel(data.checks?.database),
-        smtp: formatCheckLabel(data.checks?.smtp),
-        checkedAt: checkedTime,
-      });
-    } catch {
-      setHealth({
-        status: 'error',
-        api: 'Sem resposta',
-        database: 'Indisponível',
-        smtp: 'Indisponível',
-        checkedAt: new Date().toLocaleTimeString('pt-BR', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
-      });
-    }
-  }, []);
+      const { data: profile } = await client
+        .from('profiles')
+        .select('full_name, email, cpf, phone')
+        .eq('id', currentSession.user.id)
+        .maybeSingle();
 
-  useEffect(() => {
-    if (portalStatus.state === 'public') {
-      void checkHealth();
-    }
-  }, [checkHealth, portalStatus.state]);
+      if (!active) return;
+      if (profile) {
+        setUserSummary({
+          fullName: profile.full_name,
+          email: profile.email,
+          cpf: profile.cpf,
+          phone: profile.phone,
+        });
+      } else {
+        setUserSummary(fallback);
+      }
+    };
+
+    void client.auth.getSession().then(({ data }) => {
+      void hydrateProfile(data.session);
+    });
+
+    const { data: subscription } = client.auth.onAuthStateChange(
+      (_event, nextSession) => {
+        void hydrateProfile(nextSession);
+      },
+    );
+
+    return () => {
+      active = false;
+      subscription.subscription.unsubscribe();
+    };
+  }, [portalStatus.state]);
 
   useEffect(() => {
     const handleHashChange = () => {
+      const authMode = resolveInitialAuthOverlay();
+      if (authMode) {
+        setAuthScreenMode(authMode);
+        return;
+      }
+      setAuthScreenMode(null);
       setActiveSlotId(resolveSlotByHash(window.location.hash));
     };
 
@@ -195,6 +241,7 @@ export default function App() {
   }
 
   const handleSelectSlot = (slotId: AppNavId) => {
+    setAuthScreenMode(null);
     setActiveSlotId(slotId);
     const targetSlot = NAV_SLOTS.find((slot) => slot.id === slotId);
     if (targetSlot && typeof window !== 'undefined') {
@@ -202,23 +249,62 @@ export default function App() {
     }
   };
 
-  const activeSlot =
-    NAV_SLOTS.find((slot) => slot.id === activeSlotId) ?? NAV_SLOTS[0];
+  const handleOpenAuth = (initialTab: 'login' | 'signup' = 'login') => {
+    setAuthScreenMode(initialTab);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(
+        null,
+        '',
+        initialTab === 'signup' ? '#cadastro' : '#entrar',
+      );
+    }
+  };
 
-  const workspace =
-    activeSlot.id === 'perfil' ? (
-      <AuthClientView />
-    ) : (
-      <FoundationWorkspace
-        activeSlot={activeSlot}
-        viewport={viewport}
-        health={health}
-        onCheckHealth={() => {
-          void checkHealth();
+  const handleCloseAuth = () => {
+    setAuthScreenMode(null);
+    const targetSlot =
+      NAV_SLOTS.find((slot) => slot.id === activeSlotId) ?? NAV_SLOTS[0];
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', targetSlot.path);
+    }
+  };
+
+  const handleSignOut = () => {
+    const client = supabase;
+    if (client) {
+      void client.auth.signOut();
+    }
+    setUserSummary(null);
+    handleSelectSlot('inicio');
+  };
+
+  // Tela dedicada de Login e Criar Conta (sem rolagem, com logo oficial)
+  if (authScreenMode) {
+    return (
+      <AuthClientView
+        initialMode={authScreenMode}
+        isMobile={viewport.deviceMode === 'mobile'}
+        terms={terms}
+        termsLoading={termsLoading}
+        onBack={handleCloseAuth}
+        onAuthenticated={() => {
+          setAuthScreenMode(null);
+          handleSelectSlot('perfil');
         }}
-        onSelectSlot={handleSelectSlot}
       />
     );
+  }
+
+  const workspace = (
+    <CleanModuleCanvas
+      activeSlotId={activeSlotId}
+      user={userSummary}
+      terms={terms}
+      termsLoading={termsLoading}
+      onOpenAuth={handleOpenAuth}
+      onSignOut={handleSignOut}
+    />
+  );
 
   if (viewport.deviceMode === 'mobile') {
     return (
@@ -226,7 +312,9 @@ export default function App() {
         slots={NAV_SLOTS}
         activeSlotId={activeSlotId}
         onSelectSlot={handleSelectSlot}
-        isOnline={isOnline}
+        onOpenAuth={handleOpenAuth}
+        onSignOut={handleSignOut}
+        user={userSummary}
       >
         {workspace}
       </MobileShell>
@@ -238,11 +326,9 @@ export default function App() {
       slots={NAV_SLOTS}
       activeSlotId={activeSlotId}
       onSelectSlot={handleSelectSlot}
-      isOnline={isOnline}
-      health={health}
-      onCheckHealth={() => {
-        void checkHealth();
-      }}
+      onOpenAuth={handleOpenAuth}
+      onSignOut={handleSignOut}
+      user={userSummary}
     >
       {workspace}
     </DesktopShell>

@@ -14,6 +14,7 @@ import {
   isValidPhone,
   validatePasswordStrength,
 } from '../../utils/validators';
+import { BrandLogo } from '../brand/BrandLogo';
 
 interface VerifiedInviteData {
   readonly fullName: string;
@@ -163,17 +164,13 @@ export function AdminInviteRedemption({
   return (
     <div className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white">
       <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
-        <header className="shrink-0 border-b border-mq-border bg-mq-black px-6 py-5 text-center">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-mq-gold/60 bg-mq-charcoal">
-            <span className="font-display text-lg font-bold tracking-wider text-mq-gold">
-              MQ
-            </span>
-          </div>
+        <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-6 py-5 text-center">
+          <BrandLogo size="lg" />
           <p className="mt-3 text-[11px] font-medium tracking-[0.22em] text-mq-gold uppercase">
             Ativação de Convite Administrativo
           </p>
           <h1 className="mt-1 text-xl font-semibold text-mq-white">
-            Mariane Quintiliano · Gestão
+            Mariane Quintiliano
           </h1>
         </header>
 
