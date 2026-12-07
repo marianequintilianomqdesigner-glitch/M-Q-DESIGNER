@@ -7,6 +7,7 @@ import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
 } from './components/auth/TermsModal';
+import { BrandEntrySplash } from './components/brand/BrandEntrySplash';
 import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
@@ -32,6 +33,10 @@ import {
   type PendingBookingIntent,
 } from './utils/catalog';
 import { isStaffRole } from './utils/scheduling';
+import {
+  ENTRY_SPLASH_STORAGE_KEY,
+  shouldShowEntrySplash,
+} from './utils/entryAnimation';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -113,6 +118,31 @@ export default function App() {
   >(() => (isNonRootPathname() ? { state: 'checking' } : { state: 'public' }));
 
   const initialPreviewUser = useMemo(() => resolveDevPreviewUser(), []);
+
+  // Tela de entrada animada rápida exibida na abertura inicial da sessão
+  const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    let seen = false;
+    try {
+      seen = window.sessionStorage.getItem(ENTRY_SPLASH_STORAGE_KEY) === '1';
+    } catch {
+      seen = false;
+    }
+    return shouldShowEntrySplash({
+      pathname: window.location.pathname,
+      search: window.location.search,
+      hasSeenInSession: seen,
+    });
+  });
+
+  const handleEntrySplashComplete = () => {
+    try {
+      window.sessionStorage.setItem(ENTRY_SPLASH_STORAGE_KEY, '1');
+    } catch {
+      // Ignora em contextos com sessionStorage restrito
+    }
+    setShowEntrySplash(false);
+  };
 
   // Sessão ativa com papel verificado no banco (profiles.role)
   const [authLoading, setAuthLoading] = useState<boolean>(() =>
@@ -442,53 +472,66 @@ export default function App() {
     }
   };
 
+  const entryOverlay = showEntrySplash ? (
+    <BrandEntrySplash
+      viewportWidth={viewport.width}
+      onComplete={handleEntrySplashComplete}
+    />
+  ) : null;
+
   // MODO CONVIDADO (DESLOGADO)
   if (!userSummary) {
     if (guestAuthView) {
       return (
-        <AuthClientView
-          initialMode={guestAuthView}
-          isMobile={viewport.deviceMode === 'mobile'}
-          terms={terms}
-          termsLoading={termsLoading}
-          pendingBooking={pendingBookingIntent}
-          backLabel="Voltar à vitrine"
-          onBack={handleBackToShowcase}
-          onAuthenticated={() => {
-            setGuestAuthView(null);
-          }}
-        />
+        <>
+          <AuthClientView
+            initialMode={guestAuthView}
+            isMobile={viewport.deviceMode === 'mobile'}
+            terms={terms}
+            termsLoading={termsLoading}
+            pendingBooking={pendingBookingIntent}
+            backLabel="Voltar à vitrine"
+            onBack={handleBackToShowcase}
+            onAuthenticated={() => {
+              setGuestAuthView(null);
+            }}
+          />
+          {entryOverlay}
+        </>
       );
     }
 
     // Vitrine Pública de Serviços (100dvh, sem menus do sistema logado, acesso imediato)
     return (
-      <div
-        data-testid="guest-vitrine-shell"
-        className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
-      >
-        <header className="flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <BrandLogo size="sm" />
-            <span className="truncate font-display text-lg font-semibold tracking-wide text-mq-white">
-              Mariane Quintiliano
-            </span>
-          </div>
+      <>
+        <div
+          data-testid="guest-vitrine-shell"
+          className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+        >
+          <header className="flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <BrandLogo size="sm" />
+              <span className="truncate font-display text-lg font-semibold tracking-wide text-mq-white">
+                Mariane Quintiliano
+              </span>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => handleOpenAuth('login')}
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/65 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0"
-          >
-            <LogIn size={15} aria-hidden="true" />
-            <span>Entrar</span>
-          </button>
-        </header>
+            <button
+              type="button"
+              onClick={() => handleOpenAuth('login')}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/65 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0"
+            >
+              <LogIn size={15} aria-hidden="true" />
+              <span>Entrar</span>
+            </button>
+          </header>
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <PublicServicesShowcase onBookService={handleBookService} />
-        </main>
-      </div>
+          <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <PublicServicesShowcase onBookService={handleBookService} />
+          </main>
+        </div>
+        {entryOverlay}
+      </>
     );
   }
 
@@ -510,7 +553,25 @@ export default function App() {
 
   if (viewport.deviceMode === 'mobile') {
     return (
-      <MobileShell
+      <>
+        <MobileShell
+          slots={roleSlots}
+          activeSlotId={activeSlotId}
+          onSelectSlot={handleSelectSlot}
+          onOpenAuth={handleOpenAuth}
+          onSignOut={handleSignOut}
+          user={userSummary}
+        >
+          {workspace}
+        </MobileShell>
+        {entryOverlay}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <DesktopShell
         slots={roleSlots}
         activeSlotId={activeSlotId}
         onSelectSlot={handleSelectSlot}
@@ -519,20 +580,8 @@ export default function App() {
         user={userSummary}
       >
         {workspace}
-      </MobileShell>
-    );
-  }
-
-  return (
-    <DesktopShell
-      slots={roleSlots}
-      activeSlotId={activeSlotId}
-      onSelectSlot={handleSelectSlot}
-      onOpenAuth={handleOpenAuth}
-      onSignOut={handleSignOut}
-      user={userSummary}
-    >
-      {workspace}
-    </DesktopShell>
+      </DesktopShell>
+      {entryOverlay}
+    </>
   );
 }
