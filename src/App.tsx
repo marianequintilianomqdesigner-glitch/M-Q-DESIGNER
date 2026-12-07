@@ -1,4 +1,11 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { LogIn } from 'lucide-react';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
@@ -33,10 +40,7 @@ import {
   type PendingBookingIntent,
 } from './utils/catalog';
 import { isStaffRole } from './utils/scheduling';
-import {
-  ENTRY_SPLASH_STORAGE_KEY,
-  shouldShowEntrySplash,
-} from './utils/entryAnimation';
+import { shouldShowEntrySplash } from './utils/entryAnimation';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -119,28 +123,16 @@ export default function App() {
 
   const initialPreviewUser = useMemo(() => resolveDevPreviewUser(), []);
 
-  // Tela de entrada animada rápida exibida na abertura inicial da sessão
+  // Tela de abertura animada com a logo e carregamento exibida em toda carga da rota principal
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    let seen = false;
-    try {
-      seen = window.sessionStorage.getItem(ENTRY_SPLASH_STORAGE_KEY) === '1';
-    } catch {
-      seen = false;
-    }
     return shouldShowEntrySplash({
       pathname: window.location.pathname,
       search: window.location.search,
-      hasSeenInSession: seen,
     });
   });
 
   const handleEntrySplashComplete = () => {
-    try {
-      window.sessionStorage.setItem(ENTRY_SPLASH_STORAGE_KEY, '1');
-    } catch {
-      // Ignora em contextos com sessionStorage restrito
-    }
     setShowEntrySplash(false);
   };
 
@@ -405,9 +397,14 @@ export default function App() {
     );
   }
 
-  if (authLoading) {
-    return <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
-  }
+  const entryOverlay = showEntrySplash ? (
+    <BrandEntrySplash
+      key="brand-entry-splash"
+      viewportWidth={viewport.width}
+      appReady={!authLoading}
+      onComplete={handleEntrySplashComplete}
+    />
+  ) : null;
 
   const handleSelectSlot = (slotId: AppNavId) => {
     setActiveSlotId(slotId);
@@ -472,38 +469,30 @@ export default function App() {
     }
   };
 
-  const entryOverlay = showEntrySplash ? (
-    <BrandEntrySplash
-      viewportWidth={viewport.width}
-      onComplete={handleEntrySplashComplete}
-    />
-  ) : null;
+  let content: ReactNode;
 
-  // MODO CONVIDADO (DESLOGADO)
-  if (!userSummary) {
+  if (authLoading) {
+    content = <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
+  } else if (!userSummary) {
+    // MODO CONVIDADO (DESLOGADO)
     if (guestAuthView) {
-      return (
-        <>
-          <AuthClientView
-            initialMode={guestAuthView}
-            isMobile={viewport.deviceMode === 'mobile'}
-            terms={terms}
-            termsLoading={termsLoading}
-            pendingBooking={pendingBookingIntent}
-            backLabel="Voltar à vitrine"
-            onBack={handleBackToShowcase}
-            onAuthenticated={() => {
-              setGuestAuthView(null);
-            }}
-          />
-          {entryOverlay}
-        </>
+      content = (
+        <AuthClientView
+          initialMode={guestAuthView}
+          isMobile={viewport.deviceMode === 'mobile'}
+          terms={terms}
+          termsLoading={termsLoading}
+          pendingBooking={pendingBookingIntent}
+          backLabel="Voltar à vitrine"
+          onBack={handleBackToShowcase}
+          onAuthenticated={() => {
+            setGuestAuthView(null);
+          }}
+        />
       );
-    }
-
-    // Vitrine Pública de Serviços (100dvh, sem menus do sistema logado, acesso imediato)
-    return (
-      <>
+    } else {
+      // Vitrine Pública de Serviços (100dvh, sem menus do sistema logado, acesso imediato)
+      content = (
         <div
           data-testid="guest-vitrine-shell"
           className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
@@ -530,30 +519,27 @@ export default function App() {
             <PublicServicesShowcase onBookService={handleBookService} />
           </main>
         </div>
-        {entryOverlay}
-      </>
+      );
+    }
+  } else {
+    // MODO AUTENTICADO (Cliente ou Administrador/Proprietária em Shell Mobile/Desktop 100dvh)
+    const workspace = (
+      <CleanModuleCanvas
+        activeSlotId={activeSlotId}
+        user={userSummary}
+        terms={terms}
+        termsLoading={termsLoading}
+        selectedBookingIntent={pendingBookingIntent}
+        onBookService={handleBookService}
+        onNavigateSlot={handleSelectSlot}
+        onClearBookingIntent={handleClearBookingIntent}
+        onOpenAuth={handleOpenAuth}
+        onSignOut={handleSignOut}
+      />
     );
-  }
 
-  // MODO AUTENTICADO (Cliente ou Administrador/Proprietária em Shell Mobile/Desktop 100dvh)
-  const workspace = (
-    <CleanModuleCanvas
-      activeSlotId={activeSlotId}
-      user={userSummary}
-      terms={terms}
-      termsLoading={termsLoading}
-      selectedBookingIntent={pendingBookingIntent}
-      onBookService={handleBookService}
-      onNavigateSlot={handleSelectSlot}
-      onClearBookingIntent={handleClearBookingIntent}
-      onOpenAuth={handleOpenAuth}
-      onSignOut={handleSignOut}
-    />
-  );
-
-  if (viewport.deviceMode === 'mobile') {
-    return (
-      <>
+    content =
+      viewport.deviceMode === 'mobile' ? (
         <MobileShell
           slots={roleSlots}
           activeSlotId={activeSlotId}
@@ -564,23 +550,23 @@ export default function App() {
         >
           {workspace}
         </MobileShell>
-        {entryOverlay}
-      </>
-    );
+      ) : (
+        <DesktopShell
+          slots={roleSlots}
+          activeSlotId={activeSlotId}
+          onSelectSlot={handleSelectSlot}
+          onOpenAuth={handleOpenAuth}
+          onSignOut={handleSignOut}
+          user={userSummary}
+        >
+          {workspace}
+        </DesktopShell>
+      );
   }
 
   return (
     <>
-      <DesktopShell
-        slots={roleSlots}
-        activeSlotId={activeSlotId}
-        onSelectSlot={handleSelectSlot}
-        onOpenAuth={handleOpenAuth}
-        onSignOut={handleSignOut}
-        user={userSummary}
-      >
-        {workspace}
-      </DesktopShell>
+      {content}
       {entryOverlay}
     </>
   );
