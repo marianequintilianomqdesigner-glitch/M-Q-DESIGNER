@@ -257,6 +257,40 @@ export interface Database {
           created_at?: string | null;
         }
       >;
+      appointments: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          service_id: string | null;
+          service_name: string;
+          price: number;
+          duration_minutes: number;
+          scheduled_date: string;
+          start_time: string;
+          end_time: string;
+          status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
+          notes: string | null;
+          cancellation_reason: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          service_id?: string | null;
+          service_name: string;
+          price: number;
+          duration_minutes: number;
+          scheduled_date: string;
+          start_time: string;
+          end_time: string;
+          status?: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
+          notes?: string | null;
+          cancellation_reason?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {

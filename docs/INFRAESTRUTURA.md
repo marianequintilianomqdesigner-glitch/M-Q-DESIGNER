@@ -307,3 +307,54 @@ SQL já aplicado no projeto `pszsegfwnmbyemmmutqg` e verificado no catálogo.
 - `select id, public, file_size_limit from storage.buckets;` → os dois buckets com `5242880`.
 - `select tablename, policyname, cmd, roles from pg_policies where tablename like 'service%';` → 15 políticas (5 por tabela) + as 4 de `storage.objects`.
 - `has_table_privilege('anon', 'public.services', 'INSERT')` → `false`.
+
+---
+
+## 6. Etapa 2 + Etapa 3 — catálogo, mídia e agendamentos (aplicado e verificado)
+
+Migrations:
+
+- `20261207020000_etapa2_catalogo_servicos_storage.sql` — `service_categories`, `services`, `service_media` e buckets `service-media`/`portfolio-media`.
+- `20261207030000_etapa3_agendamentos.sql` — `appointments` (reserva de horário) com RLS.
+- `20261207040000_corrige_grants_rls.sql` — GRANTs que faltavam para as políticas existentes.
+
+### 6.1 Tabelas e integridade
+
+| Tabela | Chaves estrangeiras | Observações |
+| --- | --- | --- |
+| `service_categories` | — | 4 categorias oficiais semeadas (Manicure, Pedicure, Tranças, Cabelo). |
+| `services` | `category_id → service_categories` | `price`, `duration_minutes`, `buffer_minutes`, `allowed_periods`, `is_published`, `is_featured`. |
+| `service_media` | `service_id → services` (cascade) | `media_url`, `media_type` (`image`/`video`), `sort_order`. |
+| `appointments` | `client_id → profiles` (cascade), `service_id → services` (set null) | Guarda snapshots (`service_name`, `price`, `duration_minutes`), `scheduled_date`, `start_time`, `end_time`, `status`. |
+
+Regra de negócio no banco: índice único parcial `appointments_active_slot_unique` em `(scheduled_date, start_time)` para `status in ('pending','confirmed','completed')` — impede dois atendimentos no mesmo horário. Os buckets têm limite de 5 MB por arquivo e leitura pública.
+
+### 6.2 RLS e GRANTs efetivos (conferidos via `has_table_privilege`)
+
+| Tabela | `anon` | `authenticated` | `service_role` |
+| --- | --- | --- | --- |
+| `service_categories` | só `is_active = true` | staff vê tudo; escrita só `owner`/`admin` | total |
+| `services` | só `is_published = true` | staff vê rascunhos; escrita só `owner`/`admin` | total |
+| `service_media` | só de serviço publicado | staff vê tudo; escrita só `owner`/`admin` | total |
+| `appointments` | sem acesso | SELECT/INSERT do próprio; `status` só muda por `owner`/`admin` | total |
+| `profiles` | sem acesso | SELECT do próprio; UPDATE apenas de `full_name`/`phone`/`email` | total |
+| `consent_records` | sem acesso | SELECT/INSERT do próprio | total |
+| `business_settings` / `terms_versions` | leitura | leitura; escrita `owner`/`admin` | leitura + escrita |
+
+Correções aplicadas porque a política existia mas o GRANT não: `consent_records` (SELECT/INSERT para `authenticated`), `appointments` (UPDATE/DELETE para `authenticated`), `audit_logs` (SELECT para `service_role`), `business_settings` e `terms_versions` (INSERT/UPDATE para `service_role`).
+
+### 6.3 Como frontend e backend se conectam
+
+- **Frontend**: `src/lib/supabase.ts` cria o cliente com `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`; quando o build não recebe essas variáveis, chama `GET /api/client/config` e monta o cliente em tempo de execução. Todas as leituras públicas passam por RLS (`is_published`/`is_active`).
+- **Backend**: `server/lib/supabaseAdmin.ts` usa `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` (ignora RLS) e é o único caminho de escrita administrativa; `api/client/[action].ts` concentra `config`, `signup` e `record-consent`.
+- **Storage**: uploads de imagem/vídeo do painel administrativo usam `service-media` (público para leitura, escrita apenas staff).
+
+### 6.4 Verificação executada em produção
+
+- Anon: lê `business_settings`, `terms_versions` (vigente), 4 categorias e **somente** serviço publicado; INSERT/UPDATE negados (401/42501); `profiles` invisível.
+- Autenticado (cliente real): cadastro + consentimento gravados; enxerga apenas serviço publicado; cria agendamento para si (201); tentativa de criar para outra cliente bloqueada pela RLS (403); leitura restrita aos próprios agendamentos; tentativa de mudar `status` não altera a linha.
+- Dados de teste removidos após a verificação (serviços e cliente temporários).
+
+### 6.5 Pendência de infraestrutura (não é banco)
+
+O 2FA administrativo envia o código pelo nosso backend (nodemailer), que lê `GMAIL_SMTP_USER` e `GMAIL_SMTP_APP_PASSWORD` **do ambiente da Vercel**. As credenciais SMTP salvas no painel do Supabase pertencem ao serviço de Auth do Supabase e não são expostas à Vercel nem ao código. Enquanto essas duas variáveis não existirem na Vercel, o login administrativo entra sem código (com auditoria); ao cadastrá-las e refazer o deploy, o 2FA volta a ser exigido automaticamente.
