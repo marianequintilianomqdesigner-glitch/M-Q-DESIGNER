@@ -12,11 +12,44 @@ export interface AdminSessionPayload {
   readonly exp: number;
 }
 
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 const SESSION_DURATION_SECONDS = 2 * 60 * 60; // 2 horas
 
+let ephemeralFallbackSecret: string | null = null;
+
+/**
+ * Segredo usado para assinar sessões administrativas, hashes de código 2FA e
+ * tokens de convite.
+ *
+ * Importante: cada instância serverless tem memória própria, então um segredo
+ * aleatório gerado em tempo de execução invalidaria tokens emitidos por outra
+ * instância. Por isso o fallback é DERIVADO de uma credencial persistente do
+ * ambiente (preferencialmente ADMIN_LOGIN_CODE_SECRET; na ausência dele, a
+ * service_role ou o JWT secret do Supabase).
+ */
 function getLoginCodeSecret(): string {
-  return process.env.ADMIN_LOGIN_CODE_SECRET?.trim() || EPHEMERAL_FALLBACK_SECRET;
+  const configured = process.env.ADMIN_LOGIN_CODE_SECRET?.trim();
+  if (configured) {
+    return configured;
+  }
+
+  const material = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ??
+    process.env.SUPABASE_JWT_SECRET ??
+    process.env.SUPABASE_SECRET_KEY ??
+    ''
+  ).trim();
+
+  if (material) {
+    return crypto
+      .createHash('sha256')
+      .update(`mq-designer-admin-session:${material}`, 'utf8')
+      .digest('hex');
+  }
+
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralFallbackSecret;
 }
 
 function getInviteSecret(): string {
