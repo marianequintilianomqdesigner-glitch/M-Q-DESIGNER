@@ -208,3 +208,55 @@ Checklist de primeira publicação:
 - [ ] `GET /api/health` respondendo `200` em produção.
 
 > **Atenção ao custo zero:** o plano **Vercel Hobby** é destinado a projetos pessoais/não comerciais. Um site comercial de estúdio de unhas tecnicamente exige o plano Pro (US$ 20/mês). Enquanto o volume for baixo e o uso for de vitrine/agenda pessoal, o Hobby funciona; para uso comercial declarado, o plano pago é a opção correta. O Supabase Free pausa projetos sem atividade por 7 dias — um acesso semanal mantém o banco ativo.
+
+---
+
+## 4. Etapa 1 — perfis, consentimento e segurança (aplicado)
+
+Migration: `supabase/migrations/20261207010000_etapa1_profiles_auth_rls.sql`
+Seed manual: `supabase/seeds/promote_owner.sql`
+SQL já aplicado no projeto `pszsegfwnmbyemmmutqg` e verificado no catálogo.
+
+### 4.1 Tabelas
+
+| Tabela | Papel |
+| --- | --- |
+| `profiles` | 1:1 com `auth.users(id)` (`on delete cascade`). `role` em `client`/`admin`/`owner`, `cpf`/`phone`/`email` únicos, `is_active`, timestamps. |
+| `consent_records` | Aceite de termos por usuário (`terms_version_id`), com `ip_hash` e `consented_at`. |
+| `admin_invitations` | Convites de admin com `token_hash` único, validade e `status` (`pending`/`accepted`/`expired`/`revoked`). |
+| `admin_login_verifications` | Códigos de verificação de login de admin: hash, tentativas, expiração. |
+
+### 4.2 Automação de cadastro
+
+- Trigger `on_auth_user_created` (AFTER INSERT em `auth.users`) chama `public.handle_new_user()`, que cria o perfil com `role = 'client'`.
+- O trigger lê `raw_user_meta_data` (`full_name`, `cpf`, `phone`, `email`). Se `cpf`/`phone` não vierem no cadastro, grava marcadores `PENDENTE-<uuid>` para não bloquear o signup; esses campos devem ser completados no primeiro acesso (a constraint é `not null unique`).
+- O cadastro do frontend deve enviar esses campos em `options.data` do `signUp` para gravar dados reais.
+
+### 4.3 RLS aplicada
+
+| Tabela | `anon` | `authenticated` | `service_role` |
+| --- | --- | --- | --- |
+| `profiles` | sem acesso | SELECT do próprio registro; SELECT de todos para `owner`/`admin`; UPDATE apenas de `full_name`, `phone`, `email` e apenas no próprio registro | total |
+| `consent_records` | sem acesso | SELECT/INSERT do próprio consentimento; SELECT de todos para `owner`/`admin` | total |
+| `admin_invitations` | sem acesso | somente `owner`: SELECT, INSERT e UPDATE (revogação/expiração) | total |
+| `admin_login_verifications` | sem acesso | sem acesso (RLS ativa e **nenhuma** política) | total |
+
+Proteções extras em `profiles`:
+
+- `GRANT UPDATE` é por coluna: `role` e `is_active` são inalcançáveis pelo cliente, mesmo com SQL direto no PostgREST.
+- Trigger `profiles_protect_privileges` bloqueia troca de `id` e de `role` fora de `service_role`/`postgres` (`errcode 42501`), como segunda barreira.
+- `updated_at` mantido pelo trigger `profiles_set_updated_at` (função `public.set_updated_at()`).
+
+### 4.4 Funções de papel
+
+- `public.current_profile_role()` — `SECURITY DEFINER`, lê `profiles.role` de `auth.uid()` sem recursão de RLS.
+- `public.is_owner()` e `public.is_owner_or_admin()` — agora derivam de `profiles.role` (não mais do claim do JWT). As políticas de `business_settings`, `terms_versions` e `audit_logs` passam a usar essa mesma fonte, então promover o perfil a `owner` vale imediatamente, sem novo login.
+- `EXECUTE` dessas funções é concedido apenas a `authenticated` e `service_role`.
+
+### 4.5 Promover a proprietária a `owner`
+
+1. Cadastre a conta da proprietária (pelo app ou Supabase → Authentication → Add user).
+2. Rode `supabase/seeds/promote_owner.sql` no SQL Editor (ajuste o e-mail na variável `v_email` se necessário). O script é idempotente: garante o perfil e atualiza `role = 'owner'`.
+3. Faça login novamente e confirme o acesso às áreas de `owner`.
+
+> A promoção não pode ser feita pelo cliente: o `GRANT` por coluna e o trigger de proteção barram qualquer `UPDATE profiles SET role = ...` autenticado. Use o SQL Editor (roda como `postgres`) ou a `service_role` no backend.
