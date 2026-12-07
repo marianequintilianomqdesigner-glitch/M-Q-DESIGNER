@@ -1,10 +1,10 @@
-import { resolveAdminPortalRoute } from '../utils/adminAuth.ts';
+import { resolveAdminPortalRoute } from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   readQueryParam,
   type ApiRequest,
   type ApiResponse,
-} from '../utils/http.ts';
+} from '../../server/lib/http.ts';
 
 /**
  * Serverless Function: GET /api/admin/portal-check?path=/...

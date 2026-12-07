@@ -7,13 +7,13 @@ import {
   resolveAdminPortalRoute,
   signAdminSession,
   verifyAdminSession,
-} from '../utils/adminAuth.ts';
+} from '../../server/lib/adminAuth.ts';
 import {
   buildAdmin2faEmailHtml,
   buildAdminInviteEmailHtml,
   escapeHtml,
-} from '../utils/emailTemplates.ts';
-import type { ApiRequest, ApiResponse } from '../utils/http.ts';
+} from '../../server/lib/emailTemplates.ts';
+import type { ApiRequest, ApiResponse } from '../../server/lib/http.ts';
 import createInviteHandler from './create-invite.ts';
 import portalCheckHandler from './portal-check.ts';
 import sendLoginCodeHandler from './send-login-code.ts';

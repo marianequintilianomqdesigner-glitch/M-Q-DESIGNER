@@ -3,17 +3,17 @@ import {
   extractRequestIp,
   generateNumericOtp6,
   hashLoginCode,
-} from '../utils/adminAuth.ts';
-import { buildAdmin2faEmailHtml } from '../utils/emailTemplates.ts';
+} from '../../server/lib/adminAuth.ts';
+import { buildAdmin2faEmailHtml } from '../../server/lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
   readJsonBody,
   verifyPasswordWithSupabase,
   type ApiRequest,
   type ApiResponse,
-} from '../utils/http.ts';
-import { sendTransactionalEmail } from '../utils/mailer.ts';
-import { getSupabaseAdmin } from '../utils/supabaseAdmin.ts';
+} from '../../server/lib/http.ts';
+import { sendTransactionalEmail } from '../../server/lib/mailer.ts';
+import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface SendLoginCodeBody {
   email?: string;

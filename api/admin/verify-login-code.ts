@@ -4,15 +4,15 @@ import {
   hashLoginCode,
   signAdminSession,
   timingSafeEqualHex,
-} from '../utils/adminAuth.ts';
+} from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   buildAdminSessionCookie,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
-} from '../utils/http.ts';
-import { getSupabaseAdmin } from '../utils/supabaseAdmin.ts';
+} from '../../server/lib/http.ts';
+import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface VerifyLoginCodeBody {
   email?: string;

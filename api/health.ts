@@ -1,8 +1,8 @@
-import { isMailerConfigured } from './utils/mailer.ts';
+import { isMailerConfigured } from '../server/lib/mailer.ts';
 import {
   checkDatabaseHealth,
   type DatabaseHealthStatus,
-} from './utils/supabaseAdmin.ts';
+} from '../server/lib/supabaseAdmin.ts';
 
 export interface ApiRequestLike {
   method?: string;

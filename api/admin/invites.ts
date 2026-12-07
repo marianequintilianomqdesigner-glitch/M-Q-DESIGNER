@@ -4,8 +4,8 @@ import {
   requireAdminRole,
   type ApiRequest,
   type ApiResponse,
-} from '../utils/http.ts';
-import { getSupabaseAdmin } from '../utils/supabaseAdmin.ts';
+} from '../../server/lib/http.ts';
+import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 /**
  * Serverless Function: GET /api/admin/invites

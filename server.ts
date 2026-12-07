@@ -14,7 +14,7 @@ import revokeInviteHandler from './api/admin/revoke-invite.ts';
 import verifyInviteHandler from './api/admin/verify-invite.ts';
 import acceptInviteHandler from './api/admin/accept-invite.ts';
 import recordConsentHandler from './api/client/record-consent.ts';
-import { resolveAdminPortalRoute } from './api/utils/adminAuth.ts';
+import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

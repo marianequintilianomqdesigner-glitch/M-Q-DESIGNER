@@ -4,8 +4,8 @@ import healthHandler, {
   type ApiResponseLike,
   type HealthPayload,
 } from './health.ts';
-import { isMailerConfigured, sendTransactionalEmail } from './utils/mailer.ts';
-import { isSupabaseAdminConfigured } from './utils/supabaseAdmin.ts';
+import { isMailerConfigured, sendTransactionalEmail } from '../server/lib/mailer.ts';
+import { isSupabaseAdminConfigured } from '../server/lib/supabaseAdmin.ts';
 
 function createMockResponse() {
   const headers: Record<string, string> = {};

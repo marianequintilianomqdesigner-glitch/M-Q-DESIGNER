@@ -105,7 +105,7 @@ Salve e use **Send test email** para validar. Se falhar com `535 5.7.8`, a senha
 
 - Limite do Gmail: ~**500 destinatários/dia** por conta gratuita. Suficiente para um estúdio; para disparos em massa, migrar para um provedor transacional.
 - O remetente exibido será o Gmail. Para usar `contato@marianequintiliano.com.br`, é necessário Google Workspace (pago) — mantém o custo zero como está.
-- O `GMAIL_SMTP_APP_PASSWORD` também é usado pelo backend (`api/utils/mailer.ts`, nodemailer na porta 465/SSL). Use a **mesma** senha de app nas duas pontas.
+- O `GMAIL_SMTP_APP_PASSWORD` também é usado pelo backend (`server/lib/mailer.ts`, nodemailer na porta 465/SSL). Use a **mesma** senha de app nas duas pontas.
 - Revogar a senha: Conta Google → Segurança → Senhas de app → remover. Depois atualize Supabase e Vercel.
 
 ### 2.4 URL de Site e Redirect URLs
@@ -183,8 +183,8 @@ Privadas (apenas server-side — nunca prefixar com `VITE_`):
 Observações:
 
 - Marque `SUPABASE_SERVICE_ROLE_KEY`, `GMAIL_SMTP_APP_PASSWORD` como **Sensitive** na Vercel (não pode ser lida depois, só usada em build/runtime).
-- A `service_role` ignora RLS: use-a **somente** em `api/` (via `api/utils/supabaseAdmin.ts`). Jamais em código sob `src/`.
-- O cliente do frontend lê as variáveis em `src/config/env.ts`; o backend lê `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` em `api/utils/supabaseAdmin.ts`.
+- A `service_role` ignora RLS: use-a **somente** em `api/` (via `server/lib/supabaseAdmin.ts`). Jamais em código sob `src/`.
+- O cliente do frontend lê as variáveis em `src/config/env.ts`; o backend lê `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` em `server/lib/supabaseAdmin.ts`.
 - Ao alterar qualquer variável, é necessário **Redeploy** para o novo valor valer.
 - Opcionais já previstas no `.env.example`: `ADMIN_LOGIN_CODE_SECRET`, `ADMIN_INVITE_SECRET`, `ADMIN_PORTAL_SLUG`, `GEMINI_API_KEY`, `APP_URL`.
 
