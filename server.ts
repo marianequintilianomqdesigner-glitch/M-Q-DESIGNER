@@ -13,6 +13,7 @@ import invitesHandler from './api/admin/invites.ts';
 import revokeInviteHandler from './api/admin/revoke-invite.ts';
 import verifyInviteHandler from './api/admin/verify-invite.ts';
 import acceptInviteHandler from './api/admin/accept-invite.ts';
+import adminServicesHandler from './api/admin/services.ts';
 import recordConsentHandler from './api/client/record-consent.ts';
 import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
@@ -25,7 +26,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // Aplica cabeçalho X-Robots-Tag: noindex, nofollow em qualquer resposta da rota administrativa oculta
   app.use((req, res, next) => {
@@ -66,6 +67,9 @@ async function startServer() {
   });
   app.all('/api/admin/accept-invite', async (req, res) => {
     await acceptInviteHandler(req, res);
+  });
+  app.all('/api/admin/services', async (req, res) => {
+    await adminServicesHandler(req, res);
   });
   app.all('/api/client/record-consent', async (req, res) => {
     await recordConsentHandler(req, res);

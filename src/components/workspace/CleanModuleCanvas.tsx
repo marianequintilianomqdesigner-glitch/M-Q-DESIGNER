@@ -1,7 +1,22 @@
 import { useState } from 'react';
-import { Calendar, LogIn, LogOut, ShieldCheck, Sparkles, User } from 'lucide-react';
+import {
+  Calendar,
+  Clock,
+  LogIn,
+  LogOut,
+  ShieldCheck,
+  Sparkles,
+  User,
+} from 'lucide-react';
 import type { AuthenticatedClientSummary } from '../../layouts/MobileShell';
 import type { AppNavId } from '../../types/layout';
+import {
+  formatDuration,
+  formatPriceBRL,
+  PERIOD_LABELS,
+  type CatalogServiceItem,
+  type PendingBookingIntent,
+} from '../../utils/catalog';
 import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
@@ -9,12 +24,17 @@ import {
   type ActiveTermsVersion,
 } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
+import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 
 interface CleanModuleCanvasProps {
   readonly activeSlotId: AppNavId;
   readonly user: AuthenticatedClientSummary | null;
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
+  readonly selectedBookingIntent: PendingBookingIntent | null;
+  readonly onBookService: (service: CatalogServiceItem) => void;
+  readonly onNavigateSlot: (slotId: AppNavId) => void;
+  readonly onClearBookingIntent: () => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
 }
@@ -24,6 +44,10 @@ export function CleanModuleCanvas({
   user,
   terms,
   termsLoading,
+  selectedBookingIntent,
+  onBookService,
+  onNavigateSlot,
+  onClearBookingIntent,
   onOpenAuth,
   onSignOut,
 }: CleanModuleCanvasProps) {
@@ -44,9 +68,23 @@ export function CleanModuleCanvas({
 
         <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row">
           {user ? (
-            <p className="text-sm text-mq-muted">
-              Bem-vinda, <span className="font-medium text-mq-white">{user.fullName}</span>.
-            </p>
+            <div className="flex flex-col items-center gap-4">
+              <p className="text-sm text-mq-muted">
+                Bem-vinda,{' '}
+                <span className="font-medium text-mq-white">
+                  {user.fullName}
+                </span>
+                .
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigateSlot('servicos')}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-7 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+              >
+                <Sparkles size={16} aria-hidden="true" />
+                <span>Explorar serviços</span>
+              </button>
+            </div>
           ) : (
             <>
               <button
@@ -71,25 +109,72 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela Serviços: limpa, pronta para receber o catálogo na próxima etapa
+  // Tela Serviços: Vitrine completa em 100dvh com filtro por categorias e carrossel
   if (activeSlotId === 'servicos') {
-    return (
-      <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
-        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-mq-gold/40 bg-mq-charcoal text-mq-gold">
-          <Sparkles size={20} aria-hidden="true" />
-        </span>
-        <h1 className="mt-4 text-2xl font-semibold text-mq-white sm:text-3xl">
-          Serviços
-        </h1>
-        <p className="mt-2 max-w-sm text-sm leading-relaxed text-mq-muted">
-          Em breve você poderá explorar o catálogo completo de serviços do estúdio aqui.
-        </p>
-      </div>
-    );
+    return <PublicServicesShowcase onBookService={onBookService} />;
   }
 
-  // Tela Agendar: limpa, pronta para receber a agenda na próxima etapa
+  // Tela Agendar: exibe serviço preservado da vitrine ou convida a selecionar um serviço
   if (activeSlotId === 'agendar') {
+    if (selectedBookingIntent) {
+      return (
+        <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 py-4 sm:px-6">
+          <div
+            data-testid="selected-service-booking-card"
+            className="w-full max-w-lg overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-mq-gold">
+                  Serviço selecionado · {selectedBookingIntent.categoryName}
+                </p>
+                <h1 className="mt-0.5 truncate font-display text-2xl font-semibold text-mq-white">
+                  {selectedBookingIntent.serviceName}
+                </h1>
+              </div>
+              <span className="shrink-0 font-mono text-lg font-semibold text-mq-gold tabular-nums">
+                {formatPriceBRL(selectedBookingIntent.price)}
+              </span>
+            </div>
+
+            <div className="space-y-4 px-5 py-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-mq-muted">
+                <span className="inline-flex items-center gap-1.5 font-mono text-mq-white tabular-nums">
+                  <Clock size={14} className="text-mq-gold" aria-hidden="true" />
+                  Duração média:{' '}
+                  {formatDuration(selectedBookingIntent.durationMinutes)}
+                </span>
+                <span>
+                  Turnos:{' '}
+                  {selectedBookingIntent.allowedPeriods
+                    .map((period) => PERIOD_LABELS[period])
+                    .join(' · ')}
+                </span>
+              </div>
+
+              <p className="text-sm leading-relaxed text-mq-muted">
+                Sua escolha foi preservada com sucesso. Na próxima etapa você
+                poderá escolher data e horário livre para concluir a reserva.
+              </p>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearBookingIntent();
+                    onNavigateSlot('servicos');
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                >
+                  Trocar serviço
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
         <span className="flex h-12 w-12 items-center justify-center rounded-full border border-mq-gold/40 bg-mq-charcoal text-mq-gold">
@@ -99,8 +184,16 @@ export function CleanModuleCanvas({
           Agendar
         </h1>
         <p className="mt-2 max-w-sm text-sm leading-relaxed text-mq-muted">
-          Em breve você poderá escolher data, turno e horário disponível para seu atendimento.
+          Selecione um serviço na vitrine para iniciar seu agendamento.
         </p>
+        <button
+          type="button"
+          onClick={() => onNavigateSlot('servicos')}
+          className="mt-6 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+        >
+          <Sparkles size={16} aria-hidden="true" />
+          <span>Ver serviços</span>
+        </button>
       </div>
     );
   }

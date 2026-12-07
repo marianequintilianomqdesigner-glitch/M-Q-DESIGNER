@@ -8,6 +8,7 @@ import {
   KeyRound,
   LogOut,
   ShieldCheck,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
@@ -15,8 +16,13 @@ import { isValidEmail, stripDigits } from '../../utils/validators';
 import { BrandLogo } from '../brand/BrandLogo';
 import { AdminInviteRedemption } from './AdminInviteRedemption';
 import { AdminInvitesManager, type AdminUserInfo } from './AdminInvitesManager';
+import { AdminServicesManager } from './AdminServicesManager';
 
-export type AdminPortalSubroute = 'login' | 'convites' | 'aceitar-convite';
+export type AdminPortalSubroute =
+  | 'login'
+  | 'servicos'
+  | 'convites'
+  | 'aceitar-convite';
 
 interface AdminPortalAppProps {
   readonly initialSubroute: AdminPortalSubroute;
@@ -31,6 +37,9 @@ function derivePortalBasePath(pathname: string): string {
   }
   if (cleaned.endsWith('/convites')) {
     return cleaned.slice(0, -'/convites'.length) || '/';
+  }
+  if (cleaned.endsWith('/servicos')) {
+    return cleaned.slice(0, -'/servicos'.length) || '/';
   }
   return cleaned || '/';
 }
@@ -378,10 +387,11 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   // Tela Autenticada do Portal Administrativo (100dvh sem scroll global)
   if (adminUser) {
     const isOwner = adminUser.role === 'owner';
+    const showServices = subroute === 'servicos';
     const showInvites = subroute === 'convites';
 
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white">
+      <div className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white">
         <header className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <BrandLogo size="sm" />
@@ -402,8 +412,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             <button
               type="button"
               onClick={() => navigateAdminSubroute('login')}
-              className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                !showInvites
+              className={`min-h-[40px] rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                !showInvites && !showServices
                   ? 'bg-mq-gold text-mq-black'
                   : 'border border-mq-border text-mq-muted hover:text-mq-white'
               }`}
@@ -411,11 +421,24 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
               Visão Geral
             </button>
 
+            <button
+              type="button"
+              onClick={() => navigateAdminSubroute('servicos')}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                showServices
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'border border-mq-border text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>Serviços</span>
+            </button>
+
             {isOwner && (
               <button
                 type="button"
                 onClick={() => navigateAdminSubroute('convites')}
-                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   showInvites
                     ? 'bg-mq-gold text-mq-black'
                     : 'border border-mq-border text-mq-muted hover:text-mq-white'
@@ -441,7 +464,9 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         </header>
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {showInvites ? (
+          {showServices ? (
+            <AdminServicesManager sessionToken={sessionToken} />
+          ) : showInvites ? (
             <AdminInvitesManager
               admin={adminUser}
               sessionToken={sessionToken}
@@ -491,18 +516,27 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                   </div>
                 </dl>
 
-                {isOwner && (
-                  <div className="mt-6 flex justify-end">
+                <div className="mt-6 flex flex-wrap justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => navigateAdminSubroute('servicos')}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                  >
+                    <Sparkles size={16} aria-hidden="true" />
+                    <span>Gerenciar Serviços</span>
+                  </button>
+
+                  {isOwner && (
                     <button
                       type="button"
                       onClick={() => navigateAdminSubroute('convites')}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-gold/60 px-5 text-sm font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
                     >
                       <Users size={16} aria-hidden="true" />
-                      <span>Gerenciar Convites da Equipe</span>
+                      <span>Gerenciar Convites</span>
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           )}

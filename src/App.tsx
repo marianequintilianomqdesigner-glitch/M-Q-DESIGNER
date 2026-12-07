@@ -1,11 +1,14 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import { LogIn } from 'lucide-react';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
 } from './components/auth/TermsModal';
+import { BrandLogo } from './components/brand/BrandLogo';
+import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
 import { useBreakpoint } from './hooks/useBreakpoint';
 import { DesktopShell } from './layouts/DesktopShell';
@@ -16,6 +19,13 @@ import {
 import { supabase } from './lib/supabase';
 import { DEFAULT_SLOT_ID, NAV_SLOTS, resolveSlotByHash } from './routes/slots';
 import type { AppNavId } from './types/layout';
+import {
+  buildBookingIntentFromService,
+  loadBookingIntentFromSession,
+  saveBookingIntentToSession,
+  type CatalogServiceItem,
+  type PendingBookingIntent,
+} from './utils/catalog';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -34,11 +44,12 @@ function isNonRootPathname(): boolean {
   return pathname !== '/' && pathname !== '/index.html';
 }
 
-function resolveInitialAuthTab(): 'login' | 'signup' {
-  if (typeof window === 'undefined') return 'login';
+function resolveInitialGuestAuthView(): 'login' | 'signup' | null {
+  if (typeof window === 'undefined') return null;
   const hash = window.location.hash.trim().toLowerCase();
+  if (hash === '#entrar' || hash === '#login') return 'login';
   if (hash === '#cadastro' || hash === '#criar-conta') return 'signup';
-  return 'login';
+  return null;
 }
 
 export default function App() {
@@ -58,10 +69,14 @@ export default function App() {
     return resolveSlotByHash(window.location.hash);
   });
 
-  // Aba inicial da tela de acesso quando a cliente ainda não está autenticada
-  const [initialAuthTab, setInitialAuthTab] = useState<'login' | 'signup'>(() =>
-    resolveInitialAuthTab(),
+  // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
+  const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
+    () => resolveInitialGuestAuthView(),
   );
+
+  // Intenção de agendamento preservada ao direcionar usuária deslogada para autenticação
+  const [pendingBookingIntent, setPendingBookingIntent] =
+    useState<PendingBookingIntent | null>(() => loadBookingIntentFromSession());
 
   // Sessão da cliente autenticada e versão vigente dos Termos LGPD
   const [authLoading, setAuthLoading] = useState<boolean>(() =>
@@ -150,7 +165,7 @@ export default function App() {
     };
   }, [portalStatus.state]);
 
-  // Sincroniza sessão ativa do Supabase Auth para liberar o sistema apenas após login
+  // Sincroniza sessão ativa do Supabase Auth e restaura intenção de agendamento ao autenticar
   useEffect(() => {
     const client = supabase;
     if (!client) {
@@ -196,6 +211,11 @@ export default function App() {
       } else {
         setUserSummary(fallback);
       }
+
+      setGuestAuthView(null);
+      if (loadBookingIntentFromSession()) {
+        setActiveSlotId('agendar');
+      }
       setAuthLoading(false);
     };
 
@@ -225,15 +245,12 @@ export default function App() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.trim().toLowerCase();
-      if (hash === '#cadastro' || hash === '#criar-conta') {
-        setInitialAuthTab('signup');
+      const authHash = resolveInitialGuestAuthView();
+      if (authHash) {
+        setGuestAuthView(authHash);
         return;
       }
-      if (hash === '#entrar' || hash === '#login') {
-        setInitialAuthTab('login');
-        return;
-      }
+      setGuestAuthView(null);
       setActiveSlotId(resolveSlotByHash(window.location.hash));
     };
 
@@ -272,8 +289,7 @@ export default function App() {
   };
 
   const handleOpenAuth = (tab: 'login' | 'signup' = 'login') => {
-    setInitialAuthTab(tab);
-    setUserSummary(null);
+    setGuestAuthView(tab);
     if (typeof window !== 'undefined') {
       window.history.replaceState(
         null,
@@ -283,40 +299,107 @@ export default function App() {
     }
   };
 
+  const handleBackToShowcase = () => {
+    setGuestAuthView(null);
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+
+  const handleBookService = (service: CatalogServiceItem) => {
+    const intent = buildBookingIntentFromService(service);
+    setPendingBookingIntent(intent);
+    saveBookingIntentToSession(intent);
+
+    if (!userSummary) {
+      // Usuária deslogada é conduzida suavemente ao login preservando a intenção do serviço
+      handleOpenAuth('login');
+      return;
+    }
+
+    handleSelectSlot('agendar');
+  };
+
+  const handleClearBookingIntent = () => {
+    setPendingBookingIntent(null);
+    saveBookingIntentToSession(null);
+  };
+
   const handleSignOut = () => {
     const client = supabase;
     if (client) {
       void client.auth.signOut();
     }
     setUserSummary(null);
-    setInitialAuthTab('login');
+    setGuestAuthView(null);
     setActiveSlotId(DEFAULT_SLOT_ID);
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/');
     }
   };
 
-  // Sem sessão ativa: exibe exclusivamente a tela de Login / Criar conta (sem menus ou ícones do sistema)
+  // MODO CONVIDADO (DESLOGADO)
   if (!userSummary) {
+    if (guestAuthView) {
+      return (
+        <AuthClientView
+          initialMode={guestAuthView}
+          isMobile={viewport.deviceMode === 'mobile'}
+          terms={terms}
+          termsLoading={termsLoading}
+          pendingBooking={pendingBookingIntent}
+          backLabel="Voltar à vitrine"
+          onBack={handleBackToShowcase}
+          onAuthenticated={() => {
+            setGuestAuthView(null);
+            handleSelectSlot(pendingBookingIntent ? 'agendar' : 'servicos');
+          }}
+        />
+      );
+    }
+
+    // Vitrine Pública de Serviços (100dvh, sem menus do sistema logado, acesso imediato)
     return (
-      <AuthClientView
-        initialMode={initialAuthTab}
-        isMobile={viewport.deviceMode === 'mobile'}
-        terms={terms}
-        termsLoading={termsLoading}
-        onAuthenticated={() => {
-          handleSelectSlot('inicio');
-        }}
-      />
+      <div
+        data-testid="guest-vitrine-shell"
+        className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      >
+        <header className="flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandLogo size="sm" />
+            <span className="truncate font-display text-lg font-semibold tracking-wide text-mq-white">
+              Mariane Quintiliano
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleOpenAuth('login')}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/65 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0"
+          >
+            <LogIn size={15} aria-hidden="true" />
+            <span>Entrar</span>
+          </button>
+        </header>
+
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <PublicServicesShowcase onBookService={handleBookService} />
+        </main>
+      </div>
     );
   }
 
+  // MODO CLIENTE AUTENTICADA (Shell completo Mobile/Desktop em 100dvh)
   const workspace = (
     <CleanModuleCanvas
       activeSlotId={activeSlotId}
       user={userSummary}
       terms={terms}
       termsLoading={termsLoading}
+      selectedBookingIntent={pendingBookingIntent}
+      onBookService={handleBookService}
+      onNavigateSlot={handleSelectSlot}
+      onClearBookingIntent={handleClearBookingIntent}
       onOpenAuth={handleOpenAuth}
       onSignOut={handleSignOut}
     />

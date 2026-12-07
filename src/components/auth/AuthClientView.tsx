@@ -18,6 +18,11 @@ import {
   stripDigits,
   validatePasswordStrength,
 } from '../../utils/validators';
+import {
+  formatDuration,
+  formatPriceBRL,
+  type PendingBookingIntent,
+} from '../../utils/catalog';
 import { BrandLogo } from '../brand/BrandLogo';
 import { TermsModal, type ActiveTermsVersion } from './TermsModal';
 
@@ -33,6 +38,8 @@ interface AuthClientViewProps {
   readonly isMobile: boolean;
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
+  readonly pendingBooking?: PendingBookingIntent | null;
+  readonly backLabel?: string;
   readonly onBack?: () => void;
   readonly onAuthenticated: () => void;
 }
@@ -81,6 +88,8 @@ export function AuthClientView({
   isMobile,
   terms,
   termsLoading,
+  pendingBooking = null,
+  backLabel = 'Voltar à vitrine',
   onBack,
   onAuthenticated,
 }: AuthClientViewProps) {
@@ -470,14 +479,14 @@ export function AuthClientView({
       className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       {onBack && (
-        <header className="flex h-[56px] shrink-0 items-center justify-between px-4 sm:px-6">
+        <header className="flex h-[52px] shrink-0 items-center justify-between px-4 sm:px-6">
           <button
             type="button"
             onClick={onBack}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-xs font-medium text-mq-muted transition-colors duration-150 hover:text-mq-gold whitespace-nowrap shrink-0"
           >
             <ArrowLeft size={16} aria-hidden="true" />
-            <span>Voltar</span>
+            <span>{backLabel}</span>
           </button>
         </header>
       )}
@@ -485,22 +494,47 @@ export function AuthClientView({
       {/* Área central perfeitamente enquadrada em 100dvh sem qualquer rolagem */}
       <main
         className={`flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 ${
-          onBack ? 'pb-6' : 'py-4'
+          onBack ? 'pb-5' : 'py-4'
         }`}
       >
         <div
-          className={`w-full ${cardWidthClass} rounded-xl border border-mq-gold/45 bg-mq-charcoal px-5 py-5 shadow-2xl sm:px-7 sm:py-6`}
+          className={`w-full ${cardWidthClass} rounded-xl border border-mq-gold/45 bg-mq-charcoal px-5 py-4 shadow-2xl sm:px-7 sm:py-5`}
         >
           {/* Identidade oficial da marca */}
           <div className="flex flex-col items-center text-center">
-            <BrandLogo size={isMobile ? 'lg' : 'lg'} />
-            <h1 className="mt-3 text-xl font-semibold text-mq-white sm:text-2xl">
+            <BrandLogo size={pendingBooking && isMobile ? 'md' : 'lg'} />
+            <h1 className="mt-2.5 text-xl font-semibold text-mq-white sm:text-2xl">
               {mode === 'login' && 'Acesse sua conta'}
               {mode === 'signup' && 'Criar conta'}
               {mode === 'verify' && 'Confirmar e-mail'}
               {mode === 'reset' && 'Recuperar senha'}
             </h1>
           </div>
+
+          {/* Intenção de agendamento preservada ao redirecionar da Vitrine Pública */}
+          {pendingBooking && (mode === 'login' || mode === 'signup') && (
+            <div
+              data-testid="preserved-booking-banner"
+              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-mq-gold/45 bg-mq-black px-3.5 py-2.5 text-left"
+            >
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-mq-gold">
+                  Continuar agendamento
+                </p>
+                <p className="truncate text-xs font-semibold text-mq-white">
+                  {pendingBooking.serviceName}
+                </p>
+              </div>
+              <div className="shrink-0 text-right font-mono text-[11px] tabular-nums">
+                <p className="font-semibold text-mq-gold">
+                  {formatPriceBRL(pendingBooking.price)}
+                </p>
+                <p className="text-mq-muted">
+                  {formatDuration(pendingBooking.durationMinutes)}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Alternador Entrar / Criar Conta */}
           {(mode === 'login' || mode === 'signup') && (

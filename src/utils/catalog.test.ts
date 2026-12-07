@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildBookingIntentFromService,
+  filterServicesByCategory,
+  formatDuration,
+  formatPriceBRL,
+  isSafeMediaUrl,
+  parseBookingIntent,
+  serializeBookingIntent,
+  validateServiceDraft,
+  type CatalogServiceItem,
+} from './catalog';
+import {
+  computeTargetDimensions,
+  formatFileSize,
+} from './imageCompression';
+
+const SAMPLE_SERVICES: CatalogServiceItem[] = [
+  {
+    id: '1',
+    categoryId: 'cat-manicure',
+    categorySlug: 'manicure',
+    categoryName: 'Manicure',
+    name: 'Blindagem Natural',
+    description: 'Acabamento leve',
+    price: 90,
+    durationMinutes: 60,
+    bufferMinutes: 15,
+    allowedPeriods: ['morning', 'afternoon'],
+    isPublished: true,
+    isFeatured: false,
+    media: [],
+  },
+  {
+    id: '2',
+    categoryId: 'cat-manicure',
+    categorySlug: 'manicure',
+    categoryName: 'Manicure',
+    name: 'Alongamento em Gel',
+    description: 'Estrutura moldada',
+    price: 180,
+    durationMinutes: 120,
+    bufferMinutes: 15,
+    allowedPeriods: ['morning', 'afternoon', 'night'],
+    isPublished: true,
+    isFeatured: true,
+    media: [
+      {
+        id: 'm1',
+        serviceId: '2',
+        mediaUrl: 'https://cdn.example.com/gel.webp',
+        mediaType: 'image',
+        sortOrder: 0,
+      },
+    ],
+  },
+  {
+    id: '3',
+    categoryId: 'cat-trancas',
+    categorySlug: 'trancas',
+    categoryName: 'Tranças',
+    name: 'Box Braids',
+    description: 'Tranças longas',
+    price: 320,
+    durationMinutes: 240,
+    bufferMinutes: 20,
+    allowedPeriods: ['morning'],
+    isPublished: true,
+    isFeatured: false,
+    media: [],
+  },
+];
+
+test('formatPriceBRL e formatDuration formatam valores no padrão brasileiro', () => {
+  assert.match(formatPriceBRL(180), /^R\$\s?180,00$/);
+  assert.match(formatPriceBRL(95.5), /^R\$\s?95,50$/);
+  assert.equal(formatDuration(45), '45 min');
+  assert.equal(formatDuration(60), '1h');
+  assert.equal(formatDuration(90), '1h 30min');
+});
+
+test('filterServicesByCategory filtra em memória e ordena destaques primeiro', () => {
+  const manicureOnly = filterServicesByCategory(SAMPLE_SERVICES, 'manicure');
+  assert.equal(manicureOnly.length, 2);
+  assert.equal(manicureOnly[0]?.id, '2'); // isFeatured = true vem primeiro
+  assert.equal(manicureOnly[1]?.id, '1');
+
+  const trancasOnly = filterServicesByCategory(SAMPLE_SERVICES, 'trancas');
+  assert.equal(trancasOnly.length, 1);
+  assert.equal(trancasOnly[0]?.name, 'Box Braids');
+
+  const all = filterServicesByCategory(SAMPLE_SERVICES, 'todos');
+  assert.equal(all.length, 3);
+});
+
+test('validateServiceDraft rejeita campos inválidos e aceita cadastro consistente', () => {
+  const invalidPrice = validateServiceDraft({
+    name: 'Spa dos Pés',
+    categoryId: 'cat-pedicure',
+    description: '',
+    price: -10,
+    durationMinutes: 60,
+    bufferMinutes: 15,
+    allowedPeriods: ['morning'],
+    isPublished: true,
+    isFeatured: false,
+  });
+  assert.equal(invalidPrice.valid, false);
+
+  const noPeriods = validateServiceDraft({
+    name: 'Spa dos Pés',
+    categoryId: 'cat-pedicure',
+    description: '',
+    price: 95,
+    durationMinutes: 60,
+    bufferMinutes: 15,
+    allowedPeriods: [],
+    isPublished: true,
+    isFeatured: false,
+  });
+  assert.equal(noPeriods.valid, false);
+
+  const ok = validateServiceDraft({
+    name: 'Spa dos Pés',
+    categoryId: 'cat-pedicure',
+    description: 'Completo',
+    price: 95,
+    durationMinutes: 60,
+    bufferMinutes: 15,
+    allowedPeriods: ['morning', 'afternoon'],
+    isPublished: true,
+    isFeatured: false,
+  });
+  assert.equal(ok.valid, true);
+});
+
+test('isSafeMediaUrl bloqueia javascript: e data:text/html e permite https e assets locais', () => {
+  assert.equal(isSafeMediaUrl('https://cdn.example.com/foto.webp'), true);
+  assert.equal(isSafeMediaUrl('/assets/foto.jpg'), true);
+  assert.equal(isSafeMediaUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeMediaUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+});
+
+test('serializeBookingIntent e parseBookingIntent preservam intenção de agendamento', () => {
+  const intent = buildBookingIntentFromService(SAMPLE_SERVICES[1]!);
+  const serialized = serializeBookingIntent(intent);
+  const restored = parseBookingIntent(serialized);
+  assert.deepEqual(restored, intent);
+  assert.equal(parseBookingIntent('{invalid'), null);
+});
+
+test('computeTargetDimensions e formatFileSize reduzem proporções corretamente', () => {
+  assert.deepEqual(computeTargetDimensions(4000, 3000, 1200), {
+    width: 1200,
+    height: 900,
+  });
+  assert.deepEqual(computeTargetDimensions(800, 600, 1200), {
+    width: 800,
+    height: 600,
+  });
+  assert.equal(formatFileSize(1024 * 320), '320 KB');
+  assert.equal(formatFileSize(1024 * 1024 * 2.5), '2,50 MB');
+});
