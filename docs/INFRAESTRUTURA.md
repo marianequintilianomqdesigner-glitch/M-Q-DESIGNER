@@ -1,0 +1,210 @@
+# Infraestrutura base — M&Q DESIGNER
+
+Projeto: **Mariane Quintiliano | Nail Designer**
+Stack: Vite + React (SPA) · Supabase Free (banco/auth) · Vercel Hobby (deploy)
+Custo mensal: **R$ 0,00** (dentro dos limites dos planos gratuitos).
+
+| Recurso | Identificador |
+| --- | --- |
+| Supabase project ref | `pszsegfwnmbyemmmutqg` (us-east-2, Postgres 17) |
+| Repositório | `marianequintilianomqdesigner-glitch/M-Q-DESIGNER` (branch `main`) |
+| Projeto Vercel | `m-q-designer` (`prj_q9gyIkkKk39LpnLawYJNIYwgeN1G`) |
+| URL de produção | https://m-q-designer.vercel.app |
+| Script SQL | [`supabase/migrations/20261207000000_infra_base_governanca.sql`](../supabase/migrations/20261207000000_infra_base_governanca.sql) |
+
+---
+
+## 1. Banco de dados (Supabase)
+
+### 1.1 O que foi executado
+
+Extensões criadas no schema `extensions`: **pgcrypto** e **uuid-ossp**.
+
+Tabelas criadas em `public`:
+
+**`business_settings`** — configuração única do estúdio
+`id` uuid PK `gen_random_uuid()`, `studio_name` text default `'Mariane Quintiliano | Nail Designer'`, `phone_whatsapp` text, `cancellation_limit_hours` int default 24, `slot_interval_minutes` int default 15, `morning_start/morning_end`, `afternoon_start/afternoon_end`, `night_start/night_end` (time), `updated_at` timestamptz default `now()`.
+
+**`terms_versions`** — versionamento dos termos de serviço
+`id` uuid PK, `version` text NOT NULL, `content` text NOT NULL, `is_current` boolean default false, `published_at` timestamptz default `now()`.
+
+**`audit_logs`** — trilha de auditoria
+`id` uuid PK, `user_id` uuid, `action` text NOT NULL, `resource` text NOT NULL, `details` jsonb, `ip_address` text, `created_at` timestamptz default `now()`.
+
+Registro inicial de `business_settings` criado com horários 09:00–12:00, 13:00–18:00 e 19:00–21:00 e `phone_whatsapp` nulo (ajustar no painel ou na aplicação). Trigger `business_settings_set_updated_at` mantém `updated_at` sempre atualizado.
+
+### 1.2 RLS e políticas aplicadas
+
+RLS **habilitado** nas três tabelas.
+
+| Tabela | Operação | Quem | Regra |
+| --- | --- | --- | --- |
+| `business_settings` | SELECT | `anon`, `authenticated` | `true` (leitura pública) |
+| `business_settings` | INSERT / UPDATE | `authenticated` | `is_owner_or_admin()` no `USING` e no `WITH CHECK` |
+| `terms_versions` | SELECT | `anon`, `authenticated` | apenas `is_current = true` |
+| `terms_versions` | SELECT | `authenticated` | `is_owner_or_admin()` (vê o histórico completo) |
+| `terms_versions` | INSERT | `authenticated` | `is_owner_or_admin()` (cadastrar nova versão) |
+| `audit_logs` | SELECT | `authenticated` | `jwt_role() = 'owner'` |
+| `audit_logs` | INSERT | `service_role` | `true` (somente funções server-side) |
+
+Não existe política de INSERT/UPDATE/DELETE em `audit_logs` para `anon`/`authenticated`: a trilha é **append-only** e só pode ser escrita pelo backend com a `SUPABASE_SERVICE_ROLE_KEY` (que ignora RLS) ou por funções `security definer` executadas no servidor.
+
+### 1.3 Contrato do claim de papel
+
+As funções `public.jwt_role()` e `public.is_owner_or_admin()` leem, nesta ordem:
+
+1. `auth.jwt() -> 'app_metadata' ->> 'role'` ← **preferencial** (não editável pelo usuário);
+2. `auth.jwt() -> 'user_metadata' ->> 'role'`;
+3. `auth.jwt() ->> 'role'` (claim nativo do Supabase: `authenticated`, `anon`, `service_role`).
+
+Valores aceitos para administração: **`owner`** ou **`admin`**.
+
+Para promover a conta da Mariane a proprietária (SQL Editor do Supabase, uma única vez):
+
+```sql
+update auth.users
+set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"owner"}'::jsonb
+where email = 'marianequintilianomqdesigner@gmail.com';
+```
+
+O usuário precisa **sair e entrar novamente** para o JWT trazer o novo claim. Para auditar, use o papel `owner`; para operar o dia a dia, `admin`.
+
+> Nunca coloque `role` em `user_metadata` (o próprio usuário pode alterá-lo). Use `app_metadata`.
+
+---
+
+## 2. Gmail SMTP no Supabase Auth
+
+Objetivo: enviar e-mails de confirmação, recuperação de senha e confirmação de agendamento pelo Gmail, no lugar do serviço de e-mail limitado do plano Free (2 e-mails/hora).
+
+### 2.1 Gerar a Senha de App do Google
+
+1. A conta `marianequintilianomqdesigner@gmail.com` precisa ter **verificação em duas etapas** ativa (Conta Google → Segurança).
+2. Acesse **Conta Google → Segurança → Senhas de app** (https://myaccount.google.com/apppasswords).
+3. Crie a senha com o nome `Supabase SMTP`.
+4. Copie os **16 caracteres** exibidos (sem espaços). Ela é mostrada uma única vez e **não é** a senha normal da conta.
+
+### 2.2 Preencher no painel
+
+**Supabase Dashboard → Authentication → Emails → SMTP Settings → Enable Custom SMTP**
+
+| Campo | Valor |
+| --- | --- |
+| Host | `smtp.gmail.com` |
+| Port | `465` |
+| Username | `marianequintilianomqdesigner@gmail.com` (e-mail completo da conta) |
+| Password | senha de app de 16 dígitos gerada em 2.1 |
+| Sender email | `marianequintilianomqdesigner@gmail.com` (deve ser **igual** ao Username) |
+| Sender name | `Mariane Quintiliano \| Nail Designer` |
+| Protocol / encryption | **SSL** (porta 465 = SSL implícito; se usar 587, selecione STARTTLS) |
+| Minimum interval | `60` segundos (proteção contra bloqueio do Gmail) |
+
+Salve e use **Send test email** para validar. Se falhar com `535 5.7.8`, a senha de app está incorreta ou a verificação em duas etapas foi desativada.
+
+### 2.3 Pontos de atenção
+
+- Limite do Gmail: ~**500 destinatários/dia** por conta gratuita. Suficiente para um estúdio; para disparos em massa, migrar para um provedor transacional.
+- O remetente exibido será o Gmail. Para usar `contato@marianequintiliano.com.br`, é necessário Google Workspace (pago) — mantém o custo zero como está.
+- O `GMAIL_SMTP_APP_PASSWORD` também é usado pelo backend (`api/utils/mailer.ts`, nodemailer na porta 465/SSL). Use a **mesma** senha de app nas duas pontas.
+- Revogar a senha: Conta Google → Segurança → Senhas de app → remover. Depois atualize Supabase e Vercel.
+
+### 2.4 URL de Site e Redirect URLs
+
+**Authentication → URL Configuration**
+
+**Site URL**
+
+```
+https://m-q-designer.vercel.app
+```
+
+**Redirect URLs** (adicionar todas)
+
+```
+https://m-q-designer.vercel.app/**
+https://m-q-designer-*-marianequintilianomqdesigner-glitch.vercel.app/**
+http://localhost:3000/**
+http://127.0.0.1:3000/**
+http://localhost:5173/**
+```
+
+- `https://m-q-designer.vercel.app/**` — produção.
+- `https://m-q-designer-*-…vercel.app/**` — previews automáticos da Vercel (curinga).
+- `http://localhost:3000/**` — `bun run dev` (`server.ts` escuta na 3000) e `vite preview`.
+- `http://localhost:5173/**` — Vite puro, caso rode `vite` diretamente.
+- Se um domínio próprio for adicionado depois, inclua `https://dominio.com/**` aqui **e** em `APP_BASE_URL`.
+
+---
+
+## 3. Deploy na Vercel (sem GitHub Actions)
+
+### 3.1 `vercel.json`
+
+```json
+{
+  "rewrites": [{ "source": "/((?!api(?:/|$)).*)", "destination": "/index.html" }],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
+    }
+  ]
+}
+```
+
+- **SPA**: qualquer rota que não seja `/api` (e que não seja um arquivo estático existente) entrega `index.html`, permitindo deep links e reload sem 404.
+- **API serverless**: `/api/*` é resolvido pelas funções do diretório `api/` (`api/health.ts`, etc.) e **não** cai no fallback da SPA.
+- **Headers de segurança** aplicados a todas as respostas, incluindo as da API.
+
+### 3.2 Variáveis de ambiente
+
+**Vercel → Project `m-q-designer` → Settings → Environment Variables**
+
+Públicas (embutidas no bundle pelo Vite — expostas ao navegador):
+
+| Variável | Valor / origem | Escopo |
+| --- | --- | --- |
+| `VITE_SUPABASE_URL` | `https://pszsegfwnmbyemmmutqg.supabase.co` | Production, Preview, Development |
+| `VITE_SUPABASE_ANON_KEY` | Supabase → Project Settings → API Keys → **anon / publishable** | Production, Preview, Development |
+
+Privadas (apenas server-side — nunca prefixar com `VITE_`):
+
+| Variável | Valor / origem | Escopo |
+| --- | --- | --- |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API Keys → **service_role / secret** | Production, Preview |
+| `GMAIL_SMTP_USER` | `marianequintilianomqdesigner@gmail.com` | Production, Preview |
+| `GMAIL_SMTP_APP_PASSWORD` | senha de app de 16 dígitos (item 2.1) | Production, Preview |
+| `APP_BASE_URL` | `https://m-q-designer.vercel.app` | Production, Preview |
+
+Observações:
+
+- Marque `SUPABASE_SERVICE_ROLE_KEY`, `GMAIL_SMTP_APP_PASSWORD` como **Sensitive** na Vercel (não pode ser lida depois, só usada em build/runtime).
+- A `service_role` ignora RLS: use-a **somente** em `api/` (via `api/utils/supabaseAdmin.ts`). Jamais em código sob `src/`.
+- O cliente do frontend lê as variáveis em `src/config/env.ts`; o backend lê `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` em `api/utils/supabaseAdmin.ts`.
+- Ao alterar qualquer variável, é necessário **Redeploy** para o novo valor valer.
+- Opcionais já previstas no `.env.example`: `ADMIN_LOGIN_CODE_SECRET`, `ADMIN_INVITE_SECRET`, `ADMIN_PORTAL_SLUG`, `GEMINI_API_KEY`, `APP_URL`.
+
+### 3.3 Fluxo de deploy
+
+Sem GitHub Actions e sem workflows: o deploy é **nativo da integração Git da Vercel**.
+
+1. O projeto `m-q-designer` está conectado ao repositório `M-Q-DESIGNER`.
+2. **Production Branch = `main`** (o último deploy de produção foi gerado pelo push do commit `8431fd7`).
+3. Framework detectado: **Vite** · Build `vite build` · Output `dist` · Install com `bun install` (há `bun.lock`).
+4. Funções em `api/*.ts` são detectadas automaticamente (Node.js serverless).
+5. Para publicar: `git push` na `main` (ou merge de um Pull Request) → build automático → produção. Branches e PRs geram **Preview Deployments** com URL própria.
+6. Rollback: Vercel → Deployments → escolher um deploy anterior → **Promote to Production**. Não exige novo commit.
+
+Checklist de primeira publicação:
+
+- [ ] Variáveis de ambiente cadastradas (item 3.2) e redeploy executado.
+- [ ] SMTP customizado salvo e testado (item 2.2).
+- [ ] Site URL + Redirect URLs salvos (item 2.4).
+- [ ] Claim `owner` aplicado e novo login realizado (item 1.3).
+- [ ] `GET /api/health` respondendo `200` em produção.
+
+> **Atenção ao custo zero:** o plano **Vercel Hobby** é destinado a projetos pessoais/não comerciais. Um site comercial de estúdio de unhas tecnicamente exige o plano Pro (US$ 20/mês). Enquanto o volume for baixo e o uso for de vitrine/agenda pessoal, o Hobby funciona; para uso comercial declarado, o plano pago é a opção correta. O Supabase Free pausa projetos sem atividade por 7 dias — um acesso semanal mantém o banco ativo.
