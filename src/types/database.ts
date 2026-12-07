@@ -1,6 +1,8 @@
 /**
  * Contrato de tipagem do banco de dados Supabase — Mariane Quintiliano | Nail Designer.
- * Inclui as tabelas base da Etapa 0 (governança e auditoria) prontas para expansão nas etapas seguintes.
+ * Alinhado às migrations:
+ * - 20261207000000_infra_base_governanca.sql (Etapa 0)
+ * - 20261207010000_etapa1_profiles_auth_rls.sql (Etapa 1)
  */
 
 export type Json =
@@ -27,6 +29,9 @@ export interface TableSchema<
     referencedColumns: string[];
   }[];
 }
+
+export type UserRole = 'client' | 'admin' | 'owner';
+export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
 
 export interface Database {
   public: {
@@ -100,7 +105,7 @@ export interface Database {
       profiles: TableSchema<
         {
           id: string;
-          role: 'client' | 'admin' | 'owner';
+          role: UserRole;
           full_name: string;
           cpf: string;
           phone: string;
@@ -111,7 +116,7 @@ export interface Database {
         },
         {
           id: string;
-          role?: 'client' | 'admin' | 'owner';
+          role?: UserRole;
           full_name: string;
           cpf: string;
           phone: string;
@@ -121,12 +126,86 @@ export interface Database {
           updated_at?: string;
         }
       >;
+      consent_records: TableSchema<
+        {
+          id: string;
+          user_id: string | null;
+          terms_version_id: string | null;
+          consent_given: boolean;
+          ip_hash: string | null;
+          consented_at: string;
+        },
+        {
+          id?: string;
+          user_id?: string | null;
+          terms_version_id?: string | null;
+          consent_given?: boolean;
+          ip_hash?: string | null;
+          consented_at?: string;
+        }
+      >;
+      admin_invitations: TableSchema<
+        {
+          id: string;
+          full_name: string;
+          cpf: string;
+          email: string;
+          phone: string;
+          token_hash: string;
+          invited_by: string | null;
+          expires_at: string;
+          status: InvitationStatus;
+          created_at: string;
+          accepted_at: string | null;
+        },
+        {
+          id?: string;
+          full_name: string;
+          cpf: string;
+          email: string;
+          phone: string;
+          token_hash: string;
+          invited_by?: string | null;
+          expires_at: string;
+          status?: InvitationStatus;
+          created_at?: string;
+          accepted_at?: string | null;
+        }
+      >;
+      admin_login_verifications: TableSchema<
+        {
+          id: string;
+          user_id: string | null;
+          code_hash: string;
+          attempts: number;
+          expires_at: string;
+          verified_at: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          user_id?: string | null;
+          code_hash: string;
+          attempts?: number;
+          expires_at: string;
+          verified_at?: string | null;
+          created_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {
       jwt_role: {
         Args: Record<PropertyKey, never>;
         Returns: string | null;
+      };
+      current_profile_role: {
+        Args: Record<PropertyKey, never>;
+        Returns: string | null;
+      };
+      is_owner: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
       };
       is_owner_or_admin: {
         Args: Record<PropertyKey, never>;

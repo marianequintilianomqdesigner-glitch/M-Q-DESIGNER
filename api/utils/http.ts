@@ -1,0 +1,272 @@
+import { createClient } from '@supabase/supabase-js';
+import type { Database, UserRole } from '../../src/types/database.ts';
+import {
+  extractBearerToken,
+  verifyAdminSession,
+  type AdminSessionPayload,
+} from './adminAuth.ts';
+import { getSupabaseAdmin } from './supabaseAdmin.ts';
+
+export interface ApiRequest {
+  method?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  query?: Record<string, unknown>;
+  body?: unknown;
+}
+
+export interface ApiResponse {
+  status(code: number): ApiResponse;
+  setHeader(name: string, value: string | string[]): void;
+  json(payload: unknown): void;
+}
+
+export const ADMIN_SESSION_COOKIE_NAME = 'mq_admin_session';
+
+export function applyApiSecurityHeaders(
+  res: ApiResponse,
+  options: { readonly noIndex?: boolean } = {},
+): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (options.noIndex) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
+}
+
+export function readQueryParam(req: ApiRequest, key: string): string {
+  const fromQuery = req.query?.[key];
+  if (typeof fromQuery === 'string') {
+    return fromQuery;
+  }
+  if (Array.isArray(fromQuery) && typeof fromQuery[0] === 'string') {
+    return fromQuery[0];
+  }
+
+  if (req.url) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      return parsed.searchParams.get(key) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  return '';
+}
+
+export function readJsonBody<T extends object>(
+  req: ApiRequest,
+): Partial<T> {
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    return req.body as Partial<T>;
+  }
+  if (typeof req.body === 'string' && req.body.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(req.body);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Partial<T>;
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+export function readCookieValue(
+  cookieHeader: string | string[] | undefined,
+  cookieName: string,
+): string | null {
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+  if (!raw) {
+    return null;
+  }
+  const segments = raw.split(';');
+  for (const segment of segments) {
+    const idx = segment.indexOf('=');
+    if (idx === -1) continue;
+    const name = segment.slice(0, idx).trim();
+    if (name === cookieName) {
+      const val = segment.slice(idx + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
+}
+
+export function buildAdminSessionCookie(
+  token: string,
+  reqHeaders: Record<string, string | string[] | undefined> | undefined,
+  maxAgeSeconds = 7200,
+): string {
+  const protoHeader = reqHeaders?.['x-forwarded-proto'];
+  const isHttps =
+    process.env.NODE_ENV === 'production' ||
+    protoHeader === 'https' ||
+    (Array.isArray(protoHeader) && protoHeader.includes('https'));
+
+  const parts = [
+    `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttps) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+export function extractAdminToken(req: ApiRequest): string | null {
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (bearer) {
+    return bearer;
+  }
+  return readCookieValue(req.headers?.cookie, ADMIN_SESSION_COOKIE_NAME);
+}
+
+/**
+ * Verifica credenciais de e-mail e senha usando um cliente Supabase efêmero,
+ * sem poluir o estado do singleton administrativo (service_role).
+ */
+export async function verifyPasswordWithSupabase(
+  email: string,
+  password: string,
+): Promise<{ readonly userId: string; readonly email: string } | null> {
+  const url = (
+    process.env.SUPABASE_URL ??
+    process.env.VITE_SUPABASE_URL ??
+    ''
+  ).trim();
+  const key = (
+    process.env.VITE_SUPABASE_ANON_KEY ??
+    process.env.SUPABASE_ANON_KEY ??
+    process.env.SUPABASE_SERVICE_ROLE_KEY ??
+    ''
+  ).trim();
+
+  if (!url || !key) {
+    return null;
+  }
+
+  const ephemeral = createClient<Database>(url, key, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+
+  const { data, error } = await ephemeral.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+
+  if (error || !data.user) {
+    return null;
+  }
+
+  return {
+    userId: data.user.id,
+    email: data.user.email ?? email.trim().toLowerCase(),
+  };
+}
+
+export interface VerifiedAdminContext {
+  readonly session: AdminSessionPayload;
+  readonly profile: {
+    readonly id: string;
+    readonly role: Extract<UserRole, 'owner' | 'admin'>;
+    readonly full_name: string;
+    readonly email: string;
+    readonly is_active: boolean;
+  };
+}
+
+/**
+ * Valida o token de sessão administrativa e revalida a role e status ativo
+ * diretamente na tabela profiles do Supabase.
+ */
+export async function requireAdminRole(
+  req: ApiRequest,
+  allowedRoles: readonly Extract<UserRole, 'owner' | 'admin'>[],
+): Promise<
+  | { readonly ok: true; readonly context: VerifiedAdminContext }
+  | { readonly ok: false; readonly status: number; readonly error: string }
+> {
+  const token = extractAdminToken(req);
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Sessão administrativa ausente ou expirada. Faça login novamente.',
+    };
+  }
+
+  const session = verifyAdminSession(token);
+  if (!session) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Sessão administrativa inválida ou expirada.',
+    };
+  }
+
+  if (!allowedRoles.includes(session.role)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Acesso restrito. Esta operação exige permissão exclusiva da proprietária.',
+    };
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Serviço de banco de dados administrativo não configurado no servidor.',
+    };
+  }
+
+  const { data: profile, error } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, full_name, email, is_active')
+    .eq('id', session.sub)
+    .maybeSingle();
+
+  if (error || !profile || !profile.is_active) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Perfil administrativo inativo ou não encontrado.',
+    };
+  }
+
+  if (
+    (profile.role !== 'owner' && profile.role !== 'admin') ||
+    !allowedRoles.includes(profile.role)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Permissão insuficiente para executar esta ação.',
+    };
+  }
+
+  return {
+    ok: true,
+    context: {
+      session,
+      profile: {
+        id: profile.id,
+        role: profile.role,
+        full_name: profile.full_name,
+        email: profile.email,
+        is_active: profile.is_active,
+      },
+    },
+  };
+}

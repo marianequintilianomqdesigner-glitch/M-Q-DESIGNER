@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
+import { AuthClientView } from './components/auth/AuthClientView';
 import { FoundationWorkspace } from './components/workspace/FoundationWorkspace';
 import { useBreakpoint } from './hooks/useBreakpoint';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -6,6 +8,12 @@ import { DesktopShell, type HealthSummary } from './layouts/DesktopShell';
 import { MobileShell } from './layouts/MobileShell';
 import { DEFAULT_SLOT_ID, NAV_SLOTS, resolveSlotByHash } from './routes/slots';
 import type { AppNavId } from './types/layout';
+
+const AdminPortalApp = lazy(() =>
+  import('./components/admin/AdminPortalApp').then((mod) => ({
+    default: mod.AdminPortalApp,
+  })),
+);
 
 interface HealthApiResponse {
   status?: 'ok' | 'degraded';
@@ -15,6 +23,11 @@ interface HealthApiResponse {
     database?: string;
     smtp?: string;
   };
+}
+
+interface PortalCheckResponse {
+  isAdminPortal?: boolean;
+  subroute?: AdminPortalSubroute | null;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -32,9 +45,62 @@ function formatCheckLabel(raw: string | undefined): string {
   return STATUS_LABELS[raw] ?? raw;
 }
 
+function isNonRootPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return pathname !== '/' && pathname !== '/index.html';
+}
+
 export default function App() {
   const viewport = useBreakpoint();
   const isOnline = useOnlineStatus();
+
+  // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
+  const [portalStatus, setPortalStatus] = useState<
+    | { readonly state: 'checking' }
+    | { readonly state: 'public' }
+    | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
+  >(() => (isNonRootPathname() ? { state: 'checking' } : { state: 'public' }));
+
+  useEffect(() => {
+    if (!isNonRootPathname()) {
+      setPortalStatus({ state: 'public' });
+      return;
+    }
+
+    let active = true;
+    const checkPortalRoute = async () => {
+      try {
+        const pathname = window.location.pathname;
+        const response = await fetch(
+          `/api/admin/portal-check?path=${encodeURIComponent(pathname)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          },
+        );
+        if (!active) return;
+
+        if (response.ok) {
+          const data = (await response.json()) as PortalCheckResponse;
+          if (data.isAdminPortal && data.subroute) {
+            setPortalStatus({ state: 'admin', subroute: data.subroute });
+            return;
+          }
+        }
+        setPortalStatus({ state: 'public' });
+      } catch {
+        if (active) {
+          setPortalStatus({ state: 'public' });
+        }
+      }
+    };
+
+    void checkPortalRoute();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
     if (typeof window === 'undefined') {
@@ -65,10 +131,13 @@ export default function App() {
       }
 
       const data = (await response.json()) as HealthApiResponse;
-      const checkedTime = new Date(data.timestamp ?? Date.now()).toLocaleTimeString(
-        'pt-BR',
-        { hour: '2-digit', minute: '2-digit', second: '2-digit' },
-      );
+      const checkedTime = new Date(
+        data.timestamp ?? Date.now(),
+      ).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
 
       setHealth({
         status: data.status === 'degraded' ? 'degraded' : 'ok',
@@ -93,8 +162,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void checkHealth();
-  }, [checkHealth]);
+    if (portalStatus.state === 'public') {
+      void checkHealth();
+    }
+  }, [checkHealth, portalStatus.state]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -107,6 +178,22 @@ export default function App() {
     };
   }, []);
 
+  if (portalStatus.state === 'checking') {
+    return <div className="h-[100dvh] w-full overflow-hidden bg-mq-black" />;
+  }
+
+  if (portalStatus.state === 'admin') {
+    return (
+      <Suspense
+        fallback={
+          <div className="h-[100dvh] w-full overflow-hidden bg-mq-black" />
+        }
+      >
+        <AdminPortalApp initialSubroute={portalStatus.subroute} />
+      </Suspense>
+    );
+  }
+
   const handleSelectSlot = (slotId: AppNavId) => {
     setActiveSlotId(slotId);
     const targetSlot = NAV_SLOTS.find((slot) => slot.id === slotId);
@@ -118,17 +205,20 @@ export default function App() {
   const activeSlot =
     NAV_SLOTS.find((slot) => slot.id === activeSlotId) ?? NAV_SLOTS[0];
 
-  const workspace = (
-    <FoundationWorkspace
-      activeSlot={activeSlot}
-      viewport={viewport}
-      health={health}
-      onCheckHealth={() => {
-        void checkHealth();
-      }}
-      onSelectSlot={handleSelectSlot}
-    />
-  );
+  const workspace =
+    activeSlot.id === 'perfil' ? (
+      <AuthClientView />
+    ) : (
+      <FoundationWorkspace
+        activeSlot={activeSlot}
+        viewport={viewport}
+        health={health}
+        onCheckHealth={() => {
+          void checkHealth();
+        }}
+        onSelectSlot={handleSelectSlot}
+      />
+    );
 
   if (viewport.deviceMode === 'mobile') {
     return (

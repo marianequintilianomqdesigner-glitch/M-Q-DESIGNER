@@ -4,6 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import healthHandler from './api/health.ts';
+import portalCheckHandler from './api/admin/portal-check.ts';
+import sendLoginCodeHandler from './api/admin/send-login-code.ts';
+import verifyLoginCodeHandler from './api/admin/verify-login-code.ts';
+import adminSessionHandler from './api/admin/session.ts';
+import createInviteHandler from './api/admin/create-invite.ts';
+import invitesHandler from './api/admin/invites.ts';
+import revokeInviteHandler from './api/admin/revoke-invite.ts';
+import verifyInviteHandler from './api/admin/verify-invite.ts';
+import acceptInviteHandler from './api/admin/accept-invite.ts';
+import recordConsentHandler from './api/client/record-consent.ts';
+import { resolveAdminPortalRoute } from './api/utils/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,9 +27,48 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
+  // Aplica cabeçalho X-Robots-Tag: noindex, nofollow em qualquer resposta da rota administrativa oculta
+  app.use((req, res, next) => {
+    const resolved = resolveAdminPortalRoute(req.path);
+    if (resolved.isAdminPortal || req.path.startsWith('/api/admin')) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
+  });
+
   // Rotas Serverless montadas localmente com o mesmo handler de produção (/api/*)
   app.all('/api/health', async (req, res) => {
     await healthHandler(req, res);
+  });
+  app.all('/api/admin/portal-check', async (req, res) => {
+    await portalCheckHandler(req, res);
+  });
+  app.all('/api/admin/send-login-code', async (req, res) => {
+    await sendLoginCodeHandler(req, res);
+  });
+  app.all('/api/admin/verify-login-code', async (req, res) => {
+    await verifyLoginCodeHandler(req, res);
+  });
+  app.all('/api/admin/session', async (req, res) => {
+    await adminSessionHandler(req, res);
+  });
+  app.all('/api/admin/create-invite', async (req, res) => {
+    await createInviteHandler(req, res);
+  });
+  app.all('/api/admin/invites', async (req, res) => {
+    await invitesHandler(req, res);
+  });
+  app.all('/api/admin/revoke-invite', async (req, res) => {
+    await revokeInviteHandler(req, res);
+  });
+  app.all('/api/admin/verify-invite', async (req, res) => {
+    await verifyInviteHandler(req, res);
+  });
+  app.all('/api/admin/accept-invite', async (req, res) => {
+    await acceptInviteHandler(req, res);
+  });
+  app.all('/api/client/record-consent', async (req, res) => {
+    await recordConsentHandler(req, res);
   });
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html

@@ -30,7 +30,7 @@ export const NAV_SLOTS: readonly NavSlot[] = [
     label: 'Perfil',
     path: '#perfil',
     stageLabel: 'Etapa 1 · Acesso e LGPD',
-    summary: 'Slot estrutural reservado para autenticação de clientes, consentimento LGPD e histórico.',
+    summary: 'Cadastro e login de clientes com validação oficial de CPF, consentimento LGPD e confirmação por e-mail.',
   },
 ] as const;
 
