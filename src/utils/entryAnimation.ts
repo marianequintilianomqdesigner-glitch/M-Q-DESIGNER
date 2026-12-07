@@ -6,14 +6,16 @@
 export interface EntrySplashDecisionInput {
   readonly pathname: string;
   readonly search: string;
+  readonly hash?: string;
 }
 
 /**
  * Decide se a animação de abertura com a logo e carregamento deve ser exibida.
  * - Exibe em toda abertura/atualização da rota principal ('/' ou '/index.html')
  *   tanto no Mobile quanto no Desktop.
- * - Ignorada em rotas administrativas ocultas (pathname diferente da raiz).
- * - Ignorada quando '?autostart=1', '?skipIntro=1' ou '?previewRole=' estiver ativo.
+ * - Ignorada em rotas administrativas ocultas ou telas dedicadas de e-mail (`/auth/*`).
+ * - Ignorada quando '?autostart=1', '?skipIntro=1', '?previewRole=', '?previewAction='
+ *   ou parâmetros de callback do Supabase Auth estiverem presentes.
  */
 export function shouldShowEntrySplash(input: EntrySplashDecisionInput): boolean {
   const cleanedPath = input.pathname.replace(/\/+$/, '') || '/';
@@ -29,7 +31,19 @@ export function shouldShowEntrySplash(input: EntrySplashDecisionInput): boolean 
   if (
     params.get('autostart') === '1' ||
     params.get('skipIntro') === '1' ||
-    params.has('previewRole')
+    params.has('previewRole') ||
+    params.has('previewAction') ||
+    params.has('token_hash') ||
+    params.has('code')
+  ) {
+    return false;
+  }
+
+  const hash = (input.hash ?? '').toLowerCase();
+  if (
+    hash.includes('access_token=') ||
+    hash.includes('type=recovery') ||
+    hash.includes('error_code=')
   ) {
     return false;
   }

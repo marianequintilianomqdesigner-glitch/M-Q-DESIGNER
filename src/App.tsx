@@ -10,6 +10,7 @@ import type { Session } from '@supabase/supabase-js';
 import { LogIn } from 'lucide-react';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
+import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
 import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
@@ -43,6 +44,11 @@ import {
   type CatalogServiceItem,
   type PendingBookingIntent,
 } from './utils/catalog';
+import {
+  normalizeEmailAuthActionType,
+  parseAuthCallbackFromLocation,
+  type ParsedAuthCallback,
+} from './utils/authCallback';
 import { isStaffRole } from './utils/scheduling';
 import { shouldShowEntrySplash } from './utils/entryAnimation';
 
@@ -55,6 +61,37 @@ const AdminPortalApp = lazy(() =>
 interface PortalCheckResponse {
   isAdminPortal?: boolean;
   subroute?: AdminPortalSubroute | null;
+}
+
+function resolveInitialAuthCallback(): ParsedAuthCallback | null {
+  if (typeof window === 'undefined') return null;
+  const parsed = parseAuthCallbackFromLocation(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+  );
+  if (parsed) return parsed;
+
+  if (import.meta.env.DEV && !getSupabaseClient()) {
+    const previewAction = normalizeEmailAuthActionType(
+      new URLSearchParams(window.location.search).get('previewAction'),
+    );
+    if (previewAction) {
+      return {
+        actionType: previewAction,
+        pathname: window.location.pathname,
+        tokenHash: null,
+        code: null,
+        accessToken: null,
+        refreshToken: null,
+        errorCode: null,
+        errorDescription: null,
+        originHint: null,
+        hasVerificationCredential: true,
+      };
+    }
+  }
+  return null;
 }
 
 function isNonRootPathname(): boolean {
@@ -118,21 +155,31 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
 export default function App() {
   const viewport = useBreakpoint();
 
+  // Tela dedicada para links vindos de e-mail (redefinição, confirmação, troca de e-mail, acesso mágico, convite)
+  const [authCallback, setAuthCallback] = useState<ParsedAuthCallback | null>(
+    () => resolveInitialAuthCallback(),
+  );
+
   // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
   const [portalStatus, setPortalStatus] = useState<
     | { readonly state: 'checking' }
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
-  >(() => (isNonRootPathname() ? { state: 'checking' } : { state: 'public' }));
+  >(() =>
+    authCallback || !isNonRootPathname()
+      ? { state: 'public' }
+      : { state: 'checking' },
+  );
 
   const initialPreviewUser = useMemo(() => resolveDevPreviewUser(), []);
 
   // Tela de abertura animada com a logo e carregamento exibida em toda carga da rota principal
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+    if (typeof window === 'undefined' || authCallback) return false;
     return shouldShowEntrySplash({
       pathname: window.location.pathname,
       search: window.location.search,
+      hash: window.location.hash,
     });
   });
 
@@ -178,7 +225,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!isNonRootPathname()) {
+    if (authCallback || !isNonRootPathname()) {
       setPortalStatus({ state: 'public' });
       return;
     }
@@ -286,7 +333,7 @@ export default function App() {
       setAuthLoading(false);
       return;
     }
-    if (portalStatus.state !== 'public') return;
+    if (authCallback || portalStatus.state !== 'public') return;
     let active = true;
 
     // Garante que authLoading nunca fique travado caso o banco demore a responder
@@ -417,7 +464,7 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       subscription.subscription.unsubscribe();
     };
-  }, [initialPreviewUser, portalStatus.state, supabaseBootReady]);
+  }, [authCallback, initialPreviewUser, portalStatus.state, supabaseBootReady]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -439,6 +486,35 @@ export default function App() {
       window.removeEventListener('hashchange', handleHashChange);
     };
   }, [userSummary]);
+
+  if (authCallback) {
+    return (
+      <AuthEmailActionScreen
+        callback={authCallback}
+        isMobile={viewport.deviceMode === 'mobile'}
+        onExitToHome={(targetPath) => {
+          if (
+            targetPath &&
+            targetPath.startsWith('/') &&
+            targetPath !== '/' &&
+            targetPath !== '/#entrar'
+          ) {
+            window.location.assign(targetPath);
+            return;
+          }
+          setAuthCallback(null);
+          setShowEntrySplash(false);
+          if (targetPath === '/#entrar') {
+            setGuestAuthView('login');
+            window.history.replaceState(null, '', '/#entrar');
+          } else {
+            setGuestAuthView(null);
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
+    );
+  }
 
   if (portalStatus.state === 'checking') {
     return <div className="h-full w-full overflow-hidden bg-mq-black" />;

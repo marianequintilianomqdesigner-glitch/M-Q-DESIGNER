@@ -2,6 +2,7 @@ import { isValidEmail } from '../../src/utils/validators.ts';
 import {
   extractRequestIp,
   generateNumericOtp6,
+  getAppBaseUrl,
   hashLoginCode,
   signAdminSession,
 } from '../../server/lib/adminAuth.ts';
@@ -132,9 +133,16 @@ export default async function handler(
     return;
   }
 
+  const hostHeader = req.headers?.host;
+  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const protoHeader = req.headers?.['x-forwarded-proto'];
+  const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+  const baseUrl = getAppBaseUrl(host, proto);
+
   const emailHtml = buildAdmin2faEmailHtml({
     accessTimestamp: formatAccessTimestamp(now),
     loginCode: code,
+    baseUrl,
   });
 
   const mailResult = await sendTransactionalEmail({

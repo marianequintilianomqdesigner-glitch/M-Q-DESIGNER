@@ -1,8 +1,28 @@
 import {
   extractBearerToken,
   extractRequestIp,
+  getAdminPortalSlug,
+  getAppBaseUrl,
   hashClientIp,
+  sha256Hex,
+  timingSafeEqualHex,
 } from '../../server/lib/adminAuth.ts';
+import { buildSecurityAlertEmailHtml } from '../../server/lib/emailTemplates.ts';
+import {
+  isMailerConfigured,
+  sendTransactionalEmail,
+} from '../../server/lib/mailer.ts';
+import {
+  buildMaskedCpfHint,
+  buildMaskedEmailHint,
+  buildMaskedFirstNameHint,
+  buildMaskedPhoneHint,
+  extractFirstName,
+  extractLast4Digits,
+  isPendingPlaceholder,
+  normalizeEmailAuthActionType,
+  type EmailAuthActionType,
+} from '../../src/utils/authCallback.ts';
 import {
   addMinutesToTime,
   canClientCancelAppointment,
@@ -90,6 +110,16 @@ export default async function handler(
 
   if (action === 'appointments') {
     await handleClientAppointments(req, res);
+    return;
+  }
+
+  if (action === 'security-challenge') {
+    await handleSecurityChallenge(req, res);
+    return;
+  }
+
+  if (action === 'complete-auth-action') {
+    await handleCompleteAuthAction(req, res);
     return;
   }
 
@@ -767,4 +797,580 @@ async function handleClientAppointments(
   });
 
   res.status(200).json({ ok: true, appointment: updated });
+}
+
+const SECURITY_CHALLENGE_MAX_ATTEMPTS = 3;
+const SECURITY_CHALLENGE_WINDOW_MS = 15 * 60 * 1000;
+
+interface CompleteAuthActionBody {
+  actionType?: string;
+  cpfAnswer?: string;
+  phoneLast4Answer?: string;
+  firstNameAnswer?: string;
+  emailConfirmAnswer?: string;
+  newPassword?: string;
+  completionCpf?: string;
+  completionPhone?: string;
+}
+
+function formatSpTimestamp(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'medium',
+      timeZone: 'America/Sao_Paulo',
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
+function constantTimeNormalizedEqual(expected: string, candidate: string): boolean {
+  if (!expected || !candidate) return false;
+  return timingSafeEqualHex(sha256Hex(expected), sha256Hex(candidate));
+}
+
+async function countRecentChallengeFailures(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  userId: string,
+): Promise<number> {
+  const windowStart = new Date(
+    Date.now() - SECURITY_CHALLENGE_WINDOW_MS,
+  ).toISOString();
+
+  const { count } = await supabaseAdmin
+    .from('audit_logs')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('action', 'auth_challenge_failed')
+    .gte('created_at', windowStart);
+
+  return typeof count === 'number' ? count : 0;
+}
+
+/**
+ * GET /api/client/security-challenge
+ * Retorna apenas dicas mascaradas e requisitos das perguntas de segurança para
+ * confirmar a titularidade antes de concluir redefinição de senha, confirmação
+ * de cadastro, alteração de e-mail, acesso mágico ou convite.
+ */
+async function handleSecurityChallenge(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  applyApiSecurityHeaders(res, { noIndex: true });
+
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({
+      error: 'Link de verificação ausente ou sessão não autenticada.',
+    });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de verificação de segurança indisponível no servidor.',
+    });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({
+      error: 'Link inválido, expirado ou já utilizado. Solicite um novo envio.',
+    });
+    return;
+  }
+
+  const user = userData.user;
+  const { data: profile } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, full_name, cpf, phone, email, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (profile && profile.is_active === false) {
+    res.status(403).json({
+      error: 'Esta conta está inativa. Contate a administração do estúdio.',
+    });
+    return;
+  }
+
+  const failedAttempts = await countRecentChallengeFailures(
+    supabaseAdmin,
+    user.id,
+  );
+  const attemptsRemaining = Math.max(
+    0,
+    SECURITY_CHALLENGE_MAX_ATTEMPTS - failedAttempts,
+  );
+
+  if (attemptsRemaining === 0) {
+    res.status(429).json({
+      ok: false,
+      locked: true,
+      attemptsRemaining: 0,
+      error:
+        'Verificação temporariamente bloqueada após 3 tentativas incorretas. Aguarde 15 minutos ou solicite um novo link.',
+    });
+    return;
+  }
+
+  const role =
+    profile?.role === 'owner' || profile?.role === 'admin'
+      ? profile.role
+      : 'client';
+  const isAdminAccount = role === 'owner' || role === 'admin';
+  const storedFullName =
+    profile?.full_name ||
+    (typeof user.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name
+      : '');
+  const storedCpf = profile?.cpf ?? '';
+  const storedPhone = profile?.phone ?? '';
+  const storedEmail = profile?.email || user.email || '';
+
+  const maskedCpf = buildMaskedCpfHint(storedCpf);
+  const maskedPhone = buildMaskedPhoneHint(storedPhone);
+  const maskedFirstName = buildMaskedFirstNameHint(storedFullName);
+
+  const requiresCpf = Boolean(maskedCpf);
+  const requiresPhoneLast4 = Boolean(maskedPhone);
+  const requiresFirstName =
+    Boolean(maskedFirstName) &&
+    (isAdminAccount || (!requiresCpf && !requiresPhoneLast4));
+  const requiresEmailConfirm = !requiresCpf && !requiresPhoneLast4;
+  const needsProfileCompletion =
+    isPendingPlaceholder(storedCpf) || isPendingPlaceholder(storedPhone);
+
+  res.status(200).json({
+    ok: true,
+    locked: false,
+    attemptsRemaining,
+    accountRole: role,
+    isAdminAccount,
+    maskedEmail: buildMaskedEmailHint(storedEmail),
+    maskedCpf,
+    maskedPhone,
+    maskedFirstName: requiresFirstName ? maskedFirstName : null,
+    requiresCpf,
+    requiresPhoneLast4,
+    requiresFirstName,
+    requiresEmailConfirm,
+    needsProfileCompletion,
+  });
+}
+
+/**
+ * POST /api/client/complete-auth-action
+ * Valida no servidor as perguntas de segurança de titularidade (CPF, últimos 4
+ * dígitos do telefone e primeiro nome para contas administrativas), registra
+ * auditoria, bloqueia após 3 erros e aplica de fato a alteração no banco.
+ */
+async function handleCompleteAuthAction(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  applyApiSecurityHeaders(res, { noIndex: true });
+
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({
+      error: 'Sessão de verificação ausente ou expirada. Abra o link novamente.',
+    });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de validação indisponível no servidor.',
+    });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({
+      error: 'Link inválido, expirado ou já utilizado. Solicite um novo envio.',
+    });
+    return;
+  }
+
+  const user = userData.user;
+  const body = readJsonBody<CompleteAuthActionBody>(req);
+  const actionType: EmailAuthActionType | null = normalizeEmailAuthActionType(
+    body.actionType,
+  );
+
+  if (!actionType) {
+    res.status(400).json({
+      error: 'Tipo de operação de segurança inválido.',
+    });
+    return;
+  }
+
+  const { data: profile } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, full_name, cpf, phone, email, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (profile && profile.is_active === false) {
+    res.status(403).json({
+      error: 'Esta conta está inativa e não pode concluir alterações.',
+    });
+    return;
+  }
+
+  const failedAttempts = await countRecentChallengeFailures(
+    supabaseAdmin,
+    user.id,
+  );
+  if (failedAttempts >= SECURITY_CHALLENGE_MAX_ATTEMPTS) {
+    res.status(429).json({
+      error:
+        'Verificação bloqueada por excesso de tentativas incorretas. Aguarde 15 minutos ou solicite um novo link.',
+      locked: true,
+      attemptsRemaining: 0,
+    });
+    return;
+  }
+
+  const role =
+    profile?.role === 'owner' || profile?.role === 'admin'
+      ? profile.role
+      : 'client';
+  const isAdminAccount = role === 'owner' || role === 'admin';
+  const storedFullName =
+    profile?.full_name ||
+    (typeof user.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name
+      : '');
+  const storedCpf = profile?.cpf ?? '';
+  const storedPhone = profile?.phone ?? '';
+  const storedEmail = (profile?.email || user.email || '').trim().toLowerCase();
+
+  const requiresCpf = Boolean(buildMaskedCpfHint(storedCpf));
+  const requiresPhoneLast4 = Boolean(buildMaskedPhoneHint(storedPhone));
+  const requiresFirstName =
+    Boolean(buildMaskedFirstNameHint(storedFullName)) &&
+    (isAdminAccount || (!requiresCpf && !requiresPhoneLast4));
+  const requiresEmailConfirm = !requiresCpf && !requiresPhoneLast4;
+
+  let verificationPassed = true;
+
+  if (requiresCpf) {
+    const providedCpf = stripDigits(
+      typeof body.cpfAnswer === 'string' ? body.cpfAnswer : '',
+    );
+    const expectedCpf = stripDigits(storedCpf);
+    if (
+      providedCpf.length !== 11 ||
+      !constantTimeNormalizedEqual(expectedCpf, providedCpf)
+    ) {
+      verificationPassed = false;
+    }
+  }
+
+  if (requiresPhoneLast4) {
+    const providedLast4 = extractLast4Digits(
+      typeof body.phoneLast4Answer === 'string' ? body.phoneLast4Answer : '',
+    );
+    const expectedLast4 = extractLast4Digits(storedPhone);
+    if (
+      providedLast4.length !== 4 ||
+      !constantTimeNormalizedEqual(expectedLast4, providedLast4)
+    ) {
+      verificationPassed = false;
+    }
+  }
+
+  if (requiresFirstName) {
+    const providedFirst = extractFirstName(
+      typeof body.firstNameAnswer === 'string' ? body.firstNameAnswer : '',
+    );
+    const expectedFirst = extractFirstName(storedFullName);
+    if (
+      providedFirst.length < 2 ||
+      !constantTimeNormalizedEqual(expectedFirst, providedFirst)
+    ) {
+      verificationPassed = false;
+    }
+  }
+
+  if (requiresEmailConfirm) {
+    const providedEmail =
+      typeof body.emailConfirmAnswer === 'string'
+        ? body.emailConfirmAnswer.trim().toLowerCase()
+        : '';
+    if (
+      !providedEmail ||
+      !constantTimeNormalizedEqual(storedEmail, providedEmail)
+    ) {
+      verificationPassed = false;
+    }
+  }
+
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  if (!verificationPassed) {
+    const nextAttemptNumber = failedAttempts + 1;
+    const attemptsRemaining = Math.max(
+      0,
+      SECURITY_CHALLENGE_MAX_ATTEMPTS - nextAttemptNumber,
+    );
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: user.id,
+      action: 'auth_challenge_failed',
+      resource: 'auth_email_action',
+      details: {
+        action_type: actionType,
+        attempt_number: nextAttemptNumber,
+        role,
+      },
+      ip_address: ipHash,
+    });
+
+    if (attemptsRemaining === 0) {
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: user.id,
+        action: 'auth_challenge_locked',
+        resource: 'auth_email_action',
+        details: {
+          action_type: actionType,
+          role,
+        },
+        ip_address: ipHash,
+      });
+
+      try {
+        await supabaseAdmin.auth.admin.signOut(user.id);
+      } catch {
+        // Segue com bloqueio mesmo se a revogação remota não estiver habilitada
+      }
+
+      res.status(429).json({
+        error:
+          'Limite de 3 tentativas incorretas atingido. Por segurança, esta verificação foi bloqueada e a sessão encerrada.',
+        locked: true,
+        attemptsRemaining: 0,
+      });
+      return;
+    }
+
+    res.status(403).json({
+      error:
+        'As respostas de segurança não conferem com os dados cadastrados nesta conta.',
+      locked: false,
+      attemptsRemaining,
+    });
+    return;
+  }
+
+  // Se for redefinição de senha ou ativação por convite, valida e aplica a nova senha
+  if (actionType === 'recovery' || actionType === 'invite') {
+    const newPassword =
+      typeof body.newPassword === 'string' ? body.newPassword : '';
+    const pwdCheck = validatePasswordStrength(newPassword);
+    if (!pwdCheck.valid) {
+      res.status(400).json({
+        error: pwdCheck.reason ?? 'A nova senha não atende aos requisitos mínimos.',
+      });
+      return;
+    }
+
+    const { error: updatePwdError } =
+      await supabaseAdmin.auth.admin.updateUserById(user.id, {
+        password: newPassword,
+      });
+
+    if (updatePwdError) {
+      res.status(500).json({
+        error:
+          'Não foi possível salvar a nova senha no momento. Tente novamente.',
+      });
+      return;
+    }
+  }
+
+  // Sincroniza dados no banco (profiles) conforme o tipo de ação
+  const currentAuthEmail = (user.email ?? storedEmail).trim().toLowerCase();
+  if (actionType === 'email_change' && currentAuthEmail) {
+    await supabaseAdmin
+      .from('profiles')
+      .update({ email: currentAuthEmail })
+      .eq('id', user.id);
+  }
+
+  if (actionType === 'signup' || actionType === 'invite') {
+    const completionUpdates: {
+      email: string;
+      is_active: boolean;
+      cpf?: string;
+      phone?: string;
+    } = {
+      email: currentAuthEmail || storedEmail,
+      is_active: true,
+    };
+
+    if (
+      isPendingPlaceholder(storedCpf) &&
+      typeof body.completionCpf === 'string' &&
+      isValidCpf(body.completionCpf)
+    ) {
+      const normalizedCpf = formatCpf(stripDigits(body.completionCpf));
+      const { data: cpfConflict } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('cpf', normalizedCpf)
+        .neq('id', user.id)
+        .maybeSingle();
+      if (!cpfConflict) {
+        completionUpdates.cpf = normalizedCpf;
+      }
+    }
+
+    if (
+      isPendingPlaceholder(storedPhone) &&
+      typeof body.completionPhone === 'string' &&
+      isValidPhone(body.completionPhone)
+    ) {
+      const normalizedPhone = formatPhone(body.completionPhone);
+      const { data: phoneConflict } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('phone', normalizedPhone)
+        .neq('id', user.id)
+        .maybeSingle();
+      if (!phoneConflict) {
+        completionUpdates.phone = normalizedPhone;
+      }
+    }
+
+    if (profile) {
+      await supabaseAdmin
+        .from('profiles')
+        .update(completionUpdates)
+        .eq('id', user.id);
+    } else {
+      await supabaseAdmin.from('profiles').upsert(
+        {
+          id: user.id,
+          role: 'client',
+          full_name: storedFullName || 'Cliente',
+          cpf: completionUpdates.cpf || `PENDENTE-${user.id}`,
+          phone: completionUpdates.phone || `PENDENTE-${user.id}`,
+          email: currentAuthEmail || storedEmail,
+          is_active: true,
+        },
+        { onConflict: 'id' },
+      );
+    }
+  }
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: user.id,
+    action: `auth_${actionType}_verified`,
+    resource: 'auth_email_action',
+    details: {
+      action_type: actionType,
+      role,
+      email: currentAuthEmail,
+    },
+    ip_address: ipHash,
+  });
+
+  // Envia alerta de segurança por e-mail em alterações sensíveis (melhor esforço)
+  if (
+    isMailerConfigured() &&
+    currentAuthEmail &&
+    (actionType === 'recovery' ||
+      actionType === 'email_change' ||
+      actionType === 'invite')
+  ) {
+    const hostHeader = req.headers?.host;
+    const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+    const protoHeader = req.headers?.['x-forwarded-proto'];
+    const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+    const baseUrl = getAppBaseUrl(host, proto);
+
+    const alertMeta: Record<
+      'recovery' | 'email_change' | 'invite',
+      { title: string; summary: string; subject: string }
+    > = {
+      recovery: {
+        title: 'Senha alterada com sucesso',
+        summary:
+          'A senha da sua conta na plataforma Mariane Quintiliano — Nail Designer foi redefinida após validação da sua identidade.',
+        subject: 'Alerta de segurança: senha alterada — Mariane Quintiliano',
+      },
+      email_change: {
+        title: 'E-mail da conta atualizado',
+        summary: `O endereço de e-mail vinculado à sua conta foi atualizado e sincronizado com sucesso para ${currentAuthEmail}.`,
+        subject: 'Alerta de segurança: e-mail atualizado — Mariane Quintiliano',
+      },
+      invite: {
+        title: 'Conta ativada com sucesso',
+        summary:
+          'Sua conta exclusiva foi ativada com senha pessoal após confirmação dos seus dados de titularidade.',
+        subject: 'Bem-vinda(o) — Conta ativada — Mariane Quintiliano',
+      },
+    };
+
+    const selectedAlert = alertMeta[actionType];
+    const alertHtml = buildSecurityAlertEmailHtml({
+      fullName: storedFullName || 'Cliente',
+      actionTitle: selectedAlert.title,
+      actionSummary: selectedAlert.summary,
+      timestamp: formatSpTimestamp(new Date()),
+      accountScope: isAdminAccount ? 'admin' : 'client',
+      baseUrl,
+    });
+
+    await sendTransactionalEmail({
+      to: currentAuthEmail,
+      subject: selectedAlert.subject,
+      html: alertHtml,
+      text: `${selectedAlert.title}. ${selectedAlert.summary}`,
+    }).catch(() => undefined);
+  }
+
+  const successMessages: Record<EmailAuthActionType, string> = {
+    recovery: 'Sua nova senha foi salva com segurança no banco de dados.',
+    signup: 'Seu cadastro foi confirmado e ativado com sucesso.',
+    email_change: 'Seu novo endereço de e-mail foi confirmado e atualizado no cadastro.',
+    magiclink: 'Identidade validada com sucesso. Seu acesso está liberado.',
+    invite: 'Sua conta foi ativada e sua senha pessoal foi salva com sucesso.',
+  };
+
+  // Só retorna a rota do portal administrativo após validação real de conta owner/admin
+  const redirectPath = isAdminAccount ? `/${getAdminPortalSlug()}` : '/';
+
+  res.status(200).json({
+    ok: true,
+    actionType,
+    role,
+    redirectPath,
+    message: successMessages[actionType],
+  });
 }

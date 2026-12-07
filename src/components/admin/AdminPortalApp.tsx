@@ -416,7 +416,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     setSubmitting(true);
     try {
       await supabase.auth.resetPasswordForEmail(normalized, {
-        redirectTo: `${window.location.origin}${portalBasePath}`,
+        redirectTo: `${window.location.origin}/auth/redefinir-senha?origin=admin`,
       });
       setFeedback({
         type: 'success',

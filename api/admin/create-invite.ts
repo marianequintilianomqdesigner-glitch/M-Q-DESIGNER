@@ -149,6 +149,7 @@ export default async function handler(
     inviteName: fullName,
     inviteExpiresHours: expiresInHours,
     inviteLink,
+    baseUrl,
   });
 
   const mailResult = await sendTransactionalEmail({

@@ -483,7 +483,7 @@ export function AuthClientView({
     setSubmitting(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(normalized, {
-        redirectTo: window.location.origin,
+        redirectTo: `${window.location.origin}/auth/redefinir-senha?origin=client`,
       });
 
       if (error) {
