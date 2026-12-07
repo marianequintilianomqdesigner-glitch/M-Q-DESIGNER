@@ -59,7 +59,7 @@ export function PublicServicesShowcase({
   const countBySlug = useMemo(() => {
     const counts: Record<string, number> = { todos: services.length };
     for (const svc of services) {
-      const slug = svc.categorySlug.toLowerCase();
+      const slug = (svc.categorySlug ?? '').toLowerCase();
       counts[slug] = (counts[slug] ?? 0) + 1;
     }
     return counts;

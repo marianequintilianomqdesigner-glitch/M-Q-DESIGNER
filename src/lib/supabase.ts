@@ -69,11 +69,19 @@ export function bootstrapSupabaseClient(): Promise<TypedSupabaseClient | null> {
   }
 
   bootstrapPromise = (async () => {
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 3500)
+        : null;
+
     try {
       const response = await fetch('/api/client/config', {
         method: 'GET',
         headers: { Accept: 'application/json' },
         credentials: 'same-origin',
+        signal: controller?.signal,
       });
       if (!response.ok) {
         return null;
@@ -97,12 +105,18 @@ export function bootstrapSupabaseClient(): Promise<TypedSupabaseClient | null> {
         return null;
       }
 
-      cachedClient = buildClient(runtimeEnv.supabaseUrl, runtimeEnv.supabaseAnonKey);
+      cachedClient = buildClient(
+        runtimeEnv.supabaseUrl,
+        runtimeEnv.supabaseAnonKey,
+      );
       supabase = cachedClient;
       return cachedClient;
     } catch {
       return null;
     } finally {
+      if (timeoutId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timeoutId);
+      }
       bootstrapPromise = null;
     }
   })();

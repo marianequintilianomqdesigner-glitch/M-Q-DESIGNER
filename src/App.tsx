@@ -24,7 +24,11 @@ import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from './layouts/MobileShell';
-import { supabase } from './lib/supabase';
+import {
+  bootstrapSupabaseClient,
+  getSupabaseClient,
+  supabase,
+} from './lib/supabase';
 import {
   getDefaultSlotForRole,
   getSlotsForRole,
@@ -136,9 +140,14 @@ export default function App() {
     setShowEntrySplash(false);
   };
 
+  // Inicializa o cliente Supabase em segundo plano sem bloquear a primeira pintura
+  const [supabaseBootReady, setSupabaseBootReady] = useState<boolean>(() =>
+    Boolean(getSupabaseClient()),
+  );
+
   // Sessão ativa com papel verificado no banco (profiles.role)
-  const [authLoading, setAuthLoading] = useState<boolean>(() =>
-    Boolean(supabase),
+  const [authLoading, setAuthLoading] = useState<boolean>(
+    () => !initialPreviewUser,
   );
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
@@ -208,10 +217,26 @@ export default function App() {
     };
   }, []);
 
+  // Carrega a configuração pública do Supabase sem travar a renderização inicial
+  useEffect(() => {
+    if (supabaseBootReady) return;
+    let active = true;
+    void bootstrapSupabaseClient()
+      .catch(() => null)
+      .finally(() => {
+        if (active) {
+          setSupabaseBootReady(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [supabaseBootReady]);
+
   // Carrega versão vigente dos Termos LGPD quando Supabase estiver ativo
   useEffect(() => {
-    const client = supabase;
-    if (!client || portalStatus.state !== 'public') return;
+    const client = getSupabaseClient();
+    if (!supabaseBootReady || !client || portalStatus.state !== 'public') return;
     let active = true;
 
     const loadCurrentTerms = async () => {
@@ -233,6 +258,8 @@ export default function App() {
             publishedAt: data.published_at,
           });
         }
+      } catch {
+        // Mantém fallback seguro dos Termos LGPD
       } finally {
         if (active) {
           setTermsLoading(false);
@@ -244,11 +271,17 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [portalStatus.state]);
+  }, [portalStatus.state, supabaseBootReady]);
 
   // Sincroniza sessão ativa do Supabase Auth e identifica o papel real (owner | admin | client)
   useEffect(() => {
-    const client = supabase;
+    if (initialPreviewUser) {
+      setAuthLoading(false);
+      return;
+    }
+    if (!supabaseBootReady) return;
+
+    const client = getSupabaseClient();
     if (!client) {
       setAuthLoading(false);
       return;
@@ -256,84 +289,108 @@ export default function App() {
     if (portalStatus.state !== 'public') return;
     let active = true;
 
+    // Garante que authLoading nunca fique travado caso o banco demore a responder
+    const safetyTimer = window.setTimeout(() => {
+      if (active) {
+        setAuthLoading(false);
+      }
+    }, 5000);
+
     const hydrateProfile = async (currentSession: Session | null) => {
       if (!active) return;
-      if (!currentSession?.user) {
-        setUserSummary(null);
-        setAuthLoading(false);
-        return;
-      }
+      try {
+        if (!currentSession?.user) {
+          setUserSummary(null);
+          return;
+        }
 
-      const meta = currentSession.user.user_metadata ?? {};
-      const appMeta = currentSession.user.app_metadata ?? {};
-      // Nunca confia em user_metadata para privilégios; fallback usa apenas app_metadata gerenciado pelo servidor
-      const fallbackRole = parseUserRole(appMeta.role);
+        const meta = currentSession.user.user_metadata ?? {};
+        const appMeta = currentSession.user.app_metadata ?? {};
+        // Nunca confia em user_metadata para privilégios; fallback usa apenas app_metadata gerenciado pelo servidor
+        const fallbackRole = parseUserRole(appMeta.role);
 
-      const fallback: AuthenticatedUserSummary = {
-        id: currentSession.user.id,
-        role: fallbackRole,
-        fullName:
-          typeof meta.full_name === 'string' && meta.full_name.trim()
-            ? meta.full_name
-            : fallbackRole === 'client'
-              ? 'Cliente'
-              : 'Administradora',
-        email: currentSession.user.email ?? '',
-        cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
-        phone: typeof meta.phone === 'string' ? meta.phone : '',
-      };
+        const fallback: AuthenticatedUserSummary = {
+          id: currentSession.user.id,
+          role: fallbackRole,
+          fullName:
+            typeof meta.full_name === 'string' && meta.full_name.trim()
+              ? meta.full_name
+              : fallbackRole === 'client'
+                ? 'Cliente'
+                : 'Administradora',
+          email: currentSession.user.email ?? '',
+          cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
+          phone: typeof meta.phone === 'string' ? meta.phone : '',
+        };
 
-      const { data: profile } = await client
-        .from('profiles')
-        .select('id, role, full_name, email, cpf, phone, is_active')
-        .eq('id', currentSession.user.id)
-        .maybeSingle();
+        const { data: profile } = await client
+          .from('profiles')
+          .select('id, role, full_name, email, cpf, phone, is_active')
+          .eq('id', currentSession.user.id)
+          .maybeSingle();
 
-      if (!active) return;
-
-      if (profile && profile.is_active === false) {
-        await client.auth.signOut();
         if (!active) return;
-        setUserSummary(null);
-        setAuthLoading(false);
-        return;
-      }
 
-      const hydrated: AuthenticatedUserSummary = profile
-        ? {
-            id: profile.id,
-            role: parseUserRole(profile.role),
-            fullName: profile.full_name,
-            email: profile.email,
-            cpf: profile.cpf,
-            phone: profile.phone,
-          }
-        : fallback;
+        if (profile && profile.is_active === false) {
+          await client.auth.signOut();
+          if (!active) return;
+          setUserSummary(null);
+          return;
+        }
 
-      setUserSummary(hydrated);
-      setGuestAuthView(null);
+        const hydrated: AuthenticatedUserSummary = profile
+          ? {
+              id: profile.id,
+              role: parseUserRole(profile.role),
+              fullName:
+                typeof profile.full_name === 'string' &&
+                profile.full_name.trim()
+                  ? profile.full_name
+                  : fallback.fullName,
+              email:
+                typeof profile.email === 'string' && profile.email.trim()
+                  ? profile.email
+                  : fallback.email,
+              cpf: typeof profile.cpf === 'string' ? profile.cpf : fallback.cpf,
+              phone:
+                typeof profile.phone === 'string'
+                  ? profile.phone
+                  : fallback.phone,
+            }
+          : fallback;
 
-      // Direciona automaticamente conforme o perfil real identificado no banco
-      if (isStaffRole(hydrated.role)) {
-        const requestedHash =
-          typeof window !== 'undefined' ? window.location.hash : '';
-        const target = requestedHash
-          ? resolveSlotForRole(requestedHash, hydrated.role)
-          : getDefaultSlotForRole(hydrated.role);
-        setActiveSlotId(target);
-      } else if (loadBookingIntentFromSession()) {
-        setActiveSlotId('agendar');
-      } else {
-        const requestedHash =
-          typeof window !== 'undefined' ? window.location.hash : '';
-        setActiveSlotId(
-          requestedHash
+        setUserSummary(hydrated);
+        setGuestAuthView(null);
+
+        // Direciona automaticamente conforme o perfil real identificado no banco
+        if (isStaffRole(hydrated.role)) {
+          const requestedHash =
+            typeof window !== 'undefined' ? window.location.hash : '';
+          const target = requestedHash
             ? resolveSlotForRole(requestedHash, hydrated.role)
-            : getDefaultSlotForRole(hydrated.role),
-        );
+            : getDefaultSlotForRole(hydrated.role);
+          setActiveSlotId(target);
+        } else if (loadBookingIntentFromSession()) {
+          setActiveSlotId('agendar');
+        } else {
+          const requestedHash =
+            typeof window !== 'undefined' ? window.location.hash : '';
+          setActiveSlotId(
+            requestedHash
+              ? resolveSlotForRole(requestedHash, hydrated.role)
+              : getDefaultSlotForRole(hydrated.role),
+          );
+        }
+      } catch {
+        if (active) {
+          setUserSummary(null);
+        }
+      } finally {
+        if (active) {
+          window.clearTimeout(safetyTimer);
+          setAuthLoading(false);
+        }
       }
-
-      setAuthLoading(false);
     };
 
     void client.auth
@@ -343,6 +400,7 @@ export default function App() {
       })
       .catch(() => {
         if (active) {
+          window.clearTimeout(safetyTimer);
           setUserSummary(null);
           setAuthLoading(false);
         }
@@ -356,9 +414,10 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(safetyTimer);
       subscription.subscription.unsubscribe();
     };
-  }, [portalStatus.state]);
+  }, [initialPreviewUser, portalStatus.state, supabaseBootReady]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -382,14 +441,14 @@ export default function App() {
   }, [userSummary]);
 
   if (portalStatus.state === 'checking') {
-    return <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
+    return <div className="h-full w-full overflow-hidden bg-mq-black" />;
   }
 
   if (portalStatus.state === 'admin') {
     return (
       <Suspense
         fallback={
-          <div className="h-dvh w-full overflow-hidden bg-mq-black" />
+          <div className="h-full w-full overflow-hidden bg-mq-black" />
         }
       >
         <AdminPortalApp initialSubroute={portalStatus.subroute} />
@@ -472,7 +531,7 @@ export default function App() {
   let content: ReactNode;
 
   if (authLoading) {
-    content = <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
+    content = <div className="h-full w-full overflow-hidden bg-mq-black" />;
   } else if (!userSummary) {
     // MODO CONVIDADO (DESLOGADO)
     if (guestAuthView) {
@@ -495,7 +554,7 @@ export default function App() {
       content = (
         <div
           data-testid="guest-vitrine-shell"
-          className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+          className="flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
         >
           <header className="flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
             <div className="flex min-w-0 items-center gap-2.5">

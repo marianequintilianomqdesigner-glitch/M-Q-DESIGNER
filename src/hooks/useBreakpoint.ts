@@ -6,7 +6,8 @@ function readWindowWidth(): number {
   if (typeof window === 'undefined') {
     return 1440;
   }
-  return window.innerWidth;
+  const width = window.innerWidth || document.documentElement?.clientWidth || 1440;
+  return width > 0 ? width : 1440;
 }
 
 /**
@@ -19,7 +20,7 @@ export function useBreakpoint(): ViewportMetrics {
 
   useEffect(() => {
     const handleResize = () => {
-      const next = getViewportMetrics(window.innerWidth);
+      const next = getViewportMetrics(readWindowWidth());
       setMetrics((prev) =>
         prev.width === next.width && prev.breakpoint === next.breakpoint
           ? prev
@@ -27,9 +28,12 @@ export function useBreakpoint(): ViewportMetrics {
       );
     };
 
+    handleResize();
     window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('orientationchange', handleResize, { passive: true });
     return () => {
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
     };
   }, []);
 

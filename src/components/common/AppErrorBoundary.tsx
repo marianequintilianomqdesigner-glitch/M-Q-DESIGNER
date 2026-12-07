@@ -1,0 +1,64 @@
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { BrandLogo } from '../brand/BrandLogo';
+
+interface AppErrorBoundaryProps {
+  readonly children: ReactNode;
+}
+
+interface AppErrorBoundaryState {
+  readonly hasError: boolean;
+}
+
+/**
+ * Barreira global de erro para impedir tela branca em qualquer falha inesperada
+ * de renderização no Desktop ou Mobile.
+ */
+export class AppErrorBoundary extends Component<
+  AppErrorBoundaryProps,
+  AppErrorBoundaryState
+> {
+  public override state: AppErrorBoundaryState = { hasError: false };
+
+  public static getDerivedStateFromError(): AppErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  public override componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('Erro capturado pela barreira global:', error, info);
+  }
+
+  private readonly handleReload = () => {
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
+
+  public override render(): ReactNode {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+
+    return (
+      <div
+        role="alert"
+        className="flex h-full w-full flex-col items-center justify-center overflow-hidden bg-[#1C1C1C] px-6 text-center text-[#F7F7F5]"
+      >
+        <BrandLogo size="lg" />
+        <h1 className="mt-6 font-display text-2xl font-semibold text-[#F7F7F5]">
+          Não foi possível carregar esta tela
+        </h1>
+        <p className="mt-2 max-w-sm text-sm leading-relaxed text-[#A3A3A0]">
+          Ocorreu uma instabilidade momentânea ao abrir a aplicação. Atualize a
+          página para continuar.
+        </p>
+        <button
+          type="button"
+          onClick={this.handleReload}
+          className="mt-6 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#D4AF55] px-6 text-sm font-semibold text-[#1C1C1C] transition-opacity duration-150 hover:opacity-90"
+        >
+          Recarregar aplicação
+        </button>
+      </div>
+    );
+  }
+}

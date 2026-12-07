@@ -100,7 +100,7 @@ export function MobileShell({
     <div
       data-testid="mobile-shell"
       data-user-role={user?.role ?? 'guest'}
-      className="relative flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       {/* Topbar fixa de 56px com botão de barra lateral, logo oficial e ícones adaptados ao papel */}
       <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-charcoal px-3">

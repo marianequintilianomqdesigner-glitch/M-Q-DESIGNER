@@ -31,7 +31,10 @@ export function DesktopShell({
 }: DesktopShellProps) {
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
-  const firstName = user?.fullName.trim().split(/\s+/)[0] || 'Conta';
+  const firstName =
+    (typeof user?.fullName === 'string' ? user.fullName : '')
+      .trim()
+      .split(/\s+/)[0] || 'Conta';
   const staff = user ? isStaffRole(user.role) : false;
   const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
@@ -40,7 +43,7 @@ export function DesktopShell({
     <div
       data-testid="desktop-shell"
       data-user-role={user?.role ?? 'guest'}
-      className="flex h-dvh w-full overflow-hidden bg-mq-black text-mq-white"
+      className="flex h-full w-full overflow-hidden bg-mq-black text-mq-white"
     >
       {/* Sidebar fixa de 240px com identidade visual e ícones adaptados ao papel */}
       <aside
