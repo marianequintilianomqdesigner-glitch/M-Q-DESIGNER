@@ -3,6 +3,7 @@
  * Alinhado às migrations:
  * - 20261207000000_infra_base_governanca.sql (Etapa 0)
  * - 20261207010000_etapa1_profiles_auth_rls.sql (Etapa 1)
+ * - 20261207020000_etapa2_catalogo_servicos_storage.sql (Etapa 2)
  */
 
 export type Json =
@@ -190,6 +191,70 @@ export interface Database {
           expires_at: string;
           verified_at?: string | null;
           created_at?: string;
+        }
+      >;
+      service_categories: TableSchema<
+        {
+          id: string;
+          name: string;
+          slug: string;
+          sort_order: number | null;
+          is_active: boolean | null;
+        },
+        {
+          id?: string;
+          name: string;
+          slug: string;
+          sort_order?: number | null;
+          is_active?: boolean | null;
+        }
+      >;
+      services: TableSchema<
+        {
+          id: string;
+          category_id: string | null;
+          name: string;
+          description: string | null;
+          price: number;
+          duration_minutes: number;
+          buffer_minutes: number | null;
+          allowed_periods: string[] | null;
+          is_published: boolean | null;
+          is_featured: boolean | null;
+          created_at: string | null;
+          updated_at: string | null;
+        },
+        {
+          id?: string;
+          category_id?: string | null;
+          name: string;
+          description?: string | null;
+          price: number;
+          duration_minutes: number;
+          buffer_minutes?: number | null;
+          allowed_periods?: string[] | null;
+          is_published?: boolean | null;
+          is_featured?: boolean | null;
+          created_at?: string | null;
+          updated_at?: string | null;
+        }
+      >;
+      service_media: TableSchema<
+        {
+          id: string;
+          service_id: string | null;
+          media_url: string;
+          media_type: 'image' | 'video' | null;
+          sort_order: number | null;
+          created_at: string | null;
+        },
+        {
+          id?: string;
+          service_id?: string | null;
+          media_url: string;
+          media_type?: 'image' | 'video' | null;
+          sort_order?: number | null;
+          created_at?: string | null;
         }
       >;
     };

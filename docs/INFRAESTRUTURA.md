@@ -260,3 +260,50 @@ Proteções extras em `profiles`:
 3. Faça login novamente e confirme o acesso às áreas de `owner`.
 
 > A promoção não pode ser feita pelo cliente: o `GRANT` por coluna e o trigger de proteção barram qualquer `UPDATE profiles SET role = ...` autenticado. Use o SQL Editor (roda como `postgres`) ou a `service_role` no backend.
+
+---
+
+## 5. Etapa 2 — catálogo de serviços e mídia (aplicado)
+
+Migration: `supabase/migrations/20261207020000_etapa2_catalogo_servicos_storage.sql`
+SQL já aplicado no projeto `pszsegfwnmbyemmmutqg` e verificado no catálogo.
+
+### 5.1 Tabelas
+
+| Tabela | Papel |
+| --- | --- |
+| `service_categories` | Categorias do catálogo: `name`, `slug` único, `sort_order`, `is_active`. |
+| `services` | Serviços: categoria opcional, `price >= 0`, `duration_minutes > 0`, `buffer_minutes` (15), `allowed_periods` (`morning`/`afternoon`/`night`), `is_published`, `is_featured`. |
+| `service_media` | Mídia do serviço (`image`/`video`), `on delete cascade` a partir de `services` e `sort_order` para ordenação. |
+
+Índices: `services_category_id_idx`, `services_is_published_idx`, `service_media_service_id_idx`, `service_categories_sort_order_idx`. O `updated_at` de `services` é mantido pelo trigger `services_set_updated_at`.
+
+### 5.2 Buckets de storage
+
+| Bucket | Leitura | Upload | Limite por arquivo |
+| --- | --- | --- | --- |
+| `service-media` | pública | `owner`/`admin` | 5 MB |
+| `portfolio-media` | pública | `owner`/`admin` | 5 MB |
+
+- `public = true` (leitura via URL pública) e `file_size_limit = 5242880` bytes, para preservar a cota gratuita.
+- Políticas em `storage.objects` (escopo apenas nesses dois buckets):
+  - SELECT para `anon` e `authenticated` (`storage_media_public_read`).
+  - INSERT/UPDATE/DELETE apenas para `authenticated` com `public.is_owner_or_admin()` verdadeiro.
+- Como a leitura é pública, a gravação é o único ponto de controle: o papel vem de `profiles` (Etapa 1), então um `client` autenticado não consegue enviar, alterar ou apagar arquivos.
+
+### 5.3 RLS no banco
+
+| Tabela | `anon` | `authenticated` | `service_role` |
+| --- | --- | --- | --- |
+| `service_categories` | SELECT de `is_active = true` | SELECT de todas para `owner`/`admin`; INSERT/UPDATE/DELETE só `owner`/`admin` | total |
+| `services` | SELECT de `is_published = true` | SELECT de todos (inclusive rascunhos) para `owner`/`admin`; INSERT/UPDATE/DELETE só `owner`/`admin` | total |
+| `service_media` | SELECT da mídia de serviços publicados | SELECT de toda a mídia para `owner`/`admin`; INSERT/UPDATE/DELETE só `owner`/`admin` | total |
+
+- `anon` recebe apenas `GRANT SELECT`; escrita exige `authenticated` **e** papel `owner`/`admin` na política.
+- Toda escrita usa `public.is_owner_or_admin()`, a mesma fonte de verdade da Etapa 1 — promover o perfil vale sem novo login.
+
+### 5.4 Verificação rápida
+
+- `select id, public, file_size_limit from storage.buckets;` → os dois buckets com `5242880`.
+- `select tablename, policyname, cmd, roles from pg_policies where tablename like 'service%';` → 15 políticas (5 por tabela) + as 4 de `storage.objects`.
+- `has_table_privilege('anon', 'public.services', 'INSERT')` → `false`.
