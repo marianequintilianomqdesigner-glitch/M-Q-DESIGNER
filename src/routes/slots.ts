@@ -1,43 +1,174 @@
+import type { UserRole } from '../types/database';
 import type { AppNavId, NavSlot } from '../types/layout';
 
 /**
- * Destinos estruturais base da Etapa 0 (MobileShell Bottom Bar + DesktopShell Sidebar).
+ * Destinos estruturais base (mantidos compatíveis com hashes da Etapa 0).
  */
 export const NAV_SLOTS: readonly NavSlot[] = [
   {
     id: 'inicio',
     label: 'Início',
     path: '#inicio',
-    stageLabel: 'Etapa 0 · Fundação',
-    summary: 'Design System, layout 100dvh, PWA instalável e verificação da API Serverless.',
+    icon: 'home',
+    showInMobileBottomBar: false,
+    stageLabel: 'Início',
+    summary: 'Boas-vindas e atalhos rápidos do estúdio.',
   },
   {
     id: 'servicos',
     label: 'Serviços',
     path: '#servicos',
-    stageLabel: 'Etapa 2 · Vitrine e Catálogo',
-    summary: 'Slot estrutural reservado para categorias (Manicure, Pedicure, Tranças, Cabelo) e mídia.',
+    icon: 'sparkles',
+    showInMobileBottomBar: true,
+    stageLabel: 'Vitrine e Catálogo',
+    summary: 'Catálogo de serviços com fotos, vídeos, duração e preços.',
   },
   {
     id: 'agendar',
     label: 'Agendar',
     path: '#agendar',
-    stageLabel: 'Etapa 3 · Motor de Agenda',
-    summary: 'Slot estrutural reservado para o agendador em 3 passos e avisos no WhatsApp Business.',
+    icon: 'calendar-plus',
+    showInMobileBottomBar: true,
+    stageLabel: 'Agendamento',
+    summary: 'Escolha serviço, data e horário livre.',
   },
   {
     id: 'perfil',
-    label: 'Perfil',
+    label: 'Conta',
     path: '#perfil',
-    stageLabel: 'Etapa 1 · Acesso e LGPD',
-    summary: 'Cadastro e login de clientes com validação oficial de CPF, consentimento LGPD e confirmação por e-mail.',
+    icon: 'user',
+    showInMobileBottomBar: true,
+    stageLabel: 'Conta',
+    summary: 'Dados cadastrais, perfil de acesso e privacidade LGPD.',
   },
 ] as const;
 
+/**
+ * Navegação dedicada para Clientes (4 abas no Mobile + Sidebar Desktop).
+ */
+export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
+  {
+    id: 'servicos',
+    label: 'Serviços',
+    path: '#servicos',
+    icon: 'sparkles',
+    showInMobileBottomBar: true,
+    stageLabel: 'Vitrine de Serviços',
+    summary: 'Explore serviços, valores, fotos e vídeos do estúdio.',
+  },
+  {
+    id: 'agendar',
+    label: 'Agendar',
+    path: '#agendar',
+    icon: 'calendar-plus',
+    showInMobileBottomBar: true,
+    stageLabel: 'Novo Agendamento',
+    summary: 'Reserve data e horário disponível para seu atendimento.',
+  },
+  {
+    id: 'reservas',
+    label: 'Reservas',
+    path: '#reservas',
+    icon: 'calendar-check',
+    showInMobileBottomBar: true,
+    stageLabel: 'Minhas Reservas',
+    summary: 'Consulte seus agendamentos, horários, status e preços.',
+  },
+  {
+    id: 'perfil',
+    label: 'Conta',
+    path: '#perfil',
+    icon: 'user',
+    showInMobileBottomBar: true,
+    stageLabel: 'Minha Conta',
+    summary: 'Identificação de Cliente, dados pessoais e termos LGPD.',
+  },
+] as const;
+
+/**
+ * Navegação dedicada para Administradoras e Proprietária (ícones e telas de gestão total).
+ */
+export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
+  {
+    id: 'admin-agenda',
+    label: 'Agenda',
+    path: '#admin-agenda',
+    icon: 'calendar-clock',
+    showInMobileBottomBar: true,
+    stageLabel: 'Gestão de Agendamentos',
+    summary: 'Gerencie reservas, clientes, horários, status e preços.',
+  },
+  {
+    id: 'admin-servicos',
+    label: 'Serviços',
+    path: '#admin-servicos',
+    icon: 'scissors',
+    showInMobileBottomBar: true,
+    stageLabel: 'Serviços e Mídia',
+    summary: 'Edite serviços, preços, durações, fotos e vídeos da vitrine.',
+  },
+  {
+    id: 'admin-horarios',
+    label: 'Horários',
+    path: '#admin-horarios',
+    icon: 'sliders',
+    showInMobileBottomBar: true,
+    stageLabel: 'Horários do Estúdio',
+    summary: 'Configure turnos, intervalos e regras de cancelamento.',
+  },
+  {
+    id: 'perfil',
+    label: 'Conta',
+    path: '#perfil',
+    icon: 'shield',
+    showInMobileBottomBar: true,
+    stageLabel: 'Conta Administrativa',
+    summary: 'Identificação de acesso administrativo e segurança.',
+  },
+] as const;
+
+export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
+  ADMIN_NAV_SLOTS[0],
+  ADMIN_NAV_SLOTS[1],
+  ADMIN_NAV_SLOTS[2],
+  {
+    id: 'admin-equipe',
+    label: 'Equipe',
+    path: '#admin-equipe',
+    icon: 'users',
+    showInMobileBottomBar: false,
+    stageLabel: 'Equipe e Convites',
+    summary: 'Emita e gerencie convites temporários de administradoras.',
+  },
+  ADMIN_NAV_SLOTS[3],
+] as const;
+
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
+
+export function getSlotsForRole(role: UserRole): readonly NavSlot[] {
+  if (role === 'owner') return OWNER_NAV_SLOTS;
+  if (role === 'admin') return ADMIN_NAV_SLOTS;
+  return CLIENT_NAV_SLOTS;
+}
+
+export function getDefaultSlotForRole(role: UserRole): AppNavId {
+  if (role === 'owner' || role === 'admin') {
+    return 'admin-agenda';
+  }
+  return 'servicos';
+}
 
 export function resolveSlotByHash(hash: string): AppNavId {
   const normalized = hash.trim().toLowerCase();
   const match = NAV_SLOTS.find((slot) => slot.path === normalized);
   return match ? match.id : DEFAULT_SLOT_ID;
+}
+
+export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
+  const normalized = hash.trim().toLowerCase();
+  const slots = getSlotsForRole(role);
+  const direct = slots.find((slot) => slot.path === normalized);
+  if (direct) return direct.id;
+  if (normalized === '#conta') return 'perfil';
+  return getDefaultSlotForRole(role);
 }

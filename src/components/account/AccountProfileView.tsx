@@ -1,0 +1,177 @@
+import { useState } from 'react';
+import {
+  CalendarCheck,
+  LogOut,
+  ShieldCheck,
+  User,
+  Users,
+} from 'lucide-react';
+import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
+import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
+import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
+import {
+  FALLBACK_LGPD_TERMS,
+  TermsModal,
+  type ActiveTermsVersion,
+} from '../auth/TermsModal';
+
+interface AccountProfileViewProps {
+  readonly user: AuthenticatedUserSummary;
+  readonly terms: ActiveTermsVersion;
+  readonly termsLoading: boolean;
+  readonly onSignOut: () => void;
+  readonly onOpenReservations?: () => void;
+  readonly onOpenTeamInvites?: () => void;
+}
+
+export function AccountProfileView({
+  user,
+  terms,
+  termsLoading,
+  onSignOut,
+  onOpenReservations,
+  onOpenTeamInvites,
+}: AccountProfileViewProps) {
+  const [termsModalOpen, setTermsModalOpen] = useState(false);
+
+  const isStaff = isStaffRole(user.role);
+  const isOwner = user.role === 'owner';
+  const roleLabel = formatRoleLabel(user.role);
+
+  return (
+    <div
+      data-testid="account-profile-view"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
+    >
+      <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col items-center justify-center px-4 py-4 sm:px-6">
+        <div className="w-full max-w-xl rounded-xl border border-mq-border bg-mq-charcoal p-5 sm:p-6">
+          {/* Cabeçalho com identificação clara de Cliente vs Administrador */}
+          <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border ${
+                  isStaff
+                    ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-gold'
+                    : 'border-mq-border bg-mq-black text-mq-gold'
+                }`}
+              >
+                {isStaff ? (
+                  <ShieldCheck size={20} aria-hidden="true" />
+                ) : (
+                  <User size={20} aria-hidden="true" />
+                )}
+              </span>
+
+              <div className="min-w-0">
+                <p
+                  data-testid="account-role-label"
+                  className="text-xs font-semibold text-mq-gold"
+                >
+                  {isStaff
+                    ? `Conta Administrativa · ${roleLabel}`
+                    : 'Conta de Cliente'}
+                </p>
+                <h1 className="mt-0.5 truncate font-display text-2xl font-semibold text-mq-white">
+                  {user.fullName}
+                </h1>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
+            >
+              <LogOut size={15} aria-hidden="true" />
+              <span>Sair</span>
+            </button>
+          </div>
+
+          <dl className="mt-4 divide-y divide-mq-border text-sm">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-mq-muted">Tipo de acesso</dt>
+              <dd
+                data-testid="account-role-value"
+                className="font-mono text-xs font-semibold text-mq-gold"
+              >
+                {isOwner
+                  ? 'Proprietária (Controle Total)'
+                  : isStaff
+                    ? 'Administradora (Gestão)'
+                    : 'Cliente'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-mq-muted">E-mail</dt>
+              <dd className="truncate font-mono text-xs text-mq-white">
+                {user.email}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-mq-muted">CPF</dt>
+              <dd className="font-mono text-xs text-mq-white tabular-nums">
+                {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-mq-muted">Telefone</dt>
+              <dd className="font-mono text-xs text-mq-white tabular-nums">
+                {user.phone ? maskPhoneDisplay(user.phone) : 'Não informado'}
+              </dd>
+            </div>
+            {isStaff && (
+              <div className="flex items-center justify-between gap-4 py-3">
+                <dt className="text-mq-muted">Permissões ativas</dt>
+                <dd className="text-right text-xs text-mq-white/90">
+                  Agenda, Serviços, Preços, Fotos/Vídeos, Horários
+                  {isOwner ? ' e Convites' : ''}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
+            {isOwner && onOpenTeamInvites ? (
+              <button
+                type="button"
+                onClick={onOpenTeamInvites}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              >
+                <Users size={15} aria-hidden="true" />
+                <span>Gerenciar Equipe e Convites</span>
+              </button>
+            ) : !isStaff && onOpenReservations ? (
+              <button
+                type="button"
+                onClick={onOpenReservations}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              >
+                <CalendarCheck size={15} aria-hidden="true" />
+                <span>Minhas Reservas</span>
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <button
+              type="button"
+              onClick={() => setTermsModalOpen(true)}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-gold/50 px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+            >
+              <ShieldCheck size={15} aria-hidden="true" />
+              <span>Termos LGPD</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <TermsModal
+        isOpen={termsModalOpen}
+        terms={terms ?? FALLBACK_LGPD_TERMS}
+        loading={termsLoading}
+        onClose={() => setTermsModalOpen(false)}
+        onAccept={() => setTermsModalOpen(false)}
+      />
+    </div>
+  );
+}

@@ -205,16 +205,8 @@ export async function requireAdminRole(
     };
   }
 
-  const session = verifyAdminSession(token);
-  if (!session) {
-    return {
-      ok: false,
-      status: 401,
-      error: 'Sessão administrativa inválida ou expirada.',
-    };
-  }
-
-  if (!allowedRoles.includes(session.role)) {
+  const verifiedSession: AdminSessionPayload | null = verifyAdminSession(token);
+  if (verifiedSession && !allowedRoles.includes(verifiedSession.role)) {
     return {
       ok: false,
       status: 403,
@@ -224,6 +216,13 @@ export async function requireAdminRole(
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
+    if (!verifiedSession) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Sessão administrativa inválida ou expirada.',
+      };
+    }
     return {
       ok: false,
       status: 503,
@@ -231,10 +230,36 @@ export async function requireAdminRole(
     };
   }
 
+  let userId: string | null = verifiedSession ? verifiedSession.sub : null;
+
+  if (!userId) {
+    // Suporta também JWT oficial do Supabase Auth para proprietária/administradora
+    // autenticada na tela principal, revalidando estritamente a role na tabela profiles.
+    const bearer = extractBearerToken(req.headers?.authorization);
+    if (!bearer) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Sessão administrativa inválida ou expirada.',
+      };
+    }
+
+    const { data: userData, error: userError } =
+      await supabaseAdmin.auth.getUser(bearer);
+    if (userError || !userData.user) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Sessão administrativa inválida ou expirada.',
+      };
+    }
+    userId = userData.user.id;
+  }
+
   const { data: profile, error } = await supabaseAdmin
     .from('profiles')
     .select('id, role, full_name, email, is_active')
-    .eq('id', session.sub)
+    .eq('id', userId)
     .maybeSingle();
 
   if (error || !profile || !profile.is_active) {
@@ -256,10 +281,20 @@ export async function requireAdminRole(
     };
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
+  const effectiveSession: AdminSessionPayload = verifiedSession ?? {
+    sub: profile.id,
+    role: profile.role,
+    email: profile.email,
+    fullName: profile.full_name,
+    iat: nowSec,
+    exp: nowSec + 3600,
+  };
+
   return {
     ok: true,
     context: {
-      session,
+      session: effectiveSession,
       profile: {
         id: profile.id,
         role: profile.role,

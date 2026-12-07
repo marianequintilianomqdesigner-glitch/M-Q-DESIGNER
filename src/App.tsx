@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { LogIn } from 'lucide-react';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
@@ -14,10 +14,15 @@ import { useBreakpoint } from './hooks/useBreakpoint';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
-  type AuthenticatedClientSummary,
+  type AuthenticatedUserSummary,
 } from './layouts/MobileShell';
 import { supabase } from './lib/supabase';
-import { DEFAULT_SLOT_ID, NAV_SLOTS, resolveSlotByHash } from './routes/slots';
+import {
+  getDefaultSlotForRole,
+  getSlotsForRole,
+  resolveSlotForRole,
+} from './routes/slots';
+import type { UserRole } from './types/database';
 import type { AppNavId } from './types/layout';
 import {
   buildBookingIntentFromService,
@@ -26,6 +31,7 @@ import {
   type CatalogServiceItem,
   type PendingBookingIntent,
 } from './utils/catalog';
+import { isStaffRole } from './utils/scheduling';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -52,6 +58,50 @@ function resolveInitialGuestAuthView(): 'login' | 'signup' | null {
   return null;
 }
 
+function parseUserRole(value: unknown): UserRole {
+  if (value === 'owner' || value === 'admin' || value === 'client') {
+    return value;
+  }
+  return 'client';
+}
+
+/**
+ * Somente em desenvolvimento local sem variáveis do Supabase configuradas,
+ * permite validar os layouts de Cliente e Proprietária no navegador via query string.
+ * Eliminado do bundle de produção (import.meta.env.DEV === false).
+ */
+function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
+  if (!import.meta.env.DEV || supabase || typeof window === 'undefined') {
+    return null;
+  }
+  const param = new URLSearchParams(window.location.search).get('previewRole');
+  if (param === 'owner' || param === 'admin') {
+    return {
+      id: 'preview-owner-id',
+      role: param,
+      fullName:
+        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora M&Q',
+      email:
+        param === 'owner'
+          ? 'mariane@mqdesigner.com'
+          : 'admin@mqdesigner.com',
+      cpf: '12345678909',
+      phone: '69999990000',
+    };
+  }
+  if (param === 'client') {
+    return {
+      id: 'preview-client-id',
+      role: 'client',
+      fullName: 'Camila Ferreira',
+      email: 'camila@cliente.com',
+      cpf: '12345678909',
+      phone: '69991112222',
+    };
+  }
+  return null;
+}
+
 export default function App() {
   const viewport = useBreakpoint();
 
@@ -62,30 +112,39 @@ export default function App() {
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() => (isNonRootPathname() ? { state: 'checking' } : { state: 'public' }));
 
+  const initialPreviewUser = useMemo(() => resolveDevPreviewUser(), []);
+
+  // Sessão ativa com papel verificado no banco (profiles.role)
+  const [authLoading, setAuthLoading] = useState<boolean>(() =>
+    Boolean(supabase),
+  );
+  const [userSummary, setUserSummary] =
+    useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
+
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
+    const initialRole = initialPreviewUser?.role ?? 'client';
     if (typeof window === 'undefined') {
-      return DEFAULT_SLOT_ID;
+      return getDefaultSlotForRole(initialRole);
     }
-    return resolveSlotByHash(window.location.hash);
+    return resolveSlotForRole(window.location.hash, initialRole);
   });
 
   // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
   const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
-    () => resolveInitialGuestAuthView(),
+    () => (initialPreviewUser ? null : resolveInitialGuestAuthView()),
   );
 
   // Intenção de agendamento preservada ao direcionar usuária deslogada para autenticação
   const [pendingBookingIntent, setPendingBookingIntent] =
     useState<PendingBookingIntent | null>(() => loadBookingIntentFromSession());
 
-  // Sessão da cliente autenticada e versão vigente dos Termos LGPD
-  const [authLoading, setAuthLoading] = useState<boolean>(() =>
-    Boolean(supabase),
-  );
-  const [userSummary, setUserSummary] =
-    useState<AuthenticatedClientSummary | null>(null);
   const [terms, setTerms] = useState<ActiveTermsVersion>(FALLBACK_LGPD_TERMS);
   const [termsLoading, setTermsLoading] = useState<boolean>(false);
+
+  const roleSlots = useMemo(
+    () => getSlotsForRole(userSummary?.role ?? 'client'),
+    [userSummary?.role],
+  );
 
   useEffect(() => {
     if (!isNonRootPathname()) {
@@ -165,7 +224,7 @@ export default function App() {
     };
   }, [portalStatus.state]);
 
-  // Sincroniza sessão ativa do Supabase Auth e restaura intenção de agendamento ao autenticar
+  // Sincroniza sessão ativa do Supabase Auth e identifica o papel real (owner | admin | client)
   useEffect(() => {
     const client = supabase;
     if (!client) {
@@ -184,11 +243,19 @@ export default function App() {
       }
 
       const meta = currentSession.user.user_metadata ?? {};
-      const fallback: AuthenticatedClientSummary = {
+      const appMeta = currentSession.user.app_metadata ?? {};
+      // Nunca confia em user_metadata para privilégios; fallback usa apenas app_metadata gerenciado pelo servidor
+      const fallbackRole = parseUserRole(appMeta.role);
+
+      const fallback: AuthenticatedUserSummary = {
+        id: currentSession.user.id,
+        role: fallbackRole,
         fullName:
           typeof meta.full_name === 'string' && meta.full_name.trim()
             ? meta.full_name
-            : 'Cliente',
+            : fallbackRole === 'client'
+              ? 'Cliente'
+              : 'Administradora',
         email: currentSession.user.email ?? '',
         cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
         phone: typeof meta.phone === 'string' ? meta.phone : '',
@@ -196,26 +263,54 @@ export default function App() {
 
       const { data: profile } = await client
         .from('profiles')
-        .select('full_name, email, cpf, phone')
+        .select('id, role, full_name, email, cpf, phone, is_active')
         .eq('id', currentSession.user.id)
         .maybeSingle();
 
       if (!active) return;
-      if (profile) {
-        setUserSummary({
-          fullName: profile.full_name,
-          email: profile.email,
-          cpf: profile.cpf,
-          phone: profile.phone,
-        });
-      } else {
-        setUserSummary(fallback);
+
+      if (profile && profile.is_active === false) {
+        await client.auth.signOut();
+        if (!active) return;
+        setUserSummary(null);
+        setAuthLoading(false);
+        return;
       }
 
+      const hydrated: AuthenticatedUserSummary = profile
+        ? {
+            id: profile.id,
+            role: parseUserRole(profile.role),
+            fullName: profile.full_name,
+            email: profile.email,
+            cpf: profile.cpf,
+            phone: profile.phone,
+          }
+        : fallback;
+
+      setUserSummary(hydrated);
       setGuestAuthView(null);
-      if (loadBookingIntentFromSession()) {
+
+      // Direciona automaticamente conforme o perfil real identificado no banco
+      if (isStaffRole(hydrated.role)) {
+        const requestedHash =
+          typeof window !== 'undefined' ? window.location.hash : '';
+        const target = requestedHash
+          ? resolveSlotForRole(requestedHash, hydrated.role)
+          : getDefaultSlotForRole(hydrated.role);
+        setActiveSlotId(target);
+      } else if (loadBookingIntentFromSession()) {
         setActiveSlotId('agendar');
+      } else {
+        const requestedHash =
+          typeof window !== 'undefined' ? window.location.hash : '';
+        setActiveSlotId(
+          requestedHash
+            ? resolveSlotForRole(requestedHash, hydrated.role)
+            : getDefaultSlotForRole(hydrated.role),
+        );
       }
+
       setAuthLoading(false);
     };
 
@@ -245,20 +340,24 @@ export default function App() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      const authHash = resolveInitialGuestAuthView();
-      if (authHash) {
-        setGuestAuthView(authHash);
-        return;
+      if (!userSummary) {
+        const authHash = resolveInitialGuestAuthView();
+        if (authHash) {
+          setGuestAuthView(authHash);
+          return;
+        }
+        setGuestAuthView(null);
       }
-      setGuestAuthView(null);
-      setActiveSlotId(resolveSlotByHash(window.location.hash));
+      setActiveSlotId(
+        resolveSlotForRole(window.location.hash, userSummary?.role ?? 'client'),
+      );
     };
 
     window.addEventListener('hashchange', handleHashChange);
     return () => {
       window.removeEventListener('hashchange', handleHashChange);
     };
-  }, []);
+  }, [userSummary]);
 
   if (portalStatus.state === 'checking') {
     return <div className="h-dvh w-full overflow-hidden bg-mq-black" />;
@@ -282,7 +381,7 @@ export default function App() {
 
   const handleSelectSlot = (slotId: AppNavId) => {
     setActiveSlotId(slotId);
-    const targetSlot = NAV_SLOTS.find((slot) => slot.id === slotId);
+    const targetSlot = roleSlots.find((slot) => slot.id === slotId);
     if (targetSlot && typeof window !== 'undefined') {
       window.history.replaceState(null, '', targetSlot.path);
     }
@@ -317,6 +416,11 @@ export default function App() {
       return;
     }
 
+    if (isStaffRole(userSummary.role)) {
+      handleSelectSlot('admin-agenda');
+      return;
+    }
+
     handleSelectSlot('agendar');
   };
 
@@ -332,7 +436,7 @@ export default function App() {
     }
     setUserSummary(null);
     setGuestAuthView(null);
-    setActiveSlotId(DEFAULT_SLOT_ID);
+    setActiveSlotId('servicos');
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/');
     }
@@ -352,7 +456,6 @@ export default function App() {
           onBack={handleBackToShowcase}
           onAuthenticated={() => {
             setGuestAuthView(null);
-            handleSelectSlot(pendingBookingIntent ? 'agendar' : 'servicos');
           }}
         />
       );
@@ -389,7 +492,7 @@ export default function App() {
     );
   }
 
-  // MODO CLIENTE AUTENTICADA (Shell completo Mobile/Desktop em 100dvh)
+  // MODO AUTENTICADO (Cliente ou Administrador/Proprietária em Shell Mobile/Desktop 100dvh)
   const workspace = (
     <CleanModuleCanvas
       activeSlotId={activeSlotId}
@@ -408,7 +511,7 @@ export default function App() {
   if (viewport.deviceMode === 'mobile') {
     return (
       <MobileShell
-        slots={NAV_SLOTS}
+        slots={roleSlots}
         activeSlotId={activeSlotId}
         onSelectSlot={handleSelectSlot}
         onOpenAuth={handleOpenAuth}
@@ -422,7 +525,7 @@ export default function App() {
 
   return (
     <DesktopShell
-      slots={NAV_SLOTS}
+      slots={roleSlots}
       activeSlotId={activeSlotId}
       onSelectSlot={handleSelectSlot}
       onOpenAuth={handleOpenAuth}

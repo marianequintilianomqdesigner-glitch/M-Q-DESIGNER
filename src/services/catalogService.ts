@@ -172,24 +172,42 @@ export async function fetchPublicCatalog(): Promise<{
   }
 }
 
-function buildAdminHeaders(sessionToken: string | null): Record<string, string> {
+async function resolveAdminHeaders(
+  sessionToken: string | null,
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
   if (sessionToken) {
     headers.Authorization = `Bearer ${sessionToken}`;
+    return headers;
+  }
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) {
+      headers.Authorization = `Bearer ${data.session.access_token}`;
+    }
   }
   return headers;
 }
+
+let previewAdminServicesStore: CatalogServiceItem[] = [...PREVIEW_SERVICES];
 
 export async function fetchAdminCatalog(sessionToken: string | null): Promise<{
   readonly categories: ServiceCategoryItem[];
   readonly services: CatalogServiceItem[];
 }> {
+  if (!supabase && !sessionToken) {
+    return {
+      categories: [...PREVIEW_CATEGORIES],
+      services: [...previewAdminServicesStore],
+    };
+  }
+
   const response = await fetch('/api/admin/services', {
     method: 'GET',
     credentials: 'same-origin',
-    headers: buildAdminHeaders(sessionToken),
+    headers: await resolveAdminHeaders(sessionToken),
   });
 
   const data = (await response.json()) as {
@@ -215,11 +233,46 @@ export async function createAdminService(
   sessionToken: string | null,
   draft: ServiceDraftInput,
 ): Promise<RawServiceRow> {
+  if (!supabase && !sessionToken) {
+    const cat = PREVIEW_CATEGORIES.find((c) => c.id === draft.categoryId);
+    const id = `preview-svc-${Date.now()}`;
+    previewAdminServicesStore = [
+      {
+        id,
+        categoryId: draft.categoryId,
+        categorySlug: cat?.slug ?? 'manicure',
+        categoryName: cat?.name ?? 'Manicure',
+        name: draft.name,
+        description: draft.description,
+        price: draft.price,
+        durationMinutes: draft.durationMinutes,
+        bufferMinutes: draft.bufferMinutes,
+        allowedPeriods: [...draft.allowedPeriods],
+        isPublished: draft.isPublished,
+        isFeatured: draft.isFeatured,
+        media: [],
+      },
+      ...previewAdminServicesStore,
+    ];
+    return {
+      id,
+      category_id: draft.categoryId,
+      name: draft.name,
+      description: draft.description,
+      price: draft.price,
+      duration_minutes: draft.durationMinutes,
+      buffer_minutes: draft.bufferMinutes,
+      allowed_periods: [...draft.allowedPeriods],
+      is_published: draft.isPublished,
+      is_featured: draft.isFeatured,
+    };
+  }
+
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
-      ...buildAdminHeaders(sessionToken),
+      ...(await resolveAdminHeaders(sessionToken)),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -246,11 +299,42 @@ export async function updateAdminService(
   serviceId: string,
   patch: Partial<ServiceDraftInput>,
 ): Promise<RawServiceRow> {
+  if (!supabase && !sessionToken) {
+    let found: CatalogServiceItem | null = null;
+    previewAdminServicesStore = previewAdminServicesStore.map((item) => {
+      if (item.id !== serviceId) return item;
+      const cat = patch.categoryId
+        ? PREVIEW_CATEGORIES.find((c) => c.id === patch.categoryId)
+        : undefined;
+      found = {
+        ...item,
+        ...patch,
+        categorySlug: cat?.slug ?? item.categorySlug,
+        categoryName: cat?.name ?? item.categoryName,
+      };
+      return found;
+    });
+    if (!found) throw new Error('Serviço não encontrado.');
+    const svc = found as CatalogServiceItem;
+    return {
+      id: svc.id,
+      category_id: svc.categoryId,
+      name: svc.name,
+      description: svc.description,
+      price: svc.price,
+      duration_minutes: svc.durationMinutes,
+      buffer_minutes: svc.bufferMinutes,
+      allowed_periods: [...svc.allowedPeriods],
+      is_published: svc.isPublished,
+      is_featured: svc.isFeatured,
+    };
+  }
+
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers: {
-      ...buildAdminHeaders(sessionToken),
+      ...(await resolveAdminHeaders(sessionToken)),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -276,12 +360,19 @@ export async function deleteAdminService(
   sessionToken: string | null,
   serviceId: string,
 ): Promise<void> {
+  if (!supabase && !sessionToken) {
+    previewAdminServicesStore = previewAdminServicesStore.filter(
+      (item) => item.id !== serviceId,
+    );
+    return;
+  }
+
   const response = await fetch(
     `/api/admin/services?id=${encodeURIComponent(serviceId)}`,
     {
       method: 'DELETE',
       credentials: 'same-origin',
-      headers: buildAdminHeaders(sessionToken),
+      headers: await resolveAdminHeaders(sessionToken),
     },
   );
 
@@ -302,7 +393,7 @@ export async function uploadAdminServiceMedia(
       method: 'POST',
       credentials: 'same-origin',
       headers: {
-        ...buildAdminHeaders(sessionToken),
+        ...(await resolveAdminHeaders(sessionToken)),
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -338,7 +429,7 @@ export async function uploadAdminServiceMedia(
     method: 'POST',
     credentials: 'same-origin',
     headers: {
-      ...buildAdminHeaders(sessionToken),
+      ...(await resolveAdminHeaders(sessionToken)),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -382,7 +473,7 @@ export async function uploadAdminServiceMedia(
     method: 'POST',
     credentials: 'same-origin',
     headers: {
-      ...buildAdminHeaders(sessionToken),
+      ...(await resolveAdminHeaders(sessionToken)),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -424,7 +515,7 @@ export async function deleteAdminServiceMedia(
     {
       method: 'DELETE',
       credentials: 'same-origin',
-      headers: buildAdminHeaders(sessionToken),
+      headers: await resolveAdminHeaders(sessionToken),
     },
   );
 

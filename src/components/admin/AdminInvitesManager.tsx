@@ -8,6 +8,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { supabase } from '../../lib/supabase';
 import type { InvitationStatus, UserRole } from '../../types/database';
 import {
   formatCpf,
@@ -90,24 +91,38 @@ export function AdminInvitesManager({
     readonly message: string;
   } | null>(null);
 
-  const buildAuthHeaders = useCallback((): Record<string, string> => {
+  const resolveAuthHeaders = useCallback(async (): Promise<
+    Record<string, string>
+  > => {
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
     if (sessionToken) {
       headers.Authorization = `Bearer ${sessionToken}`;
+      return headers;
+    }
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) {
+        headers.Authorization = `Bearer ${data.session.access_token}`;
+      }
     }
     return headers;
   }, [sessionToken]);
 
   const loadInvitations = useCallback(async () => {
     if (admin.role !== 'owner') return;
+    if (!sessionToken && !supabase) {
+      setInvitations([]);
+      return;
+    }
     setLoadingList(true);
     try {
+      const headers = await resolveAuthHeaders();
       const response = await fetch('/api/admin/invites', {
         method: 'GET',
         credentials: 'same-origin',
-        headers: buildAuthHeaders(),
+        headers,
       });
       const data = (await response.json()) as {
         invitations?: InvitationItem[];
@@ -119,7 +134,7 @@ export function AdminInvitesManager({
     } finally {
       setLoadingList(false);
     }
-  }, [admin.role, buildAuthHeaders]);
+  }, [admin.role, resolveAuthHeaders, sessionToken]);
 
   useEffect(() => {
     void loadInvitations();
@@ -185,11 +200,12 @@ export function AdminInvitesManager({
 
     setSubmitting(true);
     try {
+      const authHeaders = await resolveAuthHeaders();
       const response = await fetch('/api/admin/create-invite', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
-          ...buildAuthHeaders(),
+          ...authHeaders,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -245,11 +261,12 @@ export function AdminInvitesManager({
     setRevokingId(invitationId);
     setFeedback(null);
     try {
+      const authHeaders = await resolveAuthHeaders();
       const response = await fetch('/api/admin/revoke-invite', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
-          ...buildAuthHeaders(),
+          ...authHeaders,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ invitationId }),

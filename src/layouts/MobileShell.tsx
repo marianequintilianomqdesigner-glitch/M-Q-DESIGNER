@@ -1,26 +1,39 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  Calendar,
+  CalendarCheck,
+  CalendarClock,
+  CalendarPlus,
   Home,
   LogIn,
   LogOut,
   Menu,
+  Scissors,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   User,
+  Users,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
-import type { AppNavId, NavSlot } from '../types/layout';
+import type { UserRole } from '../types/database';
+import type { AppNavId, NavIconKey, NavSlot } from '../types/layout';
+import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 
-export interface AuthenticatedClientSummary {
+export interface AuthenticatedUserSummary {
+  readonly id: string;
+  readonly role: UserRole;
   readonly fullName: string;
   readonly email: string;
   readonly cpf: string;
   readonly phone: string;
 }
+
+/** Alias mantido para compatibilidade com importações existentes. */
+export type AuthenticatedClientSummary = AuthenticatedUserSummary;
 
 interface MobileShellProps {
   readonly slots: readonly NavSlot[];
@@ -28,15 +41,21 @@ interface MobileShellProps {
   readonly onSelectSlot: (slotId: AppNavId) => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
-  readonly user: AuthenticatedClientSummary | null;
+  readonly user: AuthenticatedUserSummary | null;
   readonly children: ReactNode;
 }
 
-const NAV_ICONS: Record<AppNavId, LucideIcon> = {
-  inicio: Home,
-  servicos: Sparkles,
-  agendar: Calendar,
-  perfil: User,
+export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
+  home: Home,
+  sparkles: Sparkles,
+  'calendar-plus': CalendarPlus,
+  'calendar-check': CalendarCheck,
+  'calendar-clock': CalendarClock,
+  scissors: Scissors,
+  sliders: SlidersHorizontal,
+  users: Users,
+  user: User,
+  shield: ShieldCheck,
 };
 
 export function MobileShell({
@@ -70,12 +89,20 @@ export function MobileShell({
     setDrawerOpen(false);
   };
 
+  const staff = user ? isStaffRole(user.role) : false;
+  const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
+  const defaultSlotId = slots[0]?.id ?? 'servicos';
+  const bottomSlots = slots.filter(
+    (slot) => slot.showInMobileBottomBar !== false,
+  );
+
   return (
     <div
       data-testid="mobile-shell"
+      data-user-role={user?.role ?? 'guest'}
       className="relative flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Topbar fixa de 56px com botão de barra lateral, logo oficial e ações equivalentes ao desktop */}
+      {/* Topbar fixa de 56px com botão de barra lateral, logo oficial e ícones adaptados ao papel */}
       <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-charcoal px-3">
         <div className="flex min-w-0 items-center gap-2">
           <button
@@ -90,18 +117,25 @@ export function MobileShell({
           </button>
 
           <a
-            href="#inicio"
+            href={slots[0]?.path ?? '#servicos'}
             onClick={(event) => {
               event.preventDefault();
-              onSelectSlot('inicio');
+              onSelectSlot(defaultSlotId);
             }}
             className="flex min-w-0 items-center gap-2"
-            aria-label="Mariane Quintiliano — Início"
+            aria-label="Mariane Quintiliano — Tela principal"
           >
             <BrandLogo size="sm" />
-            <span className="truncate font-display text-base font-semibold tracking-wide text-mq-white">
-              Mariane Quintiliano
-            </span>
+            <div className="min-w-0">
+              <span className="block truncate font-display text-sm font-semibold leading-tight tracking-wide text-mq-white">
+                Mariane Quintiliano
+              </span>
+              {staff && (
+                <span className="block truncate text-[10px] font-semibold tracking-wider text-mq-gold">
+                  {roleLabel}
+                </span>
+              )}
+            </div>
           </a>
         </div>
 
@@ -112,14 +146,22 @@ export function MobileShell({
             <button
               type="button"
               onClick={() => onSelectSlot('perfil')}
-              aria-label="Abrir perfil"
+              aria-label={
+                staff ? 'Abrir conta administrativa' : 'Abrir conta de cliente'
+              }
               className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                 activeSlotId === 'perfil'
                   ? 'border-mq-gold bg-mq-black text-mq-gold'
-                  : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
+                  : staff
+                    ? 'border-mq-gold/45 bg-mq-black text-mq-gold hover:border-mq-gold'
+                    : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
               }`}
             >
-              <User size={16} aria-hidden="true" />
+              {staff ? (
+                <ShieldCheck size={16} aria-hidden="true" />
+              ) : (
+                <User size={16} aria-hidden="true" />
+              )}
             </button>
           ) : (
             <button
@@ -157,8 +199,8 @@ export function MobileShell({
                   <p className="truncate font-display text-base font-semibold leading-tight text-mq-white">
                     Mariane Quintiliano
                   </p>
-                  <p className="text-[11px] font-medium tracking-wider text-mq-gold">
-                    Nail Designer
+                  <p className="truncate text-[11px] font-medium tracking-wider text-mq-gold">
+                    {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
                   </p>
                 </div>
               </div>
@@ -178,7 +220,7 @@ export function MobileShell({
               className="flex flex-1 flex-col gap-1.5 p-4"
             >
               {slots.map((slot) => {
-                const Icon = NAV_ICONS[slot.id];
+                const Icon = NAV_ICON_MAP[slot.icon];
                 const isActive = slot.id === activeSlotId;
                 return (
                   <button
@@ -204,6 +246,17 @@ export function MobileShell({
             </nav>
 
             <div className="shrink-0 space-y-2.5 border-t border-mq-border p-4">
+              {user && (
+                <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2">
+                  <p className="truncate text-xs font-semibold text-mq-white">
+                    {user.fullName}
+                  </p>
+                  <p className="text-[11px] font-medium text-mq-gold">
+                    {staff ? `Administrador (${roleLabel})` : 'Cliente'}
+                  </p>
+                </div>
+              )}
+
               <PWAInstallButton />
 
               {user ? (
@@ -248,18 +301,18 @@ export function MobileShell({
         </div>
       )}
 
-      {/* Contêiner central dinâmico: calc(100dvh - 120px) sem rolagem */}
+      {/* Contêiner central dinâmico: calc(100dvh - 120px) sem rolagem global */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black">
         {children}
       </main>
 
-      {/* Bottom Navigation Bar fixa de 64px com alvos táteis >= 44px */}
+      {/* Bottom Navigation Bar fixa de 64px com 4 alvos táteis adaptados ao perfil */}
       <nav
         aria-label="Navegação inferior mobile"
         className="grid h-[64px] shrink-0 grid-cols-4 items-center border-t border-mq-border bg-mq-charcoal px-2"
       >
-        {slots.map((slot) => {
-          const Icon = NAV_ICONS[slot.id];
+        {bottomSlots.map((slot) => {
+          const Icon = NAV_ICON_MAP[slot.icon];
           const isActive = slot.id === activeSlotId;
           return (
             <button

@@ -1,18 +1,14 @@
 import type { ReactNode } from 'react';
-import {
-  Calendar,
-  Home,
-  LogIn,
-  LogOut,
-  Sparkles,
-  User,
-  type LucideIcon,
-} from 'lucide-react';
+import { LogIn, LogOut, ShieldCheck, User } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import type { AppNavId, NavSlot } from '../types/layout';
-import type { AuthenticatedClientSummary } from './MobileShell';
+import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
+import {
+  NAV_ICON_MAP,
+  type AuthenticatedUserSummary,
+} from './MobileShell';
 
 interface DesktopShellProps {
   readonly slots: readonly NavSlot[];
@@ -20,16 +16,9 @@ interface DesktopShellProps {
   readonly onSelectSlot: (slotId: AppNavId) => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
-  readonly user: AuthenticatedClientSummary | null;
+  readonly user: AuthenticatedUserSummary | null;
   readonly children: ReactNode;
 }
-
-const NAV_ICONS: Record<AppNavId, LucideIcon> = {
-  inicio: Home,
-  servicos: Sparkles,
-  agendar: Calendar,
-  perfil: User,
-};
 
 export function DesktopShell({
   slots,
@@ -42,24 +31,28 @@ export function DesktopShell({
 }: DesktopShellProps) {
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
-  const firstName = user?.fullName.trim().split(/\s+/)[0] || 'Perfil';
+  const firstName = user?.fullName.trim().split(/\s+/)[0] || 'Conta';
+  const staff = user ? isStaffRole(user.role) : false;
+  const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
+  const defaultSlotId = slots[0]?.id ?? 'servicos';
 
   return (
     <div
       data-testid="desktop-shell"
+      data-user-role={user?.role ?? 'guest'}
       className="flex h-dvh w-full overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Sidebar fixa de 240px com identidade visual oficial */}
+      {/* Sidebar fixa de 240px com identidade visual e ícones adaptados ao papel */}
       <aside
         aria-label="Barra lateral de navegação"
         className="flex h-full w-[240px] shrink-0 flex-col border-r border-mq-border bg-mq-charcoal"
       >
         <div className="flex h-[68px] shrink-0 items-center border-b border-mq-border px-4">
           <a
-            href="#inicio"
+            href={slots[0]?.path ?? '#servicos'}
             onClick={(event) => {
               event.preventDefault();
-              onSelectSlot('inicio');
+              onSelectSlot(defaultSlotId);
             }}
             className="flex min-w-0 items-center gap-3"
           >
@@ -68,8 +61,8 @@ export function DesktopShell({
               <span className="truncate font-display text-base font-semibold leading-tight tracking-wide text-mq-white">
                 Mariane Quintiliano
               </span>
-              <span className="text-[11px] font-medium tracking-wider text-mq-gold">
-                Nail Designer
+              <span className="truncate text-[11px] font-medium tracking-wider text-mq-gold">
+                {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
               </span>
             </span>
           </a>
@@ -80,7 +73,7 @@ export function DesktopShell({
           aria-label="Menu principal"
         >
           {slots.map((slot) => {
-            const Icon = NAV_ICONS[slot.id];
+            const Icon = NAV_ICON_MAP[slot.icon];
             const isActive = slot.id === activeSlotId;
             return (
               <button
@@ -132,9 +125,16 @@ export function DesktopShell({
       {/* Coluna principal: Header 60px + Workspace 100% altura útil sem rolagem */}
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-[60px] shrink-0 items-center justify-between gap-6 border-b border-mq-border bg-mq-charcoal px-6">
-          <span className="font-display text-xl font-semibold text-mq-white whitespace-nowrap">
-            {activeSlot?.label}
-          </span>
+          <div className="flex min-w-0 items-baseline gap-3">
+            <span className="truncate font-display text-xl font-semibold text-mq-white whitespace-nowrap">
+              {activeSlot?.stageLabel ?? activeSlot?.label}
+            </span>
+            {staff && (
+              <span className="hidden text-xs font-medium text-mq-gold xl:inline">
+                {roleLabel}
+              </span>
+            )}
+          </div>
 
           <div className="flex shrink-0 items-center gap-3">
             <NotificationsButton />
@@ -143,15 +143,28 @@ export function DesktopShell({
               <button
                 type="button"
                 onClick={() => onSelectSlot('perfil')}
-                aria-label="Abrir perfil"
+                aria-label={
+                  staff
+                    ? 'Abrir conta administrativa'
+                    : 'Abrir conta de cliente'
+                }
                 className={`flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   activeSlotId === 'perfil'
                     ? 'border-mq-gold bg-mq-black text-mq-gold'
-                    : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
+                    : staff
+                      ? 'border-mq-gold/45 bg-mq-black text-mq-gold hover:border-mq-gold'
+                      : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
                 }`}
               >
-                <User size={16} aria-hidden="true" />
+                {staff ? (
+                  <ShieldCheck size={16} aria-hidden="true" />
+                ) : (
+                  <User size={16} aria-hidden="true" />
+                )}
                 <span>{firstName}</span>
+                <span className="text-[11px] text-mq-muted">
+                  · {roleLabel}
+                </span>
               </button>
             ) : (
               <button

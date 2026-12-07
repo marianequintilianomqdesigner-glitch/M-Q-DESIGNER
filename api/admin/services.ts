@@ -22,6 +22,17 @@ import {
   validateServiceWritePayload,
 } from '../../server/lib/mediaValidation.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import type { Database } from '../../src/types/database.ts';
+import {
+  addMinutesToTime,
+  DEFAULT_BUSINESS_SETTINGS,
+  isValidIsoDate,
+  normalizeTimeHHMM,
+  rangesOverlap,
+  timeToMinutes,
+  validateBusinessSettingsInput,
+  type AppointmentStatus,
+} from '../../src/utils/scheduling.ts';
 
 const DEFAULT_CATEGORIES = [
   { name: 'Manicure', slug: 'manicure', sort_order: 1, is_active: true },
@@ -103,9 +114,99 @@ export default async function handler(
   }
 
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+  const resource = readQueryParam(req, 'resource').trim().toLowerCase();
 
-  // GET: lista categorias (garantindo as 4 oficiais) + serviços (inclusive rascunhos) + mídias
+  // GET: lista agendamentos/reservas, configurações de horários ou catálogo de serviços
   if (method === 'GET') {
+    if (resource === 'settings') {
+      const { data: settingsRow } = await supabaseAdmin
+        .from('business_settings')
+        .select(
+          'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
+        )
+        .limit(1)
+        .maybeSingle();
+
+      res.status(200).json({
+        ok: true,
+        settings: settingsRow ?? {
+          studio_name: DEFAULT_BUSINESS_SETTINGS.studioName,
+          phone_whatsapp: DEFAULT_BUSINESS_SETTINGS.phoneWhatsapp,
+          cancellation_limit_hours: DEFAULT_BUSINESS_SETTINGS.cancellationLimitHours,
+          slot_interval_minutes: DEFAULT_BUSINESS_SETTINGS.slotIntervalMinutes,
+          morning_start: DEFAULT_BUSINESS_SETTINGS.morningStart,
+          morning_end: DEFAULT_BUSINESS_SETTINGS.morningEnd,
+          afternoon_start: DEFAULT_BUSINESS_SETTINGS.afternoonStart,
+          afternoon_end: DEFAULT_BUSINESS_SETTINGS.afternoonEnd,
+          night_start: DEFAULT_BUSINESS_SETTINGS.nightStart,
+          night_end: DEFAULT_BUSINESS_SETTINGS.nightEnd,
+        },
+      });
+      return;
+    }
+
+    if (resource === 'appointments') {
+      const [
+        { data: appointments, error: appErr },
+        { data: profiles },
+        { data: services },
+        { data: settingsRow },
+      ] = await Promise.all([
+        supabaseAdmin
+          .from('appointments')
+          .select(
+            'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
+          )
+          .order('scheduled_date', { ascending: false })
+          .order('start_time', { ascending: false }),
+        supabaseAdmin
+          .from('profiles')
+          .select('id, full_name, phone, email, role')
+          .order('full_name', { ascending: true }),
+        supabaseAdmin
+          .from('services')
+          .select(
+            'id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
+          )
+          .order('name', { ascending: true }),
+        supabaseAdmin
+          .from('business_settings')
+          .select(
+            'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
+          )
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      if (appErr) {
+        res.status(500).json({ error: 'Falha ao carregar agendamentos e reservas.' });
+        return;
+      }
+
+      const profileMap = new Map(
+        (profiles ?? []).map((p) => [p.id, p]),
+      );
+
+      const enriched = (appointments ?? []).map((row) => {
+        const client = profileMap.get(row.client_id);
+        return {
+          ...row,
+          client_name: client?.full_name ?? 'Cliente',
+          client_phone: client?.phone ?? '',
+          client_email: client?.email ?? '',
+        };
+      });
+
+      res.status(200).json({
+        ok: true,
+        appointments: enriched,
+        clients: profiles ?? [],
+        services: services ?? [],
+        settings: settingsRow ?? null,
+      });
+      return;
+    }
+
     let { data: categories, error: catError } = await supabaseAdmin
       .from('service_categories')
       .select('id, name, slug, sort_order, is_active')
@@ -157,10 +258,124 @@ export default async function handler(
     return;
   }
 
-  // POST: criar serviço, subir mídia comprimida (<500KB) ou gerar URL assinada para vídeo (<=5MB)
+  // POST: criar serviço, criar agendamento manual ou subir mídia
   if (method === 'POST') {
     const body = readJsonBody<Record<string, unknown>>(req);
     const action = typeof body.action === 'string' ? body.action : 'create-service';
+
+    if (action === 'create-appointment') {
+      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      const serviceId =
+        typeof body.serviceId === 'string' && isUuid(body.serviceId)
+          ? body.serviceId.trim()
+          : null;
+      const serviceName =
+        typeof body.serviceName === 'string' ? body.serviceName.trim().slice(0, 140) : '';
+      const price = Number(body.price);
+      const durationMinutes = Math.round(Number(body.durationMinutes));
+      const scheduledDate =
+        typeof body.scheduledDate === 'string' ? body.scheduledDate.trim() : '';
+      const startTime = normalizeTimeHHMM(
+        typeof body.startTime === 'string' ? body.startTime : '',
+      );
+      const requestedEndTime = normalizeTimeHHMM(
+        typeof body.endTime === 'string' ? body.endTime : '',
+      );
+      const status = (
+        typeof body.status === 'string' &&
+        ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'].includes(body.status)
+          ? body.status
+          : 'confirmed'
+      ) as AppointmentStatus;
+      const notes =
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
+
+      if (!isUuid(clientId)) {
+        res.status(400).json({ error: 'Selecione uma cliente válida para o agendamento.' });
+        return;
+      }
+      if (serviceName.length < 2) {
+        res.status(400).json({ error: 'Informe o nome do serviço do agendamento.' });
+        return;
+      }
+      if (!Number.isFinite(price) || price < 0 || price > 99_999.99) {
+        res.status(400).json({ error: 'Informe um valor válido em Reais.' });
+        return;
+      }
+      if (!Number.isFinite(durationMinutes) || durationMinutes <= 0 || durationMinutes > 720) {
+        res.status(400).json({ error: 'A duração deve estar entre 1 e 720 minutos.' });
+        return;
+      }
+      if (!isValidIsoDate(scheduledDate) || !startTime) {
+        res.status(400).json({ error: 'Informe data e horário inicial válidos.' });
+        return;
+      }
+
+      const endTime = requestedEndTime ?? addMinutesToTime(startTime, durationMinutes);
+      if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+        res.status(400).json({ error: 'O horário de término deve ser maior que o início.' });
+        return;
+      }
+
+      if (['pending', 'confirmed', 'completed'].includes(status)) {
+        const { data: dayRows } = await supabaseAdmin
+          .from('appointments')
+          .select('id, start_time, end_time')
+          .eq('scheduled_date', scheduledDate)
+          .in('status', ['pending', 'confirmed', 'completed']);
+
+        const conflict = (dayRows ?? []).some((row) =>
+          rangesOverlap(
+            timeToMinutes(startTime),
+            timeToMinutes(endTime),
+            timeToMinutes(row.start_time),
+            timeToMinutes(row.end_time),
+          ),
+        );
+
+        if (conflict) {
+          res.status(409).json({
+            error: 'Já existe um atendimento ativo neste horário. Escolha outro horário.',
+          });
+          return;
+        }
+      }
+
+      const { data: created, error: createErr } = await supabaseAdmin
+        .from('appointments')
+        .insert({
+          client_id: clientId,
+          service_id: serviceId,
+          service_name: serviceName,
+          price: Math.round(price * 100) / 100,
+          duration_minutes: durationMinutes,
+          scheduled_date: scheduledDate,
+          start_time: `${startTime}:00`,
+          end_time: `${endTime}:00`,
+          status,
+          notes: notes || null,
+        })
+        .select(
+          'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
+        )
+        .single();
+
+      if (createErr || !created) {
+        res.status(500).json({ error: 'Não foi possível criar o agendamento.' });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_appointment_created',
+        resource: 'appointments',
+        details: { appointment_id: created.id, scheduled_date: scheduledDate, start_time: startTime },
+        ip_address: ipHash,
+      });
+
+      res.status(201).json({ ok: true, appointment: created });
+      return;
+    }
 
     if (action === 'upload-media') {
       const serviceId = body.serviceId;
@@ -429,9 +644,267 @@ export default async function handler(
     return;
   }
 
-  // PATCH: edição rápida ou toggle instantâneo (is_published / is_featured)
+  // PATCH: edição de serviço, agendamento/reserva ou horários de funcionamento
   if (method === 'PATCH') {
     const body = readJsonBody<Record<string, unknown>>(req);
+    const action = typeof body.action === 'string' ? body.action : 'update-service';
+
+    if (action === 'update-settings') {
+      const validated = validateBusinessSettingsInput(body);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const payload = {
+        studio_name: validated.data.studioName,
+        phone_whatsapp: validated.data.phoneWhatsapp || null,
+        cancellation_limit_hours: validated.data.cancellationLimitHours,
+        slot_interval_minutes: validated.data.slotIntervalMinutes,
+        morning_start: validated.data.morningStart
+          ? `${validated.data.morningStart}:00`
+          : null,
+        morning_end: validated.data.morningEnd
+          ? `${validated.data.morningEnd}:00`
+          : null,
+        afternoon_start: validated.data.afternoonStart
+          ? `${validated.data.afternoonStart}:00`
+          : null,
+        afternoon_end: validated.data.afternoonEnd
+          ? `${validated.data.afternoonEnd}:00`
+          : null,
+        night_start: validated.data.nightStart
+          ? `${validated.data.nightStart}:00`
+          : null,
+        night_end: validated.data.nightEnd
+          ? `${validated.data.nightEnd}:00`
+          : null,
+      };
+
+      const { data: existingSettings } = await supabaseAdmin
+        .from('business_settings')
+        .select('id')
+        .limit(1)
+        .maybeSingle();
+
+      const mutation = existingSettings
+        ? await supabaseAdmin
+            .from('business_settings')
+            .update(payload)
+            .eq('id', existingSettings.id)
+            .select(
+              'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
+            )
+            .single()
+        : await supabaseAdmin
+            .from('business_settings')
+            .insert(payload)
+            .select(
+              'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
+            )
+            .single();
+
+      if (mutation.error || !mutation.data) {
+        res.status(500).json({ error: 'Falha ao salvar os horários de funcionamento.' });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'business_settings_updated',
+        resource: 'business_settings',
+        details: { settings_id: mutation.data.id },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, settings: mutation.data });
+      return;
+    }
+
+    if (action === 'update-appointment') {
+      const appointmentId = body.id;
+      if (!isUuid(appointmentId)) {
+        res.status(400).json({ error: 'Identificador de agendamento inválido.' });
+        return;
+      }
+
+      const { data: current } = await supabaseAdmin
+        .from('appointments')
+        .select(
+          'id, scheduled_date, start_time, end_time, duration_minutes, status',
+        )
+        .eq('id', appointmentId)
+        .maybeSingle();
+
+      if (!current) {
+        res.status(404).json({ error: 'Agendamento não encontrado.' });
+        return;
+      }
+
+      const patch: Database['public']['Tables']['appointments']['Update'] = {};
+
+      if ('serviceId' in body) {
+        patch.service_id =
+          typeof body.serviceId === 'string' && isUuid(body.serviceId)
+            ? body.serviceId.trim()
+            : null;
+      }
+      if ('serviceName' in body) {
+        const name = typeof body.serviceName === 'string' ? body.serviceName.trim() : '';
+        if (name.length < 2 || name.length > 140) {
+          res.status(400).json({ error: 'Informe um nome de serviço válido.' });
+          return;
+        }
+        patch.service_name = name;
+      }
+      if ('price' in body) {
+        const price = Number(body.price);
+        if (!Number.isFinite(price) || price < 0 || price > 99_999.99) {
+          res.status(400).json({ error: 'Informe um preço válido em Reais.' });
+          return;
+        }
+        patch.price = Math.round(price * 100) / 100;
+      }
+      if ('durationMinutes' in body) {
+        const dur = Math.round(Number(body.durationMinutes));
+        if (!Number.isFinite(dur) || dur <= 0 || dur > 720) {
+          res.status(400).json({ error: 'A duração deve estar entre 1 e 720 minutos.' });
+          return;
+        }
+        patch.duration_minutes = dur;
+      }
+      if ('scheduledDate' in body) {
+        const dt = typeof body.scheduledDate === 'string' ? body.scheduledDate.trim() : '';
+        if (!isValidIsoDate(dt)) {
+          res.status(400).json({ error: 'Informe uma data válida (AAAA-MM-DD).' });
+          return;
+        }
+        patch.scheduled_date = dt;
+      }
+      if ('startTime' in body) {
+        const st = normalizeTimeHHMM(
+          typeof body.startTime === 'string' ? body.startTime : '',
+        );
+        if (!st) {
+          res.status(400).json({ error: 'Informe um horário inicial válido.' });
+          return;
+        }
+        patch.start_time = `${st}:00`;
+      }
+      if ('endTime' in body) {
+        const et = normalizeTimeHHMM(
+          typeof body.endTime === 'string' ? body.endTime : '',
+        );
+        if (!et) {
+          res.status(400).json({ error: 'Informe um horário de término válido.' });
+          return;
+        }
+        patch.end_time = `${et}:00`;
+      }
+      if ('status' in body) {
+        const st = typeof body.status === 'string' ? body.status : '';
+        if (
+          st !== 'pending' &&
+          st !== 'confirmed' &&
+          st !== 'completed' &&
+          st !== 'cancelled' &&
+          st !== 'no_show'
+        ) {
+          res.status(400).json({ error: 'Status de agendamento inválido.' });
+          return;
+        }
+        patch.status = st as AppointmentStatus;
+      }
+      if ('notes' in body) {
+        const n = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
+        patch.notes = n || null;
+      }
+      if ('cancellationReason' in body) {
+        const cr =
+          typeof body.cancellationReason === 'string'
+            ? body.cancellationReason.trim().slice(0, 300)
+            : '';
+        patch.cancellation_reason = cr || null;
+      }
+
+      if (Object.keys(patch).length === 0) {
+        res.status(400).json({ error: 'Nenhuma alteração informada.' });
+        return;
+      }
+
+      const effectiveDate = String(patch.scheduled_date ?? current.scheduled_date);
+      const effectiveStart = normalizeTimeHHMM(
+        String(patch.start_time ?? current.start_time),
+      )!;
+      const effectiveDuration = Number(
+        patch.duration_minutes ?? current.duration_minutes,
+      );
+      let effectiveEnd = normalizeTimeHHMM(
+        String(patch.end_time ?? current.end_time),
+      )!;
+
+      if (('start_time' in patch || 'duration_minutes' in patch) && !('end_time' in patch)) {
+        effectiveEnd = addMinutesToTime(effectiveStart, effectiveDuration);
+        patch.end_time = `${effectiveEnd}:00`;
+      }
+
+      if (timeToMinutes(effectiveEnd) <= timeToMinutes(effectiveStart)) {
+        res.status(400).json({ error: 'O horário de término deve ser maior que o início.' });
+        return;
+      }
+
+      const effectiveStatus = String(patch.status ?? current.status);
+      if (['pending', 'confirmed', 'completed'].includes(effectiveStatus)) {
+        const { data: dayRows } = await supabaseAdmin
+          .from('appointments')
+          .select('id, start_time, end_time')
+          .eq('scheduled_date', effectiveDate)
+          .neq('id', appointmentId)
+          .in('status', ['pending', 'confirmed', 'completed']);
+
+        const conflict = (dayRows ?? []).some((row) =>
+          rangesOverlap(
+            timeToMinutes(effectiveStart),
+            timeToMinutes(effectiveEnd),
+            timeToMinutes(row.start_time),
+            timeToMinutes(row.end_time),
+          ),
+        );
+
+        if (conflict) {
+          res.status(409).json({
+            error: 'Conflito de agenda: já existe outro atendimento ativo neste horário.',
+          });
+          return;
+        }
+      }
+
+      const { data: updated, error: updateErr } = await supabaseAdmin
+        .from('appointments')
+        .update(patch)
+        .eq('id', appointmentId)
+        .select(
+          'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
+        )
+        .single();
+
+      if (updateErr || !updated) {
+        res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_appointment_updated',
+        resource: 'appointments',
+        details: { appointment_id: appointmentId, updated_keys: Object.keys(patch) },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, appointment: updated });
+      return;
+    }
+
     const serviceId = body.id;
     if (!isUuid(serviceId)) {
       res.status(400).json({ error: 'Identificador de serviço inválido.' });
@@ -473,13 +946,44 @@ export default async function handler(
     return;
   }
 
-  // DELETE: remove mídia específica (?mediaId=...) ou serviço completo (?id=...)
+  // DELETE: remove agendamento (?appointmentId=...), mídia (?mediaId=...) ou serviço (?id=...)
   const body = readJsonBody<Record<string, unknown>>(req);
+  const appointmentId =
+    readQueryParam(req, 'appointmentId') ||
+    (typeof body.appointmentId === 'string' ? body.appointmentId : '');
   const mediaId =
     readQueryParam(req, 'mediaId') ||
     (typeof body.mediaId === 'string' ? body.mediaId : '');
   const serviceId =
     readQueryParam(req, 'id') || (typeof body.id === 'string' ? body.id : '');
+
+  if (appointmentId) {
+    if (!isUuid(appointmentId)) {
+      res.status(400).json({ error: 'Identificador de agendamento inválido.' });
+      return;
+    }
+
+    const { error: delAppErr } = await supabaseAdmin
+      .from('appointments')
+      .delete()
+      .eq('id', appointmentId);
+
+    if (delAppErr) {
+      res.status(500).json({ error: 'Falha ao excluir o agendamento.' });
+      return;
+    }
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: auth.context.profile.id,
+      action: 'admin_appointment_deleted',
+      resource: 'appointments',
+      details: { appointment_id: appointmentId },
+      ip_address: ipHash,
+    });
+
+    res.status(200).json({ ok: true });
+    return;
+  }
 
   if (mediaId) {
     if (!isUuid(mediaId)) {

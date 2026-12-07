@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import type { UserRole } from '../../src/types/database.ts';
 
-export type AdminSubroute = 'login' | 'servicos' | 'convites' | 'aceitar-convite';
+export type AdminSubroute =
+  | 'login'
+  | 'agenda'
+  | 'servicos'
+  | 'horarios'
+  | 'convites'
+  | 'aceitar-convite';
 
 export interface AdminSessionPayload {
   readonly sub: string;
@@ -94,8 +100,14 @@ export function resolveAdminPortalRoute(pathname: string): {
   if (normalized === basePath) {
     return { isAdminPortal: true, subroute: 'login' };
   }
+  if (normalized === `${basePath}/agenda`) {
+    return { isAdminPortal: true, subroute: 'agenda' };
+  }
   if (normalized === `${basePath}/servicos`) {
     return { isAdminPortal: true, subroute: 'servicos' };
+  }
+  if (normalized === `${basePath}/horarios`) {
+    return { isAdminPortal: true, subroute: 'horarios' };
   }
   if (normalized === `${basePath}/convites`) {
     return { isAdminPortal: true, subroute: 'convites' };

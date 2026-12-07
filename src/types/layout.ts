@@ -1,5 +1,6 @@
 /**
- * Tipos de layout responsivo e navegação estrutural da Etapa 0 — Mariane Quintiliano.
+ * Tipos de layout responsivo e navegação estrutural — Mariane Quintiliano.
+ * Suporta papéis distintos (client, admin, owner) com ícones adaptados por contexto.
  */
 
 export type Breakpoint = 'mobile' | 'tablet' | 'desktop' | 'wide';
@@ -16,12 +17,35 @@ export interface ViewportMetrics {
   maxContainerWidthPx: number | null;
 }
 
-export type AppNavId = 'inicio' | 'servicos' | 'agendar' | 'perfil';
+export type AppNavId =
+  | 'inicio'
+  | 'servicos'
+  | 'agendar'
+  | 'reservas'
+  | 'perfil'
+  | 'admin-agenda'
+  | 'admin-servicos'
+  | 'admin-horarios'
+  | 'admin-equipe';
+
+export type NavIconKey =
+  | 'home'
+  | 'sparkles'
+  | 'calendar-plus'
+  | 'calendar-check'
+  | 'calendar-clock'
+  | 'scissors'
+  | 'sliders'
+  | 'users'
+  | 'user'
+  | 'shield';
 
 export interface NavSlot {
   readonly id: AppNavId;
   readonly label: string;
   readonly path: string;
+  readonly icon: NavIconKey;
+  readonly showInMobileBottomBar?: boolean;
   readonly stageLabel: string;
   readonly summary: string;
 }

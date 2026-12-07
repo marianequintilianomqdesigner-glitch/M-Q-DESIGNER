@@ -6,21 +6,28 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  LogOut,
-  ShieldCheck,
-  Sparkles,
-  Users,
 } from 'lucide-react';
+import { useBreakpoint } from '../../hooks/useBreakpoint';
+import { DesktopShell } from '../../layouts/DesktopShell';
+import {
+  MobileShell,
+  type AuthenticatedUserSummary,
+} from '../../layouts/MobileShell';
 import { supabase } from '../../lib/supabase';
+import { getSlotsForRole } from '../../routes/slots';
+import type { AppNavId } from '../../types/layout';
 import { isValidEmail, stripDigits } from '../../utils/validators';
+import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
+import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
 import { AdminInviteRedemption } from './AdminInviteRedemption';
-import { AdminInvitesManager, type AdminUserInfo } from './AdminInvitesManager';
-import { AdminServicesManager } from './AdminServicesManager';
+import type { AdminUserInfo } from './AdminInvitesManager';
 
 export type AdminPortalSubroute =
   | 'login'
+  | 'agenda'
   | 'servicos'
+  | 'horarios'
   | 'convites'
   | 'aceitar-convite';
 
@@ -32,16 +39,47 @@ type AdminAuthStep = 'credentials' | 'otp' | 'forgot';
 
 function derivePortalBasePath(pathname: string): string {
   const cleaned = pathname.replace(/\/+$/, '');
-  if (cleaned.endsWith('/aceitar-convite')) {
-    return cleaned.slice(0, -'/aceitar-convite'.length) || '/';
-  }
-  if (cleaned.endsWith('/convites')) {
-    return cleaned.slice(0, -'/convites'.length) || '/';
-  }
-  if (cleaned.endsWith('/servicos')) {
-    return cleaned.slice(0, -'/servicos'.length) || '/';
+  for (const suffix of [
+    '/aceitar-convite',
+    '/convites',
+    '/servicos',
+    '/agenda',
+    '/horarios',
+  ]) {
+    if (cleaned.endsWith(suffix)) {
+      return cleaned.slice(0, -suffix.length) || '/';
+    }
   }
   return cleaned || '/';
+}
+
+function mapSubrouteToSlot(subroute: AdminPortalSubroute): AppNavId {
+  switch (subroute) {
+    case 'servicos':
+      return 'admin-servicos';
+    case 'horarios':
+      return 'admin-horarios';
+    case 'convites':
+      return 'admin-equipe';
+    case 'agenda':
+    case 'login':
+    default:
+      return 'admin-agenda';
+  }
+}
+
+function mapSlotToSubroute(slotId: AppNavId): AdminPortalSubroute {
+  switch (slotId) {
+    case 'admin-servicos':
+      return 'servicos';
+    case 'admin-horarios':
+      return 'horarios';
+    case 'admin-equipe':
+      return 'convites';
+    case 'admin-agenda':
+    default:
+      return 'agenda';
+  }
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -52,8 +90,12 @@ function formatCountdown(totalSeconds: number): string {
 }
 
 export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
+  const viewport = useBreakpoint();
   const [subroute, setSubroute] =
     useState<AdminPortalSubroute>(initialSubroute);
+  const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() =>
+    mapSubrouteToSlot(initialSubroute),
+  );
 
   const portalBasePath = useMemo(() => {
     if (typeof window === 'undefined') return '/';
@@ -91,7 +133,6 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   // Sessão administrativa autenticada (mantida estritamente em memória + cookie HttpOnly)
   const [adminUser, setAdminUser] = useState<AdminUserInfo | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
-  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(
     initialSubroute !== 'aceitar-convite',
   );
@@ -139,7 +180,6 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           };
           if (data.authenticated && data.admin) {
             setAdminUser(data.admin);
-            setSessionExpiresAt(data.expiresAt ?? null);
           }
         }
       } finally {
@@ -235,7 +275,6 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       // sessão já verificada é liberada e entra direto no portal.
       if (response.ok && data.ok && data.admin) {
         setSessionToken(data.sessionToken ?? null);
-        setSessionExpiresAt(data.expiresAt ?? null);
         setAdminUser(data.admin);
         setPassword('');
         setOtpCode('');
@@ -339,7 +378,6 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       }
 
       setSessionToken(data.sessionToken ?? null);
-      setSessionExpiresAt(data.expiresAt ?? null);
       setAdminUser(data.admin);
       setPassword('');
       setOtpCode('');
@@ -399,170 +437,78 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     } finally {
       setAdminUser(null);
       setSessionToken(null);
-      setSessionExpiresAt(null);
       setAuthStep('credentials');
       setFeedback(null);
     }
   };
 
-  // Tela Autenticada do Portal Administrativo (100dvh sem scroll global)
+  // Tela Autenticada do Portal Administrativo (Shell unificado Mobile/Desktop em 100dvh)
   if (adminUser) {
-    const isOwner = adminUser.role === 'owner';
-    const showServices = subroute === 'servicos';
-    const showInvites = subroute === 'convites';
+    const adminSlots = getSlotsForRole(adminUser.role);
+    const adminSummary: AuthenticatedUserSummary = {
+      id: adminUser.id,
+      role: adminUser.role,
+      fullName: adminUser.fullName,
+      email: adminUser.email,
+      cpf: '',
+      phone: '',
+    };
+
+    const handleSelectAdminSlot = (slotId: AppNavId) => {
+      setActiveSlotId(slotId);
+      if (slotId !== 'perfil') {
+        navigateAdminSubroute(mapSlotToSubroute(slotId));
+      }
+    };
+
+    const workspace = (
+      <CleanModuleCanvas
+        activeSlotId={activeSlotId}
+        user={adminSummary}
+        adminSessionToken={sessionToken}
+        terms={FALLBACK_LGPD_TERMS}
+        termsLoading={false}
+        selectedBookingIntent={null}
+        onBookService={() => handleSelectAdminSlot('admin-agenda')}
+        onNavigateSlot={handleSelectAdminSlot}
+        onClearBookingIntent={() => undefined}
+        onOpenAuth={() => undefined}
+        onSignOut={() => {
+          void handleLogout();
+        }}
+      />
+    );
+
+    if (viewport.deviceMode === 'mobile') {
+      return (
+        <MobileShell
+          slots={adminSlots}
+          activeSlotId={activeSlotId}
+          onSelectSlot={handleSelectAdminSlot}
+          onOpenAuth={() => undefined}
+          onSignOut={() => {
+            void handleLogout();
+          }}
+          user={adminSummary}
+        >
+          {workspace}
+        </MobileShell>
+      );
+    }
 
     return (
-      <div className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white">
-        <header className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <BrandLogo size="sm" />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-mq-white">
-                Portal Administrativo
-              </p>
-              <p className="truncate text-[11px] text-mq-gold">
-                {adminUser.fullName} · {isOwner ? 'Proprietária' : 'Administradora'}
-              </p>
-            </div>
-          </div>
-
-          <nav
-            aria-label="Navegação administrativa"
-            className="flex shrink-0 items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={() => navigateAdminSubroute('login')}
-              className={`min-h-[40px] rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                !showInvites && !showServices
-                  ? 'bg-mq-gold text-mq-black'
-                  : 'border border-mq-border text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              Visão Geral
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateAdminSubroute('servicos')}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                showServices
-                  ? 'bg-mq-gold text-mq-black'
-                  : 'border border-mq-border text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              <Sparkles size={14} aria-hidden="true" />
-              <span>Serviços</span>
-            </button>
-
-            {isOwner && (
-              <button
-                type="button"
-                onClick={() => navigateAdminSubroute('convites')}
-                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                  showInvites
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'border border-mq-border text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                <Users size={14} aria-hidden="true" />
-                <span>Convites</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                void handleLogout();
-              }}
-              aria-label="Encerrar sessão administrativa"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
-            >
-              <LogOut size={14} aria-hidden="true" />
-              <span className="hidden sm:inline">Sair</span>
-            </button>
-          </nav>
-        </header>
-
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {showServices ? (
-            <AdminServicesManager sessionToken={sessionToken} />
-          ) : showInvites ? (
-            <AdminInvitesManager
-              admin={adminUser}
-              sessionToken={sessionToken}
-            />
-          ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center p-4 lg:p-6">
-              <div className="w-full max-w-2xl rounded-xl border border-mq-border bg-mq-charcoal p-6 lg:p-8">
-                <div className="flex items-center gap-3 border-b border-mq-border pb-4">
-                  <ShieldCheck
-                    size={22}
-                    className="text-mq-gold"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <p className="text-xs font-medium tracking-wider text-mq-gold">
-                      Sessão 2FA Verificada
-                    </p>
-                    <h1 className="text-xl font-semibold text-mq-white">
-                      Bem-vinda, {adminUser.fullName}
-                    </h1>
-                  </div>
-                </div>
-
-                <dl className="mt-5 divide-y divide-mq-border text-sm">
-                  <div className="flex items-center justify-between py-3">
-                    <dt className="text-mq-muted">Perfil de acesso</dt>
-                    <dd className="font-mono text-xs text-mq-gold uppercase">
-                      {adminUser.role}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between py-3">
-                    <dt className="text-mq-muted">E-mail autenticado</dt>
-                    <dd className="font-mono text-xs text-mq-white">
-                      {adminUser.email}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between py-3">
-                    <dt className="text-mq-muted">Expiração da sessão</dt>
-                    <dd className="font-mono text-xs text-mq-white tabular-nums">
-                      {sessionExpiresAt
-                        ? new Date(sessionExpiresAt).toLocaleTimeString(
-                            'pt-BR',
-                            { hour: '2-digit', minute: '2-digit' },
-                          )
-                        : 'Curta duração'}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="mt-6 flex flex-wrap justify-end gap-3">
-                  <button
-                    type="button"
-                    onClick={() => navigateAdminSubroute('servicos')}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
-                  >
-                    <Sparkles size={16} aria-hidden="true" />
-                    <span>Gerenciar Serviços</span>
-                  </button>
-
-                  {isOwner && (
-                    <button
-                      type="button"
-                      onClick={() => navigateAdminSubroute('convites')}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-gold/60 px-5 text-sm font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
-                    >
-                      <Users size={16} aria-hidden="true" />
-                      <span>Gerenciar Convites</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </main>
-      </div>
+      <DesktopShell
+        slots={adminSlots}
+        activeSlotId={activeSlotId}
+        onSelectSlot={handleSelectAdminSlot}
+        onOpenAuth={() => undefined}
+        onSignOut={() => {
+          void handleLogout();
+        }}
+        user={adminSummary}
+      >
+        {workspace}
+      </DesktopShell>
     );
   }
 
