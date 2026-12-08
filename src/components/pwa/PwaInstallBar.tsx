@@ -79,6 +79,7 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
     installFeedback,
     iosGuideOpen,
     handleInstallClick,
+    confirmManualInstall,
     dismissMismatch,
     closeIosGuide,
   } = usePwaInstallManager();
@@ -114,20 +115,19 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
               data-testid="pwa-installed-card"
               className="flex w-full flex-wrap items-center justify-between gap-2"
             >
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-mq-gold/55 bg-mq-gold/15 text-mq-gold">
                   <CheckCircle2 size={14} aria-hidden="true" />
                 </span>
                 <span className="font-semibold text-mq-white">
                   Aplicativo Instalado
                 </span>
-                <span className="hidden text-mq-muted sm:inline">·</span>
                 <span className="font-mono text-[11px] text-mq-muted tabular-nums">
                   {installedAtFormatted}
                 </span>
               </div>
 
-              <span className="rounded border border-mq-gold/45 bg-mq-black px-2 py-0.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
+              <span className="shrink-0 rounded border border-mq-gold/45 bg-mq-black px-2 py-0.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
                 v{appVersion}
               </span>
             </div>
@@ -184,15 +184,30 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
                 : 'border-mq-gold/45 bg-mq-black text-mq-white/90'
             }`}
           >
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                size={14}
-                className={`mt-0.5 shrink-0 ${
-                  mismatchWarning ? 'text-amber-300' : 'text-mq-gold'
-                }`}
-                aria-hidden="true"
-              />
-              <span>{mismatchWarning ?? installFeedback}</span>
+            <div className="flex flex-1 flex-col gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  size={14}
+                  className={`mt-0.5 shrink-0 ${
+                    mismatchWarning ? 'text-amber-300' : 'text-mq-gold'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{mismatchWarning ?? installFeedback}</span>
+              </div>
+              {!mismatchWarning && installFeedback && (
+                <div className="pl-5">
+                  <button
+                    type="button"
+                    data-testid="pwa-confirm-manual-install"
+                    onClick={confirmManualInstall}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-mq-gold bg-mq-gold px-3 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90"
+                  >
+                    <CheckCircle2 size={13} aria-hidden="true" />
+                    <span>Já instalei o aplicativo</span>
+                  </button>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -286,7 +301,16 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
               </li>
             </ol>
 
-            <footer className="flex justify-end border-t border-mq-border bg-mq-black px-4 py-3">
+            <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
+              <button
+                type="button"
+                data-testid="pwa-ios-confirm-installed"
+                onClick={confirmManualInstall}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15"
+              >
+                <CheckCircle2 size={14} aria-hidden="true" />
+                <span>Já adicionei à Tela de Início</span>
+              </button>
               <button
                 type="button"
                 onClick={closeIosGuide}

@@ -23,16 +23,27 @@ import {
   normalizeEmailAuthActionType,
   type EmailAuthActionType,
 } from '../../src/utils/authCallback.ts';
+import { syncAvailabilityPeriodsFromSettings } from '../../server/lib/availabilitySync.ts';
+import {
+  businessSettingsRowToData,
+  normalizeAppointmentDbRow,
+  normalizeBusinessSettingsDbRow,
+  normalizeRenewalDbRow,
+} from '../../server/lib/dbMappers.ts';
 import {
   canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
+  filterSlotsByBlocks,
+  generateAvailableSlots,
   getLocalIsoDate,
   isValidIsoDate,
   normalizeTimeHHMM,
   rangesOverlap,
   timeToMinutes,
+  type BlockedTimeRecord,
   type BusinessSettingsData,
 } from '../../src/utils/scheduling.ts';
+import { normalizeAllowedPeriods } from '../../src/utils/catalog.ts';
 import {
   formatCpf,
   formatPhone,
@@ -126,8 +137,7 @@ function mapBookingFailure(code: unknown): { status: number; message: string } {
   }
 }
 
-const CLIENT_APPOINTMENT_SELECT =
-  'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, booking_code, period, booking_origin, rescheduled_from_id, suspended_at, created_at';
+// Projeção segura padronizada via server/lib/dbMappers.ts (`normalizeAppointmentDbRow`).
 
 function getSaoPauloNow(): Date {
   try {
@@ -644,33 +654,13 @@ async function loadNormalizedSettings(): Promise<BusinessSettingsData> {
 
   const { data } = await supabaseAdmin
     .from('business_settings')
-    .select(
-      'id, studio_name, phone_whatsapp, whatsapp_mode, cancellation_limit_hours, late_tolerance_minutes, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-    )
+    .select('*')
     .limit(1)
     .maybeSingle();
 
-  if (!data) {
-    return DEFAULT_BUSINESS_SETTINGS;
-  }
-
-  return {
-    id: data.id,
-    studioName: data.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
-    phoneWhatsapp: data.phone_whatsapp ?? '',
-    whatsappMode:
-      data.whatsapp_mode === 'cloud_api' ? 'cloud_api' : 'wa_me_business',
-    cancellationLimitHours: Number(data.cancellation_limit_hours ?? 24),
-    lateToleranceMinutes: Number(data.late_tolerance_minutes ?? 15),
-    slotIntervalMinutes: Number(data.slot_interval_minutes ?? 30),
-    morningStart: normalizeTimeHHMM(data.morning_start),
-    morningEnd: normalizeTimeHHMM(data.morning_end),
-    afternoonStart: normalizeTimeHHMM(data.afternoon_start),
-    afternoonEnd: normalizeTimeHHMM(data.afternoon_end),
-    nightStart: normalizeTimeHHMM(data.night_start),
-    nightEnd: normalizeTimeHHMM(data.night_end),
-    updatedAt: data.updated_at,
-  };
+  return businessSettingsRowToData(
+    normalizeBusinessSettingsDbRow(data as Record<string, unknown> | null),
+  );
 }
 
 /**
@@ -753,27 +743,94 @@ async function handleAvailability(
   }
 
   if (serviceId && UUID_PATTERN.test(serviceId)) {
-    const { data: rpcSlots, error: rpcError } = await supabaseAdmin.rpc(
-      'get_available_slots',
-      {
-        p_date: date,
-        p_service_id: serviceId,
-      },
-    );
+    // Garante que `availability_periods` (Manhã, Tarde e Noite) reflita exatamente `business_settings`
+    const syncResult = await syncAvailabilityPeriodsFromSettings(
+      supabaseAdmin,
+      settings,
+    ).catch(() => ({ synced: false, updatedPeriods: [] }));
 
-    if (rpcError) {
-      res.status(500).json({
-        error: 'Não foi possível calcular os horários livres para este serviço.',
+    if (syncResult.synced) {
+      const { data: rpcSlots, error: rpcError } = await supabaseAdmin.rpc(
+        'get_available_slots',
+        {
+          p_date: date,
+          p_service_id: serviceId,
+        },
+      );
+
+      if (!rpcError) {
+        const slots = (rpcSlots ?? []).map((row) => ({
+          startTime:
+            normalizeTimeHHMM(row.start_time) ?? String(row.start_time).slice(0, 5),
+          endTime:
+            normalizeTimeHHMM(row.end_time) ?? String(row.end_time).slice(0, 5),
+          period: row.period,
+        }));
+
+        res.status(200).json({ ok: true, date, settings, slots, occupied: [] });
+        return;
+      }
+    }
+
+    // Fallback determinístico no servidor caso a sincronização ou a RPC falhem temporariamente
+    const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('services')
+          .select('duration_minutes, buffer_minutes, allowed_periods, is_published')
+          .eq('id', serviceId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('appointments')
+          .select('start_time, end_time')
+          .eq('scheduled_date', date)
+          .in('status', ['pending', 'confirmed', 'completed']),
+        supabaseAdmin
+          .from('blocked_times')
+          .select(
+            'id, block_type, start_date, end_date, period_name, start_time, end_time, reason',
+          )
+          .lte('start_date', date)
+          .gte('end_date', date),
+      ]);
+
+    if (!svcRow || svcRow.is_published === false) {
+      res.status(404).json({
+        error: 'Serviço não encontrado ou indisponível para agendamento.',
       });
       return;
     }
 
-    const slots = (rpcSlots ?? []).map((row) => ({
-      startTime: normalizeTimeHHMM(row.start_time) ?? String(row.start_time).slice(0, 5),
-      endTime: normalizeTimeHHMM(row.end_time) ?? String(row.end_time).slice(0, 5),
-      period: row.period,
+    const spNow = getSaoPauloNow();
+    const minStartMinutes =
+      date === getLocalIsoDate(spNow)
+        ? spNow.getHours() * 60 + spNow.getMinutes()
+        : undefined;
+
+    const rawSlots = generateAvailableSlots({
+      settings,
+      durationMinutes: Number(svcRow.duration_minutes) || 60,
+      bufferMinutes: Number(svcRow.buffer_minutes ?? 0),
+      allowedPeriods: normalizeAllowedPeriods(svcRow.allowed_periods),
+      occupied: (aptRows ?? []).map((r) => ({
+        startTime: normalizeTimeHHMM(r.start_time) ?? String(r.start_time).slice(0, 5),
+        endTime: normalizeTimeHHMM(r.end_time) ?? String(r.end_time).slice(0, 5),
+      })),
+      minStartMinutes,
+    });
+
+    const mappedBlocks: BlockedTimeRecord[] = (blockRows ?? []).map((b) => ({
+      id: b.id,
+      blockType: b.block_type,
+      startDate: b.start_date,
+      endDate: b.end_date,
+      periodName: b.period_name,
+      startTime: normalizeTimeHHMM(b.start_time),
+      endTime: normalizeTimeHHMM(b.end_time),
+      reason: b.reason ?? '',
     }));
 
+    const slots = filterSlotsByBlocks(rawSlots, date, mappedBlocks);
     res.status(200).json({ ok: true, date, settings, slots, occupied: [] });
     return;
   }
@@ -855,34 +912,45 @@ async function handleClientAppointments(
 
   // GET: lista somente as reservas da cliente autenticada + eventuais solicitações de renovação
   if (method === 'GET') {
-    const [{ data: rows, error }, { data: renewalRows }] = await Promise.all([
+    const [appointmentsRes, renewalsRes] = await Promise.all([
       supabaseAdmin
         .from('appointments')
-        .select(CLIENT_APPOINTMENT_SELECT)
+        .select('*')
         .eq('client_id', userId)
         .order('scheduled_date', { ascending: false })
         .order('start_time', { ascending: false }),
       supabaseAdmin
         .from('appointment_renewal_requests')
-        .select(
-          'id, appointment_id, client_id, status, justification, admin_note, decided_by, decided_at, created_at',
-        )
+        .select('*')
         .eq('client_id', userId)
         .order('created_at', { ascending: false }),
     ]);
 
-    if (error) {
+    if (appointmentsRes.error) {
+      console.error(
+        '[client/appointments] Erro ao consultar reservas:',
+        appointmentsRes.error.message,
+      );
       res.status(500).json({ error: 'Falha ao carregar suas reservas.' });
       return;
     }
 
+    const normalizedRenewals = renewalsRes.error
+      ? []
+      : (renewalsRes.data ?? []).map((r) =>
+          normalizeRenewalDbRow(r as Record<string, unknown>),
+        );
+
     const renewalByAppointment = new Map(
-      (renewalRows ?? []).map((r) => [r.appointment_id, r]),
+      normalizedRenewals.map((r) => [r.appointment_id, r]),
     );
-    const enriched = (rows ?? []).map((row) => ({
-      ...row,
-      renewal_request: renewalByAppointment.get(row.id) ?? null,
-    }));
+    const enriched = (appointmentsRes.data ?? []).map((rawRow) => {
+      const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
+      return {
+        ...row,
+        renewal_request: renewalByAppointment.get(row.id) ?? null,
+      };
+    });
 
     res.status(200).json({
       ok: true,
@@ -919,6 +987,11 @@ async function handleClientAppointments(
       return;
     }
 
+    // Garante que os turnos ativos (incluindo Noite) estejam sincronizados antes da RPC
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
     const { data: suspendedRows } = await supabaseAdmin
       .from('appointments')
       .select('id')
@@ -927,24 +1000,34 @@ async function handleClientAppointments(
       .limit(1);
 
     const hasSuspended = Boolean(suspendedRows && suspendedRows.length > 0);
-    const suspendedId = hasSuspended ? suspendedRows![0].id : null;
 
-    const { data: bookingResult, error: bookingError } = hasSuspended
-      ? await supabaseAdmin.rpc('client_book_replacing_suspended', {
+    let bookingResult: unknown = null;
+    let bookingError: { message?: string } | null = null;
+
+    if (hasSuspended) {
+      const replacingCall = await supabaseAdmin.rpc(
+        'client_book_replacing_suspended',
+        {
           p_client_id: userId,
           p_service_id: serviceId,
           p_appointment_date: scheduledDate,
           p_start_time: startTime,
           p_notes: notes || null,
-          p_suspended_appointment_id: suspendedId,
-        })
-      : await supabaseAdmin.rpc('create_appointment', {
-          p_client_id: userId,
-          p_service_id: serviceId,
-          p_appointment_date: scheduledDate,
-          p_start_time: startTime,
-          p_notes: notes || null,
-        });
+        },
+      );
+      bookingResult = replacingCall.data;
+      bookingError = replacingCall.error;
+    } else {
+      const standardCall = await supabaseAdmin.rpc('create_appointment', {
+        p_client_id: userId,
+        p_service_id: serviceId,
+        p_appointment_date: scheduledDate,
+        p_start_time: startTime,
+        p_notes: notes || null,
+      });
+      bookingResult = standardCall.data;
+      bookingError = standardCall.error;
+    }
 
     if (bookingError) {
       res.status(500).json({
@@ -968,18 +1051,22 @@ async function handleClientAppointments(
     const appointmentId =
       typeof result.appointment_id === 'string' ? result.appointment_id : '';
 
-    const { data: created, error: fetchError } = await supabaseAdmin
+    const { data: createdRaw, error: fetchError } = await supabaseAdmin
       .from('appointments')
-      .select(CLIENT_APPOINTMENT_SELECT)
+      .select('*')
       .eq('id', appointmentId)
       .maybeSingle();
 
-    if (fetchError || !created) {
+    if (fetchError || !createdRaw) {
       res.status(500).json({
         error: 'Reserva criada, mas não foi possível carregá-la agora.',
       });
       return;
     }
+
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
 
     await supabaseAdmin.from('audit_logs').insert({
       user_id: userId,
@@ -1066,11 +1153,9 @@ async function handleClientAppointments(
       return;
     }
 
-    const { data: latestRenewal } = await supabaseAdmin
+    const { data: latestRenewalRaw } = await supabaseAdmin
       .from('appointment_renewal_requests')
-      .select(
-        'id, appointment_id, client_id, status, client_justification, admin_decision_note, rescheduled_appointment_id, decided_by, decided_at, created_at',
-      )
+      .select('*')
       .eq('appointment_id', appointmentId)
       .order('created_at', { ascending: false })
       .limit(1)
@@ -1086,7 +1171,9 @@ async function handleClientAppointments(
 
     res.status(201).json({
       ok: true,
-      renewalRequest: latestRenewal ?? null,
+      renewalRequest: latestRenewalRaw
+        ? normalizeRenewalDbRow(latestRenewalRaw as Record<string, unknown>)
+        : null,
     });
     return;
   }
@@ -1110,17 +1197,24 @@ async function handleClientAppointments(
       return;
     }
 
-    const { data: previousRow } = await supabaseAdmin
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
+    const { data: previousRaw } = await supabaseAdmin
       .from('appointments')
-      .select(CLIENT_APPOINTMENT_SELECT)
+      .select('*')
       .eq('id', appointmentId)
       .eq('client_id', userId)
       .maybeSingle();
 
-    if (!previousRow) {
+    if (!previousRaw) {
       res.status(404).json({ error: 'Reserva anterior não encontrada para sua conta.' });
       return;
     }
+    const previousRow = normalizeAppointmentDbRow(
+      previousRaw as Record<string, unknown>,
+    );
 
     const resolvedServiceId =
       typeof body.serviceId === 'string' && UUID_PATTERN.test(body.serviceId.trim())
@@ -1166,25 +1260,32 @@ async function handleClientAppointments(
     const newAppointmentId =
       typeof result.appointment_id === 'string' ? result.appointment_id : '';
 
-    const [{ data: created }, { data: updatedPrevious }] = await Promise.all([
+    const [{ data: createdRaw }, { data: updatedPreviousRaw }] = await Promise.all([
       supabaseAdmin
         .from('appointments')
-        .select(CLIENT_APPOINTMENT_SELECT)
+        .select('*')
         .eq('id', newAppointmentId)
         .maybeSingle(),
       supabaseAdmin
         .from('appointments')
-        .select(CLIENT_APPOINTMENT_SELECT)
+        .select('*')
         .eq('id', appointmentId)
         .maybeSingle(),
     ]);
 
-    if (!created) {
+    if (!createdRaw) {
       res.status(500).json({
         error: 'Nova reserva criada na fila, mas não foi possível carregá-la agora.',
       });
       return;
     }
+
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
+    const updatedPrevious = updatedPreviousRaw
+      ? normalizeAppointmentDbRow(updatedPreviousRaw as Record<string, unknown>)
+      : previousRow;
 
     await supabaseAdmin.from('audit_logs').insert({
       user_id: userId,
@@ -1201,7 +1302,7 @@ async function handleClientAppointments(
     res.status(201).json({
       ok: true,
       appointment: created,
-      previousAppointment: updatedPrevious ?? previousRow,
+      previousAppointment: updatedPrevious,
     });
     return;
   }
@@ -1225,17 +1326,24 @@ async function handleClientAppointments(
       return;
     }
 
-    const { data: current } = await supabaseAdmin
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
+    const { data: currentRaw } = await supabaseAdmin
       .from('appointments')
-      .select(CLIENT_APPOINTMENT_SELECT)
+      .select('*')
       .eq('id', appointmentId)
       .eq('client_id', userId)
       .maybeSingle();
 
-    if (!current) {
+    if (!currentRaw) {
       res.status(404).json({ error: 'Reserva não encontrada para sua conta.' });
       return;
     }
+    const current = normalizeAppointmentDbRow(
+      currentRaw as Record<string, unknown>,
+    );
 
     const deadlineCheck = canClientCancelAppointment(
       {
@@ -1329,7 +1437,7 @@ async function handleClientAppointments(
     const newAppointmentId =
       typeof result.appointment_id === 'string' ? result.appointment_id : '';
 
-    const { data: updatedPrevious } = await supabaseAdmin
+    const { data: updatedPreviousRaw } = await supabaseAdmin
       .from('appointments')
       .update({
         status: 'rescheduled',
@@ -1337,7 +1445,7 @@ async function handleClientAppointments(
       })
       .eq('id', appointmentId)
       .eq('client_id', userId)
-      .select(CLIENT_APPOINTMENT_SELECT)
+      .select('*')
       .maybeSingle();
 
     await supabaseAdmin.from('appointment_status_history').insert({
@@ -1348,24 +1456,31 @@ async function handleClientAppointments(
       reason: `Reagendado no prazo para ${scheduledDate} ${startTime}`,
     });
 
-    const { data: created } = await supabaseAdmin
+    const { data: createdRaw } = await supabaseAdmin
       .from('appointments')
-      .select(CLIENT_APPOINTMENT_SELECT)
+      .select('*')
       .eq('id', newAppointmentId)
       .maybeSingle();
 
-    if (!created) {
+    if (!createdRaw) {
       res.status(500).json({
         error: 'Novo horário salvo, mas não foi possível carregá-lo agora.',
       });
       return;
     }
 
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
+    const updatedPrevious = updatedPreviousRaw
+      ? normalizeAppointmentDbRow(updatedPreviousRaw as Record<string, unknown>)
+      : { ...current, status: 'rescheduled' as const };
+
     await supabaseAdmin.from('notification_events').insert({
       recipient_role: 'owner',
       event_type: 'appointment_rescheduled',
       title: 'Reagendamento realizado no prazo',
-      message: `${created.service_name} reagendado de ${current.scheduled_date} ${String(current.start_time).slice(0, 5)} para ${created.scheduled_date} ${String(created.start_time).slice(0, 5)} (${created.booking_code}).`,
+      message: `${created.service_name} reagendado de ${current.scheduled_date} ${String(current.start_time).slice(0, 5)} para ${created.scheduled_date} ${String(created.start_time).slice(0, 5)} (${created.booking_code ?? ''}).`,
       metadata: {
         previous_appointment_id: appointmentId,
         new_appointment_id: created.id,
@@ -1390,7 +1505,7 @@ async function handleClientAppointments(
     res.status(200).json({
       ok: true,
       appointment: created,
-      previousAppointment: updatedPrevious ?? { ...current, status: 'rescheduled' },
+      previousAppointment: updatedPrevious,
     });
     return;
   }
@@ -1422,13 +1537,15 @@ async function handleClientAppointments(
     const deadlineExpired = result.code === 'deadline_expired';
     let missedRow = null;
     if (deadlineExpired) {
-      const { data: refreshed } = await supabaseAdmin
+      const { data: refreshedRaw } = await supabaseAdmin
         .from('appointments')
-        .select(CLIENT_APPOINTMENT_SELECT)
+        .select('*')
         .eq('id', appointmentId)
         .eq('client_id', userId)
         .maybeSingle();
-      missedRow = refreshed ?? null;
+      missedRow = refreshedRaw
+        ? normalizeAppointmentDbRow(refreshedRaw as Record<string, unknown>)
+        : null;
     }
 
     res.status(failure.status).json({
@@ -1449,16 +1566,20 @@ async function handleClientAppointments(
     return;
   }
 
-  const { data: updated, error: fetchError } = await supabaseAdmin
+  const { data: updatedRaw, error: fetchError } = await supabaseAdmin
     .from('appointments')
-    .select(CLIENT_APPOINTMENT_SELECT)
+    .select('*')
     .eq('id', appointmentId)
     .maybeSingle();
 
-  if (fetchError || !updated) {
+  if (fetchError || !updatedRaw) {
     res.status(500).json({ error: 'Falha ao carregar a reserva cancelada.' });
     return;
   }
+
+  const updated = normalizeAppointmentDbRow(
+    updatedRaw as Record<string, unknown>,
+  );
 
   await supabaseAdmin.from('audit_logs').insert({
     user_id: userId,

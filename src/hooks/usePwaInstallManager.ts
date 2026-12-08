@@ -5,48 +5,22 @@ import {
   evaluateInstallTargetClick,
   formatInstallDateTimeBR,
   PWA_INSTALLED_AT_KEY,
-  PWA_INSTALLED_VERSION_KEY,
   shouldTriggerSilentUpdate,
   type DevicePlatform,
   type InstallTargetPlatform,
 } from '../utils/pwa';
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt(): Promise<void>;
-  readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
+import {
+  clearCapturedDeferredPrompt,
+  getCapturedDeferredPrompt,
+  initGlobalPwaListeners,
+  persistPwaInstallRecord,
+  PWA_STATE_CHANGE_EVENT,
+  readLiveStandaloneMode,
+  readStoredInstallTimestamp,
+} from '../utils/pwaRuntime';
 
 interface NavigatorWithPwa extends Navigator {
-  readonly standalone?: boolean;
   getInstalledRelatedApps?: () => Promise<readonly { readonly platform?: string }[]>;
-}
-
-function readIsStandalone(): boolean {
-  if (typeof window === 'undefined') return false;
-  const nav = window.navigator as NavigatorWithPwa;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    nav.standalone === true
-  );
-}
-
-function readStoredInstallTimestamp(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage.getItem(PWA_INSTALLED_AT_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function persistInstallRecord(isoTimestamp: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(PWA_INSTALLED_AT_KEY, isoTimestamp);
-    window.localStorage.setItem(PWA_INSTALLED_VERSION_KEY, APP_VERSION);
-  } catch {
-    // Storage indisponível (modo privado restrito)
-  }
 }
 
 export interface PwaInstallManagerState {
@@ -61,6 +35,7 @@ export interface PwaInstallManagerState {
   readonly installFeedback: string | null;
   readonly iosGuideOpen: boolean;
   readonly handleInstallClick: (target: InstallTargetPlatform) => Promise<void>;
+  readonly confirmManualInstall: () => void;
   readonly dismissMismatch: () => void;
   readonly closeIosGuide: () => void;
 }
@@ -79,71 +54,101 @@ export function usePwaInstallManager(): PwaInstallManagerState {
   });
 
   const [isStandalone, setIsStandalone] = useState<boolean>(() =>
-    readIsStandalone(),
+    readLiveStandaloneMode(),
   );
   const [installedAt, setInstalledAt] = useState<string | null>(() => {
     const stored = readStoredInstallTimestamp();
     if (stored) return stored;
-    if (readIsStandalone()) {
+    if (readLiveStandaloneMode()) {
       const nowIso = new Date().toISOString();
-      persistInstallRecord(nowIso);
+      persistPwaInstallRecord(nowIso);
       return nowIso;
     }
     return null;
   });
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
-    return readIsStandalone() || Boolean(readStoredInstallTimestamp());
+    return readLiveStandaloneMode() || Boolean(readStoredInstallTimestamp());
   });
-
-  const deferredPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
-  const [canNativePrompt, setCanNativePrompt] = useState<boolean>(false);
+  const [canNativePrompt, setCanNativePrompt] = useState<boolean>(() =>
+    Boolean(getCapturedDeferredPrompt()),
+  );
   const [mismatchWarning, setMismatchWarning] = useState<string | null>(null);
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
   const [iosGuideOpen, setIosGuideOpen] = useState<boolean>(false);
   const lastVersionCheckRef = useRef<number>(0);
 
-  // Detecta instalação existente via standalone, appinstalled, beforeinstallprompt e getInstalledRelatedApps
+  const markInstalledNow = useCallback(() => {
+    const existing = readStoredInstallTimestamp();
+    const iso = existing ?? new Date().toISOString();
+    if (!existing) {
+      persistPwaInstallRecord(iso);
+    }
+    clearCapturedDeferredPrompt();
+    setInstalledAt(iso);
+    setIsInstalled(true);
+    setCanNativePrompt(false);
+    setMismatchWarning(null);
+    setInstallFeedback(null);
+    setIosGuideOpen(false);
+  }, []);
+
+  // Sincroniza estado com listeners globais (capturados antes do Splash), display-mode e storage
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    initGlobalPwaListeners();
 
-    const standaloneMql = window.matchMedia('(display-mode: standalone)');
-    const syncStandalone = () => {
-      const standalone = readIsStandalone();
+    const syncRuntimeState = () => {
+      const standalone = readLiveStandaloneMode();
       setIsStandalone(standalone);
+      setCanNativePrompt(Boolean(getCapturedDeferredPrompt()));
+
+      const stored = readStoredInstallTimestamp();
       if (standalone) {
         setIsInstalled(true);
-        const existing = readStoredInstallTimestamp();
-        if (!existing) {
+        if (!stored) {
           const nowIso = new Date().toISOString();
-          persistInstallRecord(nowIso);
+          persistPwaInstallRecord(nowIso);
           setInstalledAt(nowIso);
         } else {
-          setInstalledAt(existing);
+          setInstalledAt(stored);
         }
+        setMismatchWarning(null);
+        setInstallFeedback(null);
+      } else if (stored) {
+        setIsInstalled(true);
+        setInstalledAt(stored);
       }
     };
 
-    const handleBeforeInstallPrompt = (event: Event) => {
-      event.preventDefault();
-      deferredPromptRef.current = event as BeforeInstallPromptEvent;
-      setCanNativePrompt(true);
+    syncRuntimeState();
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === PWA_INSTALLED_AT_KEY || event.key === null) {
+        syncRuntimeState();
+      }
     };
 
-    const handleAppInstalled = () => {
-      const nowIso = new Date().toISOString();
-      persistInstallRecord(nowIso);
-      deferredPromptRef.current = null;
-      setCanNativePrompt(false);
-      setInstalledAt(nowIso);
-      setIsInstalled(true);
-      setMismatchWarning(null);
-      setInstallFeedback(null);
-    };
+    const mqlList = [
+      '(display-mode: standalone)',
+      '(display-mode: minimal-ui)',
+      '(display-mode: fullscreen)',
+      '(display-mode: window-controls-overlay)',
+    ]
+      .map((query) => {
+        try {
+          return window.matchMedia(query);
+        } catch {
+          return null;
+        }
+      })
+      .filter((mql): mql is MediaQueryList => Boolean(mql));
 
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-    if (typeof standaloneMql.addEventListener === 'function') {
-      standaloneMql.addEventListener('change', syncStandalone);
+    window.addEventListener(PWA_STATE_CHANGE_EVENT, syncRuntimeState);
+    window.addEventListener('storage', handleStorage);
+    for (const mql of mqlList) {
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', syncRuntimeState);
+      }
     }
 
     const nav = window.navigator as NavigatorWithPwa;
@@ -152,26 +157,22 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         .getInstalledRelatedApps()
         .then((apps) => {
           if (Array.isArray(apps) && apps.length > 0) {
-            setIsInstalled(true);
-            const existing = readStoredInstallTimestamp();
-            if (!existing) {
-              const nowIso = new Date().toISOString();
-              persistInstallRecord(nowIso);
-              setInstalledAt(nowIso);
-            }
+            markInstalledNow();
           }
         })
         .catch(() => undefined);
     }
 
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-      if (typeof standaloneMql.removeEventListener === 'function') {
-        standaloneMql.removeEventListener('change', syncStandalone);
+      window.removeEventListener(PWA_STATE_CHANGE_EVENT, syncRuntimeState);
+      window.removeEventListener('storage', handleStorage);
+      for (const mql of mqlList) {
+        if (typeof mql.removeEventListener === 'function') {
+          mql.removeEventListener('change', syncRuntimeState);
+        }
       }
     };
-  }, []);
+  }, [markInstalledNow]);
 
   // Atualização silenciosa e automática ao focar ou retornar à aba (/version.json?t=...)
   useEffect(() => {
@@ -241,19 +242,14 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         return;
       }
 
-      // Android ou Windows: dispara prompt nativo do navegador quando disponível
-      const promptEvent = deferredPromptRef.current;
+      // Android ou Windows: usa o prompt nativo capturado desde o início da página
+      const promptEvent = getCapturedDeferredPrompt();
       if (promptEvent) {
         try {
           await promptEvent.prompt();
           const choice = await promptEvent.userChoice;
           if (choice.outcome === 'accepted') {
-            const nowIso = new Date().toISOString();
-            persistInstallRecord(nowIso);
-            setInstalledAt(nowIso);
-            setIsInstalled(true);
-            deferredPromptRef.current = null;
-            setCanNativePrompt(false);
+            markInstalledNow();
           } else {
             setInstallFeedback(
               'Instalação cancelada. Você pode instalar novamente quando desejar.',
@@ -261,21 +257,21 @@ export function usePwaInstallManager(): PwaInstallManagerState {
           }
           return;
         } catch {
-          // Segue para instrução direta abaixo
+          // Segue para instrução direta + botão de confirmação abaixo
         }
       }
 
       if (target === 'android') {
         setInstallFeedback(
-          'No Chrome Android, toque no menu (⋮) no canto superior direito e selecione "Instalar aplicativo" ou "Adicionar à tela inicial".',
+          'No Chrome Android, toque no menu (⋮) no canto superior direito e selecione "Instalar aplicativo" ou "Adicionar à tela inicial". Se o aplicativo já estiver instalado neste aparelho, confirme abaixo.',
         );
       } else {
         setInstallFeedback(
-          'No Edge ou Chrome no Windows, clique no ícone de instalação na barra de endereços e confirme "Instalar".',
+          'No Edge ou Chrome no Windows, clique no ícone de instalação na barra de endereços e confirme "Instalar". Se já instalou, confirme abaixo.',
         );
       }
     },
-    [platform],
+    [markInstalledNow, platform],
   );
 
   return {
@@ -290,6 +286,7 @@ export function usePwaInstallManager(): PwaInstallManagerState {
     installFeedback,
     iosGuideOpen,
     handleInstallClick,
+    confirmManualInstall: markInstalledNow,
     dismissMismatch: () => {
       setMismatchWarning(null);
       setInstallFeedback(null);

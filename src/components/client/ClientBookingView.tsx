@@ -31,6 +31,7 @@ import {
   DEFAULT_BUSINESS_SETTINGS,
   formatDateBR,
   getLocalIsoDate,
+  timeToMinutes,
   type AppointmentRecord,
   type AvailableTimeSlot,
   type BusinessSettingsData,
@@ -190,6 +191,32 @@ export function ClientBookingView({
   }, [slots]);
 
   const visibleSlots = slotsByPeriod[activePeriod];
+
+  const emptyPeriodHint = useMemo(() => {
+    if (!activeService) {
+      return 'Experimente outro turno acima ou selecione outra data no calendário.';
+    }
+    const shiftBounds =
+      activePeriod === 'morning'
+        ? { start: settings.morningStart, end: settings.morningEnd }
+        : activePeriod === 'afternoon'
+          ? { start: settings.afternoonStart, end: settings.afternoonEnd }
+          : { start: settings.nightStart, end: settings.nightEnd };
+
+    if (!shiftBounds.start || !shiftBounds.end) {
+      return 'Este turno está fechado nas configurações de atendimento do estúdio. Escolha outro turno acima.';
+    }
+
+    const startMin = timeToMinutes(shiftBounds.start);
+    const endMin = timeToMinutes(shiftBounds.end);
+    const windowMinutes = startMin >= 0 && endMin > startMin ? endMin - startMin : 0;
+
+    if (windowMinutes > 0 && activeService.durationMinutes > windowMinutes) {
+      return `Este serviço dura ${formatDuration(activeService.durationMinutes)} e ultrapassa a janela configurada deste turno (${shiftBounds.start} às ${shiftBounds.end}).`;
+    }
+
+    return 'Experimente outro turno acima ou selecione outra data no calendário.';
+  }, [activePeriod, activeService, settings]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -602,8 +629,8 @@ export function ClientBookingView({
                   {SERVICE_PERIOD_LABELS[activePeriod].toLowerCase()} em{' '}
                   {formatDateBR(selectedDate)}.
                 </p>
-                <p className="mt-1 text-[11px] text-mq-muted">
-                  Experimente outro turno acima ou selecione outra data no calendário.
+                <p className="mt-1 max-w-md text-[11px] text-mq-muted">
+                  {emptyPeriodHint}
                 </p>
               </div>
             ) : (

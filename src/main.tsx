@@ -2,7 +2,11 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary.tsx';
+import { initGlobalPwaListeners } from './utils/pwaRuntime.ts';
 import './index.css';
+
+// Captura `beforeinstallprompt` e `appinstalled` antes da tela de abertura (Splash)
+initGlobalPwaListeners();
 
 // Recuperação automática caso um chunk antigo expire após atualização em produção
 if (typeof window !== 'undefined') {

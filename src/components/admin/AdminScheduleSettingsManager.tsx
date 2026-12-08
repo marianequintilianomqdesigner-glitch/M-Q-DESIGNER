@@ -624,7 +624,10 @@ export function AdminScheduleSettingsManager({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5">
+                <div
+                  data-testid="settings-preview-slots"
+                  className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold text-mq-gold">
                       Prévia de horários (serviço de 1h)
@@ -635,27 +638,52 @@ export function AdminScheduleSettingsManager({
                     </span>
                   </div>
 
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {previewSlots.length === 0 ? (
-                      <span className="text-xs text-mq-muted">
-                        Nenhum horário gerado com os turnos atuais.
-                      </span>
-                    ) : (
-                      previewSlots.slice(0, 18).map((slot) => (
-                        <span
-                          key={slot.startTime}
-                          className="rounded-md border border-mq-border bg-mq-black px-2 py-1 font-mono text-[11px] text-mq-white tabular-nums"
-                        >
-                          {slot.startTime}
-                        </span>
-                      ))
-                    )}
-                    {previewSlots.length > 18 && (
-                      <span className="px-1 py-1 font-mono text-[11px] text-mq-muted">
-                        +{previewSlots.length - 18} horários
-                      </span>
-                    )}
-                  </div>
+                  {previewSlots.length === 0 ? (
+                    <p className="mt-3 text-xs text-mq-muted">
+                      Nenhum horário gerado com os turnos atuais.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      {(
+                        [
+                          { key: 'morning', label: 'Manhã' },
+                          { key: 'afternoon', label: 'Tarde' },
+                          { key: 'night', label: 'Noite' },
+                        ] as const
+                      ).map((group) => {
+                        const groupSlots = previewSlots.filter(
+                          (slot) => slot.period === group.key,
+                        );
+                        if (groupSlots.length === 0) return null;
+                        return (
+                          <div
+                            key={group.key}
+                            data-testid={`settings-preview-${group.key}`}
+                          >
+                            <div className="mb-1 flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-mq-white">
+                                {group.label}
+                              </span>
+                              <span className="font-mono text-mq-muted tabular-nums">
+                                {groupSlots.length}{' '}
+                                {groupSlots.length === 1 ? 'horário' : 'horários'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {groupSlots.map((slot) => (
+                                <span
+                                  key={`${group.key}-${slot.startTime}`}
+                                  className="rounded-md border border-mq-border bg-mq-black px-2 py-1 font-mono text-[11px] text-mq-white tabular-nums"
+                                >
+                                  {slot.startTime}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -6,6 +6,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import { normalizeBusinessSettingsDbRow } from '../../server/lib/dbMappers.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import { DEFAULT_BUSINESS_SETTINGS } from '../../src/utils/scheduling.ts';
 import {
@@ -67,19 +68,18 @@ export default async function handler(
 
     const { data } = await supabaseAdmin
       .from('business_settings')
-      .select('phone_whatsapp, whatsapp_mode, late_tolerance_minutes')
+      .select('*')
       .limit(1)
       .maybeSingle();
 
+    const normalized = normalizeBusinessSettingsDbRow(
+      data as Record<string, unknown> | null,
+    );
+
     return {
-      phoneWhatsapp: normalizeWhatsappPhone(data?.phone_whatsapp ?? ''),
-      whatsappMode:
-        data?.whatsapp_mode === 'cloud_api' ? 'cloud_api' : 'wa_me_business',
-      lateToleranceMinutes:
-        typeof data?.late_tolerance_minutes === 'number' &&
-        Number.isFinite(data.late_tolerance_minutes)
-          ? Math.max(0, Math.round(data.late_tolerance_minutes))
-          : DEFAULT_BUSINESS_SETTINGS.lateToleranceMinutes,
+      phoneWhatsapp: normalizeWhatsappPhone(normalized.phone_whatsapp),
+      whatsappMode: normalized.whatsapp_mode,
+      lateToleranceMinutes: normalized.late_tolerance_minutes,
     } as const;
   };
 

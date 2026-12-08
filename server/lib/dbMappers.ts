@@ -1,0 +1,289 @@
+import {
+  DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
+  normalizeTimeHHMM,
+  type AppointmentBookingOrigin,
+  type AppointmentStatus,
+  type BusinessSettingsData,
+  type RenewalStatus,
+} from '../../src/utils/scheduling.ts';
+import type { ServicePeriod } from '../../src/utils/catalog.ts';
+
+type AnyRow = Record<string, unknown>;
+
+function readString(row: AnyRow, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const val = row[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+function readNumber(
+  row: AnyRow,
+  keys: readonly string[],
+  fallback: number,
+): number {
+  for (const key of keys) {
+    const val = row[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
+    if (typeof val === 'string' && val.trim().length > 0) {
+      const parsed = Number(val);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function normalizePeriod(
+  rawPeriod: string | null,
+  startTime: string,
+): ServicePeriod {
+  if (rawPeriod === 'morning' || rawPeriod === 'afternoon' || rawPeriod === 'night') {
+    return rawPeriod;
+  }
+  return derivePeriodFromTime(startTime);
+}
+
+function normalizeRenewalStatus(raw: string | null): RenewalStatus {
+  if (raw === 'reschedule_late' || raw === 'rescheduled_late') {
+    return 'reschedule_late';
+  }
+  if (raw === 'require_new_booking') return 'require_new_booking';
+  if (raw === 'resolved') return 'resolved';
+  return 'pending';
+}
+
+export interface SafeAppointmentApiRow {
+  readonly id: string;
+  readonly client_id: string | null;
+  readonly pre_registered_client_id: string | null;
+  readonly service_id: string | null;
+  readonly service_name: string;
+  readonly price: number;
+  readonly duration_minutes: number;
+  readonly scheduled_date: string;
+  readonly start_time: string;
+  readonly end_time: string;
+  readonly status: AppointmentStatus;
+  readonly notes: string | null;
+  readonly cancellation_reason: string | null;
+  readonly booking_code: string | null;
+  readonly period: ServicePeriod;
+  readonly booking_origin: AppointmentBookingOrigin;
+  readonly rescheduled_from_id: string | null;
+  readonly suspended_at: string | null;
+  readonly created_at: string | null;
+}
+
+/**
+ * Projeta uma linha crua de `public.appointments` para o contrato estável da API.
+ * Tolera variações de colunas legadas/novas (ex.: `suspended_at` vs `late_suspended_at`,
+ * `scheduled_date` vs `appointment_date`, `price` vs `price_snapshot`) sem quebrar
+ * o carregamento da agenda nem vazar campos internos inesperados.
+ */
+export function normalizeAppointmentDbRow(raw: AnyRow): SafeAppointmentApiRow {
+  const startTime =
+    normalizeTimeHHMM(readString(raw, ['start_time'])) ??
+    (readString(raw, ['start_time']) ?? '09:00').slice(0, 5);
+  const endTime =
+    normalizeTimeHHMM(readString(raw, ['end_time'])) ??
+    (readString(raw, ['end_time']) ?? '10:00').slice(0, 5);
+  const scheduledDate =
+    readString(raw, ['scheduled_date', 'appointment_date']) ?? '';
+
+  return {
+    id: readString(raw, ['id']) ?? '',
+    client_id: readString(raw, ['client_id']),
+    pre_registered_client_id: readString(raw, ['pre_registered_client_id']),
+    service_id: readString(raw, ['service_id']),
+    service_name: readString(raw, ['service_name']) ?? 'Serviço',
+    price: readNumber(raw, ['price', 'price_snapshot'], 0),
+    duration_minutes: Math.max(
+      1,
+      Math.round(readNumber(raw, ['duration_minutes'], 60)),
+    ),
+    scheduled_date: scheduledDate,
+    start_time: startTime,
+    end_time: endTime,
+    status: (readString(raw, ['status']) ?? 'confirmed') as AppointmentStatus,
+    notes: readString(raw, ['notes']),
+    cancellation_reason: readString(raw, ['cancellation_reason', 'suspended_reason']),
+    booking_code: readString(raw, ['booking_code']),
+    period: normalizePeriod(readString(raw, ['period']), startTime),
+    booking_origin: (readString(raw, ['booking_origin']) ??
+      'standard') as AppointmentBookingOrigin,
+    rescheduled_from_id: readString(raw, ['rescheduled_from_id']),
+    suspended_at: readString(raw, ['suspended_at', 'late_suspended_at']),
+    created_at: readString(raw, ['created_at']),
+  };
+}
+
+export interface SafeRenewalApiRow {
+  readonly id: string;
+  readonly appointment_id: string;
+  readonly client_id: string;
+  readonly status: RenewalStatus;
+  readonly justification: string | null;
+  readonly admin_note: string | null;
+  readonly decided_by: string | null;
+  readonly decided_at: string | null;
+  readonly created_at: string;
+}
+
+/**
+ * Projeta uma linha crua de `public.appointment_renewal_requests` tolerando
+ * `justification`/`client_justification` e `admin_note`/`admin_decision_note`.
+ */
+export function normalizeRenewalDbRow(raw: AnyRow): SafeRenewalApiRow {
+  return {
+    id: readString(raw, ['id']) ?? '',
+    appointment_id: readString(raw, ['appointment_id']) ?? '',
+    client_id: readString(raw, ['client_id']) ?? '',
+    status: normalizeRenewalStatus(readString(raw, ['status'])),
+    justification: readString(raw, [
+      'justification',
+      'client_justification',
+      'reason',
+    ]),
+    admin_note: readString(raw, ['admin_note', 'admin_decision_note', 'notes']),
+    decided_by: readString(raw, ['decided_by']),
+    decided_at: readString(raw, ['decided_at']),
+    created_at: readString(raw, ['created_at']) ?? new Date().toISOString(),
+  };
+}
+
+export interface SafePreRegisteredClientApiRow {
+  readonly id: string;
+  readonly first_name: string;
+  readonly phone: string;
+  readonly created_by: string | null;
+  readonly claimed_user_id: string | null;
+  readonly claimed_at: string | null;
+  readonly created_at: string;
+}
+
+export function normalizePreRegisteredClientDbRow(
+  raw: AnyRow,
+): SafePreRegisteredClientApiRow {
+  return {
+    id: readString(raw, ['id']) ?? '',
+    first_name: readString(raw, ['first_name', 'name']) ?? 'Cliente',
+    phone: readString(raw, ['phone']) ?? '',
+    created_by: readString(raw, ['created_by']),
+    claimed_user_id: readString(raw, ['claimed_user_id', 'user_id']),
+    claimed_at: readString(raw, ['claimed_at']),
+    created_at: readString(raw, ['created_at']) ?? new Date().toISOString(),
+  };
+}
+
+export interface SafeBusinessSettingsApiRow {
+  readonly id?: string;
+  readonly studio_name: string;
+  readonly phone_whatsapp: string;
+  readonly whatsapp_mode: 'wa_me_business' | 'cloud_api';
+  readonly cancellation_limit_hours: number;
+  readonly late_tolerance_minutes: number;
+  readonly slot_interval_minutes: number;
+  readonly morning_start: string | null;
+  readonly morning_end: string | null;
+  readonly afternoon_start: string | null;
+  readonly afternoon_end: string | null;
+  readonly night_start: string | null;
+  readonly night_end: string | null;
+  readonly updated_at?: string;
+}
+
+export function normalizeBusinessSettingsDbRow(
+  raw: AnyRow | null | undefined,
+): SafeBusinessSettingsApiRow {
+  if (!raw) {
+    return {
+      studio_name: DEFAULT_BUSINESS_SETTINGS.studioName,
+      phone_whatsapp: DEFAULT_BUSINESS_SETTINGS.phoneWhatsapp,
+      whatsapp_mode: DEFAULT_BUSINESS_SETTINGS.whatsappMode,
+      cancellation_limit_hours: DEFAULT_BUSINESS_SETTINGS.cancellationLimitHours,
+      late_tolerance_minutes: DEFAULT_BUSINESS_SETTINGS.lateToleranceMinutes,
+      slot_interval_minutes: DEFAULT_BUSINESS_SETTINGS.slotIntervalMinutes,
+      morning_start: DEFAULT_BUSINESS_SETTINGS.morningStart,
+      morning_end: DEFAULT_BUSINESS_SETTINGS.morningEnd,
+      afternoon_start: DEFAULT_BUSINESS_SETTINGS.afternoonStart,
+      afternoon_end: DEFAULT_BUSINESS_SETTINGS.afternoonEnd,
+      night_start: DEFAULT_BUSINESS_SETTINGS.nightStart,
+      night_end: DEFAULT_BUSINESS_SETTINGS.nightEnd,
+    };
+  }
+
+  return {
+    id: readString(raw, ['id']) ?? undefined,
+    studio_name:
+      readString(raw, ['studio_name']) ?? DEFAULT_BUSINESS_SETTINGS.studioName,
+    phone_whatsapp: readString(raw, ['phone_whatsapp']) ?? '',
+    whatsapp_mode:
+      readString(raw, ['whatsapp_mode']) === 'cloud_api'
+        ? 'cloud_api'
+        : 'wa_me_business',
+    cancellation_limit_hours: Math.max(
+      0,
+      Math.round(
+        readNumber(
+          raw,
+          ['cancellation_limit_hours'],
+          DEFAULT_BUSINESS_SETTINGS.cancellationLimitHours,
+        ),
+      ),
+    ),
+    late_tolerance_minutes: Math.max(
+      0,
+      Math.round(
+        readNumber(
+          raw,
+          ['late_tolerance_minutes'],
+          DEFAULT_BUSINESS_SETTINGS.lateToleranceMinutes,
+        ),
+      ),
+    ),
+    slot_interval_minutes: Math.max(
+      15,
+      Math.round(
+        readNumber(
+          raw,
+          ['slot_interval_minutes'],
+          DEFAULT_BUSINESS_SETTINGS.slotIntervalMinutes,
+        ),
+      ),
+    ),
+    morning_start: normalizeTimeHHMM(readString(raw, ['morning_start'])),
+    morning_end: normalizeTimeHHMM(readString(raw, ['morning_end'])),
+    afternoon_start: normalizeTimeHHMM(readString(raw, ['afternoon_start'])),
+    afternoon_end: normalizeTimeHHMM(readString(raw, ['afternoon_end'])),
+    night_start: normalizeTimeHHMM(readString(raw, ['night_start'])),
+    night_end: normalizeTimeHHMM(readString(raw, ['night_end'])),
+    updated_at: readString(raw, ['updated_at']) ?? undefined,
+  };
+}
+
+export function businessSettingsRowToData(
+  row: SafeBusinessSettingsApiRow,
+): BusinessSettingsData {
+  return {
+    id: row.id,
+    studioName: row.studio_name,
+    phoneWhatsapp: row.phone_whatsapp,
+    whatsappMode: row.whatsapp_mode,
+    cancellationLimitHours: row.cancellation_limit_hours,
+    lateToleranceMinutes: row.late_tolerance_minutes,
+    slotIntervalMinutes: row.slot_interval_minutes,
+    morningStart: row.morning_start,
+    morningEnd: row.morning_end,
+    afternoonStart: row.afternoon_start,
+    afternoonEnd: row.afternoon_end,
+    nightStart: row.night_start,
+    nightEnd: row.night_end,
+    updatedAt: row.updated_at,
+  };
+}

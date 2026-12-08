@@ -5,10 +5,7 @@ import {
   type AdaptiveShellDecision,
   type AdaptiveShellSignals,
 } from '../utils/deviceShell';
-
-interface NavigatorWithStandalone extends Navigator {
-  readonly standalone?: boolean;
-}
+import { readLiveStandaloneMode } from '../utils/pwaRuntime';
 
 function readLiveShellSignals(): AdaptiveShellSignals {
   if (typeof window === 'undefined') {
@@ -23,10 +20,7 @@ function readLiveShellSignals(): AdaptiveShellSignals {
     };
   }
 
-  const nav = window.navigator as NavigatorWithStandalone;
-  const isStandalone =
-    window.matchMedia('(display-mode: standalone)').matches ||
-    nav.standalone === true;
+  const isStandalone = readLiveStandaloneMode();
   const pointerCoarse = window.matchMedia('(pointer: coarse)').matches;
   const pointerFine = window.matchMedia('(pointer: fine)').matches;
 
