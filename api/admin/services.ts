@@ -29,9 +29,24 @@ import {
   isValidIsoDate,
   normalizeTimeHHMM,
   timeToMinutes,
+  validateBlockedTimeDraft,
   validateBusinessSettingsInput,
   type AppointmentStatus,
 } from '../../src/utils/scheduling.ts';
+
+const ADMIN_APPOINTMENT_SELECT =
+  'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, booking_code, period, booking_origin, rescheduled_from_id, created_at';
+
+const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
+  'pending',
+  'confirmed',
+  'completed',
+  'cancelled',
+  'cancelled_in_time',
+  'rescheduled',
+  'missed_deadline',
+  'no_show',
+];
 
 const DEFAULT_CATEGORIES = [
   { name: 'Manicure', slug: 'manicure', sort_order: 1, is_active: true },
@@ -189,18 +204,53 @@ export default async function handler(
       return;
     }
 
+    if (resource === 'blocks') {
+      const { data: blocks, error: blocksErr } = await supabaseAdmin
+        .from('blocked_times')
+        .select(
+          'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
+        )
+        .order('start_date', { ascending: true })
+        .order('start_time', { ascending: true });
+
+      if (blocksErr) {
+        res.status(500).json({ error: 'Falha ao carregar bloqueios de agenda.' });
+        return;
+      }
+
+      res.status(200).json({ ok: true, blocks: blocks ?? [] });
+      return;
+    }
+
+    if (resource === 'notifications') {
+      const { data: notifications, error: notifErr } = await supabaseAdmin
+        .from('notification_events')
+        .select(
+          'id, recipient_role, event_type, title, message, metadata, is_read, created_at',
+        )
+        .order('created_at', { ascending: false })
+        .limit(40);
+
+      if (notifErr) {
+        res.status(500).json({ error: 'Falha ao carregar alertas de notificação.' });
+        return;
+      }
+
+      res.status(200).json({ ok: true, notifications: notifications ?? [] });
+      return;
+    }
+
     if (resource === 'appointments') {
       const [
         { data: appointments, error: appErr },
         { data: profiles },
         { data: services },
         { data: settingsRow },
+        { data: blocks },
       ] = await Promise.all([
         supabaseAdmin
           .from('appointments')
-          .select(
-            'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-          )
+          .select(ADMIN_APPOINTMENT_SELECT)
           .order('scheduled_date', { ascending: false })
           .order('start_time', { ascending: false }),
         supabaseAdmin
@@ -220,6 +270,12 @@ export default async function handler(
           )
           .limit(1)
           .maybeSingle(),
+        supabaseAdmin
+          .from('blocked_times')
+          .select(
+            'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
+          )
+          .order('start_date', { ascending: true }),
       ]);
 
       if (appErr) {
@@ -247,6 +303,7 @@ export default async function handler(
         clients: profiles ?? [],
         services: services ?? [],
         settings: settingsRow ?? null,
+        blocks: blocks ?? [],
       });
       return;
     }
@@ -302,10 +359,63 @@ export default async function handler(
     return;
   }
 
-  // POST: criar serviço, criar agendamento manual ou subir mídia
+  // POST: criar serviço, criar bloqueio de agenda, criar agendamento manual ou subir mídia
   if (method === 'POST') {
     const body = readJsonBody<Record<string, unknown>>(req);
     const action = typeof body.action === 'string' ? body.action : 'create-service';
+
+    if (action === 'create-block') {
+      const validated = validateBlockedTimeDraft(body);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      // Garantia transacional/operacional: cria apenas o registro em blocked_times,
+      // sem jamais cancelar ou remover agendamentos pré-existentes.
+      const { data: createdBlock, error: blockErr } = await supabaseAdmin
+        .from('blocked_times')
+        .insert({
+          block_type: validated.data.blockType,
+          start_date: validated.data.startDate,
+          end_date: validated.data.endDate,
+          period_name: validated.data.periodName,
+          start_time: validated.data.startTime
+            ? `${validated.data.startTime}:00`
+            : null,
+          end_time: validated.data.endTime
+            ? `${validated.data.endTime}:00`
+            : null,
+          reason: validated.data.reason || null,
+          created_by: auth.context.profile.id,
+        })
+        .select(
+          'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
+        )
+        .single();
+
+      if (blockErr || !createdBlock) {
+        res.status(500).json({ error: 'Não foi possível criar o bloqueio na agenda.' });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_block_created',
+        resource: 'blocked_times',
+        details: {
+          block_id: createdBlock.id,
+          block_type: createdBlock.block_type,
+          start_date: createdBlock.start_date,
+          end_date: createdBlock.end_date,
+          period_name: createdBlock.period_name,
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(201).json({ ok: true, block: createdBlock });
+      return;
+    }
 
     if (action === 'create-appointment') {
       const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
@@ -404,9 +514,7 @@ export default async function handler(
 
       const { data: created, error: createErr } = await supabaseAdmin
         .from('appointments')
-        .select(
-          'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-        )
+        .select(ADMIN_APPOINTMENT_SELECT)
         .eq('id', appointmentId)
         .maybeSingle();
 
@@ -694,10 +802,46 @@ export default async function handler(
     return;
   }
 
-  // PATCH: edição de serviço, agendamento/reserva ou horários de funcionamento
+  // PATCH: edição de serviço, agendamento/reserva, notificações ou horários de funcionamento
   if (method === 'PATCH') {
     const body = readJsonBody<Record<string, unknown>>(req);
     const action = typeof body.action === 'string' ? body.action : 'update-service';
+
+    if (action === 'mark-notification-read') {
+      const notificationId = body.id;
+      if (!isUuid(notificationId)) {
+        res.status(400).json({ error: 'Identificador de notificação inválido.' });
+        return;
+      }
+
+      const { error: readErr } = await supabaseAdmin
+        .from('notification_events')
+        .update({ is_read: true })
+        .eq('id', notificationId);
+
+      if (readErr) {
+        res.status(500).json({ error: 'Falha ao marcar notificação como lida.' });
+        return;
+      }
+
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (action === 'mark-all-notifications-read') {
+      const { error: readAllErr } = await supabaseAdmin
+        .from('notification_events')
+        .update({ is_read: true })
+        .eq('is_read', false);
+
+      if (readAllErr) {
+        res.status(500).json({ error: 'Falha ao atualizar notificações.' });
+        return;
+      }
+
+      res.status(200).json({ ok: true });
+      return;
+    }
 
     if (action === 'update-settings') {
       const validated = validateBusinessSettingsInput(body);
@@ -853,13 +997,7 @@ export default async function handler(
       }
       if ('status' in body) {
         const st = typeof body.status === 'string' ? body.status : '';
-        if (
-          st !== 'pending' &&
-          st !== 'confirmed' &&
-          st !== 'completed' &&
-          st !== 'cancelled' &&
-          st !== 'no_show'
-        ) {
+        if (!ALLOWED_ADMIN_STATUSES.includes(st as AppointmentStatus)) {
           res.status(400).json({ error: 'Status de agendamento inválido.' });
           return;
         }
@@ -949,9 +1087,7 @@ export default async function handler(
 
       const { data: updated, error: updateErr } = await supabaseAdmin
         .from('appointments')
-        .select(
-          'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-        )
+        .select(ADMIN_APPOINTMENT_SELECT)
         .eq('id', appointmentId)
         .maybeSingle();
 
@@ -1015,8 +1151,11 @@ export default async function handler(
     return;
   }
 
-  // DELETE: remove agendamento (?appointmentId=...), mídia (?mediaId=...) ou serviço (?id=...)
+  // DELETE: remove bloqueio (?blockId=...), agendamento (?appointmentId=...), mídia (?mediaId=...) ou serviço (?id=...)
   const body = readJsonBody<Record<string, unknown>>(req);
+  const blockId =
+    readQueryParam(req, 'blockId') ||
+    (typeof body.blockId === 'string' ? body.blockId : '');
   const appointmentId =
     readQueryParam(req, 'appointmentId') ||
     (typeof body.appointmentId === 'string' ? body.appointmentId : '');
@@ -1025,6 +1164,34 @@ export default async function handler(
     (typeof body.mediaId === 'string' ? body.mediaId : '');
   const serviceId =
     readQueryParam(req, 'id') || (typeof body.id === 'string' ? body.id : '');
+
+  if (blockId) {
+    if (!isUuid(blockId)) {
+      res.status(400).json({ error: 'Identificador de bloqueio inválido.' });
+      return;
+    }
+
+    const { error: delBlockErr } = await supabaseAdmin
+      .from('blocked_times')
+      .delete()
+      .eq('id', blockId);
+
+    if (delBlockErr) {
+      res.status(500).json({ error: 'Falha ao remover o bloqueio de agenda.' });
+      return;
+    }
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: auth.context.profile.id,
+      action: 'admin_block_deleted',
+      resource: 'blocked_times',
+      details: { block_id: blockId },
+      ip_address: ipHash,
+    });
+
+    res.status(200).json({ ok: true });
+    return;
+  }
 
   if (appointmentId) {
     if (!isUuid(appointmentId)) {

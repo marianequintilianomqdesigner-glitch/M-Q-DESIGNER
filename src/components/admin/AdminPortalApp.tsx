@@ -490,6 +490,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             void handleLogout();
           }}
           user={adminSummary}
+          adminSessionToken={sessionToken}
         >
           {workspace}
         </MobileShell>
@@ -506,6 +507,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           void handleLogout();
         }}
         user={adminSummary}
+        adminSessionToken={sessionToken}
       >
         {workspace}
       </DesktopShell>

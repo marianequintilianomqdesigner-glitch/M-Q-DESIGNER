@@ -66,6 +66,8 @@ export const PERIOD_LABELS: Record<ServicePeriod, string> = {
   night: 'Noite',
 };
 
+export const SERVICE_PERIOD_LABELS: Record<ServicePeriod, string> = PERIOD_LABELS;
+
 export const OFFICIAL_CATEGORIES: readonly ServiceCategoryItem[] = [
   { id: 'cat-manicure', name: 'Manicure', slug: 'manicure', sortOrder: 1, isActive: true },
   { id: 'cat-pedicure', name: 'Pedicure', slug: 'pedicure', sortOrder: 2, isActive: true },

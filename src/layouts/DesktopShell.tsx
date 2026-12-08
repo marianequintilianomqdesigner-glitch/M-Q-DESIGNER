@@ -17,6 +17,7 @@ interface DesktopShellProps {
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
   readonly user: AuthenticatedUserSummary | null;
+  readonly adminSessionToken?: string | null;
   readonly children: ReactNode;
 }
 
@@ -27,6 +28,7 @@ export function DesktopShell({
   onOpenAuth,
   onSignOut,
   user,
+  adminSessionToken = null,
   children,
 }: DesktopShellProps) {
   const activeSlot =
@@ -140,7 +142,11 @@ export function DesktopShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
-            <NotificationsButton />
+            <NotificationsButton
+              user={user}
+              adminSessionToken={adminSessionToken}
+              onOpenAgenda={staff ? () => onSelectSlot('admin-agenda') : undefined}
+            />
 
             {user ? (
               <button

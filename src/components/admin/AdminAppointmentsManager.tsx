@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  CalendarDays,
+  CalendarOff,
   Check,
   CheckCircle2,
+  List,
+  Moon,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Sun,
+  Sunset,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,16 +24,28 @@ import {
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
-import { formatDuration, formatPriceBRL } from '../../utils/catalog';
+import {
+  formatDuration,
+  formatPriceBRL,
+  SERVICE_PERIOD_LABELS,
+  type ServicePeriod,
+} from '../../utils/catalog';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_ORDER,
+  BOOKING_ORIGIN_LABELS,
+  buildWeekDates,
+  derivePeriodFromTime,
   formatDateBR,
   getLocalIsoDate,
   type AppointmentRecord,
   type AppointmentStatus,
+  type BlockedTimeRecord,
 } from '../../utils/scheduling';
+import { AdminQuickBlockModal } from './AdminQuickBlockModal';
+
+type AgendaViewMode = 'day' | 'week' | 'shifts';
 
 interface AdminAppointmentsManagerProps {
   readonly sessionToken: string | null;
@@ -69,14 +87,17 @@ export function AdminAppointmentsManager({
   sessionToken,
 }: AdminAppointmentsManagerProps) {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
+  const [blocks, setBlocks] = useState<BlockedTimeRecord[]>([]);
   const [clients, setClients] = useState<AdminClientOption[]>([]);
   const [services, setServices] = useState<AdminServiceOption[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const [viewMode, setViewMode] = useState<AgendaViewMode>('day');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [editingAppointment, setEditingAppointment] =
@@ -107,6 +128,7 @@ export function AdminAppointmentsManager({
     try {
       const res = await fetchAdminAppointments(sessionToken);
       setAppointments(res.appointments);
+      setBlocks(res.blocks);
       setClients(res.clients);
       setServices(res.services);
     } catch (err) {
@@ -156,17 +178,35 @@ export function AdminAppointmentsManager({
       if (statusFilter !== 'todos' && item.status !== statusFilter) {
         return false;
       }
-      if (dateFilter && item.scheduledDate !== dateFilter) {
+      if (viewMode !== 'week' && dateFilter && item.scheduledDate !== dateFilter) {
         return false;
       }
       if (q) {
         const hay =
-          `${item.serviceName} ${item.clientName ?? ''} ${item.clientPhone ?? ''} ${item.notes}`.toLowerCase();
+          `${item.serviceName} ${item.clientName ?? ''} ${item.clientPhone ?? ''} ${item.bookingCode ?? ''} ${item.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [appointments, statusFilter, dateFilter, searchQuery]);
+  }, [appointments, statusFilter, dateFilter, searchQuery, viewMode]);
+
+  const weekDays = useMemo(
+    () => buildWeekDates(dateFilter || getLocalIsoDate()),
+    [dateFilter],
+  );
+
+  const appointmentsByShift = useMemo(() => {
+    const grouped: Record<ServicePeriod, AppointmentRecord[]> = {
+      morning: [],
+      afternoon: [],
+      night: [],
+    };
+    for (const item of filteredAppointments) {
+      const period = item.period ?? derivePeriodFromTime(item.startTime);
+      grouped[period].push(item);
+    }
+    return grouped;
+  }, [filteredAppointments]);
 
   const openCreateModal = () => {
     const firstClient = clients[0];
@@ -340,7 +380,51 @@ export function AdminAppointmentsManager({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Alternador de visão: Diária, Semanal, Turnos */}
+            <div
+              role="group"
+              aria-label="Modo de visualização da agenda"
+              className="flex items-center rounded-lg border border-mq-border bg-mq-black p-0.5"
+            >
+              {(
+                [
+                  { id: 'day', label: 'Diária', icon: List },
+                  { id: 'week', label: 'Semanal', icon: CalendarDays },
+                  { id: 'shifts', label: 'Turnos', icon: Sun },
+                ] as const
+              ).map((mode) => {
+                const Icon = mode.icon;
+                const active = viewMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-testid={`agenda-view-${mode.id}`}
+                    onClick={() => setViewMode(mode.id)}
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'bg-mq-gold text-mq-black'
+                        : 'text-mq-muted hover:text-mq-white'
+                    }`}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setBlockModalOpen(true)}
+              data-testid="open-quick-block-btn"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0 sm:min-h-[44px]"
+            >
+              <CalendarOff size={15} aria-hidden="true" />
+              <span>Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -458,13 +542,167 @@ export function AdminAppointmentsManager({
         )}
       </div>
 
-      {/* Tabela desktop + cartões mobile com scroll interno isolado */}
+      {/* Conteúdo principal da agenda (Diária, Semanal ou por Turnos) com scroll interno isolado */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
         <div className="mq-scroll-isolated min-h-0 flex-1">
           {loading ? (
             <p className="py-12 text-center text-sm text-mq-muted">
               Carregando agenda do estúdio...
             </p>
+          ) : viewMode === 'week' ? (
+            <div
+              data-testid="admin-agenda-week-view"
+              className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-7"
+            >
+              {weekDays.map((day) => {
+                const dayItems = filteredAppointments
+                  .filter((apt) => apt.scheduledDate === day.iso)
+                  .sort((a, b) => a.startTime.localeCompare(b.startTime));
+                const dayBlocks = blocks.filter(
+                  (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
+                );
+                const isToday = day.iso === getLocalIsoDate();
+                return (
+                  <div
+                    key={day.iso}
+                    className={`flex flex-col rounded-xl border p-2.5 ${
+                      isToday
+                        ? 'border-mq-gold/65 bg-mq-black'
+                        : 'border-mq-border bg-mq-black/60'
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between border-b border-mq-border pb-1.5">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase text-mq-gold">
+                          {day.weekday}
+                        </p>
+                        <p className="font-mono text-xs font-bold text-mq-white tabular-nums">
+                          {day.shortDate}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                        {dayItems.length}
+                      </span>
+                    </div>
+
+                    {dayBlocks.length > 0 && (
+                      <p className="mb-2 rounded border border-amber-400/40 bg-amber-950/35 px-2 py-1 text-[10px] font-medium text-amber-200">
+                        {dayBlocks.length} bloqueio(s) ativo(s)
+                      </p>
+                    )}
+
+                    {dayItems.length === 0 ? (
+                      <p className="py-4 text-center text-[11px] text-mq-muted/70">
+                        Livre
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dayItems.map((apt) => (
+                          <button
+                            key={apt.id}
+                            type="button"
+                            onClick={() => openEditModal(apt)}
+                            className="w-full rounded-lg border border-mq-border bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold/60"
+                          >
+                            <p className="font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
+                              {apt.startTime}–{apt.endTime}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
+                              {apt.clientName ?? 'Cliente'}
+                            </p>
+                            <p className="truncate text-[11px] text-mq-muted">
+                              {apt.serviceName}
+                            </p>
+                            <p className={`mt-0.5 text-[10px] font-semibold ${statusTextColor(apt.status)}`}>
+                              {APPOINTMENT_STATUS_LABELS[apt.status]}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : viewMode === 'shifts' ? (
+            <div
+              data-testid="admin-agenda-shifts-view"
+              className="grid grid-cols-1 gap-3 p-3 lg:grid-cols-3"
+            >
+              {(
+                [
+                  { id: 'morning', label: 'Manhã', icon: Sun },
+                  { id: 'afternoon', label: 'Tarde', icon: Sunset },
+                  { id: 'night', label: 'Noite', icon: Moon },
+                ] as const
+              ).map((shift) => {
+                const Icon = shift.icon;
+                const shiftItems = appointmentsByShift[shift.id];
+                return (
+                  <div
+                    key={shift.id}
+                    className="flex flex-col rounded-xl border border-mq-border bg-mq-black/70 p-3"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between border-b border-mq-border pb-2">
+                      <span className="flex items-center gap-2 font-display text-sm font-semibold text-mq-gold">
+                        <Icon size={15} aria-hidden="true" />
+                        {shift.label}
+                      </span>
+                      <span className="font-mono text-xs text-mq-muted tabular-nums">
+                        {shiftItems.length} reserva(s)
+                      </span>
+                    </div>
+
+                    {shiftItems.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-mq-muted/75">
+                        Nenhum atendimento neste turno.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {shiftItems.map((apt) => (
+                          <div
+                            key={apt.id}
+                            className="rounded-lg border border-mq-border bg-mq-charcoal p-3 transition-colors hover:border-mq-gold/55"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                                  {formatDateBR(apt.scheduledDate)} · {apt.startTime}–{apt.endTime}
+                                </p>
+                                <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
+                                  {apt.clientName ?? 'Cliente'} · {apt.serviceName}
+                                </p>
+                                {apt.bookingCode && (
+                                  <p className="font-mono text-[10px] text-mq-muted tabular-nums">
+                                    {apt.bookingCode}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(apt)}
+                                aria-label={`Editar reserva ${apt.serviceName}`}
+                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold hover:text-mq-gold"
+                              >
+                                <Pencil size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                            <div className="mt-2 flex items-center justify-between text-[11px]">
+                              <span className={`font-semibold ${statusTextColor(apt.status)}`}>
+                                {APPOINTMENT_STATUS_LABELS[apt.status]}
+                              </span>
+                              <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                                {formatPriceBRL(apt.price)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : filteredAppointments.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
               <p className="text-sm font-medium text-mq-white">
@@ -520,6 +758,13 @@ export function AdminAppointmentsManager({
                         <td className="px-4 py-3">
                           <p className="font-medium text-mq-white">
                             {item.serviceName}
+                          </p>
+                          <p className="font-mono text-[10px] text-mq-muted tabular-nums">
+                            {SERVICE_PERIOD_LABELS[item.period ?? derivePeriodFromTime(item.startTime)]}
+                            {item.bookingCode ? ` · ${item.bookingCode}` : ''}
+                            {item.bookingOrigin && item.bookingOrigin !== 'standard'
+                              ? ` · ${BOOKING_ORIGIN_LABELS[item.bookingOrigin]}`
+                              : ''}
                           </p>
                           {item.notes && (
                             <p className="line-clamp-1 max-w-xs text-[11px] text-mq-muted">
@@ -1040,6 +1285,17 @@ export function AdminAppointmentsManager({
             </footer>
           </form>
         </div>
+      )}
+
+      {blockModalOpen && (
+        <AdminQuickBlockModal
+          sessionToken={sessionToken}
+          defaultDate={dateFilter || getLocalIsoDate()}
+          appointments={appointments}
+          blocks={blocks}
+          onBlocksChanged={(nextBlocks) => setBlocks(nextBlocks)}
+          onClose={() => setBlockModalOpen(false)}
+        />
       )}
     </div>
   );

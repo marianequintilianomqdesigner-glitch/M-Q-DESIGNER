@@ -148,10 +148,11 @@ export function CleanModuleCanvas({
     return <PublicServicesShowcase onBookService={onBookService} />;
   }
 
-  // Tela Agendar (Fluxo completo de reserva para Cliente)
+  // Tela Agendar (Fluxo completo de reserva em 3 passos para Cliente)
   if (activeSlotId === 'agendar') {
     return (
       <ClientBookingView
+        clientName={user?.fullName}
         selectedBookingIntent={selectedBookingIntent}
         onClearBookingIntent={onClearBookingIntent}
         onBookingConfirmed={() =>
@@ -167,6 +168,7 @@ export function CleanModuleCanvas({
   if (activeSlotId === 'reservas') {
     return (
       <ClientAppointmentsView
+        clientName={user?.fullName}
         refreshKey={appointmentsRefreshKey}
         onNewBooking={() => onNavigateSlot('agendar')}
       />

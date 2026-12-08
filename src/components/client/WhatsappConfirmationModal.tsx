@@ -1,0 +1,194 @@
+import { useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  MessageCircle,
+  X,
+} from 'lucide-react';
+import type { WhatsappMessageResult } from '../../utils/whatsapp';
+
+interface WhatsappConfirmationCardProps {
+  readonly result: WhatsappMessageResult;
+  readonly bookingCode?: string;
+  readonly primaryActionLabel?: string;
+  readonly onPrimaryAction?: () => void;
+  readonly secondaryActionLabel?: string;
+  readonly onSecondaryAction?: () => void;
+  readonly compact?: boolean;
+}
+
+/**
+ * Painel limpo e luxuoso de conclusão para os 4 fluxos do WhatsApp Business gratuito (`wa.me`).
+ * Usa âncora nativa `<a href="https://wa.me/..." target="_blank" rel="noopener noreferrer">`
+ * (nunca `window.open`), garantindo compatibilidade com mobile, desktop e iFrames.
+ */
+export function WhatsappConfirmationCard({
+  result,
+  bookingCode,
+  primaryActionLabel,
+  onPrimaryAction,
+  secondaryActionLabel,
+  onSecondaryAction,
+  compact = false,
+}: WhatsappConfirmationCardProps) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(result.message);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`whatsapp-flow-${result.flow}`}
+      className={`flex min-h-0 flex-col rounded-xl border border-mq-gold/60 bg-mq-charcoal ${
+        compact ? 'p-4' : 'p-5 sm:p-6'
+      }`}
+    >
+      <div className="flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-black text-mq-gold">
+          <CheckCircle2 size={20} aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-display text-lg font-semibold text-mq-white sm:text-xl">
+            {result.title}
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-mq-muted">
+            {result.subtitle}
+          </p>
+          {bookingCode && (
+            <p className="mt-2 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+              Código da reserva: {bookingCode}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Prévia da mensagem formatada com rolagem interna isolada */}
+      <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
+        <div className="flex items-center justify-between border-b border-mq-border px-3 py-2">
+          <span className="text-[11px] font-semibold text-mq-muted">
+            Mensagem pronta para o WhatsApp do Estúdio
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void handleCopy();
+            }}
+            className="inline-flex items-center gap-1 rounded border border-mq-border px-2 py-1 text-[11px] font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          >
+            {copied ? (
+              <>
+                <Check size={12} aria-hidden="true" />
+                <span>Copiada</span>
+              </>
+            ) : (
+              <>
+                <Copy size={12} aria-hidden="true" />
+                <span>Copiar texto</span>
+              </>
+            )}
+          </button>
+        </div>
+        <pre className="mq-scroll-isolated max-h-40 whitespace-pre-wrap break-words px-3 py-2.5 font-sans text-xs leading-relaxed text-mq-white/90">
+          {result.message}
+        </pre>
+      </div>
+
+      <div className="mt-4 flex flex-col gap-2.5">
+        {result.url ? (
+          <a
+            href={result.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="whatsapp-action-link"
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#25D366] px-4 text-center text-xs font-bold text-[#111111] transition-opacity hover:opacity-90"
+          >
+            <MessageCircle size={17} className="shrink-0" aria-hidden="true" />
+            <span>{result.buttonLabel}</span>
+            <ExternalLink size={14} className="shrink-0" aria-hidden="true" />
+          </a>
+        ) : (
+          <div className="w-full rounded-lg border border-mq-gold/40 bg-mq-black px-3 py-2.5 text-xs text-mq-muted">
+            Telefone do WhatsApp do estúdio ainda não configurado nas configurações.
+            Use o botão <strong className="text-mq-white">Copiar texto</strong> acima.
+          </div>
+        )}
+
+        {((primaryActionLabel && onPrimaryAction) ||
+          (secondaryActionLabel && onSecondaryAction)) && (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {primaryActionLabel && onPrimaryAction && (
+              <button
+                type="button"
+                onClick={onPrimaryAction}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+              >
+                {primaryActionLabel}
+              </button>
+            )}
+
+            {secondaryActionLabel && onSecondaryAction && (
+              <button
+                type="button"
+                onClick={onSecondaryAction}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60"
+              >
+                {secondaryActionLabel}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface WhatsappConfirmationModalProps {
+  readonly result: WhatsappMessageResult;
+  readonly bookingCode?: string;
+  readonly onClose: () => void;
+}
+
+export function WhatsappConfirmationModal({
+  result,
+  bookingCode,
+  onClose,
+}: WhatsappConfirmationModalProps) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={result.title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Fechar confirmação"
+          className="absolute top-3 right-3 z-10 flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-white"
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+
+        <WhatsappConfirmationCard
+          result={result}
+          bookingCode={bookingCode}
+          secondaryActionLabel="Concluir"
+          onSecondaryAction={onClose}
+        />
+      </div>
+    </div>
+  );
+}

@@ -25,6 +25,13 @@ export interface BusinessSettingsData {
   readonly updatedAt?: string;
 }
 
+export type AppointmentBookingOrigin =
+  | 'standard'
+  | 'rescheduled'
+  | 'missed_deadline_queue';
+
+export type BlockedTimeType = 'full_day' | 'period' | 'custom_slot';
+
 export interface AppointmentRecord {
   readonly id: string;
   readonly clientId: string;
@@ -41,7 +48,34 @@ export interface AppointmentRecord {
   readonly status: AppointmentStatus;
   readonly notes: string;
   readonly cancellationReason: string;
+  readonly bookingCode?: string;
+  readonly period?: ServicePeriod;
+  readonly bookingOrigin?: AppointmentBookingOrigin;
+  readonly rescheduledFromId?: string | null;
   readonly createdAt?: string;
+}
+
+export interface BlockedTimeRecord {
+  readonly id: string;
+  readonly blockType: BlockedTimeType;
+  readonly startDate: string; // YYYY-MM-DD
+  readonly endDate: string; // YYYY-MM-DD
+  readonly periodName: ServicePeriod | null;
+  readonly startTime: string | null; // HH:MM
+  readonly endTime: string | null; // HH:MM
+  readonly reason: string;
+  readonly createdBy?: string | null;
+}
+
+export interface NotificationEventRecord {
+  readonly id: string;
+  readonly recipientRole: string;
+  readonly eventType: string;
+  readonly title: string;
+  readonly message: string;
+  readonly metadata: Record<string, unknown> | null;
+  readonly isRead: boolean;
+  readonly createdAt: string;
 }
 
 export interface OccupiedSlotWindow {
@@ -79,10 +113,25 @@ export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
   no_show: 'Não compareceu',
 };
 
+export const BOOKING_ORIGIN_LABELS: Record<AppointmentBookingOrigin, string> = {
+  standard: 'Reserva padrão',
+  rescheduled: 'Reagendado no prazo',
+  missed_deadline_queue: 'Fila de prazo perdido',
+};
+
+export const BLOCK_TYPE_LABELS: Record<BlockedTimeType, string> = {
+  full_day: 'Dia inteiro',
+  period: 'Turno específico',
+  custom_slot: 'Horário específico',
+};
+
 export const APPOINTMENT_STATUS_ORDER: readonly AppointmentStatus[] = [
   'pending',
   'confirmed',
   'completed',
+  'cancelled_in_time',
+  'rescheduled',
+  'missed_deadline',
   'cancelled',
   'no_show',
 ] as const;
@@ -384,4 +433,243 @@ export function formatRoleLabel(role: string | null | undefined): string {
   if (role === 'owner') return 'Proprietária';
   if (role === 'admin') return 'Administradora';
   return 'Cliente';
+}
+
+/**
+ * Deriva o turno (manhã/tarde/noite) a partir do horário inicial HH:MM,
+ * espelhando exatamente a função SQL public.derive_period(time).
+ */
+export function derivePeriodFromTime(startTime: string | null | undefined): ServicePeriod {
+  const mins = startTime ? timeToMinutes(startTime) : -1;
+  if (mins < 0 || mins < 12 * 60) return 'morning';
+  if (mins < 18 * 60) return 'afternoon';
+  return 'night';
+}
+
+/**
+ * Constrói os 7 dias (Seg–Dom) da semana contendo `anchorIsoDate`.
+ */
+export function buildWeekDates(
+  anchorIsoDate: string,
+): readonly { readonly iso: string; readonly weekday: string; readonly shortDate: string }[] {
+  const safeIso = isValidIsoDate(anchorIsoDate) ? anchorIsoDate : getLocalIsoDate();
+  const [y, m, d] = safeIso.split('-').map(Number);
+  const anchor = new Date(y, m - 1, d);
+  const dayOfWeek = anchor.getDay(); // 0=Dom..6=Sáb
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(y, m - 1, d + diffToMonday);
+  const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+  const week: { iso: string; weekday: string; shortDate: string }[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    week.push({
+      iso: getLocalIsoDate(dt),
+      weekday: weekdays[dt.getDay()],
+      shortDate: `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`,
+    });
+  }
+  return week;
+}
+
+export interface BlockedTimeDraft {
+  readonly blockType: BlockedTimeType;
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly periodName: ServicePeriod | null;
+  readonly startTime: string | null;
+  readonly endTime: string | null;
+  readonly reason: string;
+}
+
+/**
+ * Valida rascunho de bloqueio de agenda antes de enviar ao backend/banco.
+ */
+export function validateBlockedTimeDraft(raw: Record<string, unknown>):
+  | { readonly ok: true; readonly data: BlockedTimeDraft }
+  | { readonly ok: false; readonly error: string } {
+  const blockType =
+    raw.blockType === 'full_day' ||
+    raw.blockType === 'period' ||
+    raw.blockType === 'custom_slot'
+      ? raw.blockType
+      : null;
+
+  if (!blockType) {
+    return {
+      ok: false,
+      error: 'Escolha o tipo de bloqueio: dia inteiro, turno ou horário específico.',
+    };
+  }
+
+  const startDate = typeof raw.startDate === 'string' ? raw.startDate.trim() : '';
+  const endDate =
+    typeof raw.endDate === 'string' && raw.endDate.trim()
+      ? raw.endDate.trim()
+      : startDate;
+
+  if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate)) {
+    return { ok: false, error: 'Informe datas válidas para o bloqueio.' };
+  }
+  if (endDate < startDate) {
+    return {
+      ok: false,
+      error: 'A data final do bloqueio não pode ser anterior à data inicial.',
+    };
+  }
+
+  const reason =
+    typeof raw.reason === 'string' ? raw.reason.trim().slice(0, 240) : '';
+
+  if (blockType === 'full_day') {
+    return {
+      ok: true,
+      data: {
+        blockType,
+        startDate,
+        endDate,
+        periodName: null,
+        startTime: null,
+        endTime: null,
+        reason,
+      },
+    };
+  }
+
+  if (blockType === 'period') {
+    const periodName =
+      raw.periodName === 'morning' ||
+      raw.periodName === 'afternoon' ||
+      raw.periodName === 'night'
+        ? raw.periodName
+        : null;
+    if (!periodName) {
+      return {
+        ok: false,
+        error: 'Selecione o turno a bloquear (Manhã, Tarde ou Noite).',
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        blockType,
+        startDate,
+        endDate,
+        periodName,
+        startTime: null,
+        endTime: null,
+        reason,
+      },
+    };
+  }
+
+  const startTime = normalizeTimeHHMM(
+    typeof raw.startTime === 'string' ? raw.startTime : null,
+  );
+  const endTime = normalizeTimeHHMM(
+    typeof raw.endTime === 'string' ? raw.endTime : null,
+  );
+  if (!startTime || !endTime || timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+    return {
+      ok: false,
+      error: 'Informe uma faixa de horários válida (término maior que o início).',
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      blockType,
+      startDate,
+      endDate,
+      periodName: null,
+      startTime,
+      endTime,
+      reason,
+    },
+  };
+}
+
+/**
+ * Identifica agendamentos ativos (pendentes/confirmados) já marcados na janela de um bloqueio.
+ * Função puramente informativa para alerta prévio à administradora — nunca altera nem remove reservas.
+ */
+export function findAppointmentsImpactedByBlock(
+  appointments: readonly AppointmentRecord[],
+  draft: Pick<
+    BlockedTimeDraft,
+    'blockType' | 'startDate' | 'endDate' | 'periodName' | 'startTime' | 'endTime'
+  >,
+): AppointmentRecord[] {
+  if (!isValidIsoDate(draft.startDate) || !isValidIsoDate(draft.endDate)) {
+    return [];
+  }
+
+  const blockStartMin = draft.startTime ? timeToMinutes(draft.startTime) : -1;
+  const blockEndMin = draft.endTime ? timeToMinutes(draft.endTime) : -1;
+
+  return appointments.filter((item) => {
+    if (item.status !== 'pending' && item.status !== 'confirmed') {
+      return false;
+    }
+    if (item.scheduledDate < draft.startDate || item.scheduledDate > draft.endDate) {
+      return false;
+    }
+
+    if (draft.blockType === 'full_day') {
+      return true;
+    }
+
+    if (draft.blockType === 'period') {
+      if (!draft.periodName) return false;
+      const itemPeriod = item.period ?? derivePeriodFromTime(item.startTime);
+      return itemPeriod === draft.periodName;
+    }
+
+    if (blockStartMin < 0 || blockEndMin <= blockStartMin) {
+      return false;
+    }
+    const itemStart = timeToMinutes(item.startTime);
+    const itemEnd = timeToMinutes(item.endTime);
+    if (itemStart < 0 || itemEnd <= itemStart) return false;
+    return rangesOverlap(itemStart, itemEnd, blockStartMin, blockEndMin);
+  });
+}
+
+/**
+ * Filtra slots livres em modo preview local removendo horários cobertos por `blocked_times`.
+ */
+export function filterSlotsByBlocks(
+  slots: readonly AvailableTimeSlot[],
+  date: string,
+  blocks: readonly BlockedTimeRecord[],
+): AvailableTimeSlot[] {
+  const activeBlocks = blocks.filter(
+    (b) => date >= b.startDate && date <= b.endDate,
+  );
+  if (activeBlocks.length === 0) return [...slots];
+
+  return slots.filter((slot) => {
+    const slotStart = timeToMinutes(slot.startTime);
+    const slotEnd = timeToMinutes(slot.endTime);
+
+    for (const block of activeBlocks) {
+      if (block.blockType === 'full_day') return false;
+      if (block.blockType === 'period' && block.periodName === slot.period) {
+        return false;
+      }
+      if (
+        block.blockType === 'custom_slot' &&
+        block.startTime &&
+        block.endTime
+      ) {
+        const bStart = timeToMinutes(block.startTime);
+        const bEnd = timeToMinutes(block.endTime);
+        if (bStart >= 0 && bEnd > bStart && rangesOverlap(slotStart, slotEnd, bStart, bEnd)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
 }

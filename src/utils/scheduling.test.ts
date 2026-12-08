@@ -2,14 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMinutesToTime,
+  buildWeekDates,
   canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
+  filterSlotsByBlocks,
+  findAppointmentsImpactedByBlock,
   formatDateBR,
   formatRoleLabel,
   generateAvailableSlots,
   isStaffRole,
   isValidIsoDate,
+  validateBlockedTimeDraft,
   validateBusinessSettingsInput,
+  type AppointmentRecord,
 } from './scheduling';
 
 test('generateAvailableSlots respeita turnos permitidos, duração e evita conflitos com reservas', () => {
@@ -108,10 +114,138 @@ test('helpers de data, hora e papéis de conta funcionam com precisão', () => {
   assert.equal(isValidIsoDate('2026-02-30'), false);
   assert.equal(formatDateBR('2026-12-07'), '07/12/2026');
   assert.equal(addMinutesToTime('09:30', 90), '11:00');
+  assert.equal(derivePeriodFromTime('09:00'), 'morning');
+  assert.equal(derivePeriodFromTime('14:30'), 'afternoon');
+  assert.equal(derivePeriodFromTime('19:00'), 'night');
   assert.equal(isStaffRole('owner'), true);
   assert.equal(isStaffRole('admin'), true);
   assert.equal(isStaffRole('client'), false);
   assert.equal(formatRoleLabel('owner'), 'Proprietária');
   assert.equal(formatRoleLabel('admin'), 'Administradora');
   assert.equal(formatRoleLabel('client'), 'Cliente');
+
+  const week = buildWeekDates('2026-12-09'); // quarta-feira
+  assert.equal(week.length, 7);
+  assert.equal(week[0].iso, '2026-12-07');
+  assert.equal(week[6].iso, '2026-12-13');
+});
+
+test('validateBlockedTimeDraft valida bloqueio de dia inteiro, turno e horário específico', () => {
+  assert.equal(
+    validateBlockedTimeDraft({
+      blockType: 'full_day',
+      startDate: '2026-12-25',
+      endDate: '2026-12-24',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateBlockedTimeDraft({
+      blockType: 'period',
+      startDate: '2026-12-25',
+      endDate: '2026-12-25',
+      periodName: 'afternoon',
+      reason: 'Curso de aperfeiçoamento',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateBlockedTimeDraft({
+      blockType: 'custom_slot',
+      startDate: '2026-12-25',
+      endDate: '2026-12-25',
+      startTime: '15:00',
+      endTime: '14:00',
+    }).ok,
+    false,
+  );
+});
+
+test('findAppointmentsImpactedByBlock alerta sem modificar nem remover reservas pré-existentes', () => {
+  const existing: AppointmentRecord[] = [
+    {
+      id: 'apt-1',
+      clientId: 'cli-1',
+      serviceId: 'svc-1',
+      serviceName: 'Manicure',
+      price: 80,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-15',
+      startTime: '09:30',
+      endTime: '10:30',
+      status: 'confirmed',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+    {
+      id: 'apt-2',
+      clientId: 'cli-2',
+      serviceId: 'svc-1',
+      serviceName: 'Pedicure',
+      price: 90,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-15',
+      startTime: '14:00',
+      endTime: '15:00',
+      status: 'confirmed',
+      notes: '',
+      cancellationReason: '',
+      period: 'afternoon',
+    },
+    {
+      id: 'apt-3',
+      clientId: 'cli-3',
+      serviceId: 'svc-1',
+      serviceName: 'Cancelado',
+      price: 90,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-15',
+      startTime: '10:00',
+      endTime: '11:00',
+      status: 'cancelled_in_time',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+  ];
+
+  const morningImpacted = findAppointmentsImpactedByBlock(existing, {
+    blockType: 'period',
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    periodName: 'morning',
+    startTime: null,
+    endTime: null,
+  });
+
+  assert.equal(morningImpacted.length, 1);
+  assert.equal(morningImpacted[0].id, 'apt-1');
+  // Garante imutabilidade / preservação das reservas existentes
+  assert.equal(existing.length, 3);
+  assert.equal(existing[0].status, 'confirmed');
+
+  const filteredSlots = filterSlotsByBlocks(
+    [
+      { startTime: '09:00', endTime: '10:00', period: 'morning' },
+      { startTime: '14:00', endTime: '15:00', period: 'afternoon' },
+    ],
+    '2026-12-15',
+    [
+      {
+        id: 'blk-1',
+        blockType: 'period',
+        startDate: '2026-12-15',
+        endDate: '2026-12-15',
+        periodName: 'morning',
+        startTime: null,
+        endTime: null,
+        reason: 'Manutenção',
+      },
+    ],
+  );
+  assert.deepEqual(
+    filteredSlots.map((s) => s.startTime),
+    ['14:00'],
+  );
 });
