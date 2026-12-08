@@ -599,6 +599,150 @@ export default async function handler(
       return;
     }
 
+    if (action === 'update-pre-registered-client') {
+      const preId =
+        typeof body.preRegisteredClientId === 'string' &&
+        isUuid(body.preRegisteredClientId)
+          ? body.preRegisteredClientId.trim()
+          : '';
+      const firstName =
+        typeof body.firstName === 'string'
+          ? body.firstName.trim().slice(0, 60)
+          : '';
+      const phoneDigits = stripDigits(
+        typeof body.phone === 'string' ? body.phone : '',
+      );
+
+      if (!preId) {
+        res.status(400).json({ error: 'Pré-cadastro inválido.' });
+        return;
+      }
+      if (firstName.length < 2) {
+        res.status(400).json({ error: 'Informe o primeiro nome da cliente.' });
+        return;
+      }
+      if (!isValidPhone(phoneDigits)) {
+        res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
+        return;
+      }
+
+      const { data: currentPre } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .select('id, claimed_user_id')
+        .eq('id', preId)
+        .maybeSingle();
+
+      if (!currentPre) {
+        res.status(404).json({ error: 'Pré-cadastro não encontrado.' });
+        return;
+      }
+      if (currentPre.claimed_user_id) {
+        res.status(409).json({
+          error: 'Este pré-cadastro já virou conta ativa e não pode mais ser editado.',
+        });
+        return;
+      }
+
+      const { data: updatedPre, error: updateErr } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .update({ first_name: firstName, phone: formatPhone(phoneDigits) })
+        .eq('id', preId)
+        .select('*')
+        .single();
+
+      if (updateErr || !updatedPre) {
+        res.status(409).json({
+          error: 'Não foi possível editar o pré-cadastro. Verifique se o WhatsApp já existe.',
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_pre_registered_client_updated',
+        resource: 'pre_registered_clients',
+        details: { pre_registered_client_id: preId },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({
+        ok: true,
+        preRegisteredClient: normalizePreRegisteredClientDbRow(
+          updatedPre as Record<string, unknown>,
+        ),
+      });
+      return;
+    }
+
+    if (action === 'delete-pre-registered-client') {
+      const preId =
+        typeof body.preRegisteredClientId === 'string' &&
+        isUuid(body.preRegisteredClientId)
+          ? body.preRegisteredClientId.trim()
+          : '';
+
+      if (!preId) {
+        res.status(400).json({ error: 'Pré-cadastro inválido.' });
+        return;
+      }
+
+      const { data: currentPre } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .select('id, claimed_user_id')
+        .eq('id', preId)
+        .maybeSingle();
+
+      if (!currentPre) {
+        res.status(404).json({ error: 'Pré-cadastro não encontrado.' });
+        return;
+      }
+      if (currentPre.claimed_user_id) {
+        res.status(409).json({
+          error: 'Este pré-cadastro já virou conta ativa e não pode ser excluído.',
+        });
+        return;
+      }
+
+      // O agendamento precisa de uma identidade (cliente ou pré-cadastro).
+      // Sem isso, excluir o pré-cadastro deixaria a reserva órfã.
+      const { count: linkedAppointments } = await supabaseAdmin
+        .from('appointments')
+        .select('id', { count: 'exact', head: true })
+        .eq('pre_registered_client_id', preId)
+        .is('client_id', null);
+
+      if ((linkedAppointments ?? 0) > 0) {
+        res.status(409).json({
+          error:
+            'Este pré-cadastro tem agendamento vinculado. Exclua ou transfira o agendamento antes de apagar o pré-cadastro.',
+        });
+        return;
+      }
+
+      const { error: deleteErr } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .delete()
+        .eq('id', preId);
+
+      if (deleteErr) {
+        res.status(409).json({
+          error: 'Não foi possível excluir o pré-cadastro. Tente novamente.',
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_pre_registered_client_deleted',
+        resource: 'pre_registered_clients',
+        details: { pre_registered_client_id: preId },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true });
+      return;
+    }
+
     if (action === 'create-appointment') {
       const clientId =
         typeof body.clientId === 'string' && isUuid(body.clientId)

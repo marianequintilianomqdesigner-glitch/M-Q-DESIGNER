@@ -1502,6 +1502,91 @@ export async function createAdminPreRegisteredClient(
 }
 
 /**
+ * Módulo 1 (Admin): edita um pré-cadastro antes da ativação da conta.
+ */
+export async function updateAdminPreRegisteredClient(
+  sessionToken: string | null,
+  input: {
+    readonly preRegisteredClientId: string;
+    readonly firstName: string;
+    readonly phone: string;
+  },
+): Promise<PreRegisteredClientRecord> {
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    let updated: PreRegisteredClientRecord | null = null;
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map((item) => {
+      if (item.id !== input.preRegisteredClientId) return item;
+      updated = { ...item, firstName: input.firstName, phone: input.phone };
+      return updated;
+    });
+    if (!updated) throw new Error('Pré-cadastro não encontrado.');
+    return updated;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'update-pre-registered-client',
+      preRegisteredClientId: input.preRegisteredClientId,
+      firstName: input.firstName,
+      phone: input.phone,
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    preRegisteredClient?: RawPreRegisteredClientRow;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || !data.preRegisteredClient) {
+    throw new Error(data.error ?? 'Não foi possível editar o pré-cadastro.');
+  }
+
+  invalidateSchedulingCaches();
+  return mapPreRegisteredClient(data.preRegisteredClient);
+}
+
+/**
+ * Módulo 1 (Admin): exclui um pré-cadastro antes da ativação da conta.
+ */
+export async function deleteAdminPreRegisteredClient(
+  sessionToken: string | null,
+  preRegisteredClientId: string,
+): Promise<void> {
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
+      (item) => item.id !== preRegisteredClientId,
+    );
+    return;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'delete-pre-registered-client',
+      preRegisteredClientId,
+    }),
+  });
+
+  const data = (await response.json()) as { ok?: boolean; error?: string };
+
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error ?? 'Não foi possível excluir o pré-cadastro.');
+  }
+
+  invalidateSchedulingCaches();
+}
+
+/**
  * Módulo 3: Gera link único criptográfico `/concluir-cadastro?token=...` via servidor.
  */
 export async function createAdminPreRegistrationToken(

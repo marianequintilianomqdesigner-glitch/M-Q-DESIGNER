@@ -28,9 +28,11 @@ import {
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
   deleteAdminAppointment,
+  deleteAdminPreRegisteredClient,
   fetchAdminAppointments,
   peekCachedAdminAppointments,
   updateAdminAppointment,
+  updateAdminPreRegisteredClient,
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
@@ -601,6 +603,64 @@ export function AdminAppointmentsManager({
         type: 'error',
         message:
           err instanceof Error ? err.message : 'Falha ao excluir agendamento.',
+      });
+    } finally {
+      setBusyRowId(null);
+    }
+  };
+
+  const handleEditPreRegistered = async (pre: PreRegisteredClientRecord) => {
+    if (!pre || pre.claimedUserId) return;
+    const nextName = window.prompt(
+      'Primeiro nome da cliente:',
+      pre.firstName,
+    );
+    if (nextName === null) return;
+    const nextPhone = window.prompt(
+      'WhatsApp com DDD:',
+      pre.phone,
+    );
+    if (nextPhone === null) return;
+
+    setBusyRowId(pre.id);
+    setFeedback(null);
+    try {
+      await updateAdminPreRegisteredClient(sessionToken, {
+        preRegisteredClientId: pre.id,
+        firstName: nextName.trim(),
+        phone: formatPhone(nextPhone),
+      });
+      setFeedback({ type: 'success', message: 'Pré-cadastro atualizado.' });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
+      });
+    } finally {
+      setBusyRowId(null);
+    }
+  };
+
+  const handleDeletePreRegistered = async (pre: PreRegisteredClientRecord) => {
+    if (!pre || pre.claimedUserId) return;
+    const confirmed = window.confirm(
+      `Excluir o pré-cadastro de ${pre.firstName}? Esta ação não pode ser desfeita.`,
+    );
+    if (!confirmed) return;
+
+    setBusyRowId(pre.id);
+    setFeedback(null);
+    try {
+      await deleteAdminPreRegisteredClient(sessionToken, pre.id);
+      setFeedback({ type: 'success', message: 'Pré-cadastro excluído.' });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
       });
     } finally {
       setBusyRowId(null);
@@ -2337,16 +2397,41 @@ export function AdminAppointmentsManager({
                             Ativada
                           </span>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPreRegModalOpen(false);
-                              openCreateModal(pre.id);
-                            }}
-                            className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                          >
-                            Agendar
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busyRowId === pre.id}
+                              onClick={() => {
+                                setPreRegModalOpen(false);
+                                openCreateModal(pre.id);
+                              }}
+                              className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              Agendar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyRowId === pre.id}
+                              onClick={() => {
+                                void handleEditPreRegistered(pre);
+                              }}
+                              aria-label={`Editar pré-cadastro de ${pre.firstName}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
+                            >
+                              <Pencil size={12} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyRowId === pre.id}
+                              onClick={() => {
+                                void handleDeletePreRegistered(pre);
+                              }}
+                              aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     ))
