@@ -1,12 +1,12 @@
-import { maskCpfDisplay, maskPhoneDisplay } from '../../src/utils/validators.ts';
-import { hashInviteToken } from '../../server/lib/adminAuth.ts';
+import { maskCpfDisplay, maskPhoneDisplay } from '../../../src/utils/validators.ts';
+import { hashInviteToken } from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   readQueryParam,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/http.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 /**
  * Serverless Function: GET /api/admin/verify-invite?token=...

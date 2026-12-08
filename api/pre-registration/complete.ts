@@ -1,0 +1,351 @@
+import {
+  extractRequestIp,
+  getAppBaseUrl,
+  hashClientIp,
+  sha256Hex,
+} from '../../server/lib/adminAuth.ts';
+import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
+import { buildClientSignupConfirmEmailHtml } from '../../server/lib/emailTemplates.ts';
+import {
+  applyApiSecurityHeaders,
+  readJsonBody,
+  type ApiRequest,
+  type ApiResponse,
+} from '../../server/lib/http.ts';
+import {
+  isMailerConfigured,
+  sendTransactionalEmail,
+} from '../../server/lib/mailer.ts';
+import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import {
+  formatCpf,
+  formatPhone,
+  isValidCpf,
+  isValidEmail,
+  isValidPhone,
+  stripDigits,
+  validatePasswordStrength,
+} from '../../src/utils/validators.ts';
+
+interface CompletePreRegistrationBody {
+  token?: string;
+  fullName?: string;
+  cpf?: string;
+  phone?: string;
+  email?: string;
+  password?: string;
+  termsVersionId?: string | null;
+  consentGiven?: boolean;
+}
+
+const INVALID_TOKEN_MESSAGE =
+  'Este link de cadastro já foi utilizado ou expirou e não está mais disponível.';
+
+function isSameOriginMutation(req: ApiRequest): boolean {
+  const originHeader = req.headers?.origin;
+  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
+  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  if (!origin || !host) return true;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Serverless Function: POST /api/pre-registration/complete
+ *
+ * 1. Valida token único via SHA-256 (`status = 'active'`, `used_at IS NULL`, `expires_at > now()`).
+ * 2. Valida Nome Completo, CPF (dígitos verificadores), Telefone, E-mail, Senha forte e LGPD.
+ * 3. Cria o usuário no Supabase Auth (`email_confirm: false`), grava perfil e consentimento.
+ * 4. Executa `claim_pre_registered_account(p_token_hash, p_new_user_id)` invalidando o link
+ *    atomicamente e migrando os agendamentos pré-cadastrados para o perfil definitivo.
+ * 5. Dispara e-mail de confirmação via Gmail SMTP (com link oficial gerado no servidor).
+ */
+export default async function handler(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  applyApiSecurityHeaders(res, { noIndex: true });
+
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (!isSameOriginMutation(req)) {
+    res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+    return;
+  }
+
+  const body = readJsonBody<CompletePreRegistrationBody>(req);
+  if (!body) {
+    res.status(400).json({ error: 'Payload JSON inválido.' });
+    return;
+  }
+
+  const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+  if (rawToken.length < 24 || rawToken.length > 160) {
+    res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
+    return;
+  }
+
+  const fullName =
+    typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 120) : '';
+  const cpfDigits = stripDigits(typeof body.cpf === 'string' ? body.cpf : '');
+  const phoneDigits = stripDigits(typeof body.phone === 'string' ? body.phone : '');
+  const email =
+    typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+
+  if (fullName.split(/\s+/).filter(Boolean).length < 2 || fullName.length < 5) {
+    res.status(400).json({ error: 'Informe seu nome completo (nome e sobrenome).' });
+    return;
+  }
+  if (!isValidCpf(cpfDigits)) {
+    res.status(400).json({ error: 'CPF inválido. Verifique os 11 dígitos informados.' });
+    return;
+  }
+  if (!isValidPhone(phoneDigits)) {
+    res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
+    return;
+  }
+  if (!isValidEmail(email)) {
+    res.status(400).json({ error: 'Informe um endereço de e-mail válido.' });
+    return;
+  }
+
+  const passwordCheck = validatePasswordStrength(password);
+  if (!passwordCheck.valid) {
+    res.status(400).json({
+      error:
+        passwordCheck.reason ??
+        'A senha deve ter no mínimo 8 caracteres combinando letras e números.',
+    });
+    return;
+  }
+
+  if (body.consentGiven !== true) {
+    res.status(400).json({
+      error: 'É necessário ler e aceitar os Termos de Uso e Política LGPD para concluir o cadastro.',
+    });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço de cadastro indisponível no momento.' });
+    return;
+  }
+
+  const tokenHash = sha256Hex(rawToken);
+  const nowIso = new Date().toISOString();
+
+  // Pré-validação antes de criar o usuário no Auth
+  const { data: tokenRow } = await supabaseAdmin
+    .from('pre_registration_tokens')
+    .select('id, pre_registered_client_id, status, expires_at, used_at')
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+
+  if (
+    !tokenRow ||
+    tokenRow.status !== 'active' ||
+    tokenRow.used_at !== null ||
+    tokenRow.expires_at <= nowIso
+  ) {
+    res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
+    return;
+  }
+
+  const formattedCpf = formatCpf(cpfDigits);
+  const formattedPhone = formatPhone(phoneDigits);
+
+  // Verifica duplicidade de CPF ou e-mail antes de criar
+  const { data: existingProfile } = await supabaseAdmin
+    .from('profiles')
+    .select('id, email, cpf')
+    .or(`email.eq.${email},cpf.eq.${formattedCpf},cpf.eq.${cpfDigits}`)
+    .limit(1)
+    .maybeSingle();
+
+  if (existingProfile) {
+    res.status(409).json({
+      error:
+        existingProfile.email === email
+          ? 'Já existe uma conta cadastrada com este e-mail. Tente fazer login.'
+          : 'Já existe uma conta cadastrada com este CPF.',
+    });
+    return;
+  }
+
+  // Cria conta definitiva no Supabase Auth exigindo confirmação de e-mail
+  const { data: createdAuth, error: createAuthError } =
+    await supabaseAdmin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: false,
+      user_metadata: {
+        full_name: fullName,
+        cpf: formattedCpf,
+        phone: formattedPhone,
+      },
+      app_metadata: {
+        role: 'client',
+      },
+    });
+
+  if (createAuthError || !createdAuth?.user) {
+    const rawMsg = (createAuthError?.message ?? '').toLowerCase();
+    if (rawMsg.includes('already') || rawMsg.includes('exists') || rawMsg.includes('registered')) {
+      res.status(409).json({
+        error: 'Este e-mail já está cadastrado. Acesse a tela de login ou redefina sua senha.',
+      });
+      return;
+    }
+    res.status(500).json({
+      error: 'Não foi possível criar sua conta agora. Tente novamente.',
+    });
+    return;
+  }
+
+  const newUserId = createdAuth.user.id;
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  // Garante perfil definitivo criado com dados validados
+  const { error: profileErr } = await supabaseAdmin.from('profiles').upsert(
+    {
+      id: newUserId,
+      role: 'client',
+      full_name: fullName,
+      cpf: formattedCpf,
+      phone: formattedPhone,
+      email,
+      is_active: true,
+    },
+    { onConflict: 'id' },
+  );
+
+  if (profileErr) {
+    await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => undefined);
+    res.status(500).json({ error: 'Falha ao salvar seu perfil de cliente.' });
+    return;
+  }
+
+  // Reivindica atomicamente o pré-cadastro e migra todos os agendamentos para a nova conta
+  const { data: claimData, error: claimError } = await supabaseAdmin.rpc(
+    'claim_pre_registered_account',
+    {
+      p_token_hash: tokenHash,
+      p_new_user_id: newUserId,
+    },
+  );
+
+  const claimPayload =
+    claimData && typeof claimData === 'object' && !Array.isArray(claimData)
+      ? (claimData as Record<string, unknown>)
+      : {};
+
+  if (claimError || claimPayload.ok === false) {
+    // Rollback seguro para impedir contas órfãs ou reutilização em corrida concorrente
+    await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => undefined);
+    const code = String(claimPayload.code ?? '');
+    if (code === 'invalid_or_used' || code === 'expired' || code === 'already_claimed') {
+      res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
+      return;
+    }
+    res.status(409).json({
+      error: 'Não foi possível vincular seu pré-cadastro. Solicite um novo link ao estúdio.',
+    });
+    return;
+  }
+
+  // Registra aceite dos Termos LGPD
+  let termsVersionId =
+    typeof body.termsVersionId === 'string' && body.termsVersionId.trim().length > 0
+      ? body.termsVersionId.trim()
+      : null;
+
+  if (!termsVersionId) {
+    const { data: currentTerm } = await supabaseAdmin
+      .from('terms_versions')
+      .select('id')
+      .eq('is_current', true)
+      .order('published_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    termsVersionId = currentTerm?.id ?? null;
+  }
+
+  await supabaseAdmin.from('consent_records').insert({
+    user_id: newUserId,
+    terms_version_id: termsVersionId,
+    consent_given: true,
+    ip_hash: ipHash,
+  });
+
+  // Dispara e-mail de confirmação via Gmail SMTP (prioritário) ou Supabase Auth SMTP fallback
+  const hostRaw = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
+  const protoRaw = req.headers?.['x-forwarded-proto'];
+  const requestHost = Array.isArray(hostRaw) ? hostRaw[0] : hostRaw;
+  const requestProto = (Array.isArray(protoRaw) ? protoRaw[0] : protoRaw) || 'https';
+  const appBaseUrl = getAppBaseUrl(requestHost, requestProto);
+  const confirmRedirect = `${appBaseUrl}/auth/confirmar-email`;
+  let emailSent = false;
+
+  if (isMailerConfigured()) {
+    const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
+      type: 'signup',
+      email,
+      password,
+      options: { redirectTo: confirmRedirect },
+    });
+
+    const hashedToken = linkData?.properties?.hashed_token;
+    const actionLink = hashedToken
+      ? `${confirmRedirect}?token_hash=${encodeURIComponent(hashedToken)}&type=signup`
+      : linkData?.properties?.action_link;
+
+    if (actionLink) {
+      const mailResult = await sendTransactionalEmail({
+        to: email,
+        subject: 'Confirme seu cadastro — Mariane Quintiliano',
+        html: buildClientSignupConfirmEmailHtml({
+          clientName: fullName,
+          confirmUrl: actionLink,
+        }),
+      });
+      emailSent = mailResult.ok;
+    }
+  }
+
+  if (!emailSent) {
+    const fallbackResult = await sendSignupConfirmationEmail(email, confirmRedirect);
+    emailSent = fallbackResult.ok;
+  }
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: newUserId,
+    action: 'PRE_REGISTRATION_COMPLETED',
+    resource: 'pre_registered_clients',
+    details: {
+      pre_registered_client_id: tokenRow.pre_registered_client_id,
+      migrated_appointments: Number(claimPayload.migrated_appointments ?? 0),
+      email_sent: emailSent,
+    },
+    ip_address: ipHash,
+  });
+
+  res.status(201).json({
+    ok: true,
+    requiresEmailConfirmation: true,
+    emailSent,
+    migratedAppointments: Number(claimPayload.migrated_appointments ?? 0),
+    message: emailSent
+      ? 'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.'
+      : 'Cadastro concluído! Caso não receba o e-mail de confirmação em alguns instantes, utilize a opção de reenviar na tela de login.',
+  });
+}

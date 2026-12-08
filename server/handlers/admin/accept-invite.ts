@@ -5,19 +5,19 @@ import {
   isValidPhone,
   stripDigits,
   validatePasswordStrength,
-} from '../../src/utils/validators.ts';
+} from '../../../src/utils/validators.ts';
 import {
   extractRequestIp,
   hashInviteToken,
-} from '../../server/lib/adminAuth.ts';
+} from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/http.ts';
+import { sendSignupConfirmationEmail } from '../../lib/confirmEmail.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 interface AcceptInviteBody {
   token?: string;

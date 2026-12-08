@@ -1,11 +1,11 @@
-import { isValidEmail } from '../../src/utils/validators.ts';
+import { isValidEmail } from '../../../src/utils/validators.ts';
 import {
   extractRequestIp,
   generateNumericOtp6,
   hashLoginCode,
   signAdminSession,
-} from '../../server/lib/adminAuth.ts';
-import { buildAdmin2faEmailHtml } from '../../server/lib/emailTemplates.ts';
+} from '../../lib/adminAuth.ts';
+import { buildAdmin2faEmailHtml } from '../../lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
   buildAdminSessionCookie,
@@ -13,13 +13,13 @@ import {
   verifyPasswordWithSupabase,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
+} from '../../lib/http.ts';
+import { sendSignupConfirmationEmail } from '../../lib/confirmEmail.ts';
 import {
   isMailerConfigured,
   sendTransactionalEmail,
-} from '../../server/lib/mailer.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/mailer.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 interface SendLoginCodeBody {
   email?: string;

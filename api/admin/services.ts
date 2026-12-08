@@ -26,6 +26,7 @@ import type { Database } from '../../src/types/database.ts';
 import {
   addMinutesToTime,
   DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
   isValidIsoDate,
   normalizeTimeHHMM,
   timeToMinutes,
@@ -34,8 +35,13 @@ import {
   type AppointmentStatus,
 } from '../../src/utils/scheduling.ts';
 
+import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validators.ts';
+
 const ADMIN_APPOINTMENT_SELECT =
-  'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, booking_code, period, booking_origin, rescheduled_from_id, created_at';
+  'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, booking_code, period, booking_origin, rescheduled_from_id, suspended_at, created_at';
+
+const BUSINESS_SETTINGS_SELECT =
+  'id, studio_name, phone_whatsapp, whatsapp_mode, cancellation_limit_hours, late_tolerance_minutes, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at';
 
 const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'pending',
@@ -45,6 +51,8 @@ const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'cancelled_in_time',
   'rescheduled',
   'missed_deadline',
+  'suspended',
+  'cancelled_after_suspension',
   'no_show',
 ];
 
@@ -180,9 +188,7 @@ export default async function handler(
     if (resource === 'settings') {
       const { data: settingsRow } = await supabaseAdmin
         .from('business_settings')
-        .select(
-          'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-        )
+        .select(BUSINESS_SETTINGS_SELECT)
         .limit(1)
         .maybeSingle();
 
@@ -191,7 +197,9 @@ export default async function handler(
         settings: settingsRow ?? {
           studio_name: DEFAULT_BUSINESS_SETTINGS.studioName,
           phone_whatsapp: DEFAULT_BUSINESS_SETTINGS.phoneWhatsapp,
+          whatsapp_mode: DEFAULT_BUSINESS_SETTINGS.whatsappMode,
           cancellation_limit_hours: DEFAULT_BUSINESS_SETTINGS.cancellationLimitHours,
+          late_tolerance_minutes: DEFAULT_BUSINESS_SETTINGS.lateToleranceMinutes,
           slot_interval_minutes: DEFAULT_BUSINESS_SETTINGS.slotIntervalMinutes,
           morning_start: DEFAULT_BUSINESS_SETTINGS.morningStart,
           morning_end: DEFAULT_BUSINESS_SETTINGS.morningEnd,
@@ -200,6 +208,26 @@ export default async function handler(
           night_start: DEFAULT_BUSINESS_SETTINGS.nightStart,
           night_end: DEFAULT_BUSINESS_SETTINGS.nightEnd,
         },
+      });
+      return;
+    }
+
+    if (resource === 'clients') {
+      const [{ data: profiles }, { data: preRegistered }] = await Promise.all([
+        supabaseAdmin
+          .from('profiles')
+          .select('id, full_name, phone, email, role, is_active')
+          .order('full_name', { ascending: true }),
+        supabaseAdmin
+          .from('pre_registered_clients')
+          .select('id, first_name, phone, created_by, claimed_user_id, claimed_at, created_at')
+          .order('created_at', { ascending: false }),
+      ]);
+
+      res.status(200).json({
+        ok: true,
+        clients: profiles ?? [],
+        preRegisteredClients: preRegistered ?? [],
       });
       return;
     }
@@ -244,6 +272,8 @@ export default async function handler(
       const [
         { data: appointments, error: appErr },
         { data: profiles },
+        { data: preRegisteredClients },
+        { data: renewalRequests },
         { data: services },
         { data: settingsRow },
         { data: blocks },
@@ -258,6 +288,16 @@ export default async function handler(
           .select('id, full_name, phone, email, role')
           .order('full_name', { ascending: true }),
         supabaseAdmin
+          .from('pre_registered_clients')
+          .select('id, first_name, phone, created_by, claimed_user_id, claimed_at, created_at')
+          .order('created_at', { ascending: false }),
+        supabaseAdmin
+          .from('appointment_renewal_requests')
+          .select(
+            'id, appointment_id, client_id, status, justification, admin_note, decided_by, decided_at, created_at',
+          )
+          .order('created_at', { ascending: false }),
+        supabaseAdmin
           .from('services')
           .select(
             'id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
@@ -265,9 +305,7 @@ export default async function handler(
           .order('name', { ascending: true }),
         supabaseAdmin
           .from('business_settings')
-          .select(
-            'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-          )
+          .select(BUSINESS_SETTINGS_SELECT)
           .limit(1)
           .maybeSingle(),
         supabaseAdmin
@@ -286,14 +324,42 @@ export default async function handler(
       const profileMap = new Map(
         (profiles ?? []).map((p) => [p.id, p]),
       );
+      const preClientMap = new Map(
+        (preRegisteredClients ?? []).map((p) => [p.id, p]),
+      );
+      const renewalByAppointment = new Map(
+        (renewalRequests ?? []).map((r) => [r.appointment_id, r]),
+      );
 
       const enriched = (appointments ?? []).map((row) => {
-        const client = profileMap.get(row.client_id);
+        const client = row.client_id ? profileMap.get(row.client_id) : undefined;
+        const preClient = row.pre_registered_client_id
+          ? preClientMap.get(row.pre_registered_client_id)
+          : undefined;
         return {
           ...row,
-          client_name: client?.full_name ?? 'Cliente',
-          client_phone: client?.phone ?? '',
+          client_name: client?.full_name ?? preClient?.first_name ?? 'Cliente',
+          client_phone: client?.phone ?? preClient?.phone ?? '',
           client_email: client?.email ?? '',
+          is_pre_registered: Boolean(!row.client_id && row.pre_registered_client_id),
+          renewal_request: renewalByAppointment.get(row.id) ?? null,
+        };
+      });
+
+      const appointmentMap = new Map(enriched.map((a) => [a.id, a]));
+      const enrichedRenewals = (renewalRequests ?? []).map((reqRow) => {
+        const app = appointmentMap.get(reqRow.appointment_id);
+        const client = profileMap.get(reqRow.client_id);
+        return {
+          ...reqRow,
+          client_name: client?.full_name ?? app?.client_name ?? 'Cliente',
+          client_phone: client?.phone ?? app?.client_phone ?? '',
+          service_id: app?.service_id ?? null,
+          service_name: app?.service_name ?? 'Serviço',
+          scheduled_date: app?.scheduled_date ?? '',
+          start_time: app?.start_time ?? '',
+          booking_code: app?.booking_code ?? null,
+          duration_minutes: app?.duration_minutes ?? 60,
         };
       });
 
@@ -301,6 +367,8 @@ export default async function handler(
         ok: true,
         appointments: enriched,
         clients: profiles ?? [],
+        preRegisteredClients: preRegisteredClients ?? [],
+        renewalRequests: enrichedRenewals,
         services: services ?? [],
         settings: settingsRow ?? null,
         blocks: blocks ?? [],
@@ -417,8 +485,78 @@ export default async function handler(
       return;
     }
 
+    if (action === 'sync-overdue') {
+      const { data: syncData, error: syncErr } = await supabaseAdmin.rpc(
+        'sync_overdue_appointments',
+      );
+      if (syncErr) {
+        res.status(200).json({ ok: true, suspendedCount: 0 });
+        return;
+      }
+      const payload = toEnginePayload(syncData);
+      const suspendedCount = Number(
+        payload.suspended_count ?? payload.updated_count ?? payload.count ?? 0,
+      );
+      res.status(200).json({ ok: true, suspendedCount, result: payload });
+      return;
+    }
+
+    if (action === 'create-pre-registered-client') {
+      const firstName =
+        typeof body.firstName === 'string'
+          ? body.firstName.trim().slice(0, 60)
+          : '';
+      const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const phoneDigits = stripDigits(rawPhone);
+
+      if (firstName.length < 2) {
+        res.status(400).json({ error: 'Informe o primeiro nome da cliente.' });
+        return;
+      }
+      if (!isValidPhone(phoneDigits)) {
+        res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
+        return;
+      }
+
+      const normalizedPhone = formatPhone(phoneDigits);
+
+      const { data: createdPre, error: preErr } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .insert({
+          first_name: firstName,
+          phone: normalizedPhone,
+          created_by: auth.context.profile.id,
+        })
+        .select('id, first_name, phone, created_by, claimed_user_id, claimed_at, created_at')
+        .single();
+
+      if (preErr || !createdPre) {
+        res.status(500).json({ error: 'Não foi possível criar o pré-cadastro rápido.' });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_pre_registered_client_created',
+        resource: 'pre_registered_clients',
+        details: { pre_registered_client_id: createdPre.id },
+        ip_address: ipHash,
+      });
+
+      res.status(201).json({ ok: true, preRegisteredClient: createdPre });
+      return;
+    }
+
     if (action === 'create-appointment') {
-      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      const clientId =
+        typeof body.clientId === 'string' && isUuid(body.clientId)
+          ? body.clientId.trim()
+          : null;
+      const preRegisteredClientId =
+        typeof body.preRegisteredClientId === 'string' &&
+        isUuid(body.preRegisteredClientId)
+          ? body.preRegisteredClientId.trim()
+          : null;
       const serviceId =
         typeof body.serviceId === 'string' && isUuid(body.serviceId)
           ? body.serviceId.trim()
@@ -437,15 +575,17 @@ export default async function handler(
       );
       const status = (
         typeof body.status === 'string' &&
-        ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'].includes(body.status)
+        ALLOWED_ADMIN_STATUSES.includes(body.status as AppointmentStatus)
           ? body.status
           : 'confirmed'
       ) as AppointmentStatus;
       const notes =
         typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
 
-      if (!isUuid(clientId)) {
-        res.status(400).json({ error: 'Selecione uma cliente válida para o agendamento.' });
+      if (!clientId && !preRegisteredClientId) {
+        res.status(400).json({
+          error: 'Selecione uma cliente cadastrada ou pré-cadastrada para o agendamento.',
+        });
         return;
       }
       if (serviceName.length < 2) {
@@ -471,13 +611,27 @@ export default async function handler(
         return;
       }
 
-      // Criação manual sob o MESMO lock por data usado pelo app da cliente.
-      // Sem isso, uma reserva manual e uma reserva da cliente no mesmo horário
-      // poderiam ser gravadas ao mesmo tempo (a checagem antiga era fora de
-      // transação).
-      const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
-        'admin_upsert_appointment',
-        {
+      // Usa a RPC `admin_create_appointment` (suporta tanto cliente cadastrada quanto pré-cadastrada)
+      let rpcData: unknown = null;
+      let rpcErr: { message?: string } | null = null;
+
+      if (serviceId) {
+        const primaryCall = await supabaseAdmin.rpc('admin_create_appointment', {
+          p_service_id: serviceId,
+          p_appointment_date: scheduledDate,
+          p_start_time: startTime,
+          p_client_id: clientId,
+          p_pre_registered_client_id: preRegisteredClientId,
+          p_notes: notes || null,
+          p_status: status,
+        });
+        rpcData = primaryCall.data;
+        rpcErr = primaryCall.error;
+      }
+
+      // Fallback para serviço avulso ou legado quando cliente cadastrada sem service_id
+      if ((!serviceId || rpcErr) && clientId && !preRegisteredClientId) {
+        const legacyCall = await supabaseAdmin.rpc('admin_upsert_appointment', {
           p_appointment_id: null,
           p_client_id: clientId,
           p_service_id: serviceId,
@@ -489,22 +643,27 @@ export default async function handler(
           p_end_time: requestedEndTime,
           p_status: status,
           p_notes: notes || null,
-        },
-      );
+        });
+        rpcData = legacyCall.data;
+        rpcErr = legacyCall.error;
+      }
 
-      if (rpcError) {
+      if (rpcErr) {
         res.status(500).json({ error: 'Não foi possível criar o agendamento.' });
         return;
       }
 
-      const result = toEnginePayload(rpcResult);
+      const result = toEnginePayload(rpcData);
 
       if (result.ok !== true) {
         const failure = mapAppointmentEngineFailure(result.code);
         res.status(failure.status).json({
           ok: false,
           code: result.code ?? 'unknown',
-          error: failure.message,
+          error:
+            typeof result.message === 'string' && result.message.trim().length > 0
+              ? result.message
+              : failure.message,
         });
         return;
       }
@@ -527,7 +686,12 @@ export default async function handler(
         user_id: auth.context.profile.id,
         action: 'admin_appointment_created',
         resource: 'appointments',
-        details: { appointment_id: created.id, scheduled_date: scheduledDate, start_time: startTime },
+        details: {
+          appointment_id: created.id,
+          scheduled_date: scheduledDate,
+          start_time: startTime,
+          pre_registered_client_id: preRegisteredClientId,
+        },
         ip_address: ipHash,
       });
 
@@ -843,6 +1007,80 @@ export default async function handler(
       return;
     }
 
+    if (action === 'decide-renewal') {
+      const renewalRequestId =
+        typeof body.renewalRequestId === 'string' ? body.renewalRequestId.trim() : '';
+      const decision =
+        body.decision === 'reschedule_late' || body.decision === 'require_new_booking'
+          ? body.decision
+          : null;
+      const newDate =
+        typeof body.newDate === 'string' && isValidIsoDate(body.newDate.trim())
+          ? body.newDate.trim()
+          : null;
+      const newStartTime = normalizeTimeHHMM(
+        typeof body.newStartTime === 'string' ? body.newStartTime : '',
+      );
+      const adminNote =
+        typeof body.adminNote === 'string' ? body.adminNote.trim().slice(0, 400) : null;
+
+      if (!isUuid(renewalRequestId) || !decision) {
+        res.status(400).json({ error: 'Parâmetros da decisão de renovação inválidos.' });
+        return;
+      }
+
+      if (decision === 'reschedule_late' && (!newDate || !newStartTime)) {
+        res.status(400).json({
+          error: 'Selecione a nova data e horário disponível para reagendar com atraso.',
+        });
+        return;
+      }
+
+      const { data: decisionData, error: decisionErr } = await supabaseAdmin.rpc(
+        'admin_decide_renewal',
+        {
+          p_renewal_request_id: renewalRequestId,
+          p_decision: decision,
+          p_new_date: decision === 'reschedule_late' ? newDate : null,
+          p_new_start_time: decision === 'reschedule_late' ? newStartTime : null,
+          p_admin_note: adminNote,
+        },
+      );
+
+      if (decisionErr) {
+        res.status(500).json({ error: 'Não foi possível registrar a decisão de renovação.' });
+        return;
+      }
+
+      const payload = toEnginePayload(decisionData);
+      if (payload.ok === false) {
+        const failure = mapAppointmentEngineFailure(payload.code);
+        res.status(failure.status).json({
+          ok: false,
+          code: payload.code ?? 'unknown',
+          error:
+            typeof payload.message === 'string' ? payload.message : failure.message,
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_renewal_decided',
+        resource: 'appointment_renewal_requests',
+        details: {
+          renewal_request_id: renewalRequestId,
+          decision,
+          new_date: newDate,
+          new_start_time: newStartTime,
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, result: payload });
+      return;
+    }
+
     if (action === 'update-settings') {
       const validated = validateBusinessSettingsInput(body);
       if (!validated.ok) {
@@ -850,68 +1088,113 @@ export default async function handler(
         return;
       }
 
-      const payload = {
-        studio_name: validated.data.studioName,
-        phone_whatsapp: validated.data.phoneWhatsapp || null,
-        cancellation_limit_hours: validated.data.cancellationLimitHours,
-        slot_interval_minutes: validated.data.slotIntervalMinutes,
-        morning_start: validated.data.morningStart
-          ? `${validated.data.morningStart}:00`
-          : null,
-        morning_end: validated.data.morningEnd
-          ? `${validated.data.morningEnd}:00`
-          : null,
-        afternoon_start: validated.data.afternoonStart
-          ? `${validated.data.afternoonStart}:00`
-          : null,
-        afternoon_end: validated.data.afternoonEnd
-          ? `${validated.data.afternoonEnd}:00`
-          : null,
-        night_start: validated.data.nightStart
-          ? `${validated.data.nightStart}:00`
-          : null,
-        night_end: validated.data.nightEnd
-          ? `${validated.data.nightEnd}:00`
-          : null,
-      };
+      // Aciona prioritariamente a RPC oficial `admin_update_business_settings`
+      const { error: rpcSettingsErr } = await supabaseAdmin.rpc(
+        'admin_update_business_settings',
+        {
+          p_studio_name: validated.data.studioName,
+          p_phone_whatsapp: validated.data.phoneWhatsapp || null,
+          p_whatsapp_mode: validated.data.whatsappMode,
+          p_cancellation_limit_hours: validated.data.cancellationLimitHours,
+          p_late_tolerance_minutes: validated.data.lateToleranceMinutes,
+          p_slot_interval_minutes: validated.data.slotIntervalMinutes,
+          p_morning_start: validated.data.morningStart
+            ? `${validated.data.morningStart}:00`
+            : null,
+          p_morning_end: validated.data.morningEnd
+            ? `${validated.data.morningEnd}:00`
+            : null,
+          p_afternoon_start: validated.data.afternoonStart
+            ? `${validated.data.afternoonStart}:00`
+            : null,
+          p_afternoon_end: validated.data.afternoonEnd
+            ? `${validated.data.afternoonEnd}:00`
+            : null,
+          p_night_start: validated.data.nightStart
+            ? `${validated.data.nightStart}:00`
+            : null,
+          p_night_end: validated.data.nightEnd
+            ? `${validated.data.nightEnd}:00`
+            : null,
+        },
+      );
 
-      const { data: existingSettings } = await supabaseAdmin
-        .from('business_settings')
-        .select('id')
-        .limit(1)
-        .maybeSingle();
+      let savedSettings: Record<string, unknown> | null = null;
 
-      const mutation = existingSettings
-        ? await supabaseAdmin
-            .from('business_settings')
-            .update(payload)
-            .eq('id', existingSettings.id)
-            .select(
-              'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-            )
-            .single()
-        : await supabaseAdmin
-            .from('business_settings')
-            .insert(payload)
-            .select(
-              'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-            )
-            .single();
+      if (!rpcSettingsErr) {
+        const { data: fetched } = await supabaseAdmin
+          .from('business_settings')
+          .select(BUSINESS_SETTINGS_SELECT)
+          .limit(1)
+          .maybeSingle();
+        savedSettings = (fetched as Record<string, unknown> | null) ?? null;
+      } else {
+        const payload = {
+          studio_name: validated.data.studioName,
+          phone_whatsapp: validated.data.phoneWhatsapp || null,
+          whatsapp_mode: validated.data.whatsappMode,
+          cancellation_limit_hours: validated.data.cancellationLimitHours,
+          late_tolerance_minutes: validated.data.lateToleranceMinutes,
+          slot_interval_minutes: validated.data.slotIntervalMinutes,
+          morning_start: validated.data.morningStart
+            ? `${validated.data.morningStart}:00`
+            : null,
+          morning_end: validated.data.morningEnd
+            ? `${validated.data.morningEnd}:00`
+            : null,
+          afternoon_start: validated.data.afternoonStart
+            ? `${validated.data.afternoonStart}:00`
+            : null,
+          afternoon_end: validated.data.afternoonEnd
+            ? `${validated.data.afternoonEnd}:00`
+            : null,
+          night_start: validated.data.nightStart
+            ? `${validated.data.nightStart}:00`
+            : null,
+          night_end: validated.data.nightEnd
+            ? `${validated.data.nightEnd}:00`
+            : null,
+        };
 
-      if (mutation.error || !mutation.data) {
-        res.status(500).json({ error: 'Falha ao salvar os horários de funcionamento.' });
-        return;
+        const { data: existingSettings } = await supabaseAdmin
+          .from('business_settings')
+          .select('id')
+          .limit(1)
+          .maybeSingle();
+
+        const mutation = existingSettings
+          ? await supabaseAdmin
+              .from('business_settings')
+              .update(payload)
+              .eq('id', existingSettings.id)
+              .select(BUSINESS_SETTINGS_SELECT)
+              .single()
+          : await supabaseAdmin
+              .from('business_settings')
+              .insert(payload)
+              .select(BUSINESS_SETTINGS_SELECT)
+              .single();
+
+        if (mutation.error || !mutation.data) {
+          res.status(500).json({ error: 'Falha ao salvar as configurações do estúdio.' });
+          return;
+        }
+        savedSettings = mutation.data as unknown as Record<string, unknown>;
       }
 
       await supabaseAdmin.from('audit_logs').insert({
         user_id: auth.context.profile.id,
         action: 'business_settings_updated',
         resource: 'business_settings',
-        details: { settings_id: mutation.data.id },
+        details: {
+          settings_id: typeof savedSettings?.id === 'string' ? savedSettings.id : null,
+          late_tolerance_minutes: validated.data.lateToleranceMinutes,
+          whatsapp_configured: Boolean(validated.data.phoneWhatsapp),
+        },
         ip_address: ipHash,
       });
 
-      res.status(200).json({ ok: true, settings: mutation.data });
+      res.status(200).json({ ok: true, settings: savedSettings });
       return;
     }
 
@@ -1045,44 +1328,68 @@ export default async function handler(
         'service_id' in patch ? (patch.service_id ?? null) : current.service_id;
       const effectivePrice = Number(patch.price ?? current.price);
 
-      // Edição sob o mesmo lock por data do motor: conflito, status e histórico
-      // são resolvidos na mesma transação do banco.
-      const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
-        'admin_upsert_appointment',
-        {
-          p_appointment_id: appointmentId,
-          p_client_id: current.client_id,
-          p_service_id: effectiveServiceId,
-          p_service_name: String(patch.service_name ?? current.service_name),
-          p_price: effectivePrice,
-          p_duration_minutes: effectiveDuration,
-          p_appointment_date: effectiveDate,
-          p_start_time: effectiveStart,
-          p_end_time: effectiveEnd,
-          p_status: effectiveStatus,
-          p_notes: 'notes' in patch ? (patch.notes ?? null) : current.notes,
-          p_cancellation_reason:
-            'cancellation_reason' in patch
-              ? (patch.cancellation_reason ?? null)
-              : current.cancellation_reason,
-        },
-      );
+      if (current.client_id) {
+        // Edição sob o mesmo lock por data do motor: conflito, status e histórico
+        // são resolvidos na mesma transação do banco.
+        const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
+          'admin_upsert_appointment',
+          {
+            p_appointment_id: appointmentId,
+            p_client_id: current.client_id,
+            p_service_id: effectiveServiceId,
+            p_service_name: String(patch.service_name ?? current.service_name),
+            p_price: effectivePrice,
+            p_duration_minutes: effectiveDuration,
+            p_appointment_date: effectiveDate,
+            p_start_time: effectiveStart,
+            p_end_time: effectiveEnd,
+            p_status: effectiveStatus,
+            p_notes: 'notes' in patch ? (patch.notes ?? null) : current.notes,
+            p_cancellation_reason:
+              'cancellation_reason' in patch
+                ? (patch.cancellation_reason ?? null)
+                : current.cancellation_reason,
+          },
+        );
 
-      if (rpcError) {
-        res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
-        return;
-      }
+        if (rpcError) {
+          res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
+          return;
+        }
 
-      const result = toEnginePayload(rpcResult);
+        const result = toEnginePayload(rpcResult);
 
-      if (result.ok !== true) {
-        const failure = mapAppointmentEngineFailure(result.code);
-        res.status(failure.status).json({
-          ok: false,
-          code: result.code ?? 'unknown',
-          error: failure.message,
-        });
-        return;
+        if (result.ok !== true) {
+          const failure = mapAppointmentEngineFailure(result.code);
+          res.status(failure.status).json({
+            ok: false,
+            code: result.code ?? 'unknown',
+            error: failure.message,
+          });
+          return;
+        }
+      } else {
+        // Agendamento de cliente pré-cadastrado (client_id nulo até concluir cadastro)
+        const { error: directUpdateErr } = await supabaseAdmin
+          .from('appointments')
+          .update({
+            ...patch,
+            scheduled_date: effectiveDate,
+            appointment_date: effectiveDate,
+            start_time: `${effectiveStart}:00`,
+            end_time: `${effectiveEnd}:00`,
+            price: effectivePrice,
+            price_snapshot: effectivePrice,
+            duration_minutes: effectiveDuration,
+            status: effectiveStatus as AppointmentStatus,
+            period: derivePeriodFromTime(effectiveStart),
+          })
+          .eq('id', appointmentId);
+
+        if (directUpdateErr) {
+          res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
+          return;
+        }
       }
 
       const { data: updated, error: updateErr } = await supabaseAdmin

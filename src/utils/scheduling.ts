@@ -4,16 +4,22 @@ export type AppointmentStatus =
   | 'pending'
   | 'confirmed'
   | 'completed'
+  | 'suspended'
+  | 'cancelled_after_suspension'
   | 'cancelled'
   | 'cancelled_in_time'
   | 'rescheduled'
   | 'missed_deadline'
   | 'no_show';
 
+export type WhatsappMode = 'wa_me_business' | 'cloud_api';
+
 export interface BusinessSettingsData {
   readonly id?: string;
   readonly studioName: string;
   readonly phoneWhatsapp: string;
+  readonly whatsappMode: WhatsappMode;
+  readonly lateToleranceMinutes: number;
   readonly cancellationLimitHours: number;
   readonly slotIntervalMinutes: number;
   readonly morningStart: string | null;
@@ -28,13 +34,56 @@ export interface BusinessSettingsData {
 export type AppointmentBookingOrigin =
   | 'standard'
   | 'rescheduled'
-  | 'missed_deadline_queue';
+  | 'missed_deadline_queue'
+  | 'admin_manual'
+  | 'admin_pre_registered'
+  | 'renewal_rescheduled';
 
 export type BlockedTimeType = 'full_day' | 'period' | 'custom_slot';
 
+export interface PreRegisteredClientRecord {
+  readonly id: string;
+  readonly firstName: string;
+  readonly phone: string;
+  readonly claimedUserId: string | null;
+  readonly claimedAt: string | null;
+  readonly createdAt?: string;
+}
+
+export type RenewalDecisionType = 'reschedule_late' | 'require_new_booking';
+
+export type RenewalStatus =
+  | 'pending'
+  | 'reschedule_late'
+  | 'require_new_booking'
+  | 'resolved';
+
+export interface AppointmentRenewalRequestRecord {
+  readonly id: string;
+  readonly appointmentId: string;
+  readonly clientId: string;
+  readonly clientName?: string;
+  readonly clientPhone?: string;
+  readonly serviceId?: string | null;
+  readonly serviceName?: string;
+  readonly durationMinutes?: number;
+  readonly price?: number;
+  readonly scheduledDate?: string;
+  readonly startTime?: string;
+  readonly endTime?: string;
+  readonly bookingCode?: string;
+  readonly justification: string;
+  readonly status: RenewalStatus;
+  readonly adminNote: string;
+  readonly decidedAt: string | null;
+  readonly createdAt: string;
+}
+
 export interface AppointmentRecord {
   readonly id: string;
-  readonly clientId: string;
+  readonly clientId: string | null;
+  readonly preRegisteredClientId?: string | null;
+  readonly isPreRegistered?: boolean;
   readonly clientName?: string;
   readonly clientPhone?: string;
   readonly clientEmail?: string;
@@ -52,6 +101,8 @@ export interface AppointmentRecord {
   readonly period?: ServicePeriod;
   readonly bookingOrigin?: AppointmentBookingOrigin;
   readonly rescheduledFromId?: string | null;
+  readonly suspendedAt?: string | null;
+  readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }
 
@@ -92,6 +143,8 @@ export interface AvailableTimeSlot {
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettingsData = {
   studioName: 'Mariane Quintiliano | Nail Designer',
   phoneWhatsapp: '',
+  whatsappMode: 'wa_me_business',
+  lateToleranceMinutes: 15,
   cancellationLimitHours: 24,
   slotIntervalMinutes: 30,
   morningStart: '09:00',
@@ -102,10 +155,14 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettingsData = {
   nightEnd: '21:00',
 };
 
+export const LATE_TOLERANCE_PRESETS = [5, 10, 15, 20, 30] as const;
+
 export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
   pending: 'Pendente',
   confirmed: 'Confirmado',
   completed: 'Concluído',
+  suspended: 'Suspenso por atraso',
+  cancelled_after_suspension: 'Cancelado após suspensão',
   cancelled: 'Cancelado',
   cancelled_in_time: 'Cancelado no prazo',
   rescheduled: 'Reagendado',
@@ -117,6 +174,9 @@ export const BOOKING_ORIGIN_LABELS: Record<AppointmentBookingOrigin, string> = {
   standard: 'Reserva padrão',
   rescheduled: 'Reagendado no prazo',
   missed_deadline_queue: 'Fila de prazo perdido',
+  admin_manual: 'Agendado pelo estúdio',
+  admin_pre_registered: 'Pré-cadastro manual',
+  renewal_rescheduled: 'Renovado com atraso',
 };
 
 export const BLOCK_TYPE_LABELS: Record<BlockedTimeType, string> = {
@@ -128,8 +188,10 @@ export const BLOCK_TYPE_LABELS: Record<BlockedTimeType, string> = {
 export const APPOINTMENT_STATUS_ORDER: readonly AppointmentStatus[] = [
   'pending',
   'confirmed',
+  'suspended',
   'completed',
   'cancelled_in_time',
+  'cancelled_after_suspension',
   'rescheduled',
   'missed_deadline',
   'cancelled',
@@ -341,10 +403,39 @@ export function validateBusinessSettingsInput(raw: Record<string, unknown>):
       ? raw.studioName.trim().slice(0, 120)
       : 'Mariane Quintiliano | Nail Designer';
 
-  const phoneWhatsapp =
+  const rawPhone =
     typeof raw.phoneWhatsapp === 'string'
       ? raw.phoneWhatsapp.trim().slice(0, 32)
       : '';
+  const phoneDigitsOnly = rawPhone.replace(/\D/g, '').replace(/^0+/, '');
+  const phoneWhatsapp =
+    phoneDigitsOnly.length === 10 || phoneDigitsOnly.length === 11
+      ? `55${phoneDigitsOnly}`
+      : phoneDigitsOnly.length >= 12 && phoneDigitsOnly.length <= 15
+        ? phoneDigitsOnly
+        : '';
+
+  if (rawPhone.length > 0 && !phoneWhatsapp) {
+    return {
+      ok: false,
+      error: 'Informe um número de WhatsApp válido com DDD (10 ou 11 dígitos) ou DDI+DDD.',
+    };
+  }
+
+  const whatsappMode: WhatsappMode =
+    raw.whatsappMode === 'cloud_api' ? 'cloud_api' : 'wa_me_business';
+
+  const lateToleranceMinutes = Math.round(Number(raw.lateToleranceMinutes ?? 15));
+  if (
+    !Number.isFinite(lateToleranceMinutes) ||
+    lateToleranceMinutes < 0 ||
+    lateToleranceMinutes > 180
+  ) {
+    return {
+      ok: false,
+      error: 'A tolerância de atraso deve estar entre 0 e 180 minutos.',
+    };
+  }
 
   const cancellationLimitHours = Math.round(Number(raw.cancellationLimitHours ?? 24));
   if (
@@ -413,6 +504,8 @@ export function validateBusinessSettingsInput(raw: Record<string, unknown>):
     data: {
       studioName,
       phoneWhatsapp,
+      whatsappMode,
+      lateToleranceMinutes,
       cancellationLimitHours,
       slotIntervalMinutes,
       morningStart: normalized.morningStart ?? null,

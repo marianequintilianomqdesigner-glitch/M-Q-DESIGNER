@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarDays,
   CalendarOff,
   Check,
   CheckCircle2,
+  Clock,
   List,
+  MessageCircle,
   Moon,
   Pencil,
   Plus,
@@ -14,16 +17,25 @@ import {
   Sun,
   Sunset,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
+import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   createAdminAppointment,
+  createAdminPreRegisteredClient,
+  createAdminPreRegistrationToken,
+  decideAdminRenewalRequest,
   deleteAdminAppointment,
   fetchAdminAppointments,
   updateAdminAppointment,
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
+import {
+  whatsappService,
+  type WhatsappMessageResult,
+} from '../../services/whatsappService';
 import {
   formatDuration,
   formatPriceBRL,
@@ -36,23 +48,34 @@ import {
   APPOINTMENT_STATUS_ORDER,
   BOOKING_ORIGIN_LABELS,
   buildWeekDates,
+  DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
   formatDateBR,
   getLocalIsoDate,
   type AppointmentRecord,
+  type AppointmentRenewalRequestRecord,
   type AppointmentStatus,
   type BlockedTimeRecord,
+  type BusinessSettingsData,
+  type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
+import { formatPhone, isValidPhone } from '../../utils/validators';
+import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
 
-type AgendaViewMode = 'day' | 'week' | 'shifts';
+type AgendaViewMode = 'day' | 'week' | 'shifts' | 'renewals';
+type ManualBookingClientTab = 'registered' | 'pre_registered';
 
 interface AdminAppointmentsManagerProps {
   readonly sessionToken: string | null;
 }
 
 interface AppointmentFormState {
+  clientTab: ManualBookingClientTab;
   clientId: string;
+  preRegisteredClientId: string;
+  inlinePreFirstName: string;
+  inlinePrePhone: string;
   serviceId: string;
   serviceName: string;
   price: string;
@@ -75,8 +98,11 @@ function statusTextColor(status: AppointmentStatus): string {
       return 'text-mq-white';
     case 'rescheduled':
       return 'text-sky-300';
+    case 'suspended':
+      return 'text-amber-300';
     case 'cancelled':
     case 'cancelled_in_time':
+    case 'cancelled_after_suspension':
     case 'missed_deadline':
     case 'no_show':
       return 'text-red-300';
@@ -89,7 +115,16 @@ export function AdminAppointmentsManager({
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [blocks, setBlocks] = useState<BlockedTimeRecord[]>([]);
   const [clients, setClients] = useState<AdminClientOption[]>([]);
+  const [preRegisteredClients, setPreRegisteredClients] = useState<
+    PreRegisteredClientRecord[]
+  >([]);
+  const [renewalRequests, setRenewalRequests] = useState<
+    AppointmentRenewalRequestRecord[]
+  >([]);
   const [services, setServices] = useState<AdminServiceOption[]>([]);
+  const [settings, setSettings] = useState<BusinessSettingsData>(
+    DEFAULT_BUSINESS_SETTINGS,
+  );
   const [loading, setLoading] = useState<boolean>(true);
 
   const [viewMode, setViewMode] = useState<AgendaViewMode>('day');
@@ -99,13 +134,38 @@ export function AdminAppointmentsManager({
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
 
+  // Modal WhatsApp Business após agendamento manual ou decisão de renovação
+  const [whatsappModal, setWhatsappModal] = useState<{
+    readonly result: WhatsappMessageResult;
+    readonly bookingCode?: string;
+  } | null>(null);
+
+  // Modal de pré-cadastro rápido (Clientes)
+  const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
+  const [preRegFirstName, setPreRegFirstName] = useState<string>('');
+  const [preRegPhone, setPreRegPhone] = useState<string>('');
+  const [preRegSaving, setPreRegSaving] = useState<boolean>(false);
+  const [preRegError, setPreRegError] = useState<string | null>(null);
+
+  // Modal de reagendamento com atraso para solicitação de renovação
+  const [rescheduleRenewalTarget, setRescheduleRenewalTarget] =
+    useState<AppointmentRenewalRequestRecord | null>(null);
+  const [renewalDate, setRenewalDate] = useState<string>(getLocalIsoDate());
+  const [renewalTime, setRenewalTime] = useState<string>('14:00');
+  const [renewalNote, setRenewalNote] = useState<string>('');
+  const [renewalBusy, setRenewalBusy] = useState<boolean>(false);
+
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [editingAppointment, setEditingAppointment] =
     useState<AppointmentRecord | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState<AppointmentFormState>({
+    clientTab: 'registered',
     clientId: '',
+    preRegisteredClientId: '',
+    inlinePreFirstName: '',
+    inlinePrePhone: '',
     serviceId: '',
     serviceName: '',
     price: '0',
@@ -130,7 +190,10 @@ export function AdminAppointmentsManager({
       setAppointments(res.appointments);
       setBlocks(res.blocks);
       setClients(res.clients);
+      setPreRegisteredClients(res.preRegisteredClients);
+      setRenewalRequests(res.renewalRequests);
       setServices(res.services);
+      setSettings(res.settings);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -147,6 +210,20 @@ export function AdminAppointmentsManager({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Sincronização gratuita automática de atrasos ao abrir e a cada 60s com aba ativa
+  useSyncOverdueAppointments({
+    enabled: true,
+    sessionToken,
+    onSynced: () => {
+      void loadData();
+    },
+  });
+
+  const pendingRenewalsCount = useMemo(
+    () => renewalRequests.filter((r) => r.status === 'pending').length,
+    [renewalRequests],
+  );
 
   const stats = useMemo(() => {
     const today = getLocalIsoDate();
@@ -208,14 +285,19 @@ export function AdminAppointmentsManager({
     return grouped;
   }, [filteredAppointments]);
 
-  const openCreateModal = () => {
+  const openCreateModal = (presetPreRegisteredId?: string) => {
     const firstClient = clients[0];
+    const firstUnclaimedPre = preRegisteredClients.find((p) => !p.claimedUserId);
     const firstService = services[0];
     const dur = firstService?.durationMinutes ?? 60;
     setEditingAppointment(null);
     setFormError(null);
     setForm({
+      clientTab: presetPreRegisteredId ? 'pre_registered' : 'registered',
       clientId: firstClient?.id ?? '',
+      preRegisteredClientId: presetPreRegisteredId ?? firstUnclaimedPre?.id ?? '',
+      inlinePreFirstName: '',
+      inlinePrePhone: '',
       serviceId: firstService?.id ?? '',
       serviceName: firstService?.name ?? '',
       price: String(firstService?.price ?? 0),
@@ -234,7 +316,11 @@ export function AdminAppointmentsManager({
     setEditingAppointment(item);
     setFormError(null);
     setForm({
-      clientId: item.clientId,
+      clientTab: item.isPreRegistered ? 'pre_registered' : 'registered',
+      clientId: item.clientId ?? '',
+      preRegisteredClientId: item.preRegisteredClientId ?? '',
+      inlinePreFirstName: '',
+      inlinePrePhone: '',
       serviceId: item.serviceId ?? '',
       serviceName: item.serviceName,
       price: String(item.price),
@@ -247,6 +333,146 @@ export function AdminAppointmentsManager({
       cancellationReason: item.cancellationReason,
     });
     setModalOpen(true);
+  };
+
+  const handleQuickPreRegistrationSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    setPreRegError(null);
+    const name = preRegFirstName.trim();
+    if (name.length < 2) {
+      setPreRegError('Informe o primeiro nome da cliente.');
+      return;
+    }
+    if (!isValidPhone(preRegPhone)) {
+      setPreRegError('Informe um telefone/WhatsApp válido com DDD.');
+      return;
+    }
+
+    setPreRegSaving(true);
+    try {
+      const created = await createAdminPreRegisteredClient(sessionToken, {
+        firstName: name,
+        phone: preRegPhone,
+      });
+      setPreRegisteredClients((prev) => [created, ...prev]);
+      setPreRegFirstName('');
+      setPreRegPhone('');
+      setFeedback({
+        type: 'success',
+        message: `Pré-cadastro rápido de ${created.firstName} criado com sucesso.`,
+      });
+    } catch (err) {
+      setPreRegError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível salvar o pré-cadastro.',
+      );
+    } finally {
+      setPreRegSaving(false);
+    }
+  };
+
+  const handleDecideRenewalReschedule = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    if (!rescheduleRenewalTarget) return;
+    setRenewalBusy(true);
+    setFeedback(null);
+
+    try {
+      const decisionRes = await decideAdminRenewalRequest(sessionToken, {
+        renewalRequestId: rescheduleRenewalTarget.id,
+        decision: 'reschedule_late',
+        newDate: renewalDate,
+        newStartTime: renewalTime,
+        adminNote: renewalNote,
+      });
+
+      const waResult = whatsappService.buildAdminRenewalRescheduled({
+        clientPhone: rescheduleRenewalTarget.clientPhone ?? '',
+        clientName: rescheduleRenewalTarget.clientName ?? 'Cliente',
+        serviceName: rescheduleRenewalTarget.serviceName ?? 'Serviço',
+        newDate: renewalDate,
+        newStartTime: renewalTime,
+        bookingCode:
+          decisionRes.newBookingCode ?? rescheduleRenewalTarget.bookingCode,
+        adminNote: renewalNote.trim() || undefined,
+        lateToleranceMinutes: settings.lateToleranceMinutes,
+      });
+
+      setRescheduleRenewalTarget(null);
+      setRenewalNote('');
+      setWhatsappModal({
+        result: waResult,
+        bookingCode:
+          decisionRes.newBookingCode ?? rescheduleRenewalTarget.bookingCode,
+      });
+      setFeedback({
+        type: 'success',
+        message: `Renovação aprovada com novo horário para ${rescheduleRenewalTarget.clientName ?? 'a cliente'}.`,
+      });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao reagendar com atraso.',
+      });
+    } finally {
+      setRenewalBusy(false);
+    }
+  };
+
+  const handleDecideRenewalRequireNew = async (
+    reqItem: AppointmentRenewalRequestRecord,
+  ) => {
+    setRenewalBusy(true);
+    setFeedback(null);
+    try {
+      await decideAdminRenewalRequest(sessionToken, {
+        renewalRequestId: reqItem.id,
+        decision: 'require_new_booking',
+        adminNote: 'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.',
+      });
+
+      const waResult = whatsappService.buildAdminRenewalRequireNew({
+        clientPhone: reqItem.clientPhone ?? '',
+        clientName: reqItem.clientName ?? 'Cliente',
+        serviceName: reqItem.serviceName ?? 'Serviço',
+        scheduledDate: reqItem.scheduledDate ?? getLocalIsoDate(),
+        startTime: reqItem.startTime ?? '09:00',
+        bookingCode: reqItem.bookingCode,
+        adminNote:
+          'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.',
+        portalUrl:
+          typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+
+      setWhatsappModal({
+        result: waResult,
+        bookingCode: reqItem.bookingCode,
+      });
+      setFeedback({
+        type: 'success',
+        message: `Solicitação atualizada: cliente orientada a realizar novo agendamento.`,
+      });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao registrar decisão de novo agendamento.',
+      });
+    } finally {
+      setRenewalBusy(false);
+    }
   };
 
   const handleQuickStatus = async (
@@ -328,8 +554,83 @@ export function AdminAppointmentsManager({
           type: 'success',
           message: 'Agendamento atualizado com sucesso.',
         });
+      } else if (form.clientTab === 'pre_registered') {
+        let targetPreId = form.preRegisteredClientId;
+        let targetFirstName = '';
+        let targetPhone = '';
+
+        if (!targetPreId || targetPreId === '__new__') {
+          const cleanName = form.inlinePreFirstName.trim();
+          if (cleanName.length < 2) {
+            setFormError('Informe o primeiro nome para o pré-cadastro rápido.');
+            setSaving(false);
+            return;
+          }
+          if (!isValidPhone(form.inlinePrePhone)) {
+            setFormError('Informe um telefone/WhatsApp válido com DDD.');
+            setSaving(false);
+            return;
+          }
+          const createdPre = await createAdminPreRegisteredClient(sessionToken, {
+            firstName: cleanName,
+            phone: form.inlinePrePhone,
+          });
+          targetPreId = createdPre.id;
+          targetFirstName = createdPre.firstName;
+          targetPhone = createdPre.phone;
+        } else {
+          const existingPre = preRegisteredClients.find(
+            (p) => p.id === targetPreId,
+          );
+          targetFirstName = existingPre?.firstName ?? 'Cliente';
+          targetPhone = existingPre?.phone ?? '';
+        }
+
+        const createdApt = await createAdminAppointment(sessionToken, {
+          preRegisteredClientId: targetPreId,
+          serviceId: form.serviceId || null,
+          serviceName: form.serviceName.trim(),
+          price: parsedPrice,
+          durationMinutes: parsedDuration,
+          scheduledDate: form.scheduledDate,
+          startTime: form.startTime,
+          endTime: form.endTime,
+          status: form.status,
+          notes: form.notes.trim(),
+        });
+
+        const { registrationLink } = await createAdminPreRegistrationToken(
+          sessionToken,
+          {
+            preRegisteredClientId: targetPreId,
+            appointmentId: createdApt.id,
+          },
+        );
+
+        const waResult = whatsappService.buildAdminPreRegisteredBooking({
+          clientPhone: targetPhone,
+          firstName: targetFirstName,
+          serviceName: createdApt.serviceName,
+          scheduledDate: createdApt.scheduledDate,
+          period: createdApt.period,
+          startTime: createdApt.startTime,
+          endTime: createdApt.endTime,
+          price: createdApt.price,
+          bookingCode: createdApt.bookingCode,
+          registrationLink,
+          lateToleranceMinutes: settings.lateToleranceMinutes,
+        });
+
+        setWhatsappModal({
+          result: waResult,
+          bookingCode: createdApt.bookingCode,
+        });
+        setFeedback({
+          type: 'success',
+          message: `Agendamento e link único de pré-cadastro gerados para ${targetFirstName}.`,
+        });
       } else {
-        await createAdminAppointment(sessionToken, {
+        const createdApt = await createAdminAppointment(sessionToken, {
           clientId: form.clientId,
           serviceId: form.serviceId || null,
           serviceName: form.serviceName.trim(),
@@ -341,9 +642,28 @@ export function AdminAppointmentsManager({
           status: form.status,
           notes: form.notes.trim(),
         });
+
+        const selectedClient = clients.find((c) => c.id === form.clientId);
+        const waResult = whatsappService.buildAdminRegisteredBooking({
+          clientPhone: selectedClient?.phone ?? createdApt.clientPhone ?? '',
+          clientName: selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
+          serviceName: createdApt.serviceName,
+          scheduledDate: createdApt.scheduledDate,
+          period: createdApt.period,
+          startTime: createdApt.startTime,
+          endTime: createdApt.endTime,
+          price: createdApt.price,
+          bookingCode: createdApt.bookingCode,
+          lateToleranceMinutes: settings.lateToleranceMinutes,
+        });
+
+        setWhatsappModal({
+          result: waResult,
+          bookingCode: createdApt.bookingCode,
+        });
         setFeedback({
           type: 'success',
-          message: 'Novo agendamento criado na agenda.',
+          message: 'Novo agendamento criado na agenda com confirmação pronta no WhatsApp.',
         });
       }
 
@@ -381,7 +701,7 @@ export function AdminAppointmentsManager({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Alternador de visão: Diária, Semanal, Turnos */}
+            {/* Alternador de visão: Diária, Semanal, Turnos e Renovações */}
             <div
               role="group"
               aria-label="Modo de visualização da agenda"
@@ -392,10 +712,13 @@ export function AdminAppointmentsManager({
                   { id: 'day', label: 'Diária', icon: List },
                   { id: 'week', label: 'Semanal', icon: CalendarDays },
                   { id: 'shifts', label: 'Turnos', icon: Sun },
+                  { id: 'renewals', label: 'Renovações', icon: AlertTriangle },
                 ] as const
               ).map((mode) => {
                 const Icon = mode.icon;
                 const active = viewMode === mode.id;
+                const showBadge =
+                  mode.id === 'renewals' && pendingRenewalsCount > 0;
                 return (
                   <button
                     key={mode.id}
@@ -410,10 +733,34 @@ export function AdminAppointmentsManager({
                   >
                     <Icon size={13} aria-hidden="true" />
                     <span>{mode.label}</span>
+                    {showBadge && (
+                      <span
+                        className={`ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
+                          active
+                            ? 'bg-mq-black text-mq-gold'
+                            : 'bg-amber-400 text-mq-black'
+                        }`}
+                      >
+                        {pendingRenewalsCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPreRegError(null);
+                setPreRegModalOpen(true);
+              }}
+              data-testid="open-prereg-modal-btn"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap shrink-0 sm:min-h-[44px]"
+            >
+              <UserPlus size={15} aria-hidden="true" />
+              <span>Pré-cadastro</span>
+            </button>
 
             <button
               type="button"
@@ -443,7 +790,8 @@ export function AdminAppointmentsManager({
 
             <button
               type="button"
-              onClick={openCreateModal}
+              data-testid="open-create-appointment-btn"
+              onClick={() => openCreateModal()}
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 sm:min-h-[44px] sm:px-4"
             >
               <Plus size={15} aria-hidden="true" />
@@ -549,6 +897,127 @@ export function AdminAppointmentsManager({
             <p className="py-12 text-center text-sm text-mq-muted">
               Carregando agenda do estúdio...
             </p>
+          ) : viewMode === 'renewals' ? (
+            <div
+              data-testid="admin-renewals-view"
+              className="space-y-3 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mq-border pb-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-mq-white">
+                    Solicitações de Renovação por Atraso
+                  </h2>
+                  <p className="text-xs text-mq-muted">
+                    Tolerância ativa: {settings.lateToleranceMinutes} min.
+                    Escolha encaixar em novo horário ou solicitar novo agendamento.
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                  {pendingRenewalsCount} pendente(s)
+                </span>
+              </div>
+
+              {renewalRequests.length === 0 ? (
+                <p className="py-10 text-center text-xs text-mq-muted">
+                  Nenhuma solicitação de renovação registrada até o momento.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  {renewalRequests.map((reqItem) => {
+                    const isPending = reqItem.status === 'pending';
+                    return (
+                      <div
+                        key={reqItem.id}
+                        data-testid="admin-renewal-card"
+                        className={`rounded-xl border p-4 ${
+                          isPending
+                            ? 'border-amber-400/50 bg-mq-black'
+                            : 'border-mq-border bg-mq-black/60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold text-mq-white">
+                              {reqItem.clientName ?? 'Cliente'}
+                              {reqItem.clientPhone ? ` · ${reqItem.clientPhone}` : ''}
+                            </p>
+                            <p className="mt-0.5 text-xs text-mq-gold">
+                              {reqItem.serviceName ?? 'Serviço'}
+                            </p>
+                            {reqItem.scheduledDate && (
+                              <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                                Original: {formatDateBR(reqItem.scheduledDate)} às{' '}
+                                {reqItem.startTime ?? '--:--'}
+                                {reqItem.bookingCode ? ` · ${reqItem.bookingCode}` : ''}
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                              reqItem.status === 'pending'
+                                ? 'border-amber-400/50 bg-amber-950/40 text-amber-200'
+                                : reqItem.status === 'reschedule_late'
+                                  ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-200'
+                                  : 'border-mq-border bg-mq-charcoal text-mq-muted'
+                            }`}
+                          >
+                            {reqItem.status === 'pending'
+                              ? 'Aguardando decisão'
+                              : reqItem.status === 'reschedule_late'
+                                ? 'Reagendado com atraso'
+                                : 'Novo agendamento solicitado'}
+                          </span>
+                        </div>
+
+                        {reqItem.justification && (
+                          <p className="mt-2.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white/90">
+                            &ldquo;{reqItem.justification}&rdquo;
+                          </p>
+                        )}
+
+                        {isPending ? (
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={renewalBusy}
+                              data-testid="renewal-reschedule-late-btn"
+                              onClick={() => {
+                                setRescheduleRenewalTarget(reqItem);
+                                setRenewalDate(reqItem.scheduledDate || getLocalIsoDate());
+                                setRenewalTime('14:00');
+                                setRenewalNote('');
+                              }}
+                              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <Clock size={14} aria-hidden="true" />
+                              <span>Reagendar com Atraso</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={renewalBusy}
+                              data-testid="renewal-require-new-btn"
+                              onClick={() => {
+                                void handleDecideRenewalRequireNew(reqItem);
+                              }}
+                              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
+                            >
+                              <MessageCircle size={14} aria-hidden="true" />
+                              <span>Pedir Novo Agendamento</span>
+                            </button>
+                          </div>
+                        ) : (
+                          reqItem.adminNote && (
+                            <p className="mt-2 text-[11px] text-mq-muted">
+                              Decisão: {reqItem.adminNote}
+                            </p>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ) : viewMode === 'week' ? (
             <div
               data-testid="admin-agenda-week-view"
@@ -976,31 +1445,171 @@ export function AdminAppointmentsManager({
               )}
 
               {!editingAppointment && (
-                <div>
-                  <label
-                    htmlFor="adm-apt-client"
-                    className="block text-xs font-medium text-mq-white"
+                <div className="space-y-3 rounded-lg border border-mq-border bg-mq-black p-3.5">
+                  <div
+                    role="tablist"
+                    aria-label="Tipo de cliente para agendamento manual"
+                    className="grid grid-cols-2 gap-1.5"
                   >
-                    Cliente
-                  </label>
-                  <select
-                    id="adm-apt-client"
-                    required
-                    value={form.clientId}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        clientId: event.target.value,
-                      }))
-                    }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  >
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.fullName} ({c.email})
-                      </option>
-                    ))}
-                  </select>
+                    <button
+                      type="button"
+                      role="tab"
+                      data-testid="manual-booking-tab-registered"
+                      aria-selected={form.clientTab === 'registered'}
+                      onClick={() =>
+                        setForm((prev) => ({ ...prev, clientTab: 'registered' }))
+                      }
+                      className={`min-h-[36px] rounded-md border px-2.5 text-xs font-semibold transition-colors ${
+                        form.clientTab === 'registered'
+                          ? 'border-mq-gold bg-mq-gold text-mq-black'
+                          : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
+                      }`}
+                    >
+                      Cliente Cadastrado
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      data-testid="manual-booking-tab-prereg"
+                      aria-selected={form.clientTab === 'pre_registered'}
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          clientTab: 'pre_registered',
+                          preRegisteredClientId:
+                            prev.preRegisteredClientId ||
+                            preRegisteredClients.find((p) => !p.claimedUserId)?.id ||
+                            '__new__',
+                        }))
+                      }
+                      className={`min-h-[36px] rounded-md border px-2.5 text-xs font-semibold transition-colors ${
+                        form.clientTab === 'pre_registered'
+                          ? 'border-mq-gold bg-mq-gold text-mq-black'
+                          : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
+                      }`}
+                    >
+                      Cliente Pré-cadastrado
+                    </button>
+                  </div>
+
+                  {form.clientTab === 'registered' ? (
+                    <div>
+                      <label
+                        htmlFor="adm-apt-client"
+                        className="block text-xs font-medium text-mq-white"
+                      >
+                        Selecionar cliente cadastrada
+                      </label>
+                      <select
+                        id="adm-apt-client"
+                        required
+                        value={form.clientId}
+                        onChange={(event) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            clientId: event.target.value,
+                          }))
+                        }
+                        className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                      >
+                        {clients.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.fullName} ({c.email})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div>
+                        <label
+                          htmlFor="adm-apt-prereg-select"
+                          className="block text-xs font-medium text-mq-white"
+                        >
+                          Pré-cadastro (Nome + Telefone)
+                        </label>
+                        <select
+                          id="adm-apt-prereg-select"
+                          data-testid="manual-booking-prereg-select"
+                          value={form.preRegisteredClientId}
+                          onChange={(event) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              preRegisteredClientId: event.target.value,
+                            }))
+                          }
+                          className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                        >
+                          <option value="__new__">
+                            + Novo pré-cadastro rápido agora
+                          </option>
+                          {preRegisteredClients
+                            .filter((p) => !p.claimedUserId)
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.firstName} ({p.phone})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      {(!form.preRegisteredClientId ||
+                        form.preRegisteredClientId === '__new__') && (
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label
+                              htmlFor="adm-inline-pre-name"
+                              className="block text-[11px] font-medium text-mq-gold"
+                            >
+                              Primeiro Nome
+                            </label>
+                            <input
+                              id="adm-inline-pre-name"
+                              data-testid="inline-prereg-name-input"
+                              type="text"
+                              required
+                              placeholder="Ex.: Juliana"
+                              value={form.inlinePreFirstName}
+                              onChange={(event) =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  inlinePreFirstName: event.target.value,
+                                }))
+                              }
+                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="adm-inline-pre-phone"
+                              className="block text-[11px] font-medium text-mq-gold"
+                            >
+                              Telefone / WhatsApp
+                            </label>
+                            <input
+                              id="adm-inline-pre-phone"
+                              data-testid="inline-prereg-phone-input"
+                              type="tel"
+                              required
+                              placeholder="(69) 99999-0000"
+                              value={form.inlinePrePhone}
+                              onChange={(event) =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  inlinePrePhone: formatPhone(event.target.value),
+                                }))
+                              }
+                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                      <p className="text-[11px] text-mq-muted">
+                        Ao salvar, o sistema gera automaticamente um link único para
+                        a cliente concluir o cadastro e o botão de envio no WhatsApp.
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1295,6 +1904,286 @@ export function AdminAppointmentsManager({
           blocks={blocks}
           onBlocksChanged={(nextBlocks) => setBlocks(nextBlocks)}
           onClose={() => setBlockModalOpen(false)}
+        />
+      )}
+
+      {/* Modal de Pré-cadastro Rápido (Módulo 3 — apenas Primeiro Nome + Telefone) */}
+      {preRegModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pré-cadastro rápido de cliente"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !preRegSaving) {
+              setPreRegModalOpen(false);
+            }
+          }}
+        >
+          <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  Clientes · Pré-cadastro Rápido
+                </p>
+                <h2 className="font-display text-base font-semibold text-mq-white">
+                  Cadastrar Primeiro Nome e Telefone
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreRegModalOpen(false)}
+                aria-label="Fechar pré-cadastro rápido"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 p-5">
+              <form
+                onSubmit={(event) => {
+                  void handleQuickPreRegistrationSubmit(event);
+                }}
+                className="space-y-3"
+              >
+                {preRegError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                  >
+                    {preRegError}
+                  </p>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="prereg-first-name"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Primeiro Nome
+                  </label>
+                  <input
+                    id="prereg-first-name"
+                    data-testid="prereg-first-name-input"
+                    type="text"
+                    required
+                    placeholder="Ex.: Mariana"
+                    value={preRegFirstName}
+                    onChange={(event) => setPreRegFirstName(event.target.value)}
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="prereg-phone"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Telefone / WhatsApp
+                  </label>
+                  <input
+                    id="prereg-phone"
+                    data-testid="prereg-phone-input"
+                    type="tel"
+                    required
+                    placeholder="(69) 99999-0000"
+                    value={preRegPhone}
+                    onChange={(event) =>
+                      setPreRegPhone(formatPhone(event.target.value))
+                    }
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={preRegSaving}
+                  data-testid="prereg-submit-btn"
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+                >
+                  <UserPlus size={15} aria-hidden="true" />
+                  <span>{preRegSaving ? 'Salvando...' : 'Salvar pré-cadastro rápido'}</span>
+                </button>
+              </form>
+
+              <div className="border-t border-mq-border pt-3">
+                <p className="mb-2 text-[11px] font-semibold text-mq-muted">
+                  Pré-cadastros aguardando ativação ({preRegisteredClients.filter((p) => !p.claimedUserId).length})
+                </p>
+                <div className="space-y-1.5">
+                  {preRegisteredClients.length === 0 ? (
+                    <p className="text-xs text-mq-muted">
+                      Nenhum pré-cadastro criado ainda.
+                    </p>
+                  ) : (
+                    preRegisteredClients.slice(0, 8).map((pre) => (
+                      <div
+                        key={pre.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-mq-white">
+                            {pre.firstName}
+                          </p>
+                          <p className="font-mono text-[11px] text-mq-muted">
+                            {pre.phone}
+                          </p>
+                        </div>
+                        {pre.claimedUserId ? (
+                          <span className="text-[10px] font-semibold text-emerald-300">
+                            Ativada
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreRegModalOpen(false);
+                              openCreateModal(pre.id);
+                            }}
+                            className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                          >
+                            Agendar
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Reagendamento com Atraso para Solicitação de Renovação */}
+      {rescheduleRenewalTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reagendar com atraso"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !renewalBusy) {
+              setRescheduleRenewalTarget(null);
+            }
+          }}
+        >
+          <form
+            onSubmit={(event) => {
+              void handleDecideRenewalReschedule(event);
+            }}
+            className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+          >
+            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  Renovação de Agendamento Suspenso
+                </p>
+                <h2 className="font-display text-base font-semibold text-mq-white">
+                  Reagendar com Atraso
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={renewalBusy}
+                onClick={() => setRescheduleRenewalTarget(null)}
+                aria-label="Fechar modal de renovação"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-5">
+              <p className="text-xs text-mq-muted">
+                Cliente:{' '}
+                <strong className="text-mq-white">
+                  {rescheduleRenewalTarget.clientName}
+                </strong>{' '}
+                · {rescheduleRenewalTarget.serviceName}
+              </p>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="renewal-new-date"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Nova Data
+                  </label>
+                  <input
+                    id="renewal-new-date"
+                    type="date"
+                    required
+                    value={renewalDate}
+                    onChange={(event) => setRenewalDate(event.target.value)}
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="renewal-new-time"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Novo Horário
+                  </label>
+                  <input
+                    id="renewal-new-time"
+                    type="time"
+                    required
+                    value={renewalTime}
+                    onChange={(event) => setRenewalTime(event.target.value)}
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="renewal-admin-note"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Observação (opcional)
+                </label>
+                <input
+                  id="renewal-admin-note"
+                  type="text"
+                  value={renewalNote}
+                  onChange={(event) => setRenewalNote(event.target.value)}
+                  placeholder="Ex.: Encaixe confirmado no mesmo dia"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <footer className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-5 py-3">
+              <button
+                type="button"
+                disabled={renewalBusy}
+                onClick={() => setRescheduleRenewalTarget(null)}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-mq-border px-4 text-xs font-medium text-mq-muted hover:text-mq-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={renewalBusy}
+                data-testid="confirm-renewal-reschedule-btn"
+                className="inline-flex min-h-[40px] items-center rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {renewalBusy ? 'Confirmando...' : 'Confirmar e abrir WhatsApp'}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {whatsappModal && (
+        <WhatsappConfirmationModal
+          result={whatsappModal.result}
+          bookingCode={whatsappModal.bookingCode}
+          onClose={() => setWhatsappModal(null)}
         />
       )}
     </div>

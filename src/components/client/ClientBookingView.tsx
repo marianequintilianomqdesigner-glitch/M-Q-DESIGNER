@@ -36,9 +36,9 @@ import {
   type BusinessSettingsData,
 } from '../../utils/scheduling';
 import {
-  buildNewBookingWhatsapp,
+  whatsappService,
   type WhatsappMessageResult,
-} from '../../utils/whatsapp';
+} from '../../services/whatsappService';
 import { WhatsappConfirmationCard } from './WhatsappConfirmationModal';
 
 interface ClientBookingViewProps {
@@ -208,7 +208,7 @@ export function ClientBookingView({
         notes: notes.trim(),
       });
 
-      const wa = buildNewBookingWhatsapp({
+      const wa = whatsappService.buildNewBooking({
         clientName,
         serviceName: created.serviceName,
         scheduledDate: created.scheduledDate,
@@ -760,8 +760,11 @@ export function ClientBookingView({
                   <strong className="text-mq-gold">
                     {settings.cancellationLimitHours}h
                   </strong>{' '}
-                  de antecedência. Fora desse prazo, a vaga anterior é registrada
-                  como prazo perdido e novas datas seguem pela fila de reagendamento.
+                  de antecedência. A tolerância de atraso no comparecimento é de{' '}
+                  <strong className="text-mq-gold">
+                    {settings.lateToleranceMinutes} minutos
+                  </strong>
+                  ; após esse tempo o agendamento é suspenso automaticamente.
                 </p>
               </div>
             </label>

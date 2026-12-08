@@ -4,17 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import healthHandler from './api/health.ts';
-import portalCheckHandler from './api/admin/portal-check.ts';
-import sendLoginCodeHandler from './api/admin/send-login-code.ts';
-import verifyLoginCodeHandler from './api/admin/verify-login-code.ts';
-import adminSessionHandler from './api/admin/session.ts';
-import createInviteHandler from './api/admin/create-invite.ts';
-import invitesHandler from './api/admin/invites.ts';
-import revokeInviteHandler from './api/admin/revoke-invite.ts';
-import verifyInviteHandler from './api/admin/verify-invite.ts';
-import acceptInviteHandler from './api/admin/accept-invite.ts';
+import adminActionHandler from './api/admin/[action].ts';
 import adminServicesHandler from './api/admin/services.ts';
 import clientActionHandler from './api/client/[action].ts';
+import whatsappDispatchHandler from './api/whatsapp/dispatch.ts';
+import preRegCreateTokenHandler from './api/pre-registration/create-token.ts';
+import preRegValidateHandler from './api/pre-registration/validate.ts';
+import preRegCompleteHandler from './api/pre-registration/complete.ts';
 import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -41,39 +37,28 @@ async function startServer() {
   app.all('/api/health', async (req, res) => {
     await healthHandler(req, res);
   });
-  app.all('/api/admin/portal-check', async (req, res) => {
-    await portalCheckHandler(req, res);
-  });
-  app.all('/api/admin/send-login-code', async (req, res) => {
-    await sendLoginCodeHandler(req, res);
-  });
-  app.all('/api/admin/verify-login-code', async (req, res) => {
-    await verifyLoginCodeHandler(req, res);
-  });
-  app.all('/api/admin/session', async (req, res) => {
-    await adminSessionHandler(req, res);
-  });
-  app.all('/api/admin/create-invite', async (req, res) => {
-    await createInviteHandler(req, res);
-  });
-  app.all('/api/admin/invites', async (req, res) => {
-    await invitesHandler(req, res);
-  });
-  app.all('/api/admin/revoke-invite', async (req, res) => {
-    await revokeInviteHandler(req, res);
-  });
-  app.all('/api/admin/verify-invite', async (req, res) => {
-    await verifyInviteHandler(req, res);
-  });
-  app.all('/api/admin/accept-invite', async (req, res) => {
-    await acceptInviteHandler(req, res);
-  });
   app.all('/api/admin/services', async (req, res) => {
     await adminServicesHandler(req, res);
+  });
+  app.all('/api/admin/:action', async (req, res) => {
+    req.query = { ...req.query, action: String(req.params.action) };
+    await adminActionHandler(req, res);
   });
   app.all('/api/client/:action', async (req, res) => {
     req.query = { ...req.query, action: String(req.params.action) };
     await clientActionHandler(req, res);
+  });
+  app.all('/api/whatsapp/dispatch', async (req, res) => {
+    await whatsappDispatchHandler(req, res);
+  });
+  app.all('/api/pre-registration/create-token', async (req, res) => {
+    await preRegCreateTokenHandler(req, res);
+  });
+  app.all('/api/pre-registration/validate', async (req, res) => {
+    await preRegValidateHandler(req, res);
+  });
+  app.all('/api/pre-registration/complete', async (req, res) => {
+    await preRegCompleteHandler(req, res);
   });
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html

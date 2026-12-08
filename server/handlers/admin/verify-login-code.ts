@@ -1,18 +1,18 @@
-import { isValidEmail } from '../../src/utils/validators.ts';
+import { isValidEmail } from '../../../src/utils/validators.ts';
 import {
   extractRequestIp,
   hashLoginCode,
   signAdminSession,
   timingSafeEqualHex,
-} from '../../server/lib/adminAuth.ts';
+} from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   buildAdminSessionCookie,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/http.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 interface VerifyLoginCodeBody {
   email?: string;

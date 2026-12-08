@@ -39,16 +39,27 @@ export type ServicePeriod = 'morning' | 'afternoon' | 'night';
 export type AppointmentBookingOrigin =
   | 'standard'
   | 'rescheduled'
-  | 'missed_deadline_queue';
+  | 'missed_deadline_queue'
+  | 'admin_manual'
+  | 'admin_pre_registered'
+  | 'renewal_rescheduled';
 export type AppointmentLifecycleStatus =
   | 'pending'
   | 'confirmed'
   | 'completed'
+  | 'suspended'
+  | 'cancelled_after_suspension'
   | 'cancelled'
   | 'cancelled_in_time'
   | 'rescheduled'
   | 'missed_deadline'
   | 'no_show';
+export type WhatsappProviderMode = 'wa_me_business' | 'cloud_api';
+export type RenewalRequestStatus =
+  | 'pending'
+  | 'reschedule_late'
+  | 'require_new_booking'
+  | 'resolved';
 
 export interface Database {
   public: {
@@ -58,6 +69,8 @@ export interface Database {
           id: string;
           studio_name: string;
           phone_whatsapp: string | null;
+          whatsapp_mode: WhatsappProviderMode | null;
+          late_tolerance_minutes: number;
           cancellation_limit_hours: number;
           slot_interval_minutes: number;
           morning_start: string | null;
@@ -72,6 +85,8 @@ export interface Database {
           id?: string;
           studio_name?: string;
           phone_whatsapp?: string | null;
+          whatsapp_mode?: WhatsappProviderMode | null;
+          late_tolerance_minutes?: number;
           cancellation_limit_hours?: number;
           slot_interval_minutes?: number;
           morning_start?: string | null;
@@ -276,7 +291,8 @@ export interface Database {
       appointments: TableSchema<
         {
           id: string;
-          client_id: string;
+          client_id: string | null;
+          pre_registered_client_id: string | null;
           service_id: string | null;
           service_name: string;
           price: number;
@@ -293,12 +309,15 @@ export interface Database {
           rescheduled_from_id: string | null;
           booking_code: string;
           price_snapshot: number;
+          suspended_at: string | null;
+          replaced_by_appointment_id: string | null;
           created_at: string;
           updated_at: string;
         },
         {
           id?: string;
-          client_id: string;
+          client_id?: string | null;
+          pre_registered_client_id?: string | null;
           service_id?: string | null;
           service_name: string;
           price: number;
@@ -315,6 +334,80 @@ export interface Database {
           rescheduled_from_id?: string | null;
           booking_code?: string;
           price_snapshot?: number;
+          suspended_at?: string | null;
+          replaced_by_appointment_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      pre_registered_clients: TableSchema<
+        {
+          id: string;
+          first_name: string;
+          phone: string;
+          claimed_user_id: string | null;
+          claimed_at: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          first_name: string;
+          phone: string;
+          claimed_user_id?: string | null;
+          claimed_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      pre_registration_tokens: TableSchema<
+        {
+          id: string;
+          pre_registered_client_id: string;
+          appointment_id: string | null;
+          token_hash: string;
+          status: 'active' | 'used' | 'expired' | 'revoked';
+          expires_at: string;
+          used_at: string | null;
+          created_by: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          pre_registered_client_id: string;
+          appointment_id?: string | null;
+          token_hash: string;
+          status?: 'active' | 'used' | 'expired' | 'revoked';
+          expires_at: string;
+          used_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        }
+      >;
+      appointment_renewal_requests: TableSchema<
+        {
+          id: string;
+          appointment_id: string;
+          client_id: string;
+          justification: string | null;
+          status: RenewalRequestStatus;
+          admin_note: string | null;
+          decided_by: string | null;
+          decided_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          appointment_id: string;
+          client_id: string;
+          justification?: string | null;
+          status?: RenewalRequestStatus;
+          admin_note?: string | null;
+          decided_by?: string | null;
+          decided_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -472,6 +565,76 @@ export interface Database {
           p_status?: string;
           p_notes?: string | null;
           p_cancellation_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_update_business_settings: {
+        Args: {
+          p_studio_name?: string | null;
+          p_phone_whatsapp?: string | null;
+          p_whatsapp_mode?: string | null;
+          p_late_tolerance_minutes?: number | null;
+          p_cancellation_limit_hours?: number | null;
+          p_slot_interval_minutes?: number | null;
+          p_morning_start?: string | null;
+          p_morning_end?: string | null;
+          p_afternoon_start?: string | null;
+          p_afternoon_end?: string | null;
+          p_night_start?: string | null;
+          p_night_end?: string | null;
+        };
+        Returns: Json;
+      };
+      sync_overdue_appointments: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_create_appointment: {
+        Args: {
+          p_client_id?: string | null;
+          p_pre_registered_client_id?: string | null;
+          p_service_id?: string | null;
+          p_service_name?: string | null;
+          p_price?: number | null;
+          p_duration_minutes?: number | null;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_end_time?: string | null;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      request_suspended_renewal: {
+        Args: {
+          p_appointment_id: string;
+          p_justification?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_decide_renewal: {
+        Args: {
+          p_renewal_request_id: string;
+          p_decision: 'reschedule_late' | 'require_new_booking';
+          p_new_date?: string | null;
+          p_new_start_time?: string | null;
+          p_admin_note?: string | null;
+        };
+        Returns: Json;
+      };
+      client_book_replacing_suspended: {
+        Args: {
+          p_client_id?: string | null;
+          p_service_id: string;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      claim_pre_registered_account: {
+        Args: {
+          p_token_hash: string;
+          p_new_user_id: string;
         };
         Returns: Json;
       };

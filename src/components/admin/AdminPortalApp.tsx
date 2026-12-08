@@ -7,7 +7,7 @@ import {
   EyeOff,
   KeyRound,
 } from 'lucide-react';
-import { useBreakpoint } from '../../hooks/useBreakpoint';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -90,7 +90,7 @@ function formatCountdown(totalSeconds: number): string {
 }
 
 export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
-  const viewport = useBreakpoint();
+  const deviceShell = useAdaptiveDeviceShell();
   const [subroute, setSubroute] =
     useState<AdminPortalSubroute>(initialSubroute);
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() =>
@@ -479,7 +479,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       />
     );
 
-    if (viewport.deviceMode === 'mobile') {
+    if (deviceShell.shellMode === 'mobile') {
       return (
         <MobileShell
           slots={adminSlots}

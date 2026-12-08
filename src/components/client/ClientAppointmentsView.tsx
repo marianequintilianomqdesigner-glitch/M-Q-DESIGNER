@@ -7,21 +7,29 @@ import {
   CalendarPlus,
   CheckCircle2,
   Clock,
+  MessageCircle,
   Moon,
   RefreshCw,
+  Send,
   Sun,
   Sunset,
   X,
   XCircle,
 } from 'lucide-react';
+import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
   fetchClientAppointments,
   fetchServiceAvailableSlots,
   rebookMissedDeadlineQueue,
+  requestClientSuspendedRenewal,
   rescheduleClientAppointment,
   SchedulingApiError,
 } from '../../services/appointmentsService';
+import {
+  whatsappService,
+  type WhatsappMessageResult,
+} from '../../services/whatsappService';
 import {
   formatDuration,
   formatPriceBRL,
@@ -42,12 +50,6 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
-import {
-  buildCancelInTimeWhatsapp,
-  buildMissedDeadlineRebookWhatsapp,
-  buildRescheduleWhatsapp,
-  type WhatsappMessageResult,
-} from '../../utils/whatsapp';
 import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
@@ -82,10 +84,13 @@ function statusStyle(status: AppointmentStatus): string {
       return 'border-mq-border bg-mq-black text-mq-white';
     case 'rescheduled':
       return 'border-sky-400/40 bg-sky-950/35 text-sky-300';
+    case 'suspended':
+      return 'border-amber-400/60 bg-amber-950/45 text-amber-200';
     case 'missed_deadline':
       return 'border-amber-400/50 bg-amber-950/40 text-amber-200';
     case 'cancelled':
     case 'cancelled_in_time':
+    case 'cancelled_after_suspension':
     case 'no_show':
       return 'border-red-400/40 bg-red-950/35 text-red-300';
   }
@@ -108,11 +113,17 @@ export function ClientAppointmentsView({
     readonly message: string;
   } | null>(null);
 
-  // Modal de WhatsApp Business para Fluxos 2, 3 e 4
+  // Modal de WhatsApp Business para todos os fluxos de confirmação
   const [whatsappModal, setWhatsappModal] = useState<{
     readonly result: WhatsappMessageResult;
     readonly bookingCode?: string;
   } | null>(null);
+
+  // Modal de Solicitação de Renovação para agendamento suspenso por atraso
+  const [renewalModalApt, setRenewalModalApt] =
+    useState<AppointmentRecord | null>(null);
+  const [renewalJustification, setRenewalJustification] = useState<string>('');
+  const [renewalSubmitting, setRenewalSubmitting] = useState<boolean>(false);
 
   // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
   const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
@@ -150,6 +161,14 @@ export function ClientAppointmentsView({
   useEffect(() => {
     void loadAppointments();
   }, [loadAppointments, refreshKey]);
+
+  // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
+  useSyncOverdueAppointments({
+    enabled: true,
+    onSynced: () => {
+      void loadAppointments();
+    },
+  });
 
   const loadPickerSlots = useCallback(
     async (mode: SlotPickerMode, dateIso: string) => {
@@ -218,9 +237,13 @@ export function ClientAppointmentsView({
     let totalUpcomingPrice = 0;
     let totalHistoryCount = 0;
     let missedDeadlineCount = 0;
+    let suspendedCount = 0;
 
     for (const item of appointments) {
-      if (item.status === 'missed_deadline') {
+      if (item.status === 'suspended') {
+        suspendedCount += 1;
+        upcomingCount += 1;
+      } else if (item.status === 'missed_deadline') {
         missedDeadlineCount += 1;
         upcomingCount += 1;
       } else if (
@@ -239,12 +262,14 @@ export function ClientAppointmentsView({
       totalUpcomingPrice,
       totalHistoryCount,
       missedDeadlineCount,
+      suspendedCount,
     };
   }, [appointments, todayIso]);
 
   const filteredAppointments = useMemo(() => {
     return appointments.filter((item) => {
       const isActiveUpcoming =
+        item.status === 'suspended' ||
         item.status === 'missed_deadline' ||
         ((item.status === 'pending' || item.status === 'confirmed') &&
           item.scheduledDate >= todayIso);
@@ -284,7 +309,7 @@ export function ClientAppointmentsView({
 
       if (result.outcome === 'cancelled_in_time') {
         // FLUXO 2: Cancelamento no prazo + botão WhatsApp Business
-        const wa = buildCancelInTimeWhatsapp({
+        const wa = whatsappService.buildCancelInTime({
           clientName,
           serviceName: result.appointment.serviceName,
           scheduledDate: result.appointment.scheduledDate,
@@ -352,7 +377,7 @@ export function ClientAppointmentsView({
           ),
         ]);
 
-        const wa = buildRescheduleWhatsapp({
+        const wa = whatsappService.buildReschedule({
           clientName,
           serviceName: res.appointment.serviceName,
           oldDate: pickerMode.appointment.scheduledDate,
@@ -395,7 +420,7 @@ export function ClientAppointmentsView({
           ),
         ]);
 
-        const wa = buildMissedDeadlineRebookWhatsapp({
+        const wa = whatsappService.buildMissedDeadlineRebook({
           clientName,
           serviceName: res.appointment.serviceName,
           lostDate: pickerMode.appointment.scheduledDate,
@@ -440,6 +465,60 @@ export function ClientAppointmentsView({
     }
   };
 
+  const handleSubmitRenewalRequest = async () => {
+    if (!renewalModalApt) return;
+    setRenewalSubmitting(true);
+    setFeedback(null);
+    try {
+      const createdReq = await requestClientSuspendedRenewal(
+        renewalModalApt.id,
+        renewalJustification.trim(),
+      );
+
+      setAppointments((prev) =>
+        prev.map((row) =>
+          row.id === renewalModalApt.id
+            ? { ...row, renewalRequest: createdReq }
+            : row,
+        ),
+      );
+
+      const wa = whatsappService.buildSuspendedRenewalRequest({
+        clientName,
+        serviceName: renewalModalApt.serviceName,
+        scheduledDate: renewalModalApt.scheduledDate,
+        startTime: renewalModalApt.startTime,
+        bookingCode: renewalModalApt.bookingCode,
+        justification: renewalJustification.trim(),
+        lateToleranceMinutes: settings.lateToleranceMinutes,
+        studioPhone: settings.phoneWhatsapp,
+      });
+
+      const bookingCode = renewalModalApt.bookingCode;
+      setRenewalModalApt(null);
+      setRenewalJustification('');
+      setFeedback({
+        type: 'success',
+        message:
+          'Solicitação de renovação enviada ao estúdio! Você também pode avisar diretamente pelo WhatsApp.',
+      });
+      setWhatsappModal({
+        result: wa,
+        bookingCode,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível enviar a solicitação de renovação.',
+      });
+    } finally {
+      setRenewalSubmitting(false);
+    }
+  };
+
   return (
     <div
       data-testid="client-appointments-view"
@@ -457,6 +536,15 @@ export function ClientAppointmentsView({
               <span className="font-semibold text-mq-gold">
                 {formatPriceBRL(summary.totalUpcomingPrice)}
               </span>
+              {summary.suspendedCount > 0 && (
+                <>
+                  {' '}
+                  ·{' '}
+                  <span className="font-semibold text-amber-300">
+                    Suspensos: {summary.suspendedCount}
+                  </span>
+                </>
+              )}
               {summary.missedDeadlineCount > 0 && (
                 <>
                   {' '}
@@ -596,6 +684,7 @@ export function ClientAppointmentsView({
               );
               const isActive =
                 item.status === 'pending' || item.status === 'confirmed';
+              const isSuspended = item.status === 'suspended';
               const isMissedDeadline = item.status === 'missed_deadline';
               const isBusy = busyId === item.id;
               const periodLabel =
@@ -727,6 +816,123 @@ export function ClientAppointmentsView({
                                 : 'Cancelar (fora do prazo)'}
                           </span>
                         </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isSuspended && (
+                    <div
+                      data-testid={`suspended-banner-${item.id}`}
+                      className="space-y-2.5 border-t border-amber-400/45 pt-3"
+                    >
+                      <div className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-100">
+                        <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+                          <AlertTriangle
+                            size={14}
+                            className="shrink-0 text-amber-300"
+                            aria-hidden="true"
+                          />
+                          <span>Agendamento Suspenso por Atraso</span>
+                        </p>
+                        {item.renewalRequest?.status === 'require_new_booking' ? (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            O estúdio solicitou que você faça um novo agendamento em
+                            outro horário disponível. Ao confirmar o novo horário, esta
+                            reserva suspensa será encerrada automaticamente.
+                            {item.renewalRequest.adminNote
+                              ? ` Observação: ${item.renewalRequest.adminNote}`
+                              : ''}
+                          </p>
+                        ) : item.renewalRequest?.status === 'pending' ? (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            Solicitação de renovação enviada — aguardando retorno do
+                            estúdio. Você também pode avisar no WhatsApp ou realizar um
+                            novo agendamento se preferir.
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            A tolerância de{' '}
+                            <strong className="text-mq-gold">
+                              {settings.lateToleranceMinutes} minutos
+                            </strong>{' '}
+                            foi excedida. Solicite a renovação deste atendimento ou faça
+                            um novo agendamento.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {item.renewalRequest?.status === 'require_new_booking' ? (
+                          <button
+                            type="button"
+                            data-testid={`suspended-new-booking-btn-${item.id}`}
+                            onClick={onNewBooking}
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                          >
+                            <CalendarPlus size={14} aria-hidden="true" />
+                            <span>Fazer Novo Agendamento</span>
+                          </button>
+                        ) : item.renewalRequest?.status === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const wa =
+                                  whatsappService.buildSuspendedRenewalRequest({
+                                    clientName,
+                                    serviceName: item.serviceName,
+                                    scheduledDate: item.scheduledDate,
+                                    startTime: item.startTime,
+                                    bookingCode: item.bookingCode,
+                                    justification:
+                                      item.renewalRequest?.justification,
+                                    lateToleranceMinutes:
+                                      settings.lateToleranceMinutes,
+                                    studioPhone: settings.phoneWhatsapp,
+                                  });
+                                setWhatsappModal({
+                                  result: wa,
+                                  bookingCode: item.bookingCode,
+                                });
+                              }}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              <MessageCircle size={14} aria-hidden="true" />
+                              <span>Avisar no WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onNewBooking}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                            >
+                              <CalendarPlus size={14} aria-hidden="true" />
+                              <span>Fazer Novo Agendamento</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={onNewBooking}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                            >
+                              <CalendarPlus size={14} aria-hidden="true" />
+                              <span>Fazer Novo Agendamento</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`request-renewal-btn-${item.id}`}
+                              onClick={() => {
+                                setRenewalJustification('');
+                                setRenewalModalApt(item);
+                              }}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                            >
+                              <Send size={13} aria-hidden="true" />
+                              <span>Solicitar Renovação do Agendamento</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -967,7 +1173,100 @@ export function ClientAppointmentsView({
         </div>
       )}
 
-      {/* Modal de Confirmação com Botão WhatsApp Business (Fluxos 2, 3 e 4) */}
+      {/* Modal de Solicitação de Renovação de Agendamento Suspenso */}
+      {renewalModalApt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Solicitar renovação de agendamento suspenso"
+          data-testid="renewal-request-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !renewalSubmitting) {
+              setRenewalModalApt(null);
+            }
+          }}
+        >
+          <div className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+            <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">
+                  Agendamento Suspenso por Atraso
+                </p>
+                <h2 className="mt-0.5 truncate font-display text-lg font-semibold text-mq-white">
+                  Solicitar Renovação
+                </h2>
+                <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                  {renewalModalApt.serviceName} ·{' '}
+                  {formatDateBR(renewalModalApt.scheduledDate)} às{' '}
+                  {renewalModalApt.startTime}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                onClick={() => setRenewalModalApt(null)}
+                aria-label="Fechar modal de renovação"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-4">
+              <p className="text-xs leading-relaxed text-mq-muted">
+                Explique brevemente o ocorrido (opcional). A equipe avaliará a
+                possibilidade de reagendar ainda hoje ou liberar um novo agendamento.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="renewal-justification-input"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Justificativa do atraso (opcional)
+                </label>
+                <textarea
+                  id="renewal-justification-input"
+                  rows={3}
+                  maxLength={300}
+                  value={renewalJustification}
+                  onChange={(event) => setRenewalJustification(event.target.value)}
+                  placeholder="Ex.: Trânsito intenso na avenida, chego em 10 minutos..."
+                  className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <footer className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                onClick={() => setRenewalModalApt(null)}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                data-testid="confirm-renewal-request-btn"
+                onClick={() => {
+                  void handleSubmitRenewalRequest();
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <Send size={13} aria-hidden="true" />
+                <span>
+                  {renewalSubmitting ? 'Enviando...' : 'Enviar solicitação'}
+                </span>
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação com Botão WhatsApp Business (Fluxos 2, 3, 4 e Renovação) */}
       {whatsappModal && (
         <WhatsappConfirmationModal
           result={whatsappModal.result}

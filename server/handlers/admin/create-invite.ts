@@ -7,24 +7,24 @@ import {
   maskCpfDisplay,
   maskPhoneDisplay,
   stripDigits,
-} from '../../src/utils/validators.ts';
+} from '../../../src/utils/validators.ts';
 import {
   extractRequestIp,
   generateInviteToken,
   getAdminPortalSlug,
   getAppBaseUrl,
   hashInviteToken,
-} from '../../server/lib/adminAuth.ts';
-import { buildAdminInviteEmailHtml } from '../../server/lib/emailTemplates.ts';
+} from '../../lib/adminAuth.ts';
+import { buildAdminInviteEmailHtml } from '../../lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { sendTransactionalEmail } from '../../server/lib/mailer.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/http.ts';
+import { sendTransactionalEmail } from '../../lib/mailer.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 interface CreateInviteBody {
   fullName?: string;

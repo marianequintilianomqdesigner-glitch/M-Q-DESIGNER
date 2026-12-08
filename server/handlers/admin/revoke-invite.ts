@@ -1,12 +1,12 @@
-import { extractRequestIp } from '../../server/lib/adminAuth.ts';
+import { extractRequestIp } from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+} from '../../lib/http.ts';
+import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 
 interface RevokeInviteBody {
   invitationId?: string;

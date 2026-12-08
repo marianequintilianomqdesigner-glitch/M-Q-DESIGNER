@@ -5,7 +5,12 @@ export type WhatsappFlowType =
   | 'new_booking'
   | 'cancel_in_time'
   | 'reschedule'
-  | 'missed_deadline_queue';
+  | 'missed_deadline_queue'
+  | 'suspended_renewal_request'
+  | 'admin_renewal_rescheduled'
+  | 'admin_renewal_require_new'
+  | 'admin_booking_pre_registered'
+  | 'admin_booking_registered';
 
 export interface WhatsappMessageResult {
   readonly flow: WhatsappFlowType;
@@ -15,6 +20,26 @@ export interface WhatsappMessageResult {
   readonly message: string;
   readonly url: string | null;
   readonly phoneDigits: string;
+  readonly mode?: 'wa_me_business' | 'cloud_api';
+}
+
+/**
+ * Formata número brasileiro (com ou sem DDI 55) para exibição com máscara amigável.
+ */
+export function formatWhatsappBrazilianDisplay(rawPhone: string | null | undefined): string {
+  if (!rawPhone) return '';
+  let digits = rawPhone.replace(/\D/g, '');
+  if (digits.startsWith('55') && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
 /**
@@ -296,6 +321,284 @@ export function buildMissedDeadlineRebookWhatsapp(
     buttonLabel: 'Enviar aviso e nova reserva no WhatsApp',
     message,
     url: buildWhatsappUrl(params.studioPhone, message),
+    phoneDigits,
+  };
+}
+
+export interface SuspendedRenewalRequestWhatsappParams {
+  readonly clientName?: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly period?: ServicePeriod;
+  readonly startTime: string;
+  readonly bookingCode?: string;
+  readonly justification?: string;
+  readonly lateToleranceMinutes?: number;
+  readonly studioPhone?: string | null;
+}
+
+/**
+ * Fluxo 5 — Solicitação de Renovação de Agendamento Suspenso por Atraso (Cliente -> Estúdio)
+ */
+export function buildSuspendedRenewalRequestWhatsapp(
+  params: SuspendedRenewalRequestWhatsappParams,
+): WhatsappMessageResult {
+  const periodLabel = resolvePeriodLabel(params.period, params.startTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes ?? 15));
+  const lines = [
+    'Olá, Mariane Quintiliano! Solicitei pelo aplicativo a *renovação do meu agendamento suspenso por atraso*:',
+    '',
+    `• *Código:* ${cleanBookingCode(params.bookingCode)}`,
+    `• *Cliente:* ${cleanClientName(params.clientName)}`,
+    `• *Serviço:* ${params.serviceName}`,
+    `• *Horário original:* ${formatDateBR(params.scheduledDate)} · ${periodLabel} · ${formatTimeShort(params.startTime)}`,
+    `• *Regra de tolerância:* ${tolerance} min`,
+  ];
+
+  if (params.justification?.trim()) {
+    lines.push(`• *Justificativa:* ${params.justification.trim()}`);
+  }
+
+  lines.push('', 'Aguardo seu retorno sobre a possibilidade de encaixe ou novo horário. Obrigada!');
+
+  const message = lines.join('\n');
+  const phoneDigits = normalizeWhatsappPhone(params.studioPhone);
+
+  return {
+    flow: 'suspended_renewal_request',
+    title: 'Solicitação de renovação enviada',
+    subtitle:
+      'Seu pedido foi registrado no painel do estúdio. Se desejar agilizar a resposta, avise também pelo WhatsApp Business.',
+    buttonLabel: 'Avisar solicitação no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.studioPhone, message),
+    phoneDigits,
+  };
+}
+
+export interface AdminRenewalRescheduledWhatsappParams {
+  readonly clientName?: string;
+  readonly clientPhone?: string | null;
+  readonly serviceName: string;
+  readonly newDate: string;
+  readonly newPeriod?: ServicePeriod;
+  readonly newStartTime: string;
+  readonly newEndTime?: string;
+  readonly bookingCode?: string;
+  readonly lateToleranceMinutes?: number;
+  readonly adminNote?: string;
+}
+
+/**
+ * Fluxo 6 — Decisão do Admin: Reagendar com Atraso (Estúdio -> Cliente)
+ */
+export function buildAdminRenewalRescheduledWhatsapp(
+  params: AdminRenewalRescheduledWhatsappParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.newPeriod, params.newStartTime);
+  const timeRange = params.newEndTime
+    ? `${formatTimeShort(params.newStartTime)} às ${formatTimeShort(params.newEndTime)}`
+    : formatTimeShort(params.newStartTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes ?? 15));
+
+  const lines = [
+    `Olá, ${firstName}! Sua solicitação de renovação foi *aprovada* no estúdio Mariane Quintiliano — Nail Designer.`,
+    '',
+    '*Novo horário reservado (reagendamento com atraso):*',
+    `• *Código:* ${cleanBookingCode(params.bookingCode)}`,
+    `• *Serviço:* ${params.serviceName}`,
+    `• *Data:* ${formatDateBR(params.newDate)}`,
+    `• *Período:* ${periodLabel}`,
+    `• *Horário:* ${timeRange}`,
+  ];
+
+  if (params.adminNote?.trim()) {
+    lines.push(`• *Observação do estúdio:* ${params.adminNote.trim()}`);
+  }
+
+  lines.push(
+    '',
+    `Lembrete importante: a tolerância máxima de atraso é de *${tolerance} minutos*. Após esse prazo o agendamento é suspenso automaticamente.`,
+    'Te esperamos no estúdio!',
+  );
+
+  const message = lines.join('\n');
+  const phoneDigits = normalizeWhatsappPhone(params.clientPhone);
+
+  return {
+    flow: 'admin_renewal_rescheduled',
+    title: 'Reagendamento com atraso confirmado',
+    subtitle:
+      'O novo horário já está garantido na agenda. Envie a confirmação diretamente no WhatsApp da cliente.',
+    buttonLabel: 'Avisar novo horário no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
+    phoneDigits,
+  };
+}
+
+export interface AdminRenewalRequireNewWhatsappParams {
+  readonly clientName?: string;
+  readonly clientPhone?: string | null;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly bookingCode?: string;
+  readonly adminNote?: string;
+  readonly portalUrl?: string;
+}
+
+/**
+ * Fluxo 7 — Decisão do Admin: Pedir Novo Agendamento (Estúdio -> Cliente)
+ */
+export function buildAdminRenewalRequireNewWhatsapp(
+  params: AdminRenewalRequireNewWhatsappParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const lines = [
+    `Olá, ${firstName}! Sobre sua solicitação de renovação do horário de *${params.serviceName}* (${formatDateBR(params.scheduledDate)} às ${formatTimeShort(params.startTime)} · Código ${cleanBookingCode(params.bookingCode)}):`,
+    '',
+    'No momento não conseguimos realizar o encaixe no mesmo turno, mas você já pode escolher uma *nova data e horário livre* diretamente pelo portal do cliente.',
+  ];
+
+  if (params.adminNote?.trim()) {
+    lines.push('', `*Recado do estúdio:* ${params.adminNote.trim()}`);
+  }
+
+  if (params.portalUrl?.trim()) {
+    lines.push('', `Acesse o portal para escolher seu novo horário: ${params.portalUrl.trim()}`);
+  }
+
+  lines.push('', 'Assim que você confirmar o novo horário, o agendamento suspenso será atualizado automaticamente no seu histórico.');
+
+  const message = lines.join('\n');
+  const phoneDigits = normalizeWhatsappPhone(params.clientPhone);
+
+  return {
+    flow: 'admin_renewal_require_new',
+    title: 'Orientação registrada para novo agendamento',
+    subtitle:
+      'O botão "Fazer Novo Agendamento" já foi liberado no portal da cliente. Envie o aviso pelo WhatsApp.',
+    buttonLabel: 'Orientar cliente no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
+    phoneDigits,
+  };
+}
+
+export interface AdminPreRegisteredBookingWhatsappParams {
+  readonly firstName: string;
+  readonly clientPhone: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly period?: ServicePeriod;
+  readonly startTime: string;
+  readonly endTime?: string;
+  readonly price: number;
+  readonly bookingCode?: string;
+  readonly lateToleranceMinutes: number;
+  readonly registrationLink: string;
+}
+
+/**
+ * Fluxo 8 — Agendamento feito pelo Admin para Cliente Pré-cadastrado (com link único + regra de atraso)
+ */
+export function buildAdminPreRegisteredBookingWhatsapp(
+  params: AdminPreRegisteredBookingWhatsappParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.firstName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.period, params.startTime);
+  const timeRange = params.endTime
+    ? `${formatTimeShort(params.startTime)} às ${formatTimeShort(params.endTime)}`
+    : formatTimeShort(params.startTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+
+  const lines = [
+    `Olá, ${firstName}! Seu atendimento no estúdio *Mariane Quintiliano — Nail Designer* foi agendado com sucesso:`,
+    '',
+    `• *Código:* ${cleanBookingCode(params.bookingCode)}`,
+    `• *Serviço(s):* ${params.serviceName}`,
+    `• *Data:* ${formatDateBR(params.scheduledDate)}`,
+    `• *Período:* ${periodLabel}`,
+    `• *Horário:* ${timeRange}`,
+    `• *Valor total:* ${formatPriceBRL(params.price)}`,
+    '',
+    `⏰ *Regra de tolerância de atraso:* temos tolerância máxima de *${tolerance} minutos*. Após esse prazo, o horário fica automaticamente suspenso no sistema.`,
+    '',
+    'Para acompanhar seu agendamento e liberar todos os recursos do aplicativo, conclua seu cadastro pelo seu *link único e pessoal*:',
+    params.registrationLink,
+    '',
+    'Atenção: este link é individual e de uso único.',
+  ];
+
+  const message = lines.join('\n');
+  const phoneDigits = normalizeWhatsappPhone(params.clientPhone);
+
+  return {
+    flow: 'admin_booking_pre_registered',
+    title: 'Agendamento e link único prontos',
+    subtitle:
+      'O horário foi reservado e o link pessoal de conclusão de cadastro foi gerado. Envie tudo em 1 toque pelo WhatsApp.',
+    buttonLabel: 'Enviar confirmação e link no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
+    phoneDigits,
+  };
+}
+
+export interface AdminRegisteredBookingWhatsappParams {
+  readonly clientName: string;
+  readonly clientPhone: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly period?: ServicePeriod;
+  readonly startTime: string;
+  readonly endTime?: string;
+  readonly price: number;
+  readonly bookingCode?: string;
+  readonly lateToleranceMinutes: number;
+}
+
+/**
+ * Fluxo 9 — Agendamento feito pelo Admin para Cliente JÁ Cadastrado (com regra de atraso)
+ */
+export function buildAdminRegisteredBookingWhatsapp(
+  params: AdminRegisteredBookingWhatsappParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.period, params.startTime);
+  const timeRange = params.endTime
+    ? `${formatTimeShort(params.startTime)} às ${formatTimeShort(params.endTime)}`
+    : formatTimeShort(params.startTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+
+  const lines = [
+    `Olá, ${firstName}! Confirmamos seu atendimento no estúdio *Mariane Quintiliano — Nail Designer*:`,
+    '',
+    `• *Código:* ${cleanBookingCode(params.bookingCode)}`,
+    `• *Serviço(s):* ${params.serviceName}`,
+    `• *Data:* ${formatDateBR(params.scheduledDate)}`,
+    `• *Período:* ${periodLabel}`,
+    `• *Horário:* ${timeRange}`,
+    `• *Valor total:* ${formatPriceBRL(params.price)}`,
+    '',
+    `⏰ *Tolerância de atrasos:* o estúdio trabalha com tolerância máxima de *${tolerance} minutos*. Após esse limite, o agendamento entra automaticamente em suspensão por atraso.`,
+    '',
+    'Seu horário já está visível em *Minhas Reservas* no aplicativo. Até lá!',
+  ];
+
+  const message = lines.join('\n');
+  const phoneDigits = normalizeWhatsappPhone(params.clientPhone);
+
+  return {
+    flow: 'admin_booking_registered',
+    title: 'Agendamento registrado na agenda',
+    subtitle:
+      'A reserva já aparece na conta da cliente. Envie a confirmação completa com a regra de atrasos pelo WhatsApp.',
+    buttonLabel: 'Enviar confirmação no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
     phoneDigits,
   };
 }

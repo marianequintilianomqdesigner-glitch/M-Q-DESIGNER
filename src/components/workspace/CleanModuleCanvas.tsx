@@ -17,6 +17,7 @@ import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { ClientAppointmentsView } from '../client/ClientAppointmentsView';
 import { ClientBookingView } from '../client/ClientBookingView';
+import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
 interface CleanModuleCanvasProps {
   readonly activeSlotId: AppNavId;
@@ -138,6 +139,10 @@ export function CleanModuleCanvas({
               </button>
             </>
           )}
+        </div>
+
+        <div className="mt-6 flex w-full justify-center">
+          <PwaInstallBar variant="card" />
         </div>
       </div>
     );

@@ -11,6 +11,7 @@ import { LogIn } from 'lucide-react';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
+import { PreRegistrationCompleteScreen } from './components/auth/PreRegistrationCompleteScreen';
 import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
@@ -18,8 +19,9 @@ import {
 import { BrandEntrySplash } from './components/brand/BrandEntrySplash';
 import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
+import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
-import { useBreakpoint } from './hooks/useBreakpoint';
+import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
@@ -100,6 +102,12 @@ function isNonRootPathname(): boolean {
   return pathname !== '/' && pathname !== '/index.html';
 }
 
+function isPreRegistrationPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return pathname === '/concluir-cadastro';
+}
+
 function resolveInitialGuestAuthView(): 'login' | 'signup' | null {
   if (typeof window === 'undefined') return null;
   const hash = window.location.hash.trim().toLowerCase();
@@ -153,11 +161,16 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
 }
 
 export default function App() {
-  const viewport = useBreakpoint();
+  const deviceShell = useAdaptiveDeviceShell();
+
+  // Rota pública dedicada para conclusão de pré-cadastro via link único `/concluir-cadastro?token=...`
+  const [isPreRegistrationRoute, setIsPreRegistrationRoute] = useState<boolean>(
+    () => isPreRegistrationPathname(),
+  );
 
   // Tela dedicada para links vindos de e-mail (redefinição, confirmação, troca de e-mail, acesso mágico, convite)
   const [authCallback, setAuthCallback] = useState<ParsedAuthCallback | null>(
-    () => resolveInitialAuthCallback(),
+    () => (isPreRegistrationPathname() ? null : resolveInitialAuthCallback()),
   );
 
   // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
@@ -166,7 +179,7 @@ export default function App() {
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() =>
-    authCallback || !isNonRootPathname()
+    isPreRegistrationPathname() || authCallback || !isNonRootPathname()
       ? { state: 'public' }
       : { state: 'checking' },
   );
@@ -175,7 +188,9 @@ export default function App() {
 
   // Tela de abertura animada com a logo e carregamento exibida em toda carga da rota principal
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || authCallback) return false;
+    if (typeof window === 'undefined' || authCallback || isPreRegistrationPathname()) {
+      return false;
+    }
     return shouldShowEntrySplash({
       pathname: window.location.pathname,
       search: window.location.search,
@@ -225,7 +240,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (authCallback || !isNonRootPathname()) {
+    if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
       setPortalStatus({ state: 'public' });
       return;
     }
@@ -488,11 +503,31 @@ export default function App() {
     };
   }, [userSummary]);
 
+  if (isPreRegistrationRoute) {
+    return (
+      <PreRegistrationCompleteScreen
+        terms={terms}
+        termsLoading={termsLoading}
+        onExitToHome={(target = '/') => {
+          setIsPreRegistrationRoute(false);
+          setShowEntrySplash(false);
+          if (target === '/#entrar') {
+            setGuestAuthView('login');
+            window.history.replaceState(null, '', '/#entrar');
+          } else {
+            setGuestAuthView(null);
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
+    );
+  }
+
   if (authCallback) {
     return (
       <AuthEmailActionScreen
         callback={authCallback}
-        isMobile={viewport.deviceMode === 'mobile'}
+        isMobile={deviceShell.shellMode === 'mobile'}
         onExitToHome={(targetPath) => {
           if (
             targetPath &&
@@ -536,7 +571,7 @@ export default function App() {
   const entryOverlay = showEntrySplash ? (
     <BrandEntrySplash
       key="brand-entry-splash"
-      viewportWidth={viewport.width}
+      viewportWidth={deviceShell.width}
       appReady={!authLoading}
       onComplete={handleEntrySplashComplete}
     />
@@ -615,7 +650,7 @@ export default function App() {
       content = (
         <AuthClientView
           initialMode={guestAuthView}
-          isMobile={viewport.deviceMode === 'mobile'}
+          isMobile={deviceShell.shellMode === 'mobile'}
           terms={terms}
           termsLoading={termsLoading}
           pendingBooking={pendingBookingIntent}
@@ -651,6 +686,8 @@ export default function App() {
             </button>
           </header>
 
+          <PwaInstallBar variant="banner" />
+
           <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PublicServicesShowcase onBookService={handleBookService} />
           </main>
@@ -675,7 +712,7 @@ export default function App() {
     );
 
     content =
-      viewport.deviceMode === 'mobile' ? (
+      deviceShell.shellMode === 'mobile' ? (
         <MobileShell
           slots={roleSlots}
           activeSlotId={activeSlotId}

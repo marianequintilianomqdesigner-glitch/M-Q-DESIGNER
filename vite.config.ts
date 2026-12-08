@@ -4,12 +4,48 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { APP_VERSION } from './src/config/appVersion';
+
+function buildVersionJsonPayload(): string {
+  return JSON.stringify(
+    {
+      version: APP_VERSION,
+      releasedAt: new Date().toISOString(),
+    },
+    null,
+    2,
+  );
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'emit-app-version-json',
+        configResolved(): void {
+          const publicDir = path.resolve(__dirname, 'public');
+          if (fs.existsSync(publicDir)) {
+            fs.writeFileSync(
+              path.resolve(publicDir, 'version.json'),
+              buildVersionJsonPayload(),
+              'utf-8',
+            );
+          }
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              buildVersionJsonPayload(),
+              'utf-8',
+            );
+          }
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         manifest: false,
@@ -29,6 +65,10 @@ export default defineConfig(() => {
           skipWaiting: true,
           navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname === '/version.json',
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',

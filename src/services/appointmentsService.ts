@@ -17,6 +17,7 @@ import {
   timeToMinutes,
   type AppointmentBookingOrigin,
   type AppointmentRecord,
+  type AppointmentRenewalRequestRecord,
   type AppointmentStatus,
   type AvailableTimeSlot,
   type BlockedTimeDraft,
@@ -24,7 +25,11 @@ import {
   type BusinessSettingsData,
   type NotificationEventRecord,
   type OccupiedSlotWindow,
+  type PreRegisteredClientRecord,
+  type RenewalDecisionType,
 } from '../utils/scheduling';
+import { formatPhone } from '../utils/validators';
+import { syncLiveWhatsappConfig } from './whatsappService';
 
 export class SchedulingApiError extends Error {
   readonly code: string;
@@ -42,7 +47,9 @@ interface RawSettingsRow {
   readonly id?: string;
   readonly studio_name?: string | null;
   readonly phone_whatsapp?: string | null;
+  readonly whatsapp_mode?: 'wa_me_business' | 'cloud_api' | null;
   readonly cancellation_limit_hours?: number | null;
+  readonly late_tolerance_minutes?: number | null;
   readonly slot_interval_minutes?: number | null;
   readonly morning_start?: string | null;
   readonly morning_end?: string | null;
@@ -53,9 +60,41 @@ interface RawSettingsRow {
   readonly updated_at?: string | null;
 }
 
+interface RawRenewalRequestRow {
+  readonly id: string;
+  readonly appointment_id: string;
+  readonly client_id: string;
+  readonly status: 'pending' | 'reschedule_late' | 'require_new_booking' | 'resolved';
+  readonly justification?: string | null;
+  readonly admin_note?: string | null;
+  readonly decided_by?: string | null;
+  readonly decided_at?: string | null;
+  readonly created_at: string;
+  readonly client_name?: string | null;
+  readonly client_phone?: string | null;
+  readonly service_id?: string | null;
+  readonly service_name?: string | null;
+  readonly scheduled_date?: string | null;
+  readonly start_time?: string | null;
+  readonly booking_code?: string | null;
+  readonly duration_minutes?: number | null;
+}
+
+interface RawPreRegisteredClientRow {
+  readonly id: string;
+  readonly first_name: string;
+  readonly phone: string;
+  readonly created_by?: string | null;
+  readonly claimed_user_id?: string | null;
+  readonly claimed_at?: string | null;
+  readonly created_at: string;
+}
+
 interface RawAppointmentRow {
   readonly id: string;
-  readonly client_id: string;
+  readonly client_id: string | null;
+  readonly pre_registered_client_id?: string | null;
+  readonly is_pre_registered?: boolean;
   readonly client_name?: string | null;
   readonly client_phone?: string | null;
   readonly client_email?: string | null;
@@ -73,6 +112,8 @@ interface RawAppointmentRow {
   readonly period?: ServicePeriod | null;
   readonly booking_origin?: AppointmentBookingOrigin | null;
   readonly rescheduled_from_id?: string | null;
+  readonly suspended_at?: string | null;
+  readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
 }
 
@@ -128,20 +169,64 @@ export type CancelWithDeadlineResult =
     };
 
 function mapSettings(row: RawSettingsRow | null | undefined): BusinessSettingsData {
-  if (!row) return { ...DEFAULT_BUSINESS_SETTINGS };
+  const mapped: BusinessSettingsData = !row
+    ? { ...DEFAULT_BUSINESS_SETTINGS }
+    : {
+        id: row.id,
+        studioName: row.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
+        phoneWhatsapp: row.phone_whatsapp ?? '',
+        whatsappMode:
+          row.whatsapp_mode === 'cloud_api' ? 'cloud_api' : 'wa_me_business',
+        cancellationLimitHours: Number(row.cancellation_limit_hours ?? 24),
+        lateToleranceMinutes: Number(row.late_tolerance_minutes ?? 15),
+        slotIntervalMinutes: Number(row.slot_interval_minutes ?? 30),
+        morningStart: normalizeTimeHHMM(row.morning_start),
+        morningEnd: normalizeTimeHHMM(row.morning_end),
+        afternoonStart: normalizeTimeHHMM(row.afternoon_start),
+        afternoonEnd: normalizeTimeHHMM(row.afternoon_end),
+        nightStart: normalizeTimeHHMM(row.night_start),
+        nightEnd: normalizeTimeHHMM(row.night_end),
+        updatedAt: row.updated_at ?? undefined,
+      };
+  syncLiveWhatsappConfig(mapped);
+  return mapped;
+}
+
+function mapRenewalRequest(
+  row: RawRenewalRequestRow,
+): AppointmentRenewalRequestRecord {
   return {
     id: row.id,
-    studioName: row.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
-    phoneWhatsapp: row.phone_whatsapp ?? '',
-    cancellationLimitHours: Number(row.cancellation_limit_hours ?? 24),
-    slotIntervalMinutes: Number(row.slot_interval_minutes ?? 30),
-    morningStart: normalizeTimeHHMM(row.morning_start),
-    morningEnd: normalizeTimeHHMM(row.morning_end),
-    afternoonStart: normalizeTimeHHMM(row.afternoon_start),
-    afternoonEnd: normalizeTimeHHMM(row.afternoon_end),
-    nightStart: normalizeTimeHHMM(row.night_start),
-    nightEnd: normalizeTimeHHMM(row.night_end),
-    updatedAt: row.updated_at ?? undefined,
+    appointmentId: row.appointment_id,
+    clientId: row.client_id,
+    status: row.status,
+    justification: row.justification ?? '',
+    adminNote: row.admin_note ?? '',
+    decidedAt: row.decided_at ?? null,
+    createdAt: row.created_at,
+    clientName: row.client_name ?? undefined,
+    clientPhone: row.client_phone ?? undefined,
+    serviceId: row.service_id ?? undefined,
+    serviceName: row.service_name ?? undefined,
+    durationMinutes: row.duration_minutes ?? undefined,
+    scheduledDate: row.scheduled_date ?? undefined,
+    startTime: row.start_time
+      ? (normalizeTimeHHMM(row.start_time) ?? row.start_time.slice(0, 5))
+      : undefined,
+    bookingCode: row.booking_code ?? undefined,
+  };
+}
+
+function mapPreRegisteredClient(
+  row: RawPreRegisteredClientRow,
+): PreRegisteredClientRecord {
+  return {
+    id: row.id,
+    firstName: row.first_name,
+    phone: row.phone,
+    claimedUserId: row.claimed_user_id ?? null,
+    claimedAt: row.claimed_at ?? null,
+    createdAt: row.created_at,
   };
 }
 
@@ -151,6 +236,10 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
   return {
     id: row.id,
     clientId: row.client_id,
+    preRegisteredClientId: row.pre_registered_client_id ?? null,
+    isPreRegistered:
+      row.is_pre_registered ??
+      Boolean(!row.client_id && row.pre_registered_client_id),
     clientName: row.client_name ?? undefined,
     clientPhone: row.client_phone ?? undefined,
     clientEmail: row.client_email ?? undefined,
@@ -168,6 +257,10 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     period: row.period ?? derivePeriodFromTime(startTime),
     bookingOrigin: row.booking_origin ?? 'standard',
     rescheduledFromId: row.rescheduled_from_id ?? null,
+    suspendedAt: row.suspended_at ?? null,
+    renewalRequest: row.renewal_request
+      ? mapRenewalRequest(row.renewal_request)
+      : null,
     createdAt: row.created_at ?? undefined,
   };
 }
@@ -325,14 +418,68 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       bookingOrigin: 'standard',
       rescheduledFromId: null,
     },
+    {
+      id: 'preview-apt-4',
+      clientId: 'preview-client-1',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Manutenção de Gel com Blindagem',
+      price: 130,
+      durationMinutes: 90,
+      scheduledDate: getLocalIsoDate(today),
+      startTime: '09:00',
+      endTime: '10:30',
+      status: 'suspended',
+      notes: 'Atraso superior à tolerância configurada.',
+      cancellationReason: '',
+      bookingCode: 'MQ-261208-SUSP001',
+      period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
+      suspendedAt: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
+    },
   ];
 }
 
 let previewSettingsStore: BusinessSettingsData = {
   ...DEFAULT_BUSINESS_SETTINGS,
-  phoneWhatsapp: '(69) 99999-0000',
+  phoneWhatsapp: '5569999990000',
+  whatsappMode: 'wa_me_business',
+  lateToleranceMinutes: 15,
 };
+syncLiveWhatsappConfig(previewSettingsStore);
+
 let previewAppointmentsStore: AppointmentRecord[] = buildInitialPreviewAppointments();
+let previewPreRegisteredClientsStore: PreRegisteredClientRecord[] = [
+  {
+    id: 'preview-pre-1',
+    firstName: 'Fernanda',
+    phone: '(69) 99876-5432',
+    claimedUserId: null,
+    claimedAt: null,
+    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+  },
+];
+let previewRenewalRequestsStore: AppointmentRenewalRequestRecord[] = [
+  {
+    id: 'preview-ren-1',
+    appointmentId: 'preview-apt-4',
+    clientId: 'preview-client-1',
+    status: 'pending',
+    justification: 'Peguei trânsito inesperado na avenida, consigo chegar em 20 minutos.',
+    adminNote: '',
+    decidedAt: null,
+    createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+    clientName: 'Camila Ferreira',
+    clientPhone: '(69) 99111-2222',
+    serviceName: 'Manutenção de Gel com Blindagem',
+    scheduledDate: getLocalIsoDate(),
+    startTime: '09:00',
+    bookingCode: 'MQ-261208-SUSP001',
+  },
+];
 let previewBlocksStore: BlockedTimeRecord[] = [];
 let previewNotificationsStore: NotificationEventRecord[] = [
   {
@@ -344,6 +491,16 @@ let previewNotificationsStore: NotificationEventRecord[] = [
     metadata: { booking_code: 'MQ-261211-A1B2C3D4' },
     isRead: false,
     createdAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+  },
+  {
+    id: 'preview-notif-2',
+    recipientRole: 'owner',
+    eventType: 'renewal_requested',
+    title: 'Solicitação de renovação pendente',
+    message: 'Camila Ferreira solicitou renovação do agendamento suspenso MQ-261208-SUSP001.',
+    metadata: { booking_code: 'MQ-261208-SUSP001' },
+    isRead: false,
+    createdAt: new Date(Date.now() - 4 * 60 * 1000).toISOString(),
   },
 ];
 
@@ -422,8 +579,10 @@ export async function fetchDateAvailability(date: string): Promise<{
     throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
   }
 
+  const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+  syncLiveWhatsappConfig(resolvedSettings);
   return {
-    settings: data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS },
+    settings: resolvedSettings,
     occupied: data.occupied ?? [],
   };
 }
@@ -497,8 +656,10 @@ export async function fetchServiceAvailableSlots(params: {
     throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
   }
 
+  const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+  syncLiveWhatsappConfig(resolvedSlotsSettings);
   return {
-    settings: data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS },
+    settings: resolvedSlotsSettings,
     slots: data.slots ?? [],
   };
 }
@@ -509,10 +670,17 @@ export async function fetchClientAppointments(): Promise<{
 }> {
   const client = await resolveActiveSupabase();
   if (!client) {
+    syncLiveWhatsappConfig(previewSettingsStore);
+    const renewalMap = new Map(
+      previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
+    );
     return {
-      appointments: previewAppointmentsStore.filter(
-        (item) => item.clientId === 'preview-client-1',
-      ),
+      appointments: previewAppointmentsStore
+        .filter((item) => item.clientId === 'preview-client-1')
+        .map((item) => ({
+          ...item,
+          renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+        })),
       settings: { ...previewSettingsStore },
     };
   }
@@ -535,9 +703,167 @@ export async function fetchClientAppointments(): Promise<{
     throw new Error(data.error ?? 'Não foi possível carregar suas reservas.');
   }
 
+  const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+  syncLiveWhatsappConfig(resolvedSettings);
+
   return {
     appointments: (data.appointments ?? []).map(mapAppointment),
-    settings: data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS },
+    settings: resolvedSettings,
+  };
+}
+
+/**
+ * Executa a verificação automática de atrasos (`sync_overdue_appointments`)
+ * sem custos de servidor/cron externo.
+ */
+export async function syncOverdueAppointments(
+  adminSessionToken: string | null = null,
+): Promise<{ readonly suspendedCount: number }> {
+  const client = await resolveActiveSupabase();
+  if (!client && !adminSessionToken) {
+    const now = new Date();
+    const todayIso = getLocalIsoDate(now);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const tolerance = previewSettingsStore.lateToleranceMinutes ?? 15;
+    let count = 0;
+
+    previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+      if (
+        (item.status === 'pending' || item.status === 'confirmed') &&
+        item.scheduledDate === todayIso &&
+        nowMinutes > timeToMinutes(item.startTime) + tolerance
+      ) {
+        count += 1;
+        return {
+          ...item,
+          status: 'suspended' as AppointmentStatus,
+          suspendedAt: now.toISOString(),
+        };
+      }
+      return item;
+    });
+
+    return { suspendedCount: count };
+  }
+
+  if (adminSessionToken) {
+    const headers = await buildAuthHeaders(adminSessionToken, true);
+    const response = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ action: 'sync-overdue' }),
+    });
+    if (!response.ok) return { suspendedCount: 0 };
+    const data = (await response.json()) as { suspendedCount?: number };
+    return { suspendedCount: Number(data.suspendedCount ?? 0) };
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  if (!headers.Authorization) {
+    return { suspendedCount: 0 };
+  }
+  const response = await fetch('/api/client/sync-overdue', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) return { suspendedCount: 0 };
+  const data = (await response.json()) as { suspendedCount?: number };
+  return { suspendedCount: Number(data.suspendedCount ?? 0) };
+}
+
+/**
+ * Módulo 2 (Cliente): Solicita renovação para agendamento suspenso por atraso.
+ */
+export async function requestClientSuspendedRenewal(
+  appointmentId: string,
+  justification?: string,
+): Promise<AppointmentRenewalRequestRecord> {
+  const client = await resolveActiveSupabase();
+  if (!client) {
+    const target = previewAppointmentsStore.find((a) => a.id === appointmentId);
+    if (!target || target.status !== 'suspended') {
+      throw new SchedulingApiError(
+        'Apenas agendamentos suspensos por atraso podem solicitar renovação.',
+        'invalid_status',
+        400,
+      );
+    }
+
+    const existing = previewRenewalRequestsStore.find(
+      (r) => r.appointmentId === appointmentId && r.status === 'pending',
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const created: AppointmentRenewalRequestRecord = {
+      id: `preview-ren-${Date.now()}`,
+      appointmentId,
+      clientId: target.clientId ?? 'preview-client-1',
+      status: 'pending',
+      justification: justification?.trim() ?? '',
+      adminNote: '',
+      decidedAt: null,
+      createdAt: new Date().toISOString(),
+      clientName: target.clientName ?? 'Camila Ferreira',
+      clientPhone: target.clientPhone ?? '(69) 99111-2222',
+      serviceName: target.serviceName,
+      scheduledDate: target.scheduledDate,
+      startTime: target.startTime,
+      bookingCode: target.bookingCode,
+    };
+
+    previewRenewalRequestsStore = [created, ...previewRenewalRequestsStore];
+    pushPreviewNotification(
+      'renewal_requested',
+      'Nova solicitação de renovação',
+      `${created.clientName} solicitou renovação para ${target.serviceName} (${target.bookingCode ?? target.id}).`,
+    );
+    return created;
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  const response = await fetch('/api/client/appointments', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'request-renewal',
+      appointmentId,
+      justification: justification?.trim() ?? '',
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    renewalRequest?: RawRenewalRequestRow | null;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok) {
+    throw new SchedulingApiError(
+      data.error ?? 'Não foi possível enviar sua solicitação de renovação.',
+      'renewal_failed',
+      response.status,
+    );
+  }
+
+  if (data.renewalRequest) {
+    return mapRenewalRequest(data.renewalRequest);
+  }
+
+  return {
+    id: `req-${Date.now()}`,
+    appointmentId,
+    clientId: '',
+    status: 'pending',
+    justification: justification?.trim() ?? '',
+    adminNote: '',
+    decidedAt: null,
+    createdAt: new Date().toISOString(),
   };
 }
 
@@ -602,6 +928,17 @@ export async function createClientAppointment(input: {
       bookingOrigin: 'standard',
       rescheduledFromId: null,
     };
+    // Se houver agendamento suspenso da mesma cliente, substitui automaticamente
+    // marcando o anterior como `cancelled_after_suspension` (espelho de `client_book_replacing_suspended`).
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.clientId === 'preview-client-1' && item.status === 'suspended'
+        ? {
+            ...item,
+            status: 'cancelled_after_suspension' as AppointmentStatus,
+            cancellationReason: 'Substituído por novo agendamento realizado pela cliente.',
+          }
+        : item,
+    );
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
     pushPreviewNotification(
       'appointment_created',
@@ -964,15 +1301,26 @@ export async function fetchAdminAppointments(
 ): Promise<{
   readonly appointments: AppointmentRecord[];
   readonly clients: AdminClientOption[];
+  readonly preRegisteredClients: PreRegisteredClientRecord[];
+  readonly renewalRequests: AppointmentRenewalRequestRecord[];
   readonly services: AdminServiceOption[];
   readonly settings: BusinessSettingsData;
   readonly blocks: BlockedTimeRecord[];
 }> {
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
+    syncLiveWhatsappConfig(previewSettingsStore);
+    const renewalMap = new Map(
+      previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
+    );
     return {
-      appointments: [...previewAppointmentsStore],
+      appointments: previewAppointmentsStore.map((item) => ({
+        ...item,
+        renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+      })),
       clients: [...PREVIEW_CLIENTS],
+      preRegisteredClients: [...previewPreRegisteredClientsStore],
+      renewalRequests: [...previewRenewalRequestsStore],
       services: PREVIEW_SERVICES.map((svc) => ({
         id: svc.id,
         name: svc.name,
@@ -996,6 +1344,8 @@ export async function fetchAdminAppointments(
     ok?: boolean;
     appointments?: RawAppointmentRow[];
     clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
+    preRegisteredClients?: RawPreRegisteredClientRow[];
+    renewalRequests?: RawRenewalRequestRow[];
     services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
     settings?: RawSettingsRow | null;
     blocks?: RawBlockedTimeRow[];
@@ -1015,6 +1365,10 @@ export async function fetchAdminAppointments(
       phone: c.phone,
       role: c.role,
     })),
+    preRegisteredClients: (data.preRegisteredClients ?? []).map(
+      mapPreRegisteredClient,
+    ),
+    renewalRequests: (data.renewalRequests ?? []).map(mapRenewalRequest),
     services: (data.services ?? []).map((s) => ({
       id: s.id,
       name: s.name,
@@ -1027,10 +1381,215 @@ export async function fetchAdminAppointments(
   };
 }
 
+/**
+ * Módulo 3: Pré-cadastro rápido pelo Admin (APENAS Primeiro Nome + Telefone).
+ */
+export async function createAdminPreRegisteredClient(
+  sessionToken: string | null,
+  input: { readonly firstName: string; readonly phone: string },
+): Promise<PreRegisteredClientRecord> {
+  const firstName = input.firstName.trim();
+  const formattedPhone = formatPhone(input.phone);
+
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    const created: PreRegisteredClientRecord = {
+      id: `preview-pre-${Date.now()}`,
+      firstName,
+      phone: formattedPhone,
+      claimedUserId: null,
+      claimedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    previewPreRegisteredClientsStore = [
+      created,
+      ...previewPreRegisteredClientsStore,
+    ];
+    return created;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'create-pre-registered-client',
+      firstName,
+      phone: formattedPhone,
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    preRegisteredClient?: RawPreRegisteredClientRow;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || !data.preRegisteredClient) {
+    throw new Error(
+      data.error ?? 'Não foi possível salvar o pré-cadastro rápido.',
+    );
+  }
+
+  return mapPreRegisteredClient(data.preRegisteredClient);
+}
+
+/**
+ * Módulo 3: Gera link único criptográfico `/concluir-cadastro?token=...` via servidor.
+ */
+export async function createAdminPreRegistrationToken(
+  sessionToken: string | null,
+  input: {
+    readonly preRegisteredClientId: string;
+    readonly appointmentId?: string | null;
+  },
+): Promise<{ readonly registrationLink: string; readonly expiresAt: string }> {
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    return {
+      registrationLink: `${origin}/concluir-cadastro?token=preview-valid-token`,
+      expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+    };
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/pre-registration/create-token', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      preRegisteredClientId: input.preRegisteredClientId,
+      appointmentId: input.appointmentId ?? null,
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    registrationLink?: string;
+    expiresAt?: string;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || !data.registrationLink) {
+    throw new Error(
+      data.error ?? 'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+    );
+  }
+
+  return {
+    registrationLink: data.registrationLink,
+    expiresAt: data.expiresAt ?? '',
+  };
+}
+
+/**
+ * Módulo 2 (Admin): Decide solicitação de renovação de agendamento suspenso.
+ */
+export async function decideAdminRenewalRequest(
+  sessionToken: string | null,
+  input: {
+    readonly renewalRequestId: string;
+    readonly decision: RenewalDecisionType;
+    readonly newDate?: string;
+    readonly newStartTime?: string;
+    readonly adminNote?: string;
+  },
+): Promise<{ readonly ok: true; readonly newBookingCode?: string }> {
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    const targetReq = previewRenewalRequestsStore.find(
+      (r) => r.id === input.renewalRequestId,
+    );
+    if (!targetReq) {
+      throw new Error('Solicitação de renovação não encontrada.');
+    }
+
+    let newBookingCode: string | undefined;
+    if (input.decision === 'reschedule_late' && input.newDate && input.newStartTime) {
+      const origApt = previewAppointmentsStore.find(
+        (a) => a.id === targetReq.appointmentId,
+      );
+      newBookingCode = makePreviewCode(input.newDate);
+      if (origApt) {
+        const rescheduled: AppointmentRecord = {
+          ...origApt,
+          id: `preview-apt-${Date.now()}`,
+          scheduledDate: input.newDate,
+          startTime: input.newStartTime,
+          endTime: addMinutesToTime(input.newStartTime, origApt.durationMinutes),
+          status: 'confirmed',
+          bookingCode: newBookingCode,
+          period: derivePeriodFromTime(input.newStartTime),
+          bookingOrigin: 'rescheduled',
+          rescheduledFromId: origApt.id,
+          suspendedAt: null,
+        };
+        previewAppointmentsStore = [
+          rescheduled,
+          ...previewAppointmentsStore.map((a) =>
+            a.id === origApt.id
+              ? { ...a, status: 'rescheduled' as AppointmentStatus }
+              : a,
+          ),
+        ];
+      }
+    }
+
+    previewRenewalRequestsStore = previewRenewalRequestsStore.map((r) =>
+      r.id === input.renewalRequestId
+        ? {
+            ...r,
+            status:
+              input.decision === 'reschedule_late'
+                ? 'reschedule_late'
+                : 'require_new_booking',
+            adminNote: input.adminNote?.trim() ?? '',
+            decidedAt: new Date().toISOString(),
+          }
+        : r,
+    );
+
+    return { ok: true, newBookingCode };
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'decide-renewal',
+      renewalRequestId: input.renewalRequestId,
+      decision: input.decision,
+      newDate: input.newDate ?? null,
+      newStartTime: input.newStartTime ?? null,
+      adminNote: input.adminNote?.trim() ?? null,
+    }),
+  });
+
+  const data = (await response.json()) as {
+    ok?: boolean;
+    result?: { booking_code?: string };
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok) {
+    throw new Error(
+      data.error ?? 'Não foi possível registrar a decisão de renovação.',
+    );
+  }
+
+  return { ok: true, newBookingCode: data.result?.booking_code };
+}
+
 export async function createAdminAppointment(
   sessionToken: string | null,
   payload: {
-    readonly clientId: string;
+    readonly clientId?: string | null;
+    readonly preRegisteredClientId?: string | null;
     readonly serviceId: string | null;
     readonly serviceName: string;
     readonly price: number;
@@ -1044,12 +1603,22 @@ export async function createAdminAppointment(
 ): Promise<AppointmentRecord> {
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
-    const cli = PREVIEW_CLIENTS.find((c) => c.id === payload.clientId);
+    const cli = payload.clientId
+      ? PREVIEW_CLIENTS.find((c) => c.id === payload.clientId)
+      : undefined;
+    const preCli = payload.preRegisteredClientId
+      ? previewPreRegisteredClientsStore.find(
+          (p) => p.id === payload.preRegisteredClientId,
+        )
+      : undefined;
+
     const created: AppointmentRecord = {
       id: `preview-apt-${Date.now()}`,
-      clientId: payload.clientId,
-      clientName: cli?.fullName ?? 'Cliente',
-      clientPhone: cli?.phone ?? '',
+      clientId: payload.clientId ?? null,
+      preRegisteredClientId: payload.preRegisteredClientId ?? null,
+      isPreRegistered: Boolean(!payload.clientId && payload.preRegisteredClientId),
+      clientName: cli?.fullName ?? preCli?.firstName ?? 'Cliente',
+      clientPhone: cli?.phone ?? preCli?.phone ?? '',
       clientEmail: cli?.email ?? '',
       serviceId: payload.serviceId,
       serviceName: payload.serviceName,
@@ -1333,6 +1902,7 @@ export async function fetchAdminBusinessSettings(
 ): Promise<BusinessSettingsData> {
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
+    syncLiveWhatsappConfig(previewSettingsStore);
     return { ...previewSettingsStore };
   }
 
@@ -1363,6 +1933,7 @@ export async function updateAdminBusinessSettings(
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
     previewSettingsStore = { ...settings };
+    syncLiveWhatsappConfig(previewSettingsStore);
     return { ...previewSettingsStore };
   }
 

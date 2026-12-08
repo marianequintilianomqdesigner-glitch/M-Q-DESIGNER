@@ -4,7 +4,7 @@ import {
   requireAdminRole,
   type ApiRequest,
   type ApiResponse,
-} from '../../server/lib/http.ts';
+} from '../../lib/http.ts';
 
 /**
  * Serverless Function: GET / DELETE /api/admin/session

@@ -14,11 +14,11 @@ import {
   escapeHtml,
 } from '../../server/lib/emailTemplates.ts';
 import type { ApiRequest, ApiResponse } from '../../server/lib/http.ts';
-import createInviteHandler from './create-invite.ts';
-import portalCheckHandler from './portal-check.ts';
-import sendLoginCodeHandler from './send-login-code.ts';
-import verifyInviteHandler from './verify-invite.ts';
-import verifyLoginCodeHandler from './verify-login-code.ts';
+import createInviteHandler from '../../server/handlers/admin/create-invite.ts';
+import portalCheckHandler from '../../server/handlers/admin/portal-check.ts';
+import sendLoginCodeHandler from '../../server/handlers/admin/send-login-code.ts';
+import verifyInviteHandler from '../../server/handlers/admin/verify-invite.ts';
+import verifyLoginCodeHandler from '../../server/handlers/admin/verify-login-code.ts';
 
 function createMockResponse() {
   let statusCode = 200;
