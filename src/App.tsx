@@ -265,8 +265,9 @@ export default function App() {
   }, []);
 
   // Carrega a configuração pública do Supabase sem travar a renderização inicial
+  // (ignorado enquanto uma tela de retorno de e-mail estiver ativa para não persistir sessão temporária)
   useEffect(() => {
-    if (supabaseBootReady) return;
+    if (authCallback || supabaseBootReady) return;
     let active = true;
     void bootstrapSupabaseClient()
       .catch(() => null)
@@ -278,7 +279,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [supabaseBootReady]);
+  }, [authCallback, supabaseBootReady]);
 
   // Carrega versão vigente dos Termos LGPD quando Supabase estiver ativo
   useEffect(() => {

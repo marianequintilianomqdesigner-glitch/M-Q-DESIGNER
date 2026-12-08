@@ -1,5 +1,9 @@
 import { PREVIEW_CATEGORIES, PREVIEW_SERVICES } from '../data/previewCatalog';
-import { supabase } from '../lib/supabase';
+import {
+  bootstrapSupabaseClient,
+  getSupabaseClient,
+  supabase,
+} from '../lib/supabase';
 import {
   isSafeMediaUrl,
   normalizeAllowedPeriods,
@@ -182,10 +186,20 @@ async function resolveAdminHeaders(
     headers.Authorization = `Bearer ${sessionToken}`;
     return headers;
   }
-  if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (client) {
+    const { data } = await client.auth.getSession();
+    let accessToken = data.session?.access_token ?? null;
+    const expiresAt = data.session?.expires_at ?? 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (accessToken && expiresAt > 0 && expiresAt - nowSec < 60) {
+      const refreshed = await client.auth.refreshSession().catch(() => null);
+      if (refreshed?.data.session?.access_token) {
+        accessToken = refreshed.data.session.access_token;
+      }
+    }
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
     }
   }
   return headers;

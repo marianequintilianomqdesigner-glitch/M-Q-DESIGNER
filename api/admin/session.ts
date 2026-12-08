@@ -29,7 +29,9 @@ export default async function handler(
     return;
   }
 
-  const authCheck = await requireAdminRole(req, ['owner', 'admin']);
+  const authCheck = await requireAdminRole(req, ['owner', 'admin'], {
+    allowSupabaseJwt: false,
+  });
   if (!authCheck.ok) {
     res.status(200).json({ authenticated: false });
     return;

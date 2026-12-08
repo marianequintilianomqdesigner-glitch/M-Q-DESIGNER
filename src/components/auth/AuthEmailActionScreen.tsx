@@ -19,7 +19,12 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
-import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
+import {
+  bootstrapSupabaseClient,
+  clearLocalPersistedSupabaseSession,
+  createEphemeralAuthClient,
+  getSupabaseClient,
+} from '../../lib/supabase';
 import type { UserRole } from '../../types/database';
 import type {
   EmailAuthActionType,
@@ -157,6 +162,9 @@ export function AuthEmailActionScreen({
   const [accessToken, setAccessToken] = useState<string | null>(() =>
     devPreview ? 'dev-preview-token' : null,
   );
+  const [ephemeralRefreshToken, setEphemeralRefreshToken] = useState<
+    string | null
+  >(null);
   const [challenge, setChallenge] = useState<SecurityChallengeState | null>(
     () => devPreview,
   );
@@ -205,9 +213,16 @@ export function AuthEmailActionScreen({
     };
   }, []);
 
-  // Etapa 0: consome o token do link de e-mail via Supabase Auth e carrega o desafio no servidor
+  // Etapa 0: consome o token do link de e-mail em cliente EFÊMERO (somente memória,
+  // sem gravar no localStorage) e carrega o desafio de segurança no servidor.
   useEffect(() => {
     if (devPreview) return;
+
+    // Em redefinição de senha, limpa imediatamente qualquer sessão local anterior
+    // para garantir que fechar ou sair da tela nunca deixe a conta logada.
+    if (callback.actionType === 'recovery') {
+      clearLocalPersistedSupabaseSession();
+    }
 
     let active = true;
 
@@ -228,10 +243,10 @@ export function AuthEmailActionScreen({
         return;
       }
 
-      const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+      const ephemeralClient = await createEphemeralAuthClient();
       if (!active) return;
 
-      if (!client) {
+      if (!ephemeralClient) {
         setStatusMessage(
           'Serviço de autenticação indisponível no momento. Tente novamente em instantes.',
         );
@@ -241,9 +256,10 @@ export function AuthEmailActionScreen({
 
       try {
         let sessionToken: string | null = null;
+        let refreshToken: string | null = null;
 
         if (callback.tokenHash) {
-          const { data, error } = await client.auth.verifyOtp({
+          const { data, error } = await ephemeralClient.auth.verifyOtp({
             token_hash: callback.tokenHash,
             type: callback.actionType,
           });
@@ -257,10 +273,10 @@ export function AuthEmailActionScreen({
             return;
           }
           sessionToken = data.session.access_token;
+          refreshToken = data.session.refresh_token ?? null;
         } else if (callback.code) {
-          const { data, error } = await client.auth.exchangeCodeForSession(
-            callback.code,
-          );
+          const { data, error } =
+            await ephemeralClient.auth.exchangeCodeForSession(callback.code);
           if (error || !data.session?.access_token) {
             if (active) {
               setStatusMessage(
@@ -271,8 +287,9 @@ export function AuthEmailActionScreen({
             return;
           }
           sessionToken = data.session.access_token;
+          refreshToken = data.session.refresh_token ?? null;
         } else if (callback.accessToken && callback.refreshToken) {
-          const { data, error } = await client.auth.setSession({
+          const { data, error } = await ephemeralClient.auth.setSession({
             access_token: callback.accessToken,
             refresh_token: callback.refreshToken,
           });
@@ -286,23 +303,15 @@ export function AuthEmailActionScreen({
             return;
           }
           sessionToken = data.session.access_token;
+          refreshToken = data.session.refresh_token ?? null;
         } else {
-          // Sem credencial na URL: verifica se já existe uma sessão de callback recém-consumida
-          const { data: existingSession } = await client.auth.getSession();
-          if (
-            callback.hasVerificationCredential &&
-            existingSession.session?.access_token
-          ) {
-            sessionToken = existingSession.session.access_token;
-          } else {
-            if (active) {
-              setStatusMessage(
-                'Acesso direto bloqueado. Utilize o link exclusivo recebido no seu e-mail para realizar esta alteração.',
-              );
-              setPhase('invalid-link');
-            }
-            return;
+          if (active) {
+            setStatusMessage(
+              'Acesso direto bloqueado. Utilize o link exclusivo recebido no seu e-mail para realizar esta alteração.',
+            );
+            setPhase('invalid-link');
           }
+          return;
         }
 
         // Remove imediatamente tokens/códigos da barra de endereço após o consumo
@@ -343,6 +352,7 @@ export function AuthEmailActionScreen({
         }
 
         setAccessToken(sessionToken);
+        setEphemeralRefreshToken(refreshToken);
         setChallenge({
           locked: false,
           attemptsRemaining: payload.attemptsRemaining ?? 3,
@@ -480,10 +490,9 @@ export function AuthEmailActionScreen({
       };
 
       if (response.status === 429 || data.locked) {
-        const client = getSupabaseClient();
-        if (client) {
-          void client.auth.signOut();
-        }
+        clearLocalPersistedSupabaseSession();
+        setAccessToken(null);
+        setEphemeralRefreshToken(null);
         setStatusMessage(
           data.error ??
             'Limite de tentativas atingido. Por segurança, esta verificação foi bloqueada.',
@@ -511,14 +520,31 @@ export function AuthEmailActionScreen({
         return;
       }
 
-      // Em redefinição de senha, encerra a sessão temporária de recuperação para login limpo com a nova senha
-      if (callback.actionType === 'recovery') {
-        const client = getSupabaseClient();
-        if (client) {
-          await client.auth.signOut().catch(() => undefined);
+      // Somente no fluxo de Acesso Mágico (magiclink), após aprovação das
+      // perguntas de segurança no servidor, persiste a sessão no cliente principal.
+      // Em redefinição de senha, cadastro, convite e troca de e-mail, NUNCA
+      // mantém sessão automática — o usuário faz login explícito com sua senha.
+      if (
+        callback.actionType === 'magiclink' &&
+        accessToken &&
+        ephemeralRefreshToken
+      ) {
+        const mainClient =
+          getSupabaseClient() ?? (await bootstrapSupabaseClient());
+        if (mainClient) {
+          await mainClient.auth
+            .setSession({
+              access_token: accessToken,
+              refresh_token: ephemeralRefreshToken,
+            })
+            .catch(() => undefined);
         }
+      } else {
+        clearLocalPersistedSupabaseSession();
       }
 
+      setAccessToken(null);
+      setEphemeralRefreshToken(null);
       setCompletedRole(data.role ?? challenge.accountRole);
       setCompletedRedirectPath(data.redirectPath ?? '/');
       setStatusMessage(
@@ -571,6 +597,17 @@ export function AuthEmailActionScreen({
   const activeStepNumber = phase === 'new-password' ? 2 : 1;
   const totalSteps = copy.needsPasswordStep ? 2 : 1;
 
+  const handleSafeExit = (targetPath?: string) => {
+    // Se sair da tela de redefinição (ou de qualquer fluxo antes da conclusão),
+    // limpa qualquer vestígio local para garantir que o sistema volte deslogado.
+    if (callback.actionType === 'recovery' || phase !== 'completed') {
+      clearLocalPersistedSupabaseSession();
+      setAccessToken(null);
+      setEphemeralRefreshToken(null);
+    }
+    onExitToHome(targetPath);
+  };
+
   const renderRightContent = () => {
     if (phase === 'verifying-link') {
       return (
@@ -617,7 +654,7 @@ export function AuthEmailActionScreen({
           <div className="mt-6 flex w-full flex-col gap-2.5 sm:flex-row">
             <button
               type="button"
-              onClick={() => onExitToHome('/#entrar')}
+              onClick={() => handleSafeExit('/#entrar')}
               className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light"
             >
               <span>Ir para tela de login</span>
@@ -625,7 +662,7 @@ export function AuthEmailActionScreen({
             </button>
             <button
               type="button"
-              onClick={() => onExitToHome('/')}
+              onClick={() => handleSafeExit('/')}
               className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
             >
               <span>Voltar ao início</span>
@@ -659,12 +696,12 @@ export function AuthEmailActionScreen({
           <button
             type="button"
             onClick={() =>
-              onExitToHome(
+              handleSafeExit(
                 isAdminDestination
                   ? completedRedirectPath
-                  : callback.actionType === 'recovery'
-                    ? '/#entrar'
-                    : '/',
+                  : callback.actionType === 'magiclink'
+                    ? '/'
+                    : '/#entrar',
               )
             }
             className="mt-6 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light"
@@ -674,7 +711,9 @@ export function AuthEmailActionScreen({
                 ? 'Acessar Portal Administrativo'
                 : callback.actionType === 'recovery'
                   ? 'Entrar com a nova senha'
-                  : 'Continuar para a plataforma'}
+                  : callback.actionType === 'magiclink'
+                    ? 'Continuar para a plataforma'
+                    : 'Ir para tela de login'}
             </span>
             <ArrowRight size={15} aria-hidden="true" />
           </button>
@@ -1027,7 +1066,7 @@ export function AuthEmailActionScreen({
 
         <button
           type="button"
-          onClick={() => onExitToHome('/')}
+          onClick={() => handleSafeExit('/')}
           className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
         >
           <ArrowLeft size={14} aria-hidden="true" />

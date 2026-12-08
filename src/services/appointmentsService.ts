@@ -1,5 +1,9 @@
 import { PREVIEW_SERVICES } from '../data/previewCatalog';
-import { supabase } from '../lib/supabase';
+import {
+  bootstrapSupabaseClient,
+  getSupabaseClient,
+  supabase,
+} from '../lib/supabase';
 import {
   addMinutesToTime,
   DEFAULT_BUSINESS_SETTINGS,
@@ -106,9 +110,19 @@ async function resolveBearerToken(
   if (explicitToken && explicitToken.trim().length > 0) {
     return explicitToken.trim();
   }
-  if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token ?? null;
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!client) return null;
+  const { data } = await client.auth.getSession();
+  let accessToken = data.session?.access_token ?? null;
+  const expiresAt = data.session?.expires_at ?? 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (accessToken && expiresAt > 0 && expiresAt - nowSec < 60) {
+    const refreshed = await client.auth.refreshSession().catch(() => null);
+    if (refreshed?.data.session?.access_token) {
+      accessToken = refreshed.data.session.access_token;
+    }
+  }
+  return accessToken;
 }
 
 async function buildAuthHeaders(

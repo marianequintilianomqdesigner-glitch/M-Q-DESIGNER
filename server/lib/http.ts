@@ -128,6 +128,53 @@ export function extractAdminToken(req: ApiRequest): string | null {
   return readCookieValue(req.headers?.cookie, ADMIN_SESSION_COOKIE_NAME);
 }
 
+export function extractAdminTokenCandidates(req: ApiRequest): string[] {
+  const candidates: string[] = [];
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (bearer) {
+    candidates.push(bearer);
+  }
+  const cookie = readCookieValue(req.headers?.cookie, ADMIN_SESSION_COOKIE_NAME);
+  if (cookie && !candidates.includes(cookie)) {
+    candidates.push(cookie);
+  }
+  return candidates;
+}
+
+/**
+ * Inspeciona as claims `amr` de um JWT já verificado criptograficamente pelo
+ * Supabase Auth para impedir que um token temporário de recuperação de senha
+ * seja aceito em rotas administrativas.
+ */
+export function isRecoveryOnlySupabaseJwt(verifiedJwt: string): boolean {
+  const parts = verifiedJwt.trim().split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    return false;
+  }
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as {
+      amr?: Array<{ method?: string } | string>;
+    };
+    if (!Array.isArray(payload.amr) || payload.amr.length === 0) {
+      return false;
+    }
+    const methods = payload.amr
+      .map((entry) =>
+        typeof entry === 'string'
+          ? entry.toLowerCase()
+          : typeof entry?.method === 'string'
+            ? entry.method.toLowerCase()
+            : '',
+      )
+      .filter(Boolean);
+    return methods.includes('recovery') && !methods.includes('password');
+  } catch {
+    return false;
+  }
+}
+
 export type PasswordVerification =
   | { readonly ok: true; readonly userId: string; readonly email: string }
   | { readonly ok: false; readonly reason: 'invalid_credentials' | 'email_not_confirmed' };
@@ -198,19 +245,29 @@ export interface VerifiedAdminContext {
   };
 }
 
+export interface RequireAdminRoleOptions {
+  /**
+   * Permite autenticar administradoras via Bearer JWT do Supabase Auth (validado
+   * via supabaseAdmin.auth.getUser + tabela profiles), além do cookie/token 2FA.
+   * Padrão: true.
+   */
+  readonly allowSupabaseJwt?: boolean;
+}
+
 /**
- * Valida o token de sessão administrativa e revalida a role e status ativo
- * diretamente na tabela profiles do Supabase.
+ * Valida a sessão administrativa (token 2FA assinado ou Bearer JWT do Supabase
+ * Auth) e revalida a role e o status ativo diretamente na tabela `profiles`.
  */
 export async function requireAdminRole(
   req: ApiRequest,
   allowedRoles: readonly Extract<UserRole, 'owner' | 'admin'>[],
+  options: RequireAdminRoleOptions = {},
 ): Promise<
   | { readonly ok: true; readonly context: VerifiedAdminContext }
   | { readonly ok: false; readonly status: number; readonly error: string }
 > {
-  const token = extractAdminToken(req);
-  if (!token) {
+  const candidates = extractAdminTokenCandidates(req);
+  if (candidates.length === 0) {
     return {
       ok: false,
       status: 401,
@@ -218,68 +275,158 @@ export async function requireAdminRole(
     };
   }
 
-  const session = verifyAdminSession(token);
-  if (!session) {
+  const allowSupabaseJwt = options.allowSupabaseJwt !== false;
+
+  // 1) Tenta validar como token de sessão 2FA assinado pelo servidor (cookie ou Bearer)
+  let hmacSession: AdminSessionPayload | null = null;
+  for (const candidate of candidates) {
+    const verified = verifyAdminSession(candidate);
+    if (verified) {
+      hmacSession = verified;
+      break;
+    }
+  }
+
+  if (hmacSession) {
+    if (!allowedRoles.includes(hmacSession.role)) {
+      return {
+        ok: false,
+        status: 403,
+        error:
+          'Acesso restrito. Esta operação exige permissão exclusiva da proprietária.',
+      };
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+    if (!supabaseAdmin) {
+      return {
+        ok: false,
+        status: 503,
+        error:
+          'Serviço de banco de dados administrativo não configurado no servidor.',
+      };
+    }
+
+    const { data: profile, error } = await supabaseAdmin
+      .from('profiles')
+      .select('id, role, full_name, email, is_active')
+      .eq('id', hmacSession.sub)
+      .maybeSingle();
+
+    if (error || !profile || !profile.is_active) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Perfil administrativo inativo ou não encontrado.',
+      };
+    }
+
+    if (
+      (profile.role !== 'owner' && profile.role !== 'admin') ||
+      !allowedRoles.includes(profile.role)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Permissão insuficiente para executar esta ação.',
+      };
+    }
+
     return {
-      ok: false,
-      status: 401,
-      error: 'Sessão administrativa inválida ou expirada.',
+      ok: true,
+      context: {
+        session: hmacSession,
+        profile: {
+          id: profile.id,
+          role: profile.role,
+          full_name: profile.full_name,
+          email: profile.email,
+          is_active: profile.is_active,
+        },
+      },
     };
   }
 
-  if (!allowedRoles.includes(session.role)) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'Acesso restrito. Esta operação exige permissão exclusiva da proprietária.',
-    };
-  }
+  // 2) Tenta validar como JWT oficial do Supabase Auth (3 partes) com role owner/admin ativa
+  if (allowSupabaseJwt) {
+    const jwtCandidates = candidates.filter(
+      (token) => token.trim().split('.').length === 3,
+    );
 
-  const supabaseAdmin = getSupabaseAdmin();
-  if (!supabaseAdmin) {
-    return {
-      ok: false,
-      status: 503,
-      error: 'Serviço de banco de dados administrativo não configurado no servidor.',
-    };
-  }
+    if (jwtCandidates.length > 0) {
+      const supabaseAdmin = getSupabaseAdmin();
+      if (supabaseAdmin) {
+        for (const jwt of jwtCandidates) {
+          const { data: userData, error: userError } =
+            await supabaseAdmin.auth.getUser(jwt);
 
-  const { data: profile, error } = await supabaseAdmin
-    .from('profiles')
-    .select('id, role, full_name, email, is_active')
-    .eq('id', session.sub)
-    .maybeSingle();
+          if (userError || !userData.user) {
+            continue;
+          }
 
-  if (error || !profile || !profile.is_active) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'Perfil administrativo inativo ou não encontrado.',
-    };
-  }
+          if (isRecoveryOnlySupabaseJwt(jwt)) {
+            return {
+              ok: false,
+              status: 401,
+              error:
+                'Sessão de recuperação de senha não autoriza acesso administrativo. Conclua a redefinição e faça login novamente.',
+            };
+          }
 
-  if (
-    (profile.role !== 'owner' && profile.role !== 'admin') ||
-    !allowedRoles.includes(profile.role)
-  ) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'Permissão insuficiente para executar esta ação.',
-    };
+          const { data: profile, error: profileError } = await supabaseAdmin
+            .from('profiles')
+            .select('id, role, full_name, email, is_active')
+            .eq('id', userData.user.id)
+            .maybeSingle();
+
+          if (profileError || !profile || !profile.is_active) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Perfil administrativo inativo ou não encontrado.',
+            };
+          }
+
+          if (
+            (profile.role !== 'owner' && profile.role !== 'admin') ||
+            !allowedRoles.includes(profile.role)
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'Permissão insuficiente para executar esta ação.',
+            };
+          }
+
+          const nowSec = Math.floor(Date.now() / 1000);
+          return {
+            ok: true,
+            context: {
+              session: {
+                sub: profile.id,
+                role: profile.role,
+                email: profile.email,
+                fullName: profile.full_name,
+                iat: nowSec,
+                exp: nowSec + 3600,
+              },
+              profile: {
+                id: profile.id,
+                role: profile.role,
+                full_name: profile.full_name,
+                email: profile.email,
+                is_active: profile.is_active,
+              },
+            },
+          };
+        }
+      }
+    }
   }
 
   return {
-    ok: true,
-    context: {
-      session,
-      profile: {
-        id: profile.id,
-        role: profile.role,
-        full_name: profile.full_name,
-        email: profile.email,
-        is_active: profile.is_active,
-      },
-    },
+    ok: false,
+    status: 401,
+    error: 'Sessão administrativa inválida ou expirada.',
   };
 }

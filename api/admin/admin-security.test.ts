@@ -171,3 +171,38 @@ test('verify-invite rejeita token ausente ou curto com HTTP 400', async () => {
   assert.equal(mock.getStatus(), 400);
   assert.equal(mock.getBody().valid, false);
 });
+
+test('extractAdminTokenCandidates coleta Bearer e Cookie sem duplicatas e isRecoveryOnlySupabaseJwt bloqueia JWT de recuperação', async () => {
+  const {
+    extractAdminTokenCandidates,
+    isRecoveryOnlySupabaseJwt,
+    ADMIN_SESSION_COOKIE_NAME,
+  } = await import('../../server/lib/http.ts');
+
+  const req: ApiRequest = {
+    headers: {
+      authorization: 'Bearer jwt-aaa.bbb.ccc',
+      cookie: `${ADMIN_SESSION_COOKIE_NAME}=cookie-token-123`,
+    },
+  };
+  assert.deepEqual(extractAdminTokenCandidates(req), [
+    'jwt-aaa.bbb.ccc',
+    'cookie-token-123',
+  ]);
+
+  const makeFakeJwt = (payload: object) =>
+    `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}.sig`;
+
+  const recoveryJwt = makeFakeJwt({
+    sub: 'user-1',
+    amr: [{ method: 'recovery', timestamp: 1700000000 }],
+  });
+  const passwordJwt = makeFakeJwt({
+    sub: 'user-1',
+    amr: [{ method: 'password', timestamp: 1700000000 }],
+  });
+
+  assert.equal(isRecoveryOnlySupabaseJwt(recoveryJwt), true);
+  assert.equal(isRecoveryOnlySupabaseJwt(passwordJwt), false);
+  assert.equal(isRecoveryOnlySupabaseJwt('not-a-jwt'), false);
+});

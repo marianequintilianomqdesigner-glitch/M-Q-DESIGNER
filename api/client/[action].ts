@@ -1275,6 +1275,16 @@ async function handleCompleteAuthAction(
       });
       return;
     }
+
+    // Em redefinição de senha, encerra todas as sessões temporárias no servidor
+    // para exigir login explícito com a nova credencial.
+    if (actionType === 'recovery') {
+      try {
+        await supabaseAdmin.auth.admin.signOut(user.id);
+      } catch {
+        // Não bloqueia conclusão caso a revogação global falhe
+      }
+    }
   }
 
   // Sincroniza dados no banco (profiles) conforme o tipo de ação
