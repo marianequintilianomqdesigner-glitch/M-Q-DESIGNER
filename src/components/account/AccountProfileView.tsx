@@ -43,22 +43,22 @@ export function AccountProfileView({
       data-testid="account-profile-view"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col items-center justify-center px-4 py-4 sm:px-6">
-        <div className="w-full max-w-xl rounded-xl border border-mq-border bg-mq-charcoal p-5 sm:p-6">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-3 sm:px-6">
+        <div className="w-full max-w-xl rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-6">
           {/* Cabeçalho com identificação clara de Cliente vs Administrador */}
-          <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-4">
+          <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-3">
             <div className="flex min-w-0 items-center gap-3">
               <span
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border ${
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
                   isStaff
                     ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-gold'
                     : 'border-mq-border bg-mq-black text-mq-gold'
                 }`}
               >
                 {isStaff ? (
-                  <ShieldCheck size={20} aria-hidden="true" />
+                  <ShieldCheck size={18} aria-hidden="true" />
                 ) : (
-                  <User size={20} aria-hidden="true" />
+                  <User size={18} aria-hidden="true" />
                 )}
               </span>
 
@@ -71,7 +71,7 @@ export function AccountProfileView({
                     ? `Conta Administrativa · ${roleLabel}`
                     : 'Conta de Cliente'}
                 </p>
-                <h1 className="mt-0.5 truncate font-display text-2xl font-semibold text-mq-white">
+                <h1 className="mt-0.5 truncate font-display text-xl font-semibold text-mq-white sm:text-2xl">
                   {user.fullName}
                 </h1>
               </div>
@@ -80,15 +80,15 @@ export function AccountProfileView({
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
             >
-              <LogOut size={15} aria-hidden="true" />
+              <LogOut size={14} aria-hidden="true" />
               <span>Sair</span>
             </button>
           </div>
 
-          <dl className="mt-4 divide-y divide-mq-border text-sm">
-            <div className="flex items-center justify-between gap-4 py-3">
+          <dl className="mt-3 divide-y divide-mq-border text-xs sm:text-sm">
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-mq-muted">Tipo de acesso</dt>
               <dd
                 data-testid="account-role-value"
@@ -101,26 +101,26 @@ export function AccountProfileView({
                     : 'Cliente'}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-4 py-3">
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-mq-muted">E-mail</dt>
               <dd className="truncate font-mono text-xs text-mq-white">
                 {user.email}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-4 py-3">
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-mq-muted">CPF</dt>
               <dd className="font-mono text-xs text-mq-white tabular-nums">
                 {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-4 py-3">
+            <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-mq-muted">Telefone</dt>
               <dd className="font-mono text-xs text-mq-white tabular-nums">
                 {user.phone ? maskPhoneDisplay(user.phone) : 'Não informado'}
               </dd>
             </div>
             {isStaff && (
-              <div className="flex items-center justify-between gap-4 py-3">
+              <div className="flex items-center justify-between gap-4 py-2.5">
                 <dt className="text-mq-muted">Permissões ativas</dt>
                 <dd className="text-right text-xs text-mq-white/90">
                   Agenda, Serviços, Preços, Fotos/Vídeos, Horários
@@ -130,23 +130,23 @@ export function AccountProfileView({
             )}
           </dl>
 
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             {isOwner && onOpenTeamInvites ? (
               <button
                 type="button"
                 onClick={onOpenTeamInvites}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
               >
-                <Users size={15} aria-hidden="true" />
-                <span>Gerenciar Equipe e Convites</span>
+                <Users size={14} aria-hidden="true" />
+                <span>Gerenciar Equipe</span>
               </button>
             ) : !isStaff && onOpenReservations ? (
               <button
                 type="button"
                 onClick={onOpenReservations}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
               >
-                <CalendarCheck size={15} aria-hidden="true" />
+                <CalendarCheck size={14} aria-hidden="true" />
                 <span>Minhas Reservas</span>
               </button>
             ) : (
@@ -156,9 +156,9 @@ export function AccountProfileView({
             <button
               type="button"
               onClick={() => setTermsModalOpen(true)}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-gold/50 px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-3.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
             >
-              <ShieldCheck size={15} aria-hidden="true" />
+              <ShieldCheck size={14} aria-hidden="true" />
               <span>Termos LGPD</span>
             </button>
           </div>

@@ -29,7 +29,53 @@ import {
   type RenewalDecisionType,
 } from '../utils/scheduling';
 import { formatPhone } from '../utils/validators';
+import {
+  fetchWithCache,
+  invalidateQueryCache,
+  peekCachedValue,
+  writeCachedValue,
+} from '../utils/queryCache';
 import { syncLiveWhatsappConfig } from './whatsappService';
+
+const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
+const CACHE_ADMIN_SETTINGS = 'settings:admin';
+const CACHE_CLIENT_APPOINTMENTS = 'appointments:client';
+
+export interface AdminAppointmentsPayload {
+  readonly appointments: AppointmentRecord[];
+  readonly clients: AdminClientOption[];
+  readonly preRegisteredClients: PreRegisteredClientRecord[];
+  readonly renewalRequests: AppointmentRenewalRequestRecord[];
+  readonly services: AdminServiceOption[];
+  readonly settings: BusinessSettingsData;
+  readonly blocks: BlockedTimeRecord[];
+}
+
+export interface ClientAppointmentsPayload {
+  readonly appointments: AppointmentRecord[];
+  readonly settings: BusinessSettingsData;
+}
+
+export function peekCachedAdminAppointments(
+  _sessionToken?: string | null,
+): AdminAppointmentsPayload | undefined {
+  return peekCachedValue<AdminAppointmentsPayload>(CACHE_ADMIN_APPOINTMENTS);
+}
+
+export function peekCachedAdminBusinessSettings(
+  _sessionToken?: string | null,
+): BusinessSettingsData | undefined {
+  return peekCachedValue<BusinessSettingsData>(CACHE_ADMIN_SETTINGS);
+}
+
+export function peekCachedClientAppointments(): ClientAppointmentsPayload | undefined {
+  return peekCachedValue<ClientAppointmentsPayload>(CACHE_CLIENT_APPOINTMENTS);
+}
+
+function invalidateSchedulingCaches(): void {
+  invalidateQueryCache('appointments:');
+  invalidateQueryCache('slots:');
+}
 
 export class SchedulingApiError extends Error {
   readonly code: string;
@@ -636,38 +682,44 @@ export async function fetchServiceAvailableSlots(params: {
     return { settings: { ...previewSettingsStore }, slots: filtered };
   }
 
-  const response = await fetch(
-    `/api/client/availability?date=${encodeURIComponent(params.date)}&serviceId=${encodeURIComponent(params.serviceId)}`,
-    {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
+  const slotKey = `slots:${params.date}:${params.serviceId}`;
+  return fetchWithCache(
+    slotKey,
+    async () => {
+      const response = await fetch(
+        `/api/client/availability?date=${encodeURIComponent(params.date)}&serviceId=${encodeURIComponent(params.serviceId)}`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        },
+      );
+
+      const data = (await response.json()) as {
+        ok?: boolean;
+        settings?: BusinessSettingsData;
+        slots?: AvailableTimeSlot[];
+        error?: string;
+      };
+
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
+      }
+
+      const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+      syncLiveWhatsappConfig(resolvedSlotsSettings);
+      return {
+        settings: resolvedSlotsSettings,
+        slots: data.slots ?? [],
+      };
     },
+    { ttlMs: 20_000 },
   );
-
-  const data = (await response.json()) as {
-    ok?: boolean;
-    settings?: BusinessSettingsData;
-    slots?: AvailableTimeSlot[];
-    error?: string;
-  };
-
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
-  }
-
-  const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
-  syncLiveWhatsappConfig(resolvedSlotsSettings);
-  return {
-    settings: resolvedSlotsSettings,
-    slots: data.slots ?? [],
-  };
 }
 
-export async function fetchClientAppointments(): Promise<{
-  readonly appointments: AppointmentRecord[];
-  readonly settings: BusinessSettingsData;
-}> {
+export async function fetchClientAppointments(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<ClientAppointmentsPayload> {
   const client = await resolveActiveSupabase();
   if (!client) {
     syncLiveWhatsappConfig(previewSettingsStore);
@@ -685,31 +737,37 @@ export async function fetchClientAppointments(): Promise<{
     };
   }
 
-  const headers = await buildAuthHeaders(null);
-  const response = await fetch('/api/client/appointments', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers,
-  });
+  return fetchWithCache<ClientAppointmentsPayload>(
+    CACHE_CLIENT_APPOINTMENTS,
+    async () => {
+      const headers = await buildAuthHeaders(null);
+      const response = await fetch('/api/client/appointments', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    appointments?: RawAppointmentRow[];
-    settings?: BusinessSettingsData;
-    error?: string;
-  };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        appointments?: RawAppointmentRow[];
+        settings?: BusinessSettingsData;
+        error?: string;
+      };
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar suas reservas.');
-  }
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error ?? 'Não foi possível carregar suas reservas.');
+      }
 
-  const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
-  syncLiveWhatsappConfig(resolvedSettings);
+      const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+      syncLiveWhatsappConfig(resolvedSettings);
 
-  return {
-    appointments: (data.appointments ?? []).map(mapAppointment),
-    settings: resolvedSettings,
-  };
+      return {
+        appointments: (data.appointments ?? []).map(mapAppointment),
+        settings: resolvedSettings,
+      };
+    },
+    { ttlMs: 15_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 /**
@@ -851,6 +909,7 @@ export async function requestClientSuspendedRenewal(
     );
   }
 
+  invalidateSchedulingCaches();
   if (data.renewalRequest) {
     return mapRenewalRequest(data.renewalRequest);
   }
@@ -976,6 +1035,7 @@ export async function createClientAppointment(input: {
     );
   }
 
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
 }
 
@@ -1088,6 +1148,7 @@ export async function cancelClientAppointmentWithCheck(
     );
   }
 
+  invalidateSchedulingCaches();
   return {
     outcome: 'cancelled_in_time',
     appointment: mapAppointment(data.appointment),
@@ -1194,6 +1255,7 @@ export async function rescheduleClientAppointment(input: {
     );
   }
 
+  invalidateSchedulingCaches();
   return {
     appointment: mapAppointment(data.appointment),
     previousAppointment: mapAppointment(data.previousAppointment),
@@ -1288,6 +1350,7 @@ export async function rebookMissedDeadlineQueue(input: {
     );
   }
 
+  invalidateSchedulingCaches();
   return {
     appointment: mapAppointment(data.appointment),
     previousAppointment: mapAppointment(data.previousAppointment),
@@ -1298,15 +1361,8 @@ export async function rebookMissedDeadlineQueue(input: {
 
 export async function fetchAdminAppointments(
   sessionToken: string | null,
-): Promise<{
-  readonly appointments: AppointmentRecord[];
-  readonly clients: AdminClientOption[];
-  readonly preRegisteredClients: PreRegisteredClientRecord[];
-  readonly renewalRequests: AppointmentRenewalRequestRecord[];
-  readonly services: AdminServiceOption[];
-  readonly settings: BusinessSettingsData;
-  readonly blocks: BlockedTimeRecord[];
-}> {
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<AdminAppointmentsPayload> {
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
     syncLiveWhatsappConfig(previewSettingsStore);
@@ -1333,52 +1389,61 @@ export async function fetchAdminAppointments(
     };
   }
 
-  const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch('/api/admin/services?resource=appointments', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers,
-  });
+  return fetchWithCache<AdminAppointmentsPayload>(
+    CACHE_ADMIN_APPOINTMENTS,
+    async () => {
+      const headers = await buildAuthHeaders(sessionToken);
+      const response = await fetch('/api/admin/services?resource=appointments', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    appointments?: RawAppointmentRow[];
-    clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
-    preRegisteredClients?: RawPreRegisteredClientRow[];
-    renewalRequests?: RawRenewalRequestRow[];
-    services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
-    settings?: RawSettingsRow | null;
-    blocks?: RawBlockedTimeRow[];
-    error?: string;
-  };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        appointments?: RawAppointmentRow[];
+        clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
+        preRegisteredClients?: RawPreRegisteredClientRow[];
+        renewalRequests?: RawRenewalRequestRow[];
+        services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
+        settings?: RawSettingsRow | null;
+        blocks?: RawBlockedTimeRow[];
+        error?: string;
+      };
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Falha ao carregar agendamentos administrativos.');
-  }
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error ?? 'Falha ao carregar agendamentos administrativos.');
+      }
 
-  return {
-    appointments: (data.appointments ?? []).map(mapAppointment),
-    clients: (data.clients ?? []).map((c) => ({
-      id: c.id,
-      fullName: c.full_name,
-      email: c.email,
-      phone: c.phone,
-      role: c.role,
-    })),
-    preRegisteredClients: (data.preRegisteredClients ?? []).map(
-      mapPreRegisteredClient,
-    ),
-    renewalRequests: (data.renewalRequests ?? []).map(mapRenewalRequest),
-    services: (data.services ?? []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      price: Number(s.price) || 0,
-      durationMinutes: Number(s.duration_minutes) || 60,
-      bufferMinutes: s.buffer_minutes ?? 15,
-    })),
-    settings: mapSettings(data.settings),
-    blocks: (data.blocks ?? []).map(mapBlockedTime),
-  };
+      const mappedSettings = mapSettings(data.settings);
+      writeCachedValue(CACHE_ADMIN_SETTINGS, mappedSettings);
+
+      return {
+        appointments: (data.appointments ?? []).map(mapAppointment),
+        clients: (data.clients ?? []).map((c) => ({
+          id: c.id,
+          fullName: c.full_name,
+          email: c.email,
+          phone: c.phone,
+          role: c.role,
+        })),
+        preRegisteredClients: (data.preRegisteredClients ?? []).map(
+          mapPreRegisteredClient,
+        ),
+        renewalRequests: (data.renewalRequests ?? []).map(mapRenewalRequest),
+        services: (data.services ?? []).map((s) => ({
+          id: s.id,
+          name: s.name,
+          price: Number(s.price) || 0,
+          durationMinutes: Number(s.duration_minutes) || 60,
+          bufferMinutes: s.buffer_minutes ?? 15,
+        })),
+        settings: mappedSettings,
+        blocks: (data.blocks ?? []).map(mapBlockedTime),
+      };
+    },
+    { ttlMs: 15_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 /**
@@ -1432,6 +1497,7 @@ export async function createAdminPreRegisteredClient(
     );
   }
 
+  invalidateSchedulingCaches();
   return mapPreRegisteredClient(data.preRegisteredClient);
 }
 
@@ -1582,6 +1648,7 @@ export async function decideAdminRenewalRequest(
     );
   }
 
+  invalidateSchedulingCaches();
   return { ok: true, newBookingCode: data.result?.booking_code };
 }
 
@@ -1756,6 +1823,7 @@ export async function deleteAdminAppointment(
   if (!response.ok || !data.ok) {
     throw new Error(data.error ?? 'Não foi possível excluir o agendamento.');
   }
+  invalidateSchedulingCaches();
 }
 
 export async function createAdminBlock(
@@ -1793,6 +1861,7 @@ export async function createAdminBlock(
     throw new Error(data.error ?? 'Não foi possível criar o bloqueio de agenda.');
   }
 
+  invalidateSchedulingCaches();
   return mapBlockedTime(data.block);
 }
 
@@ -1820,6 +1889,7 @@ export async function deleteAdminBlock(
   if (!response.ok || !data.ok) {
     throw new Error(data.error ?? 'Não foi possível remover o bloqueio.');
   }
+  invalidateSchedulingCaches();
 }
 
 export async function fetchAdminNotifications(
@@ -1899,6 +1969,7 @@ export async function markAllAdminNotificationsRead(
 
 export async function fetchAdminBusinessSettings(
   sessionToken: string | null,
+  options: { readonly forceRefresh?: boolean } = {},
 ): Promise<BusinessSettingsData> {
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
@@ -1906,24 +1977,30 @@ export async function fetchAdminBusinessSettings(
     return { ...previewSettingsStore };
   }
 
-  const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch('/api/admin/services?resource=settings', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers,
-  });
+  return fetchWithCache<BusinessSettingsData>(
+    CACHE_ADMIN_SETTINGS,
+    async () => {
+      const headers = await buildAuthHeaders(sessionToken);
+      const response = await fetch('/api/admin/services?resource=settings', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    settings?: RawSettingsRow;
-    error?: string;
-  };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        settings?: RawSettingsRow;
+        error?: string;
+      };
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar os horários do estúdio.');
-  }
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error ?? 'Não foi possível carregar os horários do estúdio.');
+      }
 
-  return mapSettings(data.settings);
+      return mapSettings(data.settings);
+    },
+    { ttlMs: 30_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 export async function updateAdminBusinessSettings(
@@ -1958,5 +2035,8 @@ export async function updateAdminBusinessSettings(
     throw new Error(data.error ?? 'Não foi possível salvar os horários do estúdio.');
   }
 
-  return mapSettings(data.settings);
+  const mapped = mapSettings(data.settings);
+  writeCachedValue(CACHE_ADMIN_SETTINGS, mapped);
+  invalidateSchedulingCaches();
+  return mapped;
 }

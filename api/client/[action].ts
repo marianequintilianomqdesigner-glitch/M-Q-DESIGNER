@@ -24,10 +24,10 @@ import {
   type EmailAuthActionType,
 } from '../../src/utils/authCallback.ts';
 import { syncAvailabilityPeriodsFromSettings } from '../../server/lib/availabilitySync.ts';
+import { getCachedNormalizedSettingsRow } from '../../server/lib/settingsCache.ts';
 import {
   businessSettingsRowToData,
   normalizeAppointmentDbRow,
-  normalizeBusinessSettingsDbRow,
   normalizeRenewalDbRow,
 } from '../../server/lib/dbMappers.ts';
 import {
@@ -311,7 +311,7 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
     return;
   }
 
-  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
   res.status(200).json({
     ok: true,
     supabaseUrl: config.supabaseUrl,
@@ -652,15 +652,8 @@ async function loadNormalizedSettings(): Promise<BusinessSettingsData> {
     return DEFAULT_BUSINESS_SETTINGS;
   }
 
-  const { data } = await supabaseAdmin
-    .from('business_settings')
-    .select('*')
-    .limit(1)
-    .maybeSingle();
-
-  return businessSettingsRowToData(
-    normalizeBusinessSettingsDbRow(data as Record<string, unknown> | null),
-  );
+  const normalized = await getCachedNormalizedSettingsRow(supabaseAdmin);
+  return businessSettingsRowToData(normalized);
 }
 
 /**
@@ -918,12 +911,14 @@ async function handleClientAppointments(
         .select('*')
         .eq('client_id', userId)
         .order('scheduled_date', { ascending: false })
-        .order('start_time', { ascending: false }),
+        .order('start_time', { ascending: false })
+        .limit(150),
       supabaseAdmin
         .from('appointment_renewal_requests')
         .select('*')
         .eq('client_id', userId)
-        .order('created_at', { ascending: false }),
+        .order('created_at', { ascending: false })
+        .limit(60),
     ]);
 
     if (appointmentsRes.error) {

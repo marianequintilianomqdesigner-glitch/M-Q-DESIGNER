@@ -132,10 +132,41 @@ export function findOutOfSyncPeriods(
   return dirty;
 }
 
+const SYNC_CACHE_TTL_MS = 60_000;
+let lastSyncedSignature: string | null = null;
+let lastSyncedAt = 0;
+
+function computeShiftSignature(
+  settings: Pick<
+    BusinessSettingsData,
+    | 'morningStart'
+    | 'morningEnd'
+    | 'afternoonStart'
+    | 'afternoonEnd'
+    | 'nightStart'
+    | 'nightEnd'
+  >,
+): string {
+  return [
+    normalizeTimeHHMM(settings.morningStart) ?? '',
+    normalizeTimeHHMM(settings.morningEnd) ?? '',
+    normalizeTimeHHMM(settings.afternoonStart) ?? '',
+    normalizeTimeHHMM(settings.afternoonEnd) ?? '',
+    normalizeTimeHHMM(settings.nightStart) ?? '',
+    normalizeTimeHHMM(settings.nightEnd) ?? '',
+  ].join('|');
+}
+
+export function clearAvailabilitySyncCache(): void {
+  lastSyncedSignature = null;
+  lastSyncedAt = 0;
+}
+
 /**
  * Garante que `public.availability_periods` (usada pelas RPCs `get_available_slots`
  * e `create_appointment`) esteja 100% sincronizada com `public.business_settings`
- * (Manhã, Tarde e Noite). Faz leitura leve e só escreve quando há divergência.
+ * (Manhã, Tarde e Noite). Usa cache de assinatura de 60s para evitar queries
+ * repetidas em `GET` consecutivos e só escreve quando há divergência real.
  */
 export async function syncAvailabilityPeriodsFromSettings(
   supabaseAdmin: SupabaseClient<Database>,
@@ -148,7 +179,18 @@ export async function syncAvailabilityPeriodsFromSettings(
     | 'nightStart'
     | 'nightEnd'
   >,
+  options: { readonly force?: boolean } = {},
 ): Promise<{ readonly synced: boolean; readonly updatedPeriods: ServicePeriod[] }> {
+  const signature = computeShiftSignature(settings);
+  const now = Date.now();
+  if (
+    !options.force &&
+    lastSyncedSignature === signature &&
+    now - lastSyncedAt < SYNC_CACHE_TTL_MS
+  ) {
+    return { synced: true, updatedPeriods: [] };
+  }
+
   const desiredByPeriod = buildDesiredAvailabilityPeriods(settings);
 
   const { data: existingRows, error: fetchErr } = await supabaseAdmin
@@ -161,6 +203,8 @@ export async function syncAvailabilityPeriodsFromSettings(
 
   const dirtyPeriods = findOutOfSyncPeriods(existingRows ?? [], desiredByPeriod);
   if (dirtyPeriods.length === 0) {
+    lastSyncedSignature = signature;
+    lastSyncedAt = Date.now();
     return { synced: true, updatedPeriods: [] };
   }
 
@@ -194,6 +238,11 @@ export async function syncAvailabilityPeriodsFromSettings(
         allWritesSucceeded = false;
       }
     }
+  }
+
+  if (allWritesSucceeded) {
+    lastSyncedSignature = signature;
+    lastSyncedAt = Date.now();
   }
 
   return { synced: allWritesSucceeded, updatedPeriods: dirtyPeriods };

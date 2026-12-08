@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,12 +8,14 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
   supabase,
 } from '../../lib/supabase';
 import type { InvitationStatus, UserRole } from '../../types/database';
+import { paginateItems } from '../../utils/pagination';
 import {
   formatCpf,
   formatPhone,
@@ -22,6 +24,7 @@ import {
   isValidPhone,
   stripDigits,
 } from '../../utils/validators';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
 
 export interface AdminUserInfo {
   readonly id: string;
@@ -78,7 +81,10 @@ export function AdminInvitesManager({
   admin,
   sessionToken,
 }: AdminInvitesManagerProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [mobilePane, setMobilePane] = useState<'create' | 'list'>('create');
+  const [page, setPage] = useState<number>(1);
   const [fullName, setFullName] = useState<string>('');
   const [cpf, setCpf] = useState<string>('');
   const [email, setEmail] = useState<string>('');
@@ -94,6 +100,11 @@ export function AdminInvitesManager({
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
+
+  const invitesSlice = useMemo(
+    () => paginateItems(invitations, page, isDesktop ? 4 : 2),
+    [invitations, page, isDesktop],
+  );
 
   const resolveAuthHeaders = useCallback(async (): Promise<
     Record<string, string>
@@ -306,9 +317,9 @@ export function AdminInvitesManager({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 lg:p-6">
-      {/* Alternador Mobile para preservar 100dvh sem scroll global */}
-      <div className="mb-3 flex shrink-0 items-center justify-between gap-2 lg:hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4 lg:p-5">
+      {/* Alternador Mobile para preservar 100dvh sem scroll */}
+      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 lg:hidden">
         <div
           role="tablist"
           aria-label="Seções de convites"
@@ -319,7 +330,7 @@ export function AdminInvitesManager({
             role="tab"
             aria-selected={mobilePane === 'create'}
             onClick={() => setMobilePane('create')}
-            className={`min-h-[40px] flex-1 rounded-md px-3 text-xs font-semibold whitespace-nowrap ${
+            className={`h-9 flex-1 rounded-md px-3 text-xs font-semibold whitespace-nowrap ${
               mobilePane === 'create'
                 ? 'bg-mq-gold text-mq-black'
                 : 'text-mq-muted'
@@ -332,7 +343,7 @@ export function AdminInvitesManager({
             role="tab"
             aria-selected={mobilePane === 'list'}
             onClick={() => setMobilePane('list')}
-            className={`min-h-[40px] flex-1 rounded-md px-3 text-xs font-semibold whitespace-nowrap ${
+            className={`h-9 flex-1 rounded-md px-3 text-xs font-semibold whitespace-nowrap ${
               mobilePane === 'list'
                 ? 'bg-mq-gold text-mq-black'
                 : 'text-mq-muted'
@@ -343,20 +354,20 @@ export function AdminInvitesManager({
         </div>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-hidden lg:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-12">
         {/* Formulário de Emissão de Convite */}
         <section
           className={`min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-5 lg:flex ${
             mobilePane === 'create' ? 'flex' : 'hidden'
           }`}
         >
-          <header className="flex shrink-0 items-center gap-2.5 border-b border-mq-border px-5 py-4">
-            <UserPlus size={18} className="text-mq-gold" aria-hidden="true" />
-            <div>
-              <h2 className="text-base font-semibold text-mq-white">
+          <header className="flex shrink-0 items-center gap-2.5 border-b border-mq-border px-4 py-3">
+            <UserPlus size={16} className="text-mq-gold" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-mq-white lg:text-base">
                 Convidar Nova Administradora
               </h2>
-              <p className="text-xs text-mq-muted">
+              <p className="truncate text-[11px] text-mq-muted">
                 Link exclusivo assinado com expiração programada.
               </p>
             </div>
@@ -367,173 +378,175 @@ export function AdminInvitesManager({
               void handleCreateInvite(event);
             }}
             noValidate
-            className="mq-scroll-isolated flex-1 space-y-3.5 px-5 py-4"
+            className="flex min-h-0 flex-1 flex-col justify-between gap-2.5 overflow-hidden px-4 py-3"
           >
-            {feedback && (
-              <div
-                role="alert"
-                className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${
-                  feedback.type === 'error'
-                    ? 'border-red-400/50 bg-red-950/40 text-red-200'
-                    : feedback.type === 'success'
-                      ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-white'
-                      : 'border-mq-border bg-mq-black text-mq-white/90'
-                }`}
-              >
-                {feedback.type === 'error' ? (
-                  <AlertCircle
-                    size={15}
-                    className="mt-0.5 shrink-0 text-red-300"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <CheckCircle2
-                    size={15}
-                    className="mt-0.5 shrink-0 text-mq-gold"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{feedback.message}</span>
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="invite-fullname"
-                className="block text-xs font-medium text-mq-white"
-              >
-                Nome completo da colaboradora
-              </label>
-              <input
-                id="invite-fullname"
-                type="text"
-                required
-                value={fullName}
-                onChange={(event) => setFullName(event.target.value)}
-                placeholder="Nome e sobrenome"
-                className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="invite-cpf"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  CPF
-                </label>
-                <input
-                  id="invite-cpf"
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  value={cpf}
-                  onChange={(event) => setCpf(formatCpf(event.target.value))}
-                  onBlur={() => setCpfTouched(true)}
-                  placeholder="000.000.000-00"
-                  aria-invalid={cpfHasError}
-                  className={`mt-1.5 h-11 w-full rounded-lg border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:outline-none ${
-                    cpfHasError
-                      ? 'border-red-400'
-                      : 'border-mq-border focus:border-mq-gold'
+            <div className="space-y-2.5">
+              {feedback && (
+                <div
+                  role="alert"
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+                    feedback.type === 'error'
+                      ? 'border-red-400/50 bg-red-950/40 text-red-200'
+                      : feedback.type === 'success'
+                        ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-white'
+                        : 'border-mq-border bg-mq-black text-mq-white/90'
                   }`}
+                >
+                  {feedback.type === 'error' ? (
+                    <AlertCircle
+                      size={14}
+                      className="shrink-0 text-red-300"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <CheckCircle2
+                      size={14}
+                      className="shrink-0 text-mq-gold"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{feedback.message}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="invite-fullname"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Nome completo da colaboradora
+                </label>
+                <input
+                  id="invite-fullname"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(event) => setFullName(event.target.value)}
+                  placeholder="Nome e sobrenome"
+                  className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:h-10 lg:text-sm"
                 />
-                {cpfHasError && (
-                  <p className="mt-1 text-[11px] text-red-300">
-                    CPF inválido.
-                  </p>
-                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="invite-cpf"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    CPF
+                  </label>
+                  <input
+                    id="invite-cpf"
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={cpf}
+                    onChange={(event) => setCpf(formatCpf(event.target.value))}
+                    onBlur={() => setCpfTouched(true)}
+                    placeholder="000.000.000-00"
+                    aria-invalid={cpfHasError}
+                    className={`mt-1 h-9 w-full rounded-lg border bg-mq-black px-2.5 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:outline-none lg:h-10 lg:px-3 ${
+                      cpfHasError
+                        ? 'border-red-400'
+                        : 'border-mq-border focus:border-mq-gold'
+                    }`}
+                  />
+                  {cpfHasError && (
+                    <p className="mt-0.5 text-[10px] text-red-300">
+                      CPF inválido.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="invite-phone"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Telefone
+                  </label>
+                  <input
+                    id="invite-phone"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    value={phone}
+                    onChange={(event) =>
+                      setPhone(formatPhone(event.target.value))
+                    }
+                    placeholder="(69) 99999-9999"
+                    className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:h-10 lg:px-3"
+                  />
+                </div>
               </div>
 
               <div>
                 <label
-                  htmlFor="invite-phone"
+                  htmlFor="invite-email"
                   className="block text-xs font-medium text-mq-white"
                 >
-                  Telefone
+                  E-mail corporativo
                 </label>
                 <input
-                  id="invite-phone"
-                  type="tel"
-                  inputMode="tel"
+                  id="invite-email"
+                  type="email"
                   required
-                  value={phone}
-                  onChange={(event) =>
-                    setPhone(formatPhone(event.target.value))
-                  }
-                  placeholder="(69) 99999-9999"
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="colaboradora@estudio.com"
+                  className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:h-10 lg:text-sm"
                 />
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="invite-email"
-                className="block text-xs font-medium text-mq-white"
-              >
-                E-mail corporativo
-              </label>
-              <input
-                id="invite-email"
-                type="email"
-                required
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="colaboradora@estudio.com"
-                className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-mq-white">
-                Validade do convite
-              </span>
-              <div className="mt-1.5 grid grid-cols-3 gap-2">
-                {EXPIRATION_OPTIONS.map((opt) => {
-                  const selected = expiresInHours === opt.hours;
-                  return (
-                    <button
-                      key={opt.hours}
-                      type="button"
-                      onClick={() => setExpiresInHours(opt.hours)}
-                      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
-                        selected
-                          ? 'border-mq-gold bg-mq-gold text-mq-black'
-                          : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
-                      }`}
-                    >
-                      <Clock size={13} aria-hidden="true" />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
+              <div>
+                <span className="block text-xs font-medium text-mq-white">
+                  Validade do convite
+                </span>
+                <div className="mt-1 grid grid-cols-3 gap-1.5">
+                  {EXPIRATION_OPTIONS.map((opt) => {
+                    const selected = expiresInHours === opt.hours;
+                    return (
+                      <button
+                        key={opt.hours}
+                        type="button"
+                        onClick={() => setExpiresInHours(opt.hours)}
+                        className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                          selected
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
+                        }`}
+                      >
+                        <Clock size={12} aria-hidden="true" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap lg:text-sm"
             >
               {submitting ? 'Enviando convite...' : 'Gerar e enviar convite'}
             </button>
           </form>
         </section>
 
-        {/* Lista de Convites Emitidos (Scroll Interno Isolado) */}
+        {/* Lista de Convites Emitidos sem scroll — paginada com ZeroScrollPager */}
         <section
           className={`min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-7 lg:flex ${
             mobilePane === 'list' ? 'flex' : 'hidden'
           }`}
         >
-          <header className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border px-5 py-4">
-            <div>
-              <h2 className="text-base font-semibold text-mq-white">
+          <header className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4 py-3">
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-mq-white lg:text-base">
                 Histórico de Convites Temporários
               </h2>
-              <p className="text-xs text-mq-muted">
+              <p className="truncate text-[11px] text-mq-muted">
                 Convites vencidos são bloqueados automaticamente.
               </p>
             </div>
@@ -544,48 +557,50 @@ export function AdminInvitesManager({
               }}
               disabled={loadingList}
               aria-label="Atualizar lista de convites"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
             >
               <RefreshCw
-                size={15}
+                size={14}
                 className={loadingList ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
             </button>
           </header>
 
-          <div className="mq-scroll-isolated min-h-0 flex-1 divide-y divide-mq-border px-5 py-2">
+          <div className="flex min-h-0 flex-1 flex-col divide-y divide-mq-border overflow-hidden px-4">
             {loadingList && invitations.length === 0 ? (
-              <p className="py-8 text-center text-sm text-mq-muted">
-                Carregando convites...
-              </p>
+              <div className="flex flex-1 items-center justify-center">
+                <p className="text-sm text-mq-muted">Carregando convites...</p>
+              </div>
             ) : invitations.length === 0 ? (
-              <p className="py-8 text-center text-sm text-mq-muted">
-                Nenhum convite administrativo emitido até o momento.
-              </p>
+              <div className="flex flex-1 items-center justify-center">
+                <p className="text-center text-xs text-mq-muted">
+                  Nenhum convite administrativo emitido até o momento.
+                </p>
+              </div>
             ) : (
-              invitations.map((item) => {
+              invitesSlice.items.map((item) => {
                 const statusInfo = STATUS_DISPLAY[item.status];
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-1 flex-col justify-center gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-baseline gap-3">
+                      <div className="flex items-baseline gap-2.5">
                         <p className="truncate text-sm font-semibold text-mq-white">
                           {item.fullName}
                         </p>
                         <span
-                          className={`text-xs font-semibold ${statusInfo.className}`}
+                          className={`shrink-0 text-xs font-semibold ${statusInfo.className}`}
                         >
                           {statusInfo.label}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate font-mono text-xs text-mq-muted">
+                      <p className="truncate font-mono text-xs text-mq-muted">
                         {item.email}
                       </p>
-                      <p className="mt-1 font-mono text-[11px] text-mq-muted tabular-nums">
+                      <p className="truncate font-mono text-[11px] text-mq-muted tabular-nums">
                         CPF {item.maskedCpf} · Tel {item.maskedPhone} · Expira:{' '}
                         {formatDateTimePt(item.expiresAt)}
                       </p>
@@ -598,9 +613,9 @@ export function AdminInvitesManager({
                         onClick={() => {
                           void handleRevokeInvite(item.id);
                         }}
-                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-red-400/40 px-3.5 text-xs font-semibold text-red-200 transition-colors duration-150 hover:bg-red-950/50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-red-400/40 px-3 text-xs font-semibold text-red-200 transition-colors duration-150 hover:bg-red-950/50 disabled:opacity-50 whitespace-nowrap shrink-0"
                       >
-                        <XCircle size={14} aria-hidden="true" />
+                        <XCircle size={13} aria-hidden="true" />
                         <span>
                           {revokingId === item.id ? 'Revogando...' : 'Revogar'}
                         </span>
@@ -611,6 +626,17 @@ export function AdminInvitesManager({
               })
             )}
           </div>
+
+          <ZeroScrollPager
+            page={invitesSlice.page}
+            totalPages={invitesSlice.totalPages}
+            totalItems={invitesSlice.totalItems}
+            startIndex={invitesSlice.startIndex}
+            endIndex={invitesSlice.endIndex}
+            itemLabel="convites"
+            onPageChange={setPage}
+            compact={!isDesktop}
+          />
         </section>
       </div>
     </div>

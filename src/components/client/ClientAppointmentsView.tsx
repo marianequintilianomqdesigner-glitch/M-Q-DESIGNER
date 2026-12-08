@@ -6,6 +6,8 @@ import {
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   MessageCircle,
   Moon,
@@ -16,11 +18,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
   fetchClientAppointments,
   fetchServiceAvailableSlots,
+  peekCachedClientAppointments,
   rebookMissedDeadlineQueue,
   requestClientSuspendedRenewal,
   rescheduleClientAppointment,
@@ -36,6 +40,7 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { paginateItems } from '../../utils/pagination';
 import {
   APPOINTMENT_STATUS_LABELS,
   BOOKING_ORIGIN_LABELS,
@@ -50,6 +55,7 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
@@ -101,12 +107,19 @@ export function ClientAppointmentsView({
   refreshKey,
   onNewBooking,
 }: ClientAppointmentsViewProps) {
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
-  const [settings, setSettings] = useState<BusinessSettingsData>(
-    DEFAULT_BUSINESS_SETTINGS,
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const initialCached = useMemo(() => peekCachedClientAppointments(), []);
+
+  const [appointments, setAppointments] = useState<AppointmentRecord[]>(
+    () => initialCached?.appointments ?? [],
   );
-  const [loading, setLoading] = useState<boolean>(true);
+  const [settings, setSettings] = useState<BusinessSettingsData>(
+    () => initialCached?.settings ?? DEFAULT_BUSINESS_SETTINGS,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
+  const [page, setPage] = useState<number>(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success' | 'warning';
@@ -128,6 +141,7 @@ export function ClientAppointmentsView({
   // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
   const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
+  const [pickerWeekIndex, setPickerWeekIndex] = useState<0 | 1>(0);
   const [pickerDate, setPickerDate] = useState<string>(
     () => upcomingDates[1]?.iso ?? getLocalIsoDate(),
   );
@@ -139,34 +153,42 @@ export function ClientAppointmentsView({
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [pickerSubmitting, setPickerSubmitting] = useState<boolean>(false);
 
-  const loadAppointments = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetchClientAppointments();
-      setAppointments(res.appointments);
-      setSettings(res.settings);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar suas reservas.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadAppointments = useCallback(
+    async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
+      if (!options.silent) setLoading(true);
+      try {
+        const res = await fetchClientAppointments({
+          forceRefresh: options.forceRefresh,
+        });
+        setAppointments(res.appointments);
+        setSettings(res.settings);
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível carregar suas reservas.',
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadAppointments();
-  }, [loadAppointments, refreshKey]);
+    void loadAppointments({
+      silent: Boolean(initialCached) && refreshKey === 0,
+      forceRefresh: refreshKey > 0,
+    });
+  }, [loadAppointments, refreshKey, initialCached]);
 
   // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
   useSyncOverdueAppointments({
     enabled: true,
     onSynced: () => {
-      void loadAppointments();
+      void loadAppointments({ forceRefresh: true, silent: true });
     },
   });
 
@@ -278,6 +300,20 @@ export function ClientAppointmentsView({
       return true;
     });
   }, [appointments, filterTab, todayIso]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filterTab]);
+
+  const appointmentsSlice = useMemo(
+    () => paginateItems(filteredAppointments, page, isDesktop ? 2 : 1),
+    [filteredAppointments, page, isDesktop],
+  );
+
+  const pickerWeekDates = useMemo(
+    () => upcomingDates.slice(pickerWeekIndex * 7, pickerWeekIndex * 7 + 7),
+    [upcomingDates, pickerWeekIndex],
+  );
 
   const pickerSlotsByPeriod = useMemo(() => {
     const grouped: Record<ServicePeriod, AvailableTimeSlot[]> = {
@@ -522,17 +558,17 @@ export function ClientAppointmentsView({
   return (
     <div
       data-testid="client-appointments-view"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4 lg:p-6"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4 lg:p-5"
     >
-      {/* Cabeçalho com resumo de reservas + filtros (fixo no topo) */}
-      <div className="mb-3 flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 sm:mb-4 sm:gap-3 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl">
+      {/* Cabeçalho compacto com resumo + filtros sem overflow */}
+      <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
               Meus Agendamentos e Reservas
             </h1>
-            <p className="mt-0.5 font-mono text-xs text-mq-muted tabular-nums">
-              Ativos: {summary.upcomingCount} · Valor previsto:{' '}
+            <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
+              Ativos: {summary.upcomingCount} · Previsto:{' '}
               <span className="font-semibold text-mq-gold">
                 {formatPriceBRL(summary.totalUpcomingPrice)}
               </span>
@@ -550,25 +586,25 @@ export function ClientAppointmentsView({
                   {' '}
                   ·{' '}
                   <span className="font-semibold text-amber-300">
-                    Fila pendente: {summary.missedDeadlineCount}
+                    Fila: {summary.missedDeadlineCount}
                   </span>
                 </>
               )}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
-                void loadAppointments();
+                void loadAppointments({ forceRefresh: true });
               }}
               disabled={loading}
               aria-label="Atualizar reservas"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:h-11 sm:w-11"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
             >
               <RefreshCw
-                size={15}
+                size={14}
                 className={loading ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
@@ -577,10 +613,11 @@ export function ClientAppointmentsView({
             <button
               type="button"
               onClick={onNewBooking}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 sm:min-h-[44px] sm:px-4"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 lg:h-10 lg:px-4"
             >
-              <CalendarPlus size={15} aria-hidden="true" />
-              <span>Novo agendamento</span>
+              <CalendarPlus size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Novo agendamento</span>
+              <span className="sm:hidden">Agendar</span>
             </button>
           </div>
         </div>
@@ -588,7 +625,7 @@ export function ClientAppointmentsView({
         <div
           role="tablist"
           aria-label="Filtrar minhas reservas"
-          className="flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="grid grid-cols-3 gap-1.5 sm:inline-flex"
         >
           {(
             [
@@ -606,7 +643,7 @@ export function ClientAppointmentsView({
               role="tab"
               aria-selected={filterTab === tab.id}
               onClick={() => setFilterTab(tab.id)}
-              className={`inline-flex min-h-[36px] items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex h-9 items-center justify-center rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
                 filterTab === tab.id
                   ? 'border-mq-gold bg-mq-gold text-mq-black'
                   : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
@@ -620,7 +657,7 @@ export function ClientAppointmentsView({
         {feedback && (
           <div
             role="alert"
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${
               feedback.type === 'error'
                 ? 'border-red-400/50 bg-red-950/40 text-red-200'
                 : feedback.type === 'warning'
@@ -630,54 +667,55 @@ export function ClientAppointmentsView({
           >
             {feedback.type === 'error' ? (
               <AlertCircle
-                size={15}
-                className="mt-0.5 shrink-0 text-red-300"
+                size={14}
+                className="shrink-0 text-red-300"
                 aria-hidden="true"
               />
             ) : feedback.type === 'warning' ? (
               <AlertTriangle
-                size={15}
-                className="mt-0.5 shrink-0 text-amber-300"
+                size={14}
+                className="shrink-0 text-amber-300"
                 aria-hidden="true"
               />
             ) : (
               <CheckCircle2
-                size={15}
-                className="mt-0.5 shrink-0 text-mq-gold"
+                size={14}
+                className="shrink-0 text-mq-gold"
                 aria-hidden="true"
               />
             )}
-            <span>{feedback.message}</span>
+            <span className="truncate">{feedback.message}</span>
           </div>
         )}
       </div>
 
-      {/* Lista de agendamentos com scroll interno isolado */}
-      <div className="mq-scroll-isolated min-h-0 flex-1 pr-1">
-        {loading ? (
-          <p className="py-12 text-center text-sm text-mq-muted">
-            Carregando suas reservas...
-          </p>
-        ) : filteredAppointments.length === 0 ? (
-          <div className="flex h-full min-h-[220px] flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 text-center">
-            <p className="font-display text-lg font-semibold text-mq-white">
-              Nenhuma reserva encontrada nesta aba.
+      {/* Lista de agendamentos 100% sem rolagem + ZeroScrollPager */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
+        <div className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden p-3 lg:p-4">
+          {loading ? (
+            <p className="text-center text-sm text-mq-muted">
+              Carregando suas reservas...
             </p>
-            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-mq-muted">
-              Escolha um serviço e reserve o horário ideal na agenda do estúdio.
-            </p>
-            <button
-              type="button"
-              onClick={onNewBooking}
-              className="mt-5 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
-            >
-              <CalendarPlus size={15} aria-hidden="true" />
-              <span>Agendar atendimento</span>
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {filteredAppointments.map((item) => {
+          ) : filteredAppointments.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 text-center">
+              <p className="font-display text-lg font-semibold text-mq-white">
+                Nenhuma reserva encontrada nesta aba.
+              </p>
+              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-mq-muted">
+                Escolha um serviço e reserve o horário ideal na agenda do estúdio.
+              </p>
+              <button
+                type="button"
+                onClick={onNewBooking}
+                className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+              >
+                <CalendarPlus size={15} aria-hidden="true" />
+                <span>Agendar atendimento</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {appointmentsSlice.items.map((item) => {
               const cancelCheck = canClientCancelAppointment(
                 item,
                 settings.cancellationLimitHours,
@@ -961,8 +999,20 @@ export function ClientAppointmentsView({
                 </article>
               );
             })}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
+
+        <ZeroScrollPager
+          page={appointmentsSlice.page}
+          totalPages={appointmentsSlice.totalPages}
+          totalItems={appointmentsSlice.totalItems}
+          startIndex={appointmentsSlice.startIndex}
+          endIndex={appointmentsSlice.endIndex}
+          itemLabel="reservas"
+          onPageChange={setPage}
+          compact={!isDesktop}
+        />
       </div>
 
       {/* Modal de Reagendamento no Prazo (Fluxo 3) / Nova Reserva pela Fila (Fluxo 4) */}
@@ -1056,26 +1106,46 @@ export function ClientAppointmentsView({
                   />
                 </div>
 
-                <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  {upcomingDates.map((d) => (
-                    <button
-                      key={d.iso}
-                      type="button"
-                      onClick={() => setPickerDate(d.iso)}
-                      className={`flex min-h-[44px] min-w-[64px] shrink-0 flex-col items-center justify-center rounded-lg border px-2 text-center transition-colors ${
-                        d.iso === pickerDate
-                          ? 'border-mq-gold bg-mq-gold text-mq-black'
-                          : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
-                      }`}
-                    >
-                      <span className="text-[10px] font-semibold uppercase">
-                        {d.weekday}
-                      </span>
-                      <span className="font-mono text-[11px] font-bold tabular-nums">
-                        {d.dayLabel}
-                      </span>
-                    </button>
-                  ))}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pickerWeekIndex === 0}
+                    onClick={() => setPickerWeekIndex(0)}
+                    aria-label="Semana anterior"
+                    className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" />
+                  </button>
+                  <div className="grid flex-1 grid-cols-7 gap-1">
+                    {pickerWeekDates.map((d) => (
+                      <button
+                        key={d.iso}
+                        type="button"
+                        onClick={() => setPickerDate(d.iso)}
+                        className={`flex h-11 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
+                          d.iso === pickerDate
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                        }`}
+                      >
+                        <span className="text-[9px] font-semibold uppercase">
+                          {d.weekday.slice(0, 3)}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold tabular-nums">
+                          {d.dayLabel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pickerWeekIndex === 1}
+                    onClick={() => setPickerWeekIndex(1)}
+                    aria-label="Próxima semana"
+                    className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
                 </div>
               </div>
 

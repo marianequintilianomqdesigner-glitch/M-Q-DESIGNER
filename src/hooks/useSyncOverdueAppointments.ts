@@ -54,7 +54,9 @@ export function useSyncOverdueAppointments({
       }
     };
 
-    void runSync(true);
+    const initialTimer = window.setTimeout(() => {
+      void runSync(true);
+    }, 1500);
 
     const timer = window.setInterval(() => {
       void runSync(false);
@@ -70,6 +72,7 @@ export function useSyncOverdueAppointments({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };

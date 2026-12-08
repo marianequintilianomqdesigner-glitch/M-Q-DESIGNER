@@ -68,23 +68,37 @@ const INSTALL_BUTTONS: readonly {
   { id: 'windows', label: 'Windows' },
 ];
 
+const PLATFORM_NAMES: Record<InstallTargetPlatform, string> = {
+  android: 'Android',
+  ios: 'iOS',
+  windows: 'Windows',
+};
+
 export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
   const {
     platform,
     isStandalone,
     isInstalled,
     installedAtFormatted,
+    installedPlatform,
     appVersion,
     mismatchWarning,
     installFeedback,
     iosGuideOpen,
+    installedStatusModalOpen,
     handleInstallClick,
     confirmManualInstall,
     dismissMismatch,
     closeIosGuide,
+    closeInstalledStatusModal,
   } = usePwaInstallManager();
 
   const installedState = isInstalled || isStandalone;
+  const resolvedPlatformLabel = installedPlatform
+    ? PLATFORM_NAMES[installedPlatform]
+    : platform === 'android' || platform === 'ios' || platform === 'windows'
+      ? PLATFORM_NAMES[platform]
+      : 'Dispositivo atual';
 
   const renderGlyph = (target: InstallTargetPlatform) => {
     if (target === 'android') return <AndroidGlyph />;
@@ -99,82 +113,58 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
         data-installed={installedState ? 'true' : 'false'}
         className={
           variant === 'banner'
-            ? 'shrink-0 border-b border-mq-border bg-mq-charcoal/95 px-4 py-2 lg:px-6'
+            ? 'shrink-0 border-b border-mq-border bg-mq-charcoal/95 px-3 py-1.5 sm:px-4 lg:px-6'
             : 'w-full max-w-md rounded-xl border border-mq-border bg-mq-charcoal p-3.5 text-left'
         }
       >
         <div
           className={
             variant === 'banner'
-              ? 'mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2'
+              ? 'mx-auto flex w-full max-w-6xl items-center justify-between gap-2'
               : 'flex flex-col gap-2.5'
           }
         >
-          {installedState ? (
-            <div
-              data-testid="pwa-installed-card"
-              className="flex w-full flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-mq-gold/55 bg-mq-gold/15 text-mq-gold">
-                  <CheckCircle2 size={14} aria-hidden="true" />
-                </span>
-                <span className="font-semibold text-mq-white">
-                  Aplicativo Instalado
-                </span>
-                <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                  {installedAtFormatted}
-                </span>
-              </div>
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            <Download
+              size={14}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium text-mq-white">
+              Aplicativo
+            </span>
+            <span className="hidden font-mono text-[11px] text-mq-muted sm:inline">
+              · v{appVersion}
+            </span>
+          </div>
 
-              <span className="shrink-0 rounded border border-mq-gold/45 bg-mq-black px-2 py-0.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
-                v{appVersion}
-              </span>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center gap-2 text-xs">
-                <Download
-                  size={14}
-                  className="shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-                <span className="font-medium text-mq-white">
-                  Instale o aplicativo
-                </span>
-                <span className="hidden font-mono text-[11px] text-mq-muted sm:inline">
-                  · acesso rápido v{appVersion}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {INSTALL_BUTTONS.map((btn) => {
-                  const isCurrentOs = platform === btn.id;
-                  return (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      data-testid={`pwa-install-btn-${btn.id}`}
-                      onClick={() => {
-                        void handleInstallClick(btn.id);
-                      }}
-                      className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                        isCurrentOs
-                          ? 'border-mq-gold bg-mq-gold text-mq-black hover:opacity-90'
-                          : 'border-mq-border bg-mq-black text-mq-white/90 hover:border-mq-gold/60 hover:text-mq-gold'
-                      }`}
-                    >
-                      {renderGlyph(btn.id)}
-                      <span>{btn.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
+          {/* Sempre exibe os 3 botões de aplicativo (Android, iOS, Windows) */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {INSTALL_BUTTONS.map((btn) => {
+              const isCurrentOs = platform === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  data-testid={`pwa-install-btn-${btn.id}`}
+                  onClick={() => {
+                    void handleInstallClick(btn.id);
+                  }}
+                  className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isCurrentOs
+                      ? 'border-mq-gold bg-mq-gold text-mq-black hover:opacity-90'
+                      : 'border-mq-border bg-mq-black text-mq-white/90 hover:border-mq-gold/60 hover:text-mq-gold'
+                  }`}
+                >
+                  {renderGlyph(btn.id)}
+                  <span>{btn.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {(mismatchWarning || installFeedback) && !installedState && (
+        {(mismatchWarning || installFeedback) && (
           <div
             role="alert"
             data-testid="pwa-install-alert"
@@ -220,6 +210,97 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
           </div>
         )}
       </div>
+
+      {/* Tela dedicada exibida ao clicar no ícone do aplicativo já instalado */}
+      {installedStatusModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Status do Aplicativo Instalado"
+          data-testid="pwa-installed-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeInstalledStatusModal();
+            }
+          }}
+        >
+          <div className="w-full max-w-sm overflow-hidden rounded-xl border border-mq-gold/60 bg-mq-charcoal shadow-2xl">
+            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/60 bg-mq-gold/15 text-mq-gold">
+                  <CheckCircle2 size={18} aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-mq-white">
+                    Aplicativo Instalado
+                  </h2>
+                  <p className="text-[11px] text-mq-muted">
+                    Mariane Quintiliano · {resolvedPlatformLabel}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeInstalledStatusModal}
+                aria-label="Fechar status do aplicativo"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-5">
+              <div
+                data-testid="pwa-installed-card"
+                className="rounded-xl border border-mq-gold/40 bg-mq-black p-4 text-center"
+              >
+                <p className="text-sm font-semibold text-mq-white">
+                  Aplicativo Instalado
+                </p>
+                <p className="mt-1.5 font-mono text-xs text-mq-gold tabular-nums">
+                  {installedAtFormatted}
+                </p>
+                <p className="mt-2 font-mono text-xs text-mq-muted tabular-nums">
+                  Versão v{appVersion}
+                </p>
+              </div>
+
+              <dl className="divide-y divide-mq-border rounded-xl border border-mq-border bg-mq-black px-4 text-xs">
+                <div className="flex items-center justify-between py-2.5">
+                  <dt className="text-mq-muted">Plataforma</dt>
+                  <dd className="font-semibold text-mq-white">
+                    {resolvedPlatformLabel}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <dt className="text-mq-muted">Data e hora</dt>
+                  <dd className="font-mono text-mq-white tabular-nums">
+                    {installedAtFormatted}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <dt className="text-mq-muted">Versão ativa</dt>
+                  <dd className="font-mono font-semibold text-mq-gold tabular-nums">
+                    v{appVersion}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <footer className="flex justify-end border-t border-mq-border bg-mq-black px-5 py-3.5">
+              <button
+                type="button"
+                data-testid="pwa-installed-modal-close"
+                onClick={closeInstalledStatusModal}
+                className="inline-flex min-h-[42px] items-center justify-center rounded-lg bg-mq-gold px-6 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+              >
+                Fechar
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
 
       {/* Modal Ilustrado em 3 Passos para Instalação no iOS Safari */}
       {iosGuideOpen && (

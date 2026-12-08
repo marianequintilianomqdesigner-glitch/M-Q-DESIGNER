@@ -14,6 +14,35 @@ import {
   type ServiceMediaItem,
 } from '../utils/catalog';
 import type { PreparedMediaPayload } from '../utils/imageCompression';
+import {
+  fetchWithCache,
+  invalidateQueryCache,
+  peekCachedValue,
+} from '../utils/queryCache';
+
+const PUBLIC_CATALOG_CACHE_KEY = 'catalog:public';
+const ADMIN_CATALOG_CACHE_KEY = 'catalog:admin';
+
+export interface PublicCatalogPayload {
+  readonly categories: ServiceCategoryItem[];
+  readonly services: CatalogServiceItem[];
+  readonly source: 'supabase' | 'preview';
+}
+
+export interface AdminCatalogPayload {
+  readonly categories: ServiceCategoryItem[];
+  readonly services: CatalogServiceItem[];
+}
+
+export function peekCachedPublicCatalog(): PublicCatalogPayload | undefined {
+  return peekCachedValue<PublicCatalogPayload>(PUBLIC_CATALOG_CACHE_KEY);
+}
+
+export function peekCachedAdminCatalog(
+  _sessionToken?: string | null,
+): AdminCatalogPayload | undefined {
+  return peekCachedValue<AdminCatalogPayload>(ADMIN_CATALOG_CACHE_KEY);
+}
 
 interface RawCategoryRow {
   readonly id: string;
@@ -115,12 +144,11 @@ function hydrateCatalog(
  * Quando o ambiente de preview não possui credenciais Supabase conectadas,
  * entrega o catálogo demonstrativo oficial para validação completa da experiência.
  */
-export async function fetchPublicCatalog(): Promise<{
-  readonly categories: ServiceCategoryItem[];
-  readonly services: CatalogServiceItem[];
-  readonly source: 'supabase' | 'preview';
-}> {
-  if (!supabase) {
+export async function fetchPublicCatalog(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<PublicCatalogPayload> {
+  const client = supabase;
+  if (!client) {
     return {
       categories: [...PREVIEW_CATEGORIES],
       services: [...PREVIEW_SERVICES],
@@ -128,52 +156,61 @@ export async function fetchPublicCatalog(): Promise<{
     };
   }
 
-  try {
-    const [categoriesRes, servicesRes, mediaRes] = await Promise.all([
-      supabase
-        .from('service_categories')
-        .select('id, name, slug, sort_order, is_active')
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true }),
-      supabase
-        .from('services')
-        .select(
-          'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured',
-        )
-        .eq('is_published', true)
-        .order('is_featured', { ascending: false })
-        .order('name', { ascending: true }),
-      supabase
-        .from('service_media')
-        .select('id, service_id, media_url, media_type, sort_order')
-        .order('sort_order', { ascending: true }),
-    ]);
+  return fetchWithCache<PublicCatalogPayload>(
+    PUBLIC_CATALOG_CACHE_KEY,
+    async () => {
+      try {
+        const [categoriesRes, servicesRes, mediaRes] = await Promise.all([
+          client
+            .from('service_categories')
+            .select('id, name, slug, sort_order, is_active')
+            .eq('is_active', true)
+            .order('sort_order', { ascending: true })
+            .limit(50),
+          client
+            .from('services')
+            .select(
+              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured',
+            )
+            .eq('is_published', true)
+            .order('is_featured', { ascending: false })
+            .order('name', { ascending: true })
+            .limit(150),
+          client
+            .from('service_media')
+            .select('id, service_id, media_url, media_type, sort_order')
+            .order('sort_order', { ascending: true })
+            .limit(400),
+        ]);
 
-    if (categoriesRes.error || servicesRes.error || mediaRes.error) {
-      return {
-        categories: [...OFFICIAL_CATEGORIES],
-        services: [],
-        source: 'supabase',
-      };
-    }
+        if (categoriesRes.error || servicesRes.error || mediaRes.error) {
+          return {
+            categories: [...OFFICIAL_CATEGORIES],
+            services: [],
+            source: 'supabase',
+          };
+        }
 
-    const hydrated = hydrateCatalog(
-      (categoriesRes.data ?? []) as RawCategoryRow[],
-      (servicesRes.data ?? []) as RawServiceRow[],
-      (mediaRes.data ?? []) as RawMediaRow[],
-    );
+        const hydrated = hydrateCatalog(
+          (categoriesRes.data ?? []) as RawCategoryRow[],
+          (servicesRes.data ?? []) as RawServiceRow[],
+          (mediaRes.data ?? []) as RawMediaRow[],
+        );
 
-    return {
-      ...hydrated,
-      source: 'supabase',
-    };
-  } catch {
-    return {
-      categories: [...OFFICIAL_CATEGORIES],
-      services: [],
-      source: 'supabase',
-    };
-  }
+        return {
+          ...hydrated,
+          source: 'supabase',
+        };
+      } catch {
+        return {
+          categories: [...OFFICIAL_CATEGORIES],
+          services: [],
+          source: 'supabase',
+        };
+      }
+    },
+    { ttlMs: 45_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 async function resolveAdminHeaders(
@@ -207,10 +244,10 @@ async function resolveAdminHeaders(
 
 let previewAdminServicesStore: CatalogServiceItem[] = [...PREVIEW_SERVICES];
 
-export async function fetchAdminCatalog(sessionToken: string | null): Promise<{
-  readonly categories: ServiceCategoryItem[];
-  readonly services: CatalogServiceItem[];
-}> {
+export async function fetchAdminCatalog(
+  sessionToken: string | null,
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<AdminCatalogPayload> {
   if (!supabase && !sessionToken) {
     return {
       categories: [...PREVIEW_CATEGORIES],
@@ -218,28 +255,34 @@ export async function fetchAdminCatalog(sessionToken: string | null): Promise<{
     };
   }
 
-  const response = await fetch('/api/admin/services', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers: await resolveAdminHeaders(sessionToken),
-  });
+  return fetchWithCache<AdminCatalogPayload>(
+    ADMIN_CATALOG_CACHE_KEY,
+    async () => {
+      const response = await fetch('/api/admin/services', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: await resolveAdminHeaders(sessionToken),
+      });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    categories?: RawCategoryRow[];
-    services?: RawServiceRow[];
-    media?: RawMediaRow[];
-    error?: string;
-  };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        categories?: RawCategoryRow[];
+        services?: RawServiceRow[];
+        media?: RawMediaRow[];
+        error?: string;
+      };
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar o catálogo.');
-  }
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error ?? 'Não foi possível carregar o catálogo.');
+      }
 
-  return hydrateCatalog(
-    data.categories ?? [],
-    data.services ?? [],
-    data.media ?? [],
+      return hydrateCatalog(
+        data.categories ?? [],
+        data.services ?? [],
+        data.media ?? [],
+      );
+    },
+    { ttlMs: 20_000, forceRefresh: options.forceRefresh },
   );
 }
 
@@ -305,6 +348,7 @@ export async function createAdminService(
     throw new Error(data.error ?? 'Não foi possível criar o serviço.');
   }
 
+  invalidateQueryCache('catalog:');
   return data.service;
 }
 
@@ -367,6 +411,7 @@ export async function updateAdminService(
     throw new Error(data.error ?? 'Não foi possível atualizar o serviço.');
   }
 
+  invalidateQueryCache('catalog:');
   return data.service;
 }
 
@@ -394,6 +439,7 @@ export async function deleteAdminService(
   if (!response.ok || !data.ok) {
     throw new Error(data.error ?? 'Não foi possível remover o serviço.');
   }
+  invalidateQueryCache('catalog:');
 }
 
 export async function uploadAdminServiceMedia(
@@ -429,6 +475,7 @@ export async function uploadAdminServiceMedia(
       throw new Error(data.error ?? 'Falha ao enviar a imagem ao Storage.');
     }
 
+    invalidateQueryCache('catalog:');
     return {
       id: data.media.id,
       serviceId: data.media.service_id ?? serviceId,
@@ -511,6 +558,7 @@ export async function uploadAdminServiceMedia(
     );
   }
 
+  invalidateQueryCache('catalog:');
   return {
     id: registerData.media.id,
     serviceId: registerData.media.service_id ?? serviceId,
@@ -537,4 +585,5 @@ export async function deleteAdminServiceMedia(
   if (!response.ok || !data.ok) {
     throw new Error(data.error ?? 'Não foi possível remover a mídia.');
   }
+  invalidateQueryCache('catalog:');
 }

@@ -21,7 +21,15 @@ import {
   SERVER_MAX_MEDIA_BYTES,
   validateServiceWritePayload,
 } from '../../server/lib/mediaValidation.ts';
-import { syncAvailabilityPeriodsFromSettings } from '../../server/lib/availabilitySync.ts';
+import {
+  clearAvailabilitySyncCache,
+  syncAvailabilityPeriodsFromSettings,
+} from '../../server/lib/availabilitySync.ts';
+import {
+  getCachedNormalizedSettingsRow,
+  invalidateBusinessSettingsCache,
+  primeBusinessSettingsCache,
+} from '../../server/lib/settingsCache.ts';
 import {
   businessSettingsRowToData,
   normalizeAppointmentDbRow,
@@ -187,16 +195,8 @@ export default async function handler(
   // GET: lista agendamentos/reservas, configurações de horários ou catálogo de serviços
   if (method === 'GET') {
     if (resource === 'settings') {
-      const { data: settingsRow } = await supabaseAdmin
-        .from('business_settings')
-        .select('*')
-        .limit(1)
-        .maybeSingle();
-
-      const normalizedSettings = normalizeBusinessSettingsDbRow(
-        settingsRow as Record<string, unknown> | null,
-      );
-      await syncAvailabilityPeriodsFromSettings(
+      const normalizedSettings = await getCachedNormalizedSettingsRow(supabaseAdmin);
+      void syncAvailabilityPeriodsFromSettings(
         supabaseAdmin,
         businessSettingsRowToData(normalizedSettings),
       ).catch(() => undefined);
@@ -213,11 +213,13 @@ export default async function handler(
         supabaseAdmin
           .from('profiles')
           .select('id, full_name, phone, email, role, is_active')
-          .order('full_name', { ascending: true }),
+          .order('full_name', { ascending: true })
+          .limit(300),
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .limit(200),
       ]);
 
       res.status(200).json({
@@ -272,20 +274,23 @@ export default async function handler(
           .from('appointments')
           .select('*')
           .order('scheduled_date', { ascending: false })
-          .order('start_time', { ascending: false });
+          .order('start_time', { ascending: false })
+          .limit(250);
         if (!primary.error) return primary;
 
         const byAppointmentDate = await supabaseAdmin
           .from('appointments')
           .select('*')
           .order('appointment_date', { ascending: false })
-          .order('start_time', { ascending: false });
+          .order('start_time', { ascending: false })
+          .limit(250);
         if (!byAppointmentDate.error) return byAppointmentDate;
 
         return supabaseAdmin
           .from('appointments')
           .select('*')
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false })
+          .limit(250);
       };
 
       const [
@@ -294,39 +299,40 @@ export default async function handler(
         preRegRes,
         renewalsRes,
         servicesRes,
-        settingsRes,
+        normalizedSettings,
         blocksRes,
       ] = await Promise.all([
         fetchAppointmentsResilient(),
         supabaseAdmin
           .from('profiles')
           .select('id, full_name, phone, email, role')
-          .order('full_name', { ascending: true }),
+          .order('full_name', { ascending: true })
+          .limit(300),
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .limit(200),
         supabaseAdmin
           .from('appointment_renewal_requests')
           .select('*')
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .limit(100),
         supabaseAdmin
           .from('services')
           .select(
             'id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
           )
-          .order('name', { ascending: true }),
-        supabaseAdmin
-          .from('business_settings')
-          .select('*')
-          .limit(1)
-          .maybeSingle(),
+          .order('name', { ascending: true })
+          .limit(150),
+        getCachedNormalizedSettingsRow(supabaseAdmin),
         supabaseAdmin
           .from('blocked_times')
           .select(
             'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
           )
-          .order('start_date', { ascending: true }),
+          .order('start_date', { ascending: true })
+          .limit(150),
       ]);
 
       if (appointmentsRes.error) {
@@ -352,15 +358,11 @@ export default async function handler(
         : (renewalsRes.data ?? []).map((row) =>
             normalizeRenewalDbRow(row as Record<string, unknown>),
           );
-      const normalizedSettings = normalizeBusinessSettingsDbRow(
-        settingsRes.error
-          ? null
-          : (settingsRes.data as Record<string, unknown> | null),
-      );
       const services = servicesRes.error ? [] : (servicesRes.data ?? []);
       const blocks = blocksRes.error ? [] : (blocksRes.data ?? []);
 
-      await syncAvailabilityPeriodsFromSettings(
+      // Sincronização leve em background (usa cache de assinatura de 60s)
+      void syncAvailabilityPeriodsFromSettings(
         supabaseAdmin,
         businessSettingsRowToData(normalizedSettings),
       ).catch(() => undefined);
@@ -416,17 +418,39 @@ export default async function handler(
       return;
     }
 
-    let { data: categories, error: catError } = await supabaseAdmin
-      .from('service_categories')
-      .select('id, name, slug, sort_order, is_active')
-      .order('sort_order', { ascending: true });
+    const [
+      { data: initialCategories, error: catError },
+      { data: services, error: svcError },
+      { data: media, error: mediaError },
+    ] = await Promise.all([
+      supabaseAdmin
+        .from('service_categories')
+        .select('id, name, slug, sort_order, is_active')
+        .order('sort_order', { ascending: true })
+        .limit(50),
+      supabaseAdmin
+        .from('services')
+        .select(
+          'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, created_at, updated_at',
+        )
+        .order('is_featured', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(200),
+      supabaseAdmin
+        .from('service_media')
+        .select('id, service_id, media_url, media_type, sort_order, created_at')
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true })
+        .limit(500),
+    ]);
 
     if (catError) {
       res.status(500).json({ error: 'Falha ao carregar categorias de serviços.' });
       return;
     }
 
-    if (!categories || categories.length === 0) {
+    let categories = initialCategories ?? [];
+    if (categories.length === 0) {
       const { data: seeded } = await supabaseAdmin
         .from('service_categories')
         .upsert(DEFAULT_CATEGORIES.map((item) => ({ ...item })), {
@@ -437,22 +461,6 @@ export default async function handler(
       categories = seeded ?? [];
     }
 
-    const [{ data: services, error: svcError }, { data: media, error: mediaError }] =
-      await Promise.all([
-        supabaseAdmin
-          .from('services')
-          .select(
-            'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, created_at, updated_at',
-          )
-          .order('is_featured', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabaseAdmin
-          .from('service_media')
-          .select('id, service_id, media_url, media_type, sort_order, created_at')
-          .order('sort_order', { ascending: true })
-          .order('created_at', { ascending: true }),
-      ]);
-
     if (svcError || mediaError) {
       res.status(500).json({ error: 'Falha ao carregar o catálogo de serviços.' });
       return;
@@ -460,7 +468,7 @@ export default async function handler(
 
     res.status(200).json({
       ok: true,
-      categories: categories ?? [],
+      categories,
       services: services ?? [],
       media: media ?? [],
     });
@@ -1249,12 +1257,16 @@ export default async function handler(
       }
 
       const savedSettings = normalizeBusinessSettingsDbRow(savedRaw);
+      invalidateBusinessSettingsCache();
+      primeBusinessSettingsCache(savedSettings);
+      clearAvailabilitySyncCache();
 
       // Sincroniza imediatamente `availability_periods` (Manhã, Tarde e Noite)
       // para que `get_available_slots` e `create_appointment` reflitam os novos horários.
       await syncAvailabilityPeriodsFromSettings(
         supabaseAdmin,
         businessSettingsRowToData(savedSettings),
+        { force: true },
       ).catch((syncErr) => {
         console.error('[admin/services] Falha ao sincronizar availability_periods:', syncErr);
       });

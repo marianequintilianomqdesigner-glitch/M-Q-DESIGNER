@@ -29,20 +29,26 @@ export interface PwaInstallManagerState {
   readonly isInstalled: boolean;
   readonly installedAt: string | null;
   readonly installedAtFormatted: string;
+  readonly installedPlatform: InstallTargetPlatform | null;
   readonly appVersion: string;
   readonly canNativePrompt: boolean;
   readonly mismatchWarning: string | null;
   readonly installFeedback: string | null;
   readonly iosGuideOpen: boolean;
+  readonly installedStatusModalOpen: boolean;
   readonly handleInstallClick: (target: InstallTargetPlatform) => Promise<void>;
   readonly confirmManualInstall: () => void;
   readonly dismissMismatch: () => void;
   readonly closeIosGuide: () => void;
+  readonly closeInstalledStatusModal: () => void;
 }
 
 /**
- * Gerenciador inteligente de instalação PWA (Android, iOS, Windows) +
- * verificação silenciosa de novas versões via `/version.json?t=...` e Service Worker.
+ * Gerenciador inteligente de instalação PWA (Android, iOS, Windows):
+ * - Mantém os 3 ícones (Android, iOS, Windows) sempre visíveis na barra.
+ * - Ao clicar no ícone do sistema operacional instalado, abre a tela de status
+ *   exibindo "Aplicativo Instalado", data, hora e versão.
+ * - Também faz verificação silenciosa de novas versões via `/version.json`.
  */
 export function usePwaInstallManager(): PwaInstallManagerState {
   const [platform] = useState<DevicePlatform>(() => {
@@ -69,28 +75,51 @@ export function usePwaInstallManager(): PwaInstallManagerState {
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     return readLiveStandaloneMode() || Boolean(readStoredInstallTimestamp());
   });
+  const [installedPlatform, setInstalledPlatform] =
+    useState<InstallTargetPlatform | null>(() =>
+      platform === 'android' || platform === 'ios' || platform === 'windows'
+        ? platform
+        : null,
+    );
   const [canNativePrompt, setCanNativePrompt] = useState<boolean>(() =>
     Boolean(getCapturedDeferredPrompt()),
   );
   const [mismatchWarning, setMismatchWarning] = useState<string | null>(null);
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
   const [iosGuideOpen, setIosGuideOpen] = useState<boolean>(false);
+  const [installedStatusModalOpen, setInstalledStatusModalOpen] =
+    useState<boolean>(false);
   const lastVersionCheckRef = useRef<number>(0);
 
-  const markInstalledNow = useCallback(() => {
-    const existing = readStoredInstallTimestamp();
-    const iso = existing ?? new Date().toISOString();
-    if (!existing) {
-      persistPwaInstallRecord(iso);
-    }
-    clearCapturedDeferredPrompt();
-    setInstalledAt(iso);
-    setIsInstalled(true);
-    setCanNativePrompt(false);
-    setMismatchWarning(null);
-    setInstallFeedback(null);
-    setIosGuideOpen(false);
-  }, []);
+  const markInstalledNow = useCallback(
+    (target?: InstallTargetPlatform, openStatusModal = true) => {
+      const existing = readStoredInstallTimestamp();
+      const iso = existing ?? new Date().toISOString();
+      if (!existing) {
+        persistPwaInstallRecord(iso);
+      }
+      clearCapturedDeferredPrompt();
+      setInstalledAt(iso);
+      setIsInstalled(true);
+      if (target) {
+        setInstalledPlatform(target);
+      } else if (
+        platform === 'android' ||
+        platform === 'ios' ||
+        platform === 'windows'
+      ) {
+        setInstalledPlatform(platform);
+      }
+      setCanNativePrompt(false);
+      setMismatchWarning(null);
+      setInstallFeedback(null);
+      setIosGuideOpen(false);
+      if (openStatusModal) {
+        setInstalledStatusModalOpen(true);
+      }
+    },
+    [platform],
+  );
 
   // Sincroniza estado com listeners globais (capturados antes do Splash), display-mode e storage
   useEffect(() => {
@@ -112,8 +141,6 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         } else {
           setInstalledAt(stored);
         }
-        setMismatchWarning(null);
-        setInstallFeedback(null);
       } else if (stored) {
         setIsInstalled(true);
         setInstalledAt(stored);
@@ -157,7 +184,7 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         .getInstalledRelatedApps()
         .then((apps) => {
           if (Array.isArray(apps) && apps.length > 0) {
-            markInstalledNow();
+            markInstalledNow(undefined, false);
           }
         })
         .catch(() => undefined);
@@ -231,13 +258,31 @@ export function usePwaInstallManager(): PwaInstallManagerState {
       setMismatchWarning(null);
       setInstallFeedback(null);
 
+      const isDesktopFallbackInstalled =
+        (isInstalled || isStandalone) &&
+        platform === 'other' &&
+        target === 'windows';
+
       const evaluation = evaluateInstallTargetClick(platform, target);
-      if (!evaluation.compatible) {
+      if (!evaluation.compatible && !isDesktopFallbackInstalled) {
         setMismatchWarning(evaluation.message);
         return;
       }
 
-      if (evaluation.action === 'ios_guide') {
+      // Se o aplicativo já estiver instalado neste dispositivo, abrir a tela de status instalado
+      if (isInstalled || isStandalone) {
+        const existing = readStoredInstallTimestamp();
+        if (!existing) {
+          const nowIso = new Date().toISOString();
+          persistPwaInstallRecord(nowIso);
+          setInstalledAt(nowIso);
+        }
+        setInstalledPlatform(target);
+        setInstalledStatusModalOpen(true);
+        return;
+      }
+
+      if (evaluation.compatible && evaluation.action === 'ios_guide') {
         setIosGuideOpen(true);
         return;
       }
@@ -249,7 +294,7 @@ export function usePwaInstallManager(): PwaInstallManagerState {
           await promptEvent.prompt();
           const choice = await promptEvent.userChoice;
           if (choice.outcome === 'accepted') {
-            markInstalledNow();
+            markInstalledNow(target, true);
           } else {
             setInstallFeedback(
               'Instalação cancelada. Você pode instalar novamente quando desejar.',
@@ -271,7 +316,7 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         );
       }
     },
-    [markInstalledNow, platform],
+    [isInstalled, isStandalone, markInstalledNow, platform],
   );
 
   return {
@@ -280,17 +325,20 @@ export function usePwaInstallManager(): PwaInstallManagerState {
     isInstalled,
     installedAt,
     installedAtFormatted: formatInstallDateTimeBR(installedAt),
+    installedPlatform,
     appVersion: APP_VERSION,
     canNativePrompt,
     mismatchWarning,
     installFeedback,
     iosGuideOpen,
+    installedStatusModalOpen,
     handleInstallClick,
-    confirmManualInstall: markInstalledNow,
+    confirmManualInstall: () => markInstalledNow(undefined, true),
     dismissMismatch: () => {
       setMismatchWarning(null);
       setInstallFeedback(null);
     },
     closeIosGuide: () => setIosGuideOpen(false),
+    closeInstalledStatusModal: () => setInstalledStatusModalOpen(false),
   };
 }

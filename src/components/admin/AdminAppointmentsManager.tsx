@@ -20,6 +20,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   createAdminAppointment,
@@ -28,6 +29,7 @@ import {
   decideAdminRenewalRequest,
   deleteAdminAppointment,
   fetchAdminAppointments,
+  peekCachedAdminAppointments,
   updateAdminAppointment,
   type AdminClientOption,
   type AdminServiceOption,
@@ -42,6 +44,7 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { paginateItems } from '../../utils/pagination';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
@@ -60,6 +63,7 @@ import {
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import { formatPhone, isValidPhone } from '../../utils/validators';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
 
@@ -112,25 +116,51 @@ function statusTextColor(status: AppointmentStatus): string {
 export function AdminAppointmentsManager({
   sessionToken,
 }: AdminAppointmentsManagerProps) {
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
-  const [blocks, setBlocks] = useState<BlockedTimeRecord[]>([]);
-  const [clients, setClients] = useState<AdminClientOption[]>([]);
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const initialCache = useMemo(
+    () => peekCachedAdminAppointments(sessionToken),
+    [sessionToken],
+  );
+
+  const [appointments, setAppointments] = useState<AppointmentRecord[]>(
+    () => initialCache?.appointments ?? [],
+  );
+  const [blocks, setBlocks] = useState<BlockedTimeRecord[]>(
+    () => initialCache?.blocks ?? [],
+  );
+  const [clients, setClients] = useState<AdminClientOption[]>(
+    () => initialCache?.clients ?? [],
+  );
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
-  >([]);
+  >(() => initialCache?.preRegisteredClients ?? []);
   const [renewalRequests, setRenewalRequests] = useState<
     AppointmentRenewalRequestRecord[]
-  >([]);
-  const [services, setServices] = useState<AdminServiceOption[]>([]);
-  const [settings, setSettings] = useState<BusinessSettingsData>(
-    DEFAULT_BUSINESS_SETTINGS,
+  >(() => initialCache?.renewalRequests ?? []);
+  const [services, setServices] = useState<AdminServiceOption[]>(
+    () => initialCache?.services ?? [],
   );
-  const [loading, setLoading] = useState<boolean>(true);
+  const [settings, setSettings] = useState<BusinessSettingsData>(
+    () => initialCache?.settings ?? DEFAULT_BUSINESS_SETTINGS,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCache);
 
   const [viewMode, setViewMode] = useState<AgendaViewMode>('day');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [selectedWeekIso, setSelectedWeekIso] = useState<string>(
+    () => getLocalIsoDate(),
+  );
+  const [activeShiftMobile, setActiveShiftMobile] =
+    useState<ServicePeriod>('morning');
+  const [shiftPages, setShiftPages] = useState<Record<ServicePeriod, number>>({
+    morning: 1,
+    afternoon: 1,
+    night: 1,
+  });
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
 
@@ -183,40 +213,47 @@ export function AdminAppointmentsManager({
     readonly message: string;
   } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetchAdminAppointments(sessionToken);
-      setAppointments(res.appointments);
-      setBlocks(res.blocks);
-      setClients(res.clients);
-      setPreRegisteredClients(res.preRegisteredClients);
-      setRenewalRequests(res.renewalRequests);
-      setServices(res.services);
-      setSettings(res.settings);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar agendamentos do estúdio.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionToken]);
+  const loadData = useCallback(
+    async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setLoading(true);
+      }
+      try {
+        const res = await fetchAdminAppointments(sessionToken, {
+          forceRefresh: options.forceRefresh,
+        });
+        setAppointments(res.appointments);
+        setBlocks(res.blocks);
+        setClients(res.clients);
+        setPreRegisteredClients(res.preRegisteredClients);
+        setRenewalRequests(res.renewalRequests);
+        setServices(res.services);
+        setSettings(res.settings);
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao carregar agendamentos do estúdio.',
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [sessionToken],
+  );
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadData({ silent: Boolean(initialCache) });
+  }, [loadData, initialCache]);
 
-  // Sincronização gratuita automática de atrasos ao abrir e a cada 60s com aba ativa
+  // Sincronização gratuita automática de atrasos após carregamento inicial
   useSyncOverdueAppointments({
     enabled: true,
     sessionToken,
     onSynced: () => {
-      void loadData();
+      void loadData({ forceRefresh: true, silent: true });
     },
   });
 
@@ -272,6 +309,20 @@ export function AdminAppointmentsManager({
     [dateFilter],
   );
 
+  useEffect(() => {
+    if (
+      weekDays.length > 0 &&
+      !weekDays.some((day) => day.iso === selectedWeekIso)
+    ) {
+      setSelectedWeekIso(weekDays[0].iso);
+    }
+  }, [weekDays, selectedWeekIso]);
+
+  useEffect(() => {
+    setPage(1);
+    setShiftPages({ morning: 1, afternoon: 1, night: 1 });
+  }, [viewMode, statusFilter, dateFilter, searchQuery, activeShiftMobile, selectedWeekIso]);
+
   const appointmentsByShift = useMemo(() => {
     const grouped: Record<ServicePeriod, AppointmentRecord[]> = {
       morning: [],
@@ -284,6 +335,34 @@ export function AdminAppointmentsManager({
     }
     return grouped;
   }, [filteredAppointments]);
+
+  const daySlice = useMemo(
+    () => paginateItems(filteredAppointments, page, isDesktop ? 5 : 3),
+    [filteredAppointments, page, isDesktop],
+  );
+
+  const renewalsSlice = useMemo(
+    () => paginateItems(renewalRequests, page, isDesktop ? 4 : 1),
+    [renewalRequests, page, isDesktop],
+  );
+
+  const selectedWeekDayAppointments = useMemo(
+    () =>
+      filteredAppointments
+        .filter((apt) => apt.scheduledDate === selectedWeekIso)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    [filteredAppointments, selectedWeekIso],
+  );
+
+  const mobileWeekSlice = useMemo(
+    () => paginateItems(selectedWeekDayAppointments, page, 2),
+    [selectedWeekDayAppointments, page],
+  );
+
+  const mobileShiftSlice = useMemo(
+    () => paginateItems(appointmentsByShift[activeShiftMobile], page, 2),
+    [appointmentsByShift, activeShiftMobile, page],
+  );
 
   const openCreateModal = (presetPreRegisteredId?: string) => {
     const firstClient = clients[0];
@@ -682,73 +761,29 @@ export function AdminAppointmentsManager({
   return (
     <div
       data-testid="admin-appointments-manager"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 lg:p-6"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4 lg:gap-4 lg:p-5"
     >
-      {/* Cabeçalho fixo com resumo real da agenda + filtros */}
-      <div className="mb-3 flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 sm:mb-4 sm:gap-3 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl">
-              Gestão de Agenda e Reservas
-            </h1>
-            <p className="mt-0.5 font-mono text-xs text-mq-muted tabular-nums">
-              Hoje: {stats.todayCount} · Pendentes: {stats.pendingCount} ·
-              Confirmados: {stats.confirmedCount} · Previsto:{' '}
-              <span className="text-mq-gold">
-                {formatPriceBRL(stats.activeRevenue)}
-              </span>
-            </p>
+      {/* Cabeçalho executivo em 2 faixas organizadas e zero overflow */}
+      <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
+        {/* Linha 1: Título + KPIs à esquerda | Ações rápidas à direita */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
+          <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+                Gestão de Agenda e Reservas
+              </h1>
+              <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
+                Hoje: <strong className="text-mq-white">{stats.todayCount}</strong> · Pend:{' '}
+                <strong className="text-mq-white">{stats.pendingCount}</strong> · Conf:{' '}
+                <strong className="text-mq-white">{stats.confirmedCount}</strong> ·{' '}
+                <strong className="text-mq-gold">
+                  {formatPriceBRL(stats.activeRevenue)}
+                </strong>
+              </p>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Alternador de visão: Diária, Semanal, Turnos e Renovações */}
-            <div
-              role="group"
-              aria-label="Modo de visualização da agenda"
-              className="flex items-center rounded-lg border border-mq-border bg-mq-black p-0.5"
-            >
-              {(
-                [
-                  { id: 'day', label: 'Diária', icon: List },
-                  { id: 'week', label: 'Semanal', icon: CalendarDays },
-                  { id: 'shifts', label: 'Turnos', icon: Sun },
-                  { id: 'renewals', label: 'Renovações', icon: AlertTriangle },
-                ] as const
-              ).map((mode) => {
-                const Icon = mode.icon;
-                const active = viewMode === mode.id;
-                const showBadge =
-                  mode.id === 'renewals' && pendingRenewalsCount > 0;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    data-testid={`agenda-view-${mode.id}`}
-                    onClick={() => setViewMode(mode.id)}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
-                      active
-                        ? 'bg-mq-gold text-mq-black'
-                        : 'text-mq-muted hover:text-mq-white'
-                    }`}
-                  >
-                    <Icon size={13} aria-hidden="true" />
-                    <span>{mode.label}</span>
-                    {showBadge && (
-                      <span
-                        className={`ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
-                          active
-                            ? 'bg-mq-black text-mq-gold'
-                            : 'bg-amber-400 text-mq-black'
-                        }`}
-                      >
-                        {pendingRenewalsCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
+          <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -756,33 +791,37 @@ export function AdminAppointmentsManager({
                 setPreRegModalOpen(true);
               }}
               data-testid="open-prereg-modal-btn"
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap shrink-0 sm:min-h-[44px]"
+              aria-label="Pré-cadastro rápido"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap lg:h-10 lg:px-3"
             >
-              <UserPlus size={15} aria-hidden="true" />
-              <span>Pré-cadastro</span>
+              <UserPlus size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Pré-cadastro</span>
             </button>
 
             <button
               type="button"
               onClick={() => setBlockModalOpen(true)}
               data-testid="open-quick-block-btn"
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap shrink-0 sm:min-h-[44px]"
+              aria-label="Bloqueios de agenda"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
             >
-              <CalendarOff size={15} aria-hidden="true" />
-              <span>Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}</span>
+              <CalendarOff size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">
+                Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                void loadData();
+                void loadData({ forceRefresh: true });
               }}
               disabled={loading}
               aria-label="Atualizar agendamentos"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:h-11 sm:w-11"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
             >
               <RefreshCw
-                size={15}
+                size={14}
                 className={loading ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
@@ -792,63 +831,92 @@ export function AdminAppointmentsManager({
               type="button"
               data-testid="open-create-appointment-btn"
               onClick={() => openCreateModal()}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 sm:min-h-[44px] sm:px-4"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap lg:h-10 lg:px-3.5"
             >
-              <Plus size={15} aria-hidden="true" />
-              <span>Novo agendamento</span>
+              <Plus size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Novo agendamento</span>
+              <span className="sm:hidden">Novo</span>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        {/* Linha 2: Modo de visão + filtros compactos sem overflow */}
+        <div className="flex flex-col gap-2 border-t border-mq-border/70 pt-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div
-            role="tablist"
-            aria-label="Filtrar agendamentos por status"
-            className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="group"
+            aria-label="Modo de visualização da agenda"
+            className="grid grid-cols-4 items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 lg:inline-flex"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={statusFilter === 'todos'}
-              onClick={() => setStatusFilter('todos')}
-              className={`inline-flex min-h-[36px] items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                statusFilter === 'todos'
-                  ? 'border-mq-gold bg-mq-gold text-mq-black'
-                  : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              Todos ({appointments.length})
-            </button>
-            {APPOINTMENT_STATUS_ORDER.map((status) => (
-              <button
-                key={status}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === status}
-                onClick={() => setStatusFilter(status)}
-                className={`inline-flex min-h-[36px] items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  statusFilter === status
-                    ? 'border-mq-gold bg-mq-gold text-mq-black'
-                    : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                {APPOINTMENT_STATUS_LABELS[status]}
-              </button>
-            ))}
+            {(
+              [
+                { id: 'day', label: 'Diária', icon: List },
+                { id: 'week', label: 'Semanal', icon: CalendarDays },
+                { id: 'shifts', label: 'Turnos', icon: Sun },
+                { id: 'renewals', label: 'Renovações', icon: AlertTriangle },
+              ] as const
+            ).map((mode) => {
+              const Icon = mode.icon;
+              const active = viewMode === mode.id;
+              const showBadge =
+                mode.id === 'renewals' && pendingRenewalsCount > 0;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  data-testid={`agenda-view-${mode.id}`}
+                  onClick={() => setViewMode(mode.id)}
+                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap lg:px-3 ${
+                    active
+                      ? 'bg-mq-gold text-mq-black'
+                      : 'text-mq-muted hover:text-mq-white'
+                  }`}
+                >
+                  <Icon size={12} aria-hidden="true" className="hidden sm:block" />
+                  <span className="truncate">{mode.label}</span>
+                  {showBadge && (
+                    <span
+                      className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
+                        active
+                          ? 'bg-mq-black text-mq-gold'
+                          : 'bg-amber-400 text-mq-black'
+                      }`}
+                    >
+                      {pendingRenewalsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+          <div className="grid grid-cols-3 gap-1.5 lg:flex lg:items-center lg:gap-2">
+            <select
+              aria-label="Filtrar agendamentos por status"
+              data-testid="agenda-status-select"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 text-[11px] font-medium text-mq-white focus:border-mq-gold focus:outline-none lg:w-44 lg:px-2.5 lg:text-xs"
+            >
+              <option value="todos">Todos ({appointments.length})</option>
+              {APPOINTMENT_STATUS_ORDER.map((status) => (
+                <option key={status} value={status}>
+                  {APPOINTMENT_STATUS_LABELS[status]}
+                </option>
+              ))}
+            </select>
+
             <input
               type="date"
               aria-label="Filtrar por data"
               value={dateFilter}
               onChange={(event) => setDateFilter(event.target.value)}
-              className="h-10 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:px-3"
+              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
             />
-            <div className="relative min-w-0 sm:w-56">
+
+            <div className="relative min-w-0 lg:w-48">
               <Search
-                size={14}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted sm:left-3"
+                size={13}
+                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
                 aria-hidden="true"
               />
               <input
@@ -857,7 +925,7 @@ export function AdminAppointmentsManager({
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Buscar..."
                 aria-label="Buscar agendamento"
-                className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:pr-3"
+                className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2 pl-7 text-[11px] text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:pr-2.5 lg:pl-8 lg:text-xs"
               />
             </div>
           </div>
@@ -866,82 +934,93 @@ export function AdminAppointmentsManager({
         {feedback && (
           <div
             role="alert"
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
               feedback.type === 'error'
                 ? 'border-red-400/50 bg-red-950/40 text-red-200'
                 : 'border-mq-gold/50 bg-mq-gold/10 text-mq-white'
             }`}
           >
-            {feedback.type === 'error' ? (
-              <AlertCircle
-                size={15}
-                className="mt-0.5 shrink-0 text-red-300"
-                aria-hidden="true"
-              />
-            ) : (
-              <CheckCircle2
-                size={15}
-                className="mt-0.5 shrink-0 text-mq-gold"
-                aria-hidden="true"
-              />
-            )}
-            <span>{feedback.message}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              {feedback.type === 'error' ? (
+                <AlertCircle
+                  size={14}
+                  className="shrink-0 text-red-300"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CheckCircle2
+                  size={14}
+                  className="shrink-0 text-mq-gold"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">{feedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              aria-label="Fechar aviso"
+              className="shrink-0 text-mq-muted hover:text-mq-white"
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
           </div>
         )}
       </div>
 
-      {/* Conteúdo principal da agenda (Diária, Semanal ou por Turnos) com scroll interno isolado */}
+      {/* Área principal 100% sem rolagem — paginação limpa via ZeroScrollPager */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
-        <div className="mq-scroll-isolated min-h-0 flex-1">
-          {loading ? (
-            <p className="py-12 text-center text-sm text-mq-muted">
+        {loading ? (
+          <div className="flex flex-1 items-center justify-center p-6">
+            <p className="text-sm text-mq-muted">
               Carregando agenda do estúdio...
             </p>
-          ) : viewMode === 'renewals' ? (
-            <div
-              data-testid="admin-renewals-view"
-              className="space-y-3 p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mq-border pb-3">
-                <div>
-                  <h2 className="font-display text-base font-semibold text-mq-white">
-                    Solicitações de Renovação por Atraso
-                  </h2>
-                  <p className="text-xs text-mq-muted">
-                    Tolerância ativa: {settings.lateToleranceMinutes} min.
-                    Escolha encaixar em novo horário ou solicitar novo agendamento.
-                  </p>
-                </div>
-                <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                  {pendingRenewalsCount} pendente(s)
-                </span>
+          </div>
+        ) : viewMode === 'renewals' ? (
+          <div
+            data-testid="admin-renewals-view"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4 py-2.5">
+              <div className="min-w-0">
+                <h2 className="truncate font-display text-sm font-semibold text-mq-white lg:text-base">
+                  Solicitações de Renovação por Atraso
+                </h2>
+                <p className="truncate text-[11px] text-mq-muted">
+                  Tolerância ativa: {settings.lateToleranceMinutes} min.
+                </p>
               </div>
+              <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                {pendingRenewalsCount} pendente(s)
+              </span>
+            </div>
 
+            <div className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden p-3 lg:p-4">
               {renewalRequests.length === 0 ? (
-                <p className="py-10 text-center text-xs text-mq-muted">
+                <p className="text-center text-xs text-mq-muted">
                   Nenhuma solicitação de renovação registrada até o momento.
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  {renewalRequests.map((reqItem) => {
+                  {renewalsSlice.items.map((reqItem) => {
                     const isPending = reqItem.status === 'pending';
                     return (
                       <div
                         key={reqItem.id}
                         data-testid="admin-renewal-card"
-                        className={`rounded-xl border p-4 ${
+                        className={`rounded-xl border p-3.5 ${
                           isPending
                             ? 'border-amber-400/50 bg-mq-black'
                             : 'border-mq-border bg-mq-black/60'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-xs font-semibold text-mq-white">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-mq-white">
                               {reqItem.clientName ?? 'Cliente'}
                               {reqItem.clientPhone ? ` · ${reqItem.clientPhone}` : ''}
                             </p>
-                            <p className="mt-0.5 text-xs text-mq-gold">
+                            <p className="mt-0.5 truncate text-xs text-mq-gold">
                               {reqItem.serviceName ?? 'Serviço'}
                             </p>
                             {reqItem.scheduledDate && (
@@ -953,7 +1032,7 @@ export function AdminAppointmentsManager({
                             )}
                           </div>
                           <span
-                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                            className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
                               reqItem.status === 'pending'
                                 ? 'border-amber-400/50 bg-amber-950/40 text-amber-200'
                                 : reqItem.status === 'reschedule_late'
@@ -962,21 +1041,21 @@ export function AdminAppointmentsManager({
                             }`}
                           >
                             {reqItem.status === 'pending'
-                              ? 'Aguardando decisão'
+                              ? 'Aguardando'
                               : reqItem.status === 'reschedule_late'
-                                ? 'Reagendado com atraso'
-                                : 'Novo agendamento solicitado'}
+                                ? 'Reagendado'
+                                : 'Novo agend.'}
                           </span>
                         </div>
 
                         {reqItem.justification && (
-                          <p className="mt-2.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white/90">
+                          <p className="mt-2 line-clamp-2 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 py-1.5 text-[11px] text-mq-white/90">
                             &ldquo;{reqItem.justification}&rdquo;
                           </p>
                         )}
 
                         {isPending ? (
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <div className="mt-2.5 grid grid-cols-2 gap-2">
                             <button
                               type="button"
                               disabled={renewalBusy}
@@ -987,10 +1066,10 @@ export function AdminAppointmentsManager({
                                 setRenewalTime('14:00');
                                 setRenewalNote('');
                               }}
-                              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                              className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
-                              <Clock size={14} aria-hidden="true" />
-                              <span>Reagendar com Atraso</span>
+                              <Clock size={13} aria-hidden="true" />
+                              <span className="truncate">Reagendar</span>
                             </button>
                             <button
                               type="button"
@@ -999,15 +1078,15 @@ export function AdminAppointmentsManager({
                               onClick={() => {
                                 void handleDecideRenewalRequireNew(reqItem);
                               }}
-                              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
+                              className="inline-flex h-9 items-center justify-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
                             >
-                              <MessageCircle size={14} aria-hidden="true" />
-                              <span>Pedir Novo Agendamento</span>
+                              <MessageCircle size={13} aria-hidden="true" />
+                              <span className="truncate">Pedir Novo</span>
                             </button>
                           </div>
                         ) : (
                           reqItem.adminNote && (
-                            <p className="mt-2 text-[11px] text-mq-muted">
+                            <p className="mt-2 line-clamp-1 text-[11px] text-mq-muted">
                               Decisão: {reqItem.adminNote}
                             </p>
                           )
@@ -1018,377 +1097,600 @@ export function AdminAppointmentsManager({
                 </div>
               )}
             </div>
-          ) : viewMode === 'week' ? (
-            <div
-              data-testid="admin-agenda-week-view"
-              className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-7"
-            >
-              {weekDays.map((day) => {
-                const dayItems = filteredAppointments
-                  .filter((apt) => apt.scheduledDate === day.iso)
-                  .sort((a, b) => a.startTime.localeCompare(b.startTime));
-                const dayBlocks = blocks.filter(
-                  (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
-                );
-                const isToday = day.iso === getLocalIsoDate();
-                return (
-                  <div
-                    key={day.iso}
-                    className={`flex flex-col rounded-xl border p-2.5 ${
-                      isToday
-                        ? 'border-mq-gold/65 bg-mq-black'
-                        : 'border-mq-border bg-mq-black/60'
-                    }`}
-                  >
-                    <div className="mb-2 flex items-center justify-between border-b border-mq-border pb-1.5">
-                      <div>
-                        <p className="text-[11px] font-semibold uppercase text-mq-gold">
-                          {day.weekday}
-                        </p>
-                        <p className="font-mono text-xs font-bold text-mq-white tabular-nums">
-                          {day.shortDate}
-                        </p>
-                      </div>
-                      <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                        {dayItems.length}
-                      </span>
-                    </div>
 
-                    {dayBlocks.length > 0 && (
-                      <p className="mb-2 rounded border border-amber-400/40 bg-amber-950/35 px-2 py-1 text-[10px] font-medium text-amber-200">
-                        {dayBlocks.length} bloqueio(s) ativo(s)
-                      </p>
-                    )}
-
-                    {dayItems.length === 0 ? (
-                      <p className="py-4 text-center text-[11px] text-mq-muted/70">
-                        Livre
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {dayItems.map((apt) => (
-                          <button
-                            key={apt.id}
-                            type="button"
-                            onClick={() => openEditModal(apt)}
-                            className="w-full rounded-lg border border-mq-border bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold/60"
-                          >
-                            <p className="font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
-                              {apt.startTime}–{apt.endTime}
-                            </p>
-                            <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
-                              {apt.clientName ?? 'Cliente'}
-                            </p>
-                            <p className="truncate text-[11px] text-mq-muted">
-                              {apt.serviceName}
-                            </p>
-                            <p className={`mt-0.5 text-[10px] font-semibold ${statusTextColor(apt.status)}`}>
-                              {APPOINTMENT_STATUS_LABELS[apt.status]}
-                            </p>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : viewMode === 'shifts' ? (
-            <div
-              data-testid="admin-agenda-shifts-view"
-              className="grid grid-cols-1 gap-3 p-3 lg:grid-cols-3"
-            >
-              {(
-                [
-                  { id: 'morning', label: 'Manhã', icon: Sun },
-                  { id: 'afternoon', label: 'Tarde', icon: Sunset },
-                  { id: 'night', label: 'Noite', icon: Moon },
-                ] as const
-              ).map((shift) => {
-                const Icon = shift.icon;
-                const shiftItems = appointmentsByShift[shift.id];
-                return (
-                  <div
-                    key={shift.id}
-                    className="flex flex-col rounded-xl border border-mq-border bg-mq-black/70 p-3"
-                  >
-                    <div className="mb-2.5 flex items-center justify-between border-b border-mq-border pb-2">
-                      <span className="flex items-center gap-2 font-display text-sm font-semibold text-mq-gold">
-                        <Icon size={15} aria-hidden="true" />
-                        {shift.label}
-                      </span>
-                      <span className="font-mono text-xs text-mq-muted tabular-nums">
-                        {shiftItems.length} reserva(s)
-                      </span>
-                    </div>
-
-                    {shiftItems.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-mq-muted/75">
-                        Nenhum atendimento neste turno.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {shiftItems.map((apt) => (
-                          <div
-                            key={apt.id}
-                            className="rounded-lg border border-mq-border bg-mq-charcoal p-3 transition-colors hover:border-mq-gold/55"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                                  {formatDateBR(apt.scheduledDate)} · {apt.startTime}–{apt.endTime}
-                                </p>
-                                <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
-                                  {apt.clientName ?? 'Cliente'} · {apt.serviceName}
-                                </p>
-                                {apt.bookingCode && (
-                                  <p className="font-mono text-[10px] text-mq-muted tabular-nums">
-                                    {apt.bookingCode}
-                                  </p>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(apt)}
-                                aria-label={`Editar reserva ${apt.serviceName}`}
-                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold hover:text-mq-gold"
-                              >
-                                <Pencil size={13} aria-hidden="true" />
-                              </button>
-                            </div>
-                            <div className="mt-2 flex items-center justify-between text-[11px]">
-                              <span className={`font-semibold ${statusTextColor(apt.status)}`}>
-                                {APPOINTMENT_STATUS_LABELS[apt.status]}
-                              </span>
-                              <span className="font-mono font-semibold text-mq-gold tabular-nums">
-                                {formatPriceBRL(apt.price)}
-                              </span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : filteredAppointments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-              <p className="text-sm font-medium text-mq-white">
-                Nenhum agendamento encontrado para este filtro.
-              </p>
-              <p className="mt-1 text-xs text-mq-muted">
-                Ajuste os filtros acima ou clique em &ldquo;Novo agendamento&rdquo;.
-              </p>
-            </div>
-          ) : (
-            <>
-              <table className="hidden w-full border-collapse text-left text-xs lg:table">
-                <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
-                  <tr>
-                    <th className="px-4 py-3">Data / Horário</th>
-                    <th className="px-4 py-3">Cliente</th>
-                    <th className="px-4 py-3">Serviço</th>
-                    <th className="px-4 py-3">Valor</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-mq-border">
-                  {filteredAppointments.map((item) => {
-                    const isBusy = busyRowId === item.id;
-                    return (
-                      <tr
-                        key={item.id}
-                        data-testid="admin-appointment-row"
-                        className="transition-colors hover:bg-mq-black/35"
-                      >
-                        <td className="px-4 py-3 font-mono tabular-nums whitespace-nowrap">
-                          <p className="font-semibold text-mq-white">
-                            {formatDateBR(item.scheduledDate)}
-                          </p>
-                          <p className="text-[11px] text-mq-muted">
-                            {item.startTime} – {item.endTime} (
-                            {formatDuration(item.durationMinutes)})
-                          </p>
-                        </td>
-
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-mq-white">
-                            {item.clientName ?? 'Cliente'}
-                          </p>
-                          {item.clientPhone && (
-                            <p className="font-mono text-[11px] text-mq-muted tabular-nums">
-                              {item.clientPhone}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-mq-white">
-                            {item.serviceName}
-                          </p>
-                          <p className="font-mono text-[10px] text-mq-muted tabular-nums">
-                            {SERVICE_PERIOD_LABELS[item.period ?? derivePeriodFromTime(item.startTime)]}
-                            {item.bookingCode ? ` · ${item.bookingCode}` : ''}
-                            {item.bookingOrigin && item.bookingOrigin !== 'standard'
-                              ? ` · ${BOOKING_ORIGIN_LABELS[item.bookingOrigin]}`
-                              : ''}
-                          </p>
-                          {item.notes && (
-                            <p className="line-clamp-1 max-w-xs text-[11px] text-mq-muted">
-                              {item.notes}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                          {formatPriceBRL(item.price)}
-                        </td>
-
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <span
-                            className={`font-semibold ${statusTextColor(item.status)}`}
-                          >
-                            {APPOINTMENT_STATUS_LABELS[item.status]}
-                          </span>
-                        </td>
-
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {item.status === 'pending' && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleQuickStatus(item, 'confirmed');
-                                }}
-                                aria-label={`Confirmar reserva de ${item.clientName ?? 'cliente'}`}
-                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
-                              >
-                                <Check size={13} aria-hidden="true" />
-                                <span>Confirmar</span>
-                              </button>
-                            )}
-                            {item.status === 'confirmed' && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleQuickStatus(item, 'completed');
-                                }}
-                                aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
-                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-black px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
-                              >
-                                <CheckCircle2 size={13} aria-hidden="true" />
-                                <span>Concluir</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(item)}
-                              aria-label={`Editar reserva ${item.serviceName}`}
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
-                            >
-                              <Pencil size={14} aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => {
-                                void handleDelete(item);
-                              }}
-                              aria-label={`Excluir reserva ${item.serviceName}`}
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
-                            >
-                              <Trash2 size={14} aria-hidden="true" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-
-              {/* Mobile cards */}
-              <div className="divide-y divide-mq-border lg:hidden">
-                {filteredAppointments.map((item) => {
-                  const isBusy = busyRowId === item.id;
+            <ZeroScrollPager
+              page={renewalsSlice.page}
+              totalPages={renewalsSlice.totalPages}
+              totalItems={renewalsSlice.totalItems}
+              startIndex={renewalsSlice.startIndex}
+              endIndex={renewalsSlice.endIndex}
+              itemLabel="solicitações"
+              onPageChange={setPage}
+            />
+          </div>
+        ) : viewMode === 'week' ? (
+          <div
+            data-testid="admin-agenda-week-view"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            {isDesktop ? (
+              <div className="grid min-h-0 flex-1 grid-cols-7 gap-2 overflow-hidden p-3">
+                {weekDays.map((day) => {
+                  const dayItems = filteredAppointments
+                    .filter((apt) => apt.scheduledDate === day.iso)
+                    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+                  const dayBlocks = blocks.filter(
+                    (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
+                  );
+                  const isToday = day.iso === getLocalIsoDate();
+                  const visibleItems = dayItems.slice(0, 3);
+                  const extraCount = Math.max(0, dayItems.length - visibleItems.length);
                   return (
                     <div
-                      key={item.id}
-                      data-testid="admin-appointment-card"
-                      className="space-y-2.5 p-4"
+                      key={day.iso}
+                      className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2.5 ${
+                        isToday
+                          ? 'border-mq-gold/65 bg-mq-black'
+                          : 'border-mq-border bg-mq-black/60'
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-[11px]">
-                            <span
-                              className={`font-semibold ${statusTextColor(item.status)}`}
-                            >
-                              {APPOINTMENT_STATUS_LABELS[item.status]}
-                            </span>
-                            <span className="text-mq-muted">
-                              {' '}
-                              · {formatDateBR(item.scheduledDate)} ·{' '}
-                              {item.startTime}–{item.endTime}
-                            </span>
+                      <div className="mb-2 flex shrink-0 items-center justify-between border-b border-mq-border pb-1.5">
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase text-mq-gold">
+                            {day.weekday}
                           </p>
-                          <h3 className="mt-0.5 truncate text-sm font-semibold text-mq-white">
-                            {item.serviceName}
-                          </h3>
-                          <p className="text-xs text-mq-muted">
-                            {item.clientName ?? 'Cliente'}
-                            {item.clientPhone ? ` · ${item.clientPhone}` : ''}
+                          <p className="font-mono text-xs font-bold text-mq-white tabular-nums">
+                            {day.shortDate}
                           </p>
                         </div>
-                        <span className="font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                          {formatPriceBRL(item.price)}
+                        <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                          {dayItems.length}
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                        {item.status === 'pending' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              void handleQuickStatus(item, 'confirmed');
-                            }}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-3 text-xs font-semibold text-emerald-300"
-                          >
-                            <Check size={13} aria-hidden="true" />
-                            <span>Confirmar</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-white"
-                        >
-                          <Pencil size={13} aria-hidden="true" />
-                          <span>Editar</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            void handleDelete(item);
-                          }}
-                          aria-label={`Excluir reserva ${item.serviceName}`}
-                          className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                        </button>
-                      </div>
+                      {dayBlocks.length > 0 && (
+                        <p className="mb-1.5 shrink-0 truncate rounded border border-amber-400/40 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                          {dayBlocks.length} bloqueio(s)
+                        </p>
+                      )}
+
+                      {dayItems.length === 0 ? (
+                        <div className="flex flex-1 items-center justify-center">
+                          <p className="text-[11px] text-mq-muted/70">Livre</p>
+                        </div>
+                      ) : (
+                        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+                          {visibleItems.map((apt) => (
+                            <button
+                              key={apt.id}
+                              type="button"
+                              onClick={() => openEditModal(apt)}
+                              className="w-full shrink-0 rounded-lg border border-mq-border bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold/60"
+                            >
+                              <p className="font-mono text-[10px] font-semibold text-mq-gold tabular-nums">
+                                {apt.startTime}–{apt.endTime}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] font-semibold text-mq-white">
+                                {apt.clientName ?? 'Cliente'}
+                              </p>
+                              <p className="truncate text-[10px] text-mq-muted">
+                                {apt.serviceName}
+                              </p>
+                            </button>
+                          ))}
+                          {extraCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDateFilter(day.iso);
+                                setViewMode('day');
+                              }}
+                              className="mt-auto w-full shrink-0 rounded-md border border-mq-gold/45 bg-mq-gold/10 py-1 text-center font-mono text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              +{extraCount} ver dia
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <div className="grid shrink-0 grid-cols-7 gap-1 border-b border-mq-border bg-mq-black/70 p-2">
+                  {weekDays.map((day) => {
+                    const selected = day.iso === selectedWeekIso;
+                    const count = filteredAppointments.filter(
+                      (apt) => apt.scheduledDate === day.iso,
+                    ).length;
+                    return (
+                      <button
+                        key={day.iso}
+                        type="button"
+                        onClick={() => setSelectedWeekIso(day.iso)}
+                        className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-center transition-colors ${
+                          selected
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-charcoal text-mq-white'
+                        }`}
+                      >
+                        <span className="text-[9px] font-semibold uppercase">
+                          {day.weekday.slice(0, 3)}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold tabular-nums">
+                          {day.shortDate.slice(0, 2)}
+                        </span>
+                        <span
+                          className={`font-mono text-[9px] tabular-nums ${
+                            selected ? 'text-mq-black/80' : 'text-mq-gold'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
+                  {mobileWeekSlice.items.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center">
+                      <p className="text-xs text-mq-muted">
+                        Nenhum atendimento em {formatDateBR(selectedWeekIso)}.
+                      </p>
+                    </div>
+                  ) : (
+                    mobileWeekSlice.items.map((apt) => (
+                      <button
+                        key={apt.id}
+                        type="button"
+                        onClick={() => openEditModal(apt)}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-mq-border bg-mq-black p-3 text-left transition-colors hover:border-mq-gold/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                            {apt.startTime}–{apt.endTime}
+                          </p>
+                          <p className="truncate text-xs font-semibold text-mq-white">
+                            {apt.clientName ?? 'Cliente'}
+                          </p>
+                          <p className="truncate text-[11px] text-mq-muted">
+                            {apt.serviceName}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                            {formatPriceBRL(apt.price)}
+                          </p>
+                          <p className={`text-[10px] font-semibold ${statusTextColor(apt.status)}`}>
+                            {APPOINTMENT_STATUS_LABELS[apt.status]}
+                          </p>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+
+                <ZeroScrollPager
+                  page={mobileWeekSlice.page}
+                  totalPages={mobileWeekSlice.totalPages}
+                  totalItems={mobileWeekSlice.totalItems}
+                  startIndex={mobileWeekSlice.startIndex}
+                  endIndex={mobileWeekSlice.endIndex}
+                  itemLabel="no dia"
+                  onPageChange={setPage}
+                  compact
+                />
+              </>
+            )}
+          </div>
+        ) : viewMode === 'shifts' ? (
+          <div
+            data-testid="admin-agenda-shifts-view"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            {isDesktop ? (
+              <div className="grid min-h-0 flex-1 grid-cols-3 gap-3 overflow-hidden p-3">
+                {(
+                  [
+                    { id: 'morning', label: 'Manhã', icon: Sun },
+                    { id: 'afternoon', label: 'Tarde', icon: Sunset },
+                    { id: 'night', label: 'Noite', icon: Moon },
+                  ] as const
+                ).map((shift) => {
+                  const Icon = shift.icon;
+                  const shiftItems = appointmentsByShift[shift.id];
+                  const slice = paginateItems(shiftItems, shiftPages[shift.id], 3);
+                  return (
+                    <div
+                      key={shift.id}
+                      className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-black/70"
+                    >
+                      <div className="flex shrink-0 items-center justify-between border-b border-mq-border px-3 py-2.5">
+                        <span className="flex items-center gap-2 font-display text-sm font-semibold text-mq-gold">
+                          <Icon size={14} aria-hidden="true" />
+                          {shift.label}
+                        </span>
+                        <span className="font-mono text-xs text-mq-muted tabular-nums">
+                          {shiftItems.length} reserva(s)
+                        </span>
+                      </div>
+
+                      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+                        {slice.items.length === 0 ? (
+                          <div className="flex flex-1 items-center justify-center">
+                            <p className="text-center text-xs text-mq-muted/75">
+                              Nenhum atendimento neste turno.
+                            </p>
+                          </div>
+                        ) : (
+                          slice.items.map((apt) => (
+                            <div
+                              key={apt.id}
+                              className="rounded-lg border border-mq-border bg-mq-charcoal p-2.5 transition-colors hover:border-mq-gold/55"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
+                                    {formatDateBR(apt.scheduledDate)} · {apt.startTime}–{apt.endTime}
+                                  </p>
+                                  <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
+                                    {apt.clientName ?? 'Cliente'} · {apt.serviceName}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(apt)}
+                                  aria-label={`Editar reserva ${apt.serviceName}`}
+                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold hover:text-mq-gold"
+                                >
+                                  <Pencil size={12} aria-hidden="true" />
+                                </button>
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                                <span className={`font-semibold ${statusTextColor(apt.status)}`}>
+                                  {APPOINTMENT_STATUS_LABELS[apt.status]}
+                                </span>
+                                <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                                  {formatPriceBRL(apt.price)}
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {slice.totalPages > 1 && (
+                        <ZeroScrollPager
+                          page={slice.page}
+                          totalPages={slice.totalPages}
+                          totalItems={slice.totalItems}
+                          startIndex={slice.startIndex}
+                          endIndex={slice.endIndex}
+                          onPageChange={(next) =>
+                            setShiftPages((prev) => ({ ...prev, [shift.id]: next }))
+                          }
+                          compact
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <>
+                <div className="grid shrink-0 grid-cols-3 gap-1.5 border-b border-mq-border bg-mq-black/70 p-2">
+                  {(
+                    [
+                      { id: 'morning', label: 'Manhã', icon: Sun },
+                      { id: 'afternoon', label: 'Tarde', icon: Sunset },
+                      { id: 'night', label: 'Noite', icon: Moon },
+                    ] as const
+                  ).map((shift) => {
+                    const Icon = shift.icon;
+                    const active = activeShiftMobile === shift.id;
+                    return (
+                      <button
+                        key={shift.id}
+                        type="button"
+                        onClick={() => setActiveShiftMobile(shift.id)}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-charcoal text-mq-muted'
+                        }`}
+                      >
+                        <Icon size={13} aria-hidden="true" />
+                        <span>{shift.label}</span>
+                        <span className="font-mono text-[10px]">
+                          ({appointmentsByShift[shift.id].length})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
+                  {mobileShiftSlice.items.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center">
+                      <p className="text-xs text-mq-muted">
+                        Nenhum atendimento neste turno.
+                      </p>
+                    </div>
+                  ) : (
+                    mobileShiftSlice.items.map((apt) => (
+                      <div
+                        key={apt.id}
+                        className="rounded-xl border border-mq-border bg-mq-black p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
+                              {formatDateBR(apt.scheduledDate)} · {apt.startTime}–{apt.endTime}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
+                              {apt.clientName ?? 'Cliente'} · {apt.serviceName}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(apt)}
+                            aria-label={`Editar reserva ${apt.serviceName}`}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted"
+                          >
+                            <Pencil size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                          <span className={`font-semibold ${statusTextColor(apt.status)}`}>
+                            {APPOINTMENT_STATUS_LABELS[apt.status]}
+                          </span>
+                          <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                            {formatPriceBRL(apt.price)}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <ZeroScrollPager
+                  page={mobileShiftSlice.page}
+                  totalPages={mobileShiftSlice.totalPages}
+                  totalItems={mobileShiftSlice.totalItems}
+                  startIndex={mobileShiftSlice.startIndex}
+                  endIndex={mobileShiftSlice.endIndex}
+                  itemLabel="no turno"
+                  onPageChange={setPage}
+                  compact
+                />
+              </>
+            )}
+          </div>
+        ) : filteredAppointments.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+            <p className="text-sm font-medium text-mq-white">
+              Nenhum agendamento encontrado para este filtro.
+            </p>
+            <p className="mt-1 text-xs text-mq-muted">
+              Ajuste os filtros acima ou clique em &ldquo;Novo agendamento&rdquo;.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              {isDesktop ? (
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
+                    <tr>
+                      <th className="px-4 py-2.5">Data / Horário</th>
+                      <th className="px-4 py-2.5">Cliente</th>
+                      <th className="px-4 py-2.5">Serviço</th>
+                      <th className="px-4 py-2.5">Valor</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-mq-border">
+                    {daySlice.items.map((item) => {
+                      const isBusy = busyRowId === item.id;
+                      return (
+                        <tr
+                          key={item.id}
+                          data-testid="admin-appointment-row"
+                          className="transition-colors hover:bg-mq-black/35"
+                        >
+                          <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                            <p className="font-semibold text-mq-white">
+                              {formatDateBR(item.scheduledDate)}
+                            </p>
+                            <p className="text-[11px] text-mq-muted">
+                              {item.startTime}–{item.endTime} ({formatDuration(item.durationMinutes)})
+                            </p>
+                          </td>
+
+                          <td className="max-w-[180px] px-4 py-2.5">
+                            <p className="truncate font-medium text-mq-white">
+                              {item.clientName ?? 'Cliente'}
+                            </p>
+                            {item.clientPhone && (
+                              <p className="truncate font-mono text-[11px] text-mq-muted tabular-nums">
+                                {item.clientPhone}
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="max-w-[240px] px-4 py-2.5">
+                            <p className="truncate font-medium text-mq-white">
+                              {item.serviceName}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
+                              {SERVICE_PERIOD_LABELS[item.period ?? derivePeriodFromTime(item.startTime)]}
+                              {item.bookingCode ? ` · ${item.bookingCode}` : ''}
+                              {item.bookingOrigin && item.bookingOrigin !== 'standard'
+                                ? ` · ${BOOKING_ORIGIN_LABELS[item.bookingOrigin]}`
+                                : ''}
+                            </p>
+                          </td>
+
+                          <td className="px-4 py-2.5 font-mono text-xs font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                            {formatPriceBRL(item.price)}
+                          </td>
+
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`text-[11px] font-semibold ${statusTextColor(item.status)}`}
+                            >
+                              {APPOINTMENT_STATUS_LABELS[item.status]}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {item.status === 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    void handleQuickStatus(item, 'confirmed');
+                                  }}
+                                  aria-label={`Confirmar reserva de ${item.clientName ?? 'cliente'}`}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
+                                >
+                                  <Check size={12} aria-hidden="true" />
+                                  <span>Confirmar</span>
+                                </button>
+                              )}
+                              {item.status === 'confirmed' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    void handleQuickStatus(item, 'completed');
+                                  }}
+                                  aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-black px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
+                                >
+                                  <CheckCircle2 size={12} aria-hidden="true" />
+                                  <span>Concluir</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(item)}
+                                aria-label={`Editar reserva ${item.serviceName}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                              >
+                                <Pencil size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  void handleDelete(item);
+                                }}
+                                aria-label={`Excluir reserva ${item.serviceName}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <div className="flex flex-col gap-2.5 overflow-hidden p-2.5">
+                  {daySlice.items.map((item) => {
+                    const isBusy = busyRowId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid="admin-appointment-card"
+                        className="flex flex-col gap-2 rounded-xl border border-mq-border bg-mq-black px-3 py-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-[11px]">
+                              <span
+                                className={`font-semibold ${statusTextColor(item.status)}`}
+                              >
+                                {APPOINTMENT_STATUS_LABELS[item.status]}
+                              </span>
+                              <span className="text-mq-muted">
+                                {' '}
+                                · {formatDateBR(item.scheduledDate)} · {item.startTime}–{item.endTime}
+                              </span>
+                            </p>
+                            <h3 className="mt-0.5 truncate text-sm font-semibold text-mq-white">
+                              {item.serviceName}
+                            </h3>
+                            <p className="truncate text-xs text-mq-muted">
+                              {item.clientName ?? 'Cliente'}
+                              {item.clientPhone ? ` · ${item.clientPhone}` : ''}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                            {formatPriceBRL(item.price)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1.5">
+                          {item.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                void handleQuickStatus(item, 'confirmed');
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2.5 text-[11px] font-semibold text-emerald-300"
+                            >
+                              <Check size={12} aria-hidden="true" />
+                              <span>Confirmar</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-white"
+                          >
+                            <Pencil size={12} aria-hidden="true" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              void handleDelete(item);
+                            }}
+                            aria-label={`Excluir reserva ${item.serviceName}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <ZeroScrollPager
+              page={daySlice.page}
+              totalPages={daySlice.totalPages}
+              totalItems={daySlice.totalItems}
+              startIndex={daySlice.startIndex}
+              endIndex={daySlice.endIndex}
+              itemLabel="reservas"
+              onPageChange={setPage}
+              compact={!isDesktop}
+            />
+          </>
+        )}
       </div>
 
       {/* Modal Completo de Criação e Edição de Agendamento/Reserva */}

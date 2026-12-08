@@ -5,6 +5,8 @@ import {
   ArrowRight,
   CalendarDays,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Moon,
   ShieldCheck,
@@ -12,7 +14,11 @@ import {
   Sun,
   Sunset,
 } from 'lucide-react';
-import { fetchPublicCatalog } from '../../services/catalogService';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import {
+  fetchPublicCatalog,
+  peekCachedPublicCatalog,
+} from '../../services/catalogService';
 import {
   createClientAppointment,
   fetchServiceAvailableSlots,
@@ -26,6 +32,7 @@ import {
   type PendingBookingIntent,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { paginateItems } from '../../utils/pagination';
 import {
   buildUpcomingDates,
   DEFAULT_BUSINESS_SETTINGS,
@@ -40,6 +47,7 @@ import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationCard } from './WhatsappConfirmationModal';
 
 interface ClientBookingViewProps {
@@ -70,14 +78,27 @@ export function ClientBookingView({
   onOpenServices,
   onOpenReservations,
 }: ClientBookingViewProps) {
-  const [services, setServices] = useState<CatalogServiceItem[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const initialCached = useMemo(() => peekCachedPublicCatalog(), []);
+  const initialPublished = useMemo(
+    () => (initialCached?.services ?? []).filter((svc) => svc.isPublished),
+    [initialCached],
+  );
+
+  const [services, setServices] = useState<CatalogServiceItem[]>(
+    () => initialPublished,
+  );
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(
+    () => initialPublished.length === 0,
+  );
   const [selectedServiceId, setSelectedServiceId] = useState<string>(
-    selectedBookingIntent?.serviceId ?? '',
+    () => selectedBookingIntent?.serviceId ?? initialPublished[0]?.id ?? '',
   );
-  const [step, setStep] = useState<BookingStep>(() =>
-    selectedBookingIntent?.serviceId ? 1 : 1,
-  );
+  const [step, setStep] = useState<BookingStep>(1);
+  const [servicePage, setServicePage] = useState<number>(1);
+  const [dateWeekIndex, setDateWeekIndex] = useState<0 | 1>(0);
+  const [slotPage, setSlotPage] = useState<number>(1);
 
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
   const [selectedDate, setSelectedDate] = useState<string>(
@@ -103,7 +124,7 @@ export function ClientBookingView({
   useEffect(() => {
     let active = true;
     const loadCatalog = async () => {
-      setCatalogLoading(true);
+      if (initialPublished.length === 0) setCatalogLoading(true);
       try {
         const res = await fetchPublicCatalog();
         if (!active) return;
@@ -127,7 +148,7 @@ export function ClientBookingView({
     return () => {
       active = false;
     };
-  }, [selectedBookingIntent?.serviceId]);
+  }, [selectedBookingIntent?.serviceId, initialPublished.length]);
 
   const activeService = useMemo(
     () => services.find((svc) => svc.id === selectedServiceId) ?? null,
@@ -191,6 +212,25 @@ export function ClientBookingView({
   }, [slots]);
 
   const visibleSlots = slotsByPeriod[activePeriod];
+
+  useEffect(() => {
+    setSlotPage(1);
+  }, [activePeriod, selectedDate]);
+
+  const serviceListSlice = useMemo(
+    () => paginateItems(services, servicePage, isDesktop ? 6 : 3),
+    [services, servicePage, isDesktop],
+  );
+
+  const visibleWeekDates = useMemo(
+    () => upcomingDates.slice(dateWeekIndex * 7, dateWeekIndex * 7 + 7),
+    [upcomingDates, dateWeekIndex],
+  );
+
+  const slotSlice = useMemo(
+    () => paginateItems(visibleSlots, slotPage, isDesktop ? 12 : 6),
+    [visibleSlots, slotPage, isDesktop],
+  );
 
   const emptyPeriodHint = useMemo(() => {
     if (!activeService) {
@@ -457,13 +497,13 @@ export function ClientBookingView({
                 </div>
               )}
 
-              <p className="mb-2 shrink-0 text-[11px] font-semibold tracking-wider text-mq-muted uppercase">
+              <p className="mb-1.5 shrink-0 text-[11px] font-semibold tracking-wider text-mq-muted uppercase">
                 Ou troque de procedimento
               </p>
 
-              <div className="mq-scroll-isolated min-h-0 flex-1 pr-1">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {services.map((svc) => {
+                  {serviceListSlice.items.map((svc) => {
                     const isSelected = svc.id === selectedServiceId;
                     return (
                       <button
@@ -474,7 +514,7 @@ export function ClientBookingView({
                           setSelectedSlot(null);
                           setErrorMessage(null);
                         }}
-                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
                           isSelected
                             ? 'border-mq-gold bg-mq-black text-mq-white'
                             : 'border-mq-border bg-mq-black/50 text-mq-muted hover:border-mq-gold/45 hover:text-mq-white'
@@ -484,7 +524,7 @@ export function ClientBookingView({
                           <p className="truncate text-xs font-semibold text-mq-white">
                             {svc.name}
                           </p>
-                          <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                          <p className="font-mono text-[10px] text-mq-muted tabular-nums">
                             {formatDuration(svc.durationMinutes)}
                           </p>
                         </div>
@@ -497,20 +537,34 @@ export function ClientBookingView({
                 </div>
               </div>
 
-              <div className="mt-3 flex shrink-0 justify-end border-t border-mq-border pt-3">
-                <button
-                  type="button"
-                  disabled={!activeService}
-                  onClick={() => {
-                    setErrorMessage(null);
-                    setStep(2);
-                  }}
-                  data-testid="booking-next-step-2"
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
-                >
-                  <span>Escolher data e horário</span>
-                  <ArrowRight size={15} aria-hidden="true" />
-                </button>
+              <div className="mt-2 flex shrink-0 flex-col gap-2 border-t border-mq-border pt-2">
+                {serviceListSlice.totalPages > 1 && (
+                  <ZeroScrollPager
+                    page={serviceListSlice.page}
+                    totalPages={serviceListSlice.totalPages}
+                    totalItems={serviceListSlice.totalItems}
+                    startIndex={serviceListSlice.startIndex}
+                    endIndex={serviceListSlice.endIndex}
+                    itemLabel="serviços"
+                    onPageChange={setServicePage}
+                    compact
+                  />
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!activeService}
+                    onClick={() => {
+                      setErrorMessage(null);
+                      setStep(2);
+                    }}
+                    data-testid="booking-next-step-2"
+                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
+                  >
+                    <span>Escolher data e horário</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </>
           )}
@@ -552,40 +606,60 @@ export function ClientBookingView({
               />
             </div>
 
-            {/* Faixa horizontal compacta de datas próximas */}
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {upcomingDates.map((d) => {
-                const isSelected = d.iso === selectedDate;
-                return (
-                  <button
-                    key={d.iso}
-                    type="button"
-                    onClick={() => {
-                      setSelectedDate(d.iso);
-                      setErrorMessage(null);
-                    }}
-                    className={`flex min-h-[48px] min-w-[68px] shrink-0 flex-col items-center justify-center rounded-lg border px-2 py-1 text-center transition-colors ${
-                      isSelected
-                        ? 'border-mq-gold bg-mq-gold text-mq-black'
-                        : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
-                    }`}
-                  >
-                    <span className="text-[10px] font-semibold uppercase">
-                      {d.weekday}
-                    </span>
-                    <span className="mt-0.5 font-mono text-xs font-bold tabular-nums">
-                      {d.dayLabel}
-                    </span>
-                  </button>
-                );
-              })}
+            {/* Semana de 7 dias sem scroll horizontal + seletor Semana 1 / 2 */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={dateWeekIndex === 0}
+                onClick={() => setDateWeekIndex(0)}
+                aria-label="Semana anterior"
+                className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+              <div className="grid flex-1 grid-cols-7 gap-1">
+                {visibleWeekDates.map((d) => {
+                  const isSelected = d.iso === selectedDate;
+                  return (
+                    <button
+                      key={d.iso}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(d.iso);
+                        setErrorMessage(null);
+                      }}
+                      className={`flex h-11 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
+                        isSelected
+                          ? 'border-mq-gold bg-mq-gold text-mq-black'
+                          : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                      }`}
+                    >
+                      <span className="text-[9px] font-semibold uppercase">
+                        {d.weekday.slice(0, 3)}
+                      </span>
+                      <span className="font-mono text-[11px] font-bold tabular-nums">
+                        {d.dayLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                disabled={dateWeekIndex === 1}
+                onClick={() => setDateWeekIndex(1)}
+                aria-label="Próxima semana"
+                className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
             </div>
 
             {/* Abas rápidas de turno (Manhã, Tarde, Noite) */}
             <div
               role="tablist"
               aria-label="Selecionar turno do atendimento"
-              className="grid grid-cols-3 gap-2"
+              className="grid grid-cols-3 gap-1.5"
             >
               {PERIOD_OPTIONS.map((p) => {
                 const count = slotsByPeriod[p.id].length;
@@ -599,7 +673,7 @@ export function ClientBookingView({
                     aria-selected={isActive}
                     disabled={!isAllowed}
                     onClick={() => setActivePeriod(p.id)}
-                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`flex h-9 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       isActive
                         ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
                         : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/45 hover:text-mq-white disabled:opacity-35'
@@ -607,7 +681,7 @@ export function ClientBookingView({
                   >
                     {renderPeriodIcon(p.id)}
                     <span>{p.label}</span>
-                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">
                       ({count})
                     </span>
                   </button>
@@ -616,14 +690,14 @@ export function ClientBookingView({
             </div>
           </div>
 
-          {/* Grade de horários livres (scroll interno isolado) */}
-          <div className="mq-scroll-isolated mt-3 min-h-0 flex-1 pr-1">
+          {/* Grade de horários livres sem rolagem + ZeroScrollPager */}
+          <div className="mt-2.5 flex min-h-0 flex-1 flex-col justify-center overflow-hidden">
             {availabilityLoading ? (
-              <p className="py-10 text-center text-xs text-mq-muted">
+              <p className="text-center text-xs text-mq-muted">
                 Consultando horários livres para {formatDateBR(selectedDate)}...
               </p>
             ) : visibleSlots.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-8 text-center">
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-6 text-center">
                 <p className="text-xs font-semibold text-mq-white">
                   Sem horários disponíveis no turno da{' '}
                   {SERVICE_PERIOD_LABELS[activePeriod].toLowerCase()} em{' '}
@@ -634,8 +708,8 @@ export function ClientBookingView({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                {visibleSlots.map((slot) => {
+              <div className="grid grid-cols-3 gap-2 lg:grid-cols-4">
+                {slotSlice.items.map((slot) => {
                   const isSelected = selectedSlot?.startTime === slot.startTime;
                   return (
                     <button
@@ -646,13 +720,13 @@ export function ClientBookingView({
                         setSelectedSlot(slot);
                         setErrorMessage(null);
                       }}
-                      className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 font-mono transition-colors tabular-nums ${
+                      className={`flex h-12 flex-col items-center justify-center rounded-lg border px-2 font-mono transition-colors tabular-nums ${
                         isSelected
                           ? 'border-mq-gold bg-mq-gold text-mq-black'
                           : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
                       }`}
                     >
-                      <span className="text-sm font-bold">{slot.startTime}</span>
+                      <span className="text-xs font-bold lg:text-sm">{slot.startTime}</span>
                       <span className="text-[10px] opacity-80">
                         até {slot.endTime}
                       </span>
@@ -663,11 +737,26 @@ export function ClientBookingView({
             )}
           </div>
 
-          <div className="mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-mq-border pt-3">
+          {slotSlice.totalPages > 1 && (
+            <div className="mt-2 shrink-0">
+              <ZeroScrollPager
+                page={slotSlice.page}
+                totalPages={slotSlice.totalPages}
+                totalItems={slotSlice.totalItems}
+                startIndex={slotSlice.startIndex}
+                endIndex={slotSlice.endIndex}
+                itemLabel="horários"
+                onPageChange={setSlotPage}
+                compact
+              />
+            </div>
+          )}
+
+          <div className="mt-2.5 flex shrink-0 items-center justify-between gap-2 border-t border-mq-border pt-2.5">
             <button
               type="button"
               onClick={() => setStep(1)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60"
             >
               <ArrowLeft size={14} aria-hidden="true" />
               <span>Voltar</span>
@@ -681,7 +770,7 @@ export function ClientBookingView({
                 setStep(3);
               }}
               data-testid="booking-next-step-3"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
             >
               <span>Revisar reserva</span>
               <ArrowRight size={15} aria-hidden="true" />
@@ -690,54 +779,53 @@ export function ClientBookingView({
         </div>
       )}
 
-      {/* PASSO 3: Resumo, Regras de Comparecimento e Confirmação RPC create_appointment */}
+      {/* PASSO 3: Resumo, Regras de Comparecimento e Confirmação sem rolagem */}
       {step === 3 && activeService && selectedSlot && (
         <form
           onSubmit={handleSubmit}
           data-testid="booking-step-3"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-4"
+          className="flex min-h-0 flex-1 flex-col justify-between overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-3.5 lg:p-4"
         >
-          <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 pr-1">
+          <div className="flex min-h-0 flex-1 flex-col justify-between gap-2.5 overflow-hidden">
             {/* Resumo estruturado */}
-            <div className="rounded-xl border border-mq-gold/45 bg-mq-black p-4">
-              <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+            <div className="rounded-xl border border-mq-gold/45 bg-mq-black p-3 lg:p-4">
+              <p className="text-[10px] font-semibold tracking-wider text-mq-gold uppercase">
                 Resumo do Agendamento
               </p>
-              <div className="mt-2.5 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                <div className="col-span-2 sm:col-span-2">
-                  <span className="text-[11px] text-mq-muted">Serviço</span>
-                  <p className="mt-0.5 font-semibold text-mq-white">
+              <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                <div className="col-span-2">
+                  <span className="text-[10px] text-mq-muted">Serviço</span>
+                  <p className="truncate font-semibold text-mq-white">
                     {activeService.name}
                   </p>
                 </div>
                 <div>
-                  <span className="text-[11px] text-mq-muted">Data</span>
-                  <p className="mt-0.5 font-mono font-semibold text-mq-white tabular-nums">
+                  <span className="text-[10px] text-mq-muted">Data</span>
+                  <p className="font-mono font-semibold text-mq-white tabular-nums">
                     {formatDateBR(selectedDate)}
                   </p>
                 </div>
                 <div>
-                  <span className="text-[11px] text-mq-muted">Turno e Horário</span>
-                  <p className="mt-0.5 font-mono font-semibold text-mq-gold tabular-nums">
-                    {SERVICE_PERIOD_LABELS[selectedSlot.period]} ·{' '}
+                  <span className="text-[10px] text-mq-muted">Horário</span>
+                  <p className="font-mono font-semibold text-mq-gold tabular-nums">
                     {selectedSlot.startTime}–{selectedSlot.endTime}
                   </p>
                 </div>
                 <div>
-                  <span className="text-[11px] text-mq-muted">Duração</span>
-                  <p className="mt-0.5 font-mono text-mq-white tabular-nums">
-                    {formatDuration(activeService.durationMinutes)}
+                  <span className="text-[10px] text-mq-muted">Duração / Turno</span>
+                  <p className="font-mono text-mq-white tabular-nums">
+                    {formatDuration(activeService.durationMinutes)} · {SERVICE_PERIOD_LABELS[selectedSlot.period]}
                   </p>
                 </div>
                 <div>
-                  <span className="text-[11px] text-mq-muted">Valor</span>
-                  <p className="mt-0.5 font-mono text-sm font-bold text-mq-gold tabular-nums">
+                  <span className="text-[10px] text-mq-muted">Valor</span>
+                  <p className="font-mono text-sm font-bold text-mq-gold tabular-nums">
                     {formatPriceBRL(activeService.price)}
                   </p>
                 </div>
-                <div className="col-span-2">
-                  <span className="text-[11px] text-mq-muted">Cliente</span>
-                  <p className="mt-0.5 font-medium text-mq-white">
+                <div className="col-span-2 hidden sm:block">
+                  <span className="text-[10px] text-mq-muted">Cliente</span>
+                  <p className="truncate font-medium text-mq-white">
                     {clientName}
                   </p>
                 </div>
@@ -748,25 +836,25 @@ export function ClientBookingView({
             <div>
               <label
                 htmlFor="booking-notes-input"
-                className="block text-xs font-medium text-mq-muted"
+                className="block text-[11px] font-medium text-mq-muted"
               >
                 Observações ou referências (opcional)
               </label>
-              <textarea
+              <input
                 id="booking-notes-input"
-                rows={2}
+                type="text"
                 maxLength={400}
                 value={notes}
                 onChange={(event) => setNotes(event.target.value)}
                 placeholder="Ex.: preferência de formato, cor ou detalhe especial..."
-                className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
               />
             </div>
 
-            {/* Aceite explícito das regras de comparecimento */}
+            {/* Aceite explícito das regras */}
             <label
               htmlFor="booking-rules-checkbox"
-              className="flex cursor-pointer items-start gap-3 rounded-xl border border-mq-border bg-mq-black p-3.5 transition-colors hover:border-mq-gold/55"
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-mq-border bg-mq-black p-3 transition-colors hover:border-mq-gold/55"
             >
               <input
                 id="booking-rules-checkbox"
@@ -776,47 +864,41 @@ export function ClientBookingView({
                 data-testid="booking-accept-rules"
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
               />
-              <div className="text-xs leading-relaxed text-mq-muted">
-                <p className="flex items-center gap-1.5 font-semibold text-mq-white">
-                  <ShieldCheck size={14} className="text-mq-gold" aria-hidden="true" />
-                  Concordo com as regras de comparecimento e antecedência
+              <div className="text-[11px] leading-snug text-mq-muted">
+                <p className="flex items-center gap-1 font-semibold text-mq-white">
+                  <ShieldCheck size={13} className="text-mq-gold" aria-hidden="true" />
+                  Concordo com as regras de comparecimento
                 </p>
-                <p className="mt-1">
-                  Cancelamentos e reagendamentos sem perda de prazo devem ser
-                  solicitados com no mínimo{' '}
-                  <strong className="text-mq-gold">
-                    {settings.cancellationLimitHours}h
-                  </strong>{' '}
-                  de antecedência. A tolerância de atraso no comparecimento é de{' '}
-                  <strong className="text-mq-gold">
-                    {settings.lateToleranceMinutes} minutos
-                  </strong>
-                  ; após esse tempo o agendamento é suspenso automaticamente.
+                <p className="mt-0.5">
+                  Cancelamento sem perda de prazo com mínimo de{' '}
+                  <strong className="text-mq-gold">{settings.cancellationLimitHours}h</strong>.
+                  Tolerância de atraso:{' '}
+                  <strong className="text-mq-gold">{settings.lateToleranceMinutes} min</strong>.
                 </p>
               </div>
             </label>
           </div>
 
-          <div className="mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-mq-border pt-3">
+          <div className="mt-2.5 flex shrink-0 items-center justify-between gap-2 border-t border-mq-border pt-2.5">
             <button
               type="button"
               onClick={() => setStep(2)}
               disabled={submitting}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 disabled:opacity-50"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 disabled:opacity-50"
             >
               <ArrowLeft size={14} aria-hidden="true" />
-              <span>Trocar horário</span>
+              <span>Trocar</span>
             </button>
 
             <button
               type="submit"
               disabled={!acceptedRules || submitting}
               data-testid="booking-confirm-submit"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Check size={15} aria-hidden="true" />
               <span>
-                {submitting ? 'Confirmando reserva...' : 'Confirmar agendamento'}
+                {submitting ? 'Confirmando...' : 'Confirmar agendamento'}
               </span>
             </button>
           </div>
