@@ -4,6 +4,8 @@
  * - 20261207000000_infra_base_governanca.sql (Etapa 0)
  * - 20261207010000_etapa1_profiles_auth_rls.sql (Etapa 1)
  * - 20261207020000_etapa2_catalogo_servicos_storage.sql (Etapa 2)
+ * - 20261207030000_etapa3_agendamentos.sql (Etapa 3)
+ * - 20261208000000_etapa4_motor_agendamentos.sql (Etapa 4 — motor transacional)
  */
 
 export type Json =
@@ -33,6 +35,20 @@ export interface TableSchema<
 
 export type UserRole = 'client' | 'admin' | 'owner';
 export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
+export type ServicePeriod = 'morning' | 'afternoon' | 'night';
+export type AppointmentBookingOrigin =
+  | 'standard'
+  | 'rescheduled'
+  | 'missed_deadline_queue';
+export type AppointmentLifecycleStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'completed'
+  | 'cancelled'
+  | 'cancelled_in_time'
+  | 'rescheduled'
+  | 'missed_deadline'
+  | 'no_show';
 
 export interface Database {
   public: {
@@ -268,9 +284,15 @@ export interface Database {
           scheduled_date: string;
           start_time: string;
           end_time: string;
-          status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
+          status: AppointmentLifecycleStatus;
           notes: string | null;
           cancellation_reason: string | null;
+          appointment_date: string;
+          period: ServicePeriod;
+          booking_origin: AppointmentBookingOrigin;
+          rescheduled_from_id: string | null;
+          booking_code: string;
+          price_snapshot: number;
           created_at: string;
           updated_at: string;
         },
@@ -284,11 +306,101 @@ export interface Database {
           scheduled_date: string;
           start_time: string;
           end_time: string;
-          status?: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
+          status?: AppointmentLifecycleStatus;
           notes?: string | null;
           cancellation_reason?: string | null;
+          appointment_date?: string;
+          period?: ServicePeriod;
+          booking_origin?: AppointmentBookingOrigin;
+          rescheduled_from_id?: string | null;
+          booking_code?: string;
+          price_snapshot?: number;
           created_at?: string;
           updated_at?: string;
+        }
+      >;
+      availability_periods: TableSchema<
+        {
+          id: string;
+          day_of_week: number;
+          period_name: ServicePeriod;
+          start_time: string;
+          end_time: string;
+          is_active: boolean;
+        },
+        {
+          id?: string;
+          day_of_week: number;
+          period_name: ServicePeriod;
+          start_time: string;
+          end_time: string;
+          is_active?: boolean;
+        }
+      >;
+      blocked_times: TableSchema<
+        {
+          id: string;
+          block_type: 'full_day' | 'period' | 'custom_slot';
+          start_date: string;
+          end_date: string;
+          period_name: ServicePeriod | null;
+          start_time: string | null;
+          end_time: string | null;
+          reason: string | null;
+          created_by: string | null;
+        },
+        {
+          id?: string;
+          block_type: 'full_day' | 'period' | 'custom_slot';
+          start_date: string;
+          end_date: string;
+          period_name?: ServicePeriod | null;
+          start_time?: string | null;
+          end_time?: string | null;
+          reason?: string | null;
+          created_by?: string | null;
+        }
+      >;
+      appointment_status_history: TableSchema<
+        {
+          id: string;
+          appointment_id: string;
+          old_status: string | null;
+          new_status: string | null;
+          changed_by: string | null;
+          reason: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          appointment_id: string;
+          old_status?: string | null;
+          new_status?: string | null;
+          changed_by?: string | null;
+          reason?: string | null;
+          created_at?: string;
+        }
+      >;
+      notification_events: TableSchema<
+        {
+          id: string;
+          recipient_role: string;
+          event_type: string;
+          title: string;
+          message: string;
+          metadata: Json | null;
+          is_read: boolean;
+          created_at: string;
+        },
+        {
+          id?: string;
+          recipient_role?: string;
+          event_type: string;
+          title: string;
+          message: string;
+          metadata?: Json | null;
+          is_read?: boolean;
+          created_at?: string;
         }
       >;
     };
@@ -309,6 +421,70 @@ export interface Database {
       is_owner_or_admin: {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
+      };
+      derive_period: {
+        Args: { p_start_time: string };
+        Returns: ServicePeriod;
+      };
+      generate_booking_code: {
+        Args: Record<PropertyKey, never>;
+        Returns: string;
+      };
+      get_available_slots: {
+        Args: { p_date: string; p_service_id: string };
+        Returns: {
+          start_time: string;
+          end_time: string;
+          period: ServicePeriod;
+        }[];
+      };
+      create_appointment: {
+        Args: {
+          p_client_id: string;
+          p_service_id: string;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_notes?: string | null;
+          p_booking_origin?: AppointmentBookingOrigin;
+          p_rescheduled_from_id?: string | null;
+        };
+        Returns: Json;
+      };
+      cancel_appointment_with_deadline_check: {
+        Args: {
+          p_appointment_id: string;
+          p_client_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_upsert_appointment: {
+        Args: {
+          p_appointment_id: string | null;
+          p_client_id: string;
+          p_service_id: string | null;
+          p_service_name: string;
+          p_price: number;
+          p_duration_minutes: number;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_end_time?: string | null;
+          p_status?: string;
+          p_notes?: string | null;
+          p_cancellation_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      book_from_missed_deadline_queue: {
+        Args: {
+          p_client_id: string;
+          p_previous_appointment_id: string;
+          p_service_id: string;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

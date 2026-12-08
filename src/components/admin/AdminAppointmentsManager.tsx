@@ -55,7 +55,11 @@ function statusTextColor(status: AppointmentStatus): string {
       return 'text-mq-gold';
     case 'completed':
       return 'text-mq-white';
+    case 'rescheduled':
+      return 'text-sky-300';
     case 'cancelled':
+    case 'cancelled_in_time':
+    case 'missed_deadline':
     case 'no_show':
       return 'text-red-300';
   }

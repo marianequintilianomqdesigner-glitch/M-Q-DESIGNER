@@ -5,6 +5,9 @@ export type AppointmentStatus =
   | 'confirmed'
   | 'completed'
   | 'cancelled'
+  | 'cancelled_in_time'
+  | 'rescheduled'
+  | 'missed_deadline'
   | 'no_show';
 
 export interface BusinessSettingsData {
@@ -70,6 +73,9 @@ export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
   confirmed: 'Confirmado',
   completed: 'Concluído',
   cancelled: 'Cancelado',
+  cancelled_in_time: 'Cancelado no prazo',
+  rescheduled: 'Reagendado',
+  missed_deadline: 'Prazo perdido',
   no_show: 'Não compareceu',
 };
 

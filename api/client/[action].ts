@@ -24,14 +24,10 @@ import {
   type EmailAuthActionType,
 } from '../../src/utils/authCallback.ts';
 import {
-  addMinutesToTime,
-  canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
   getLocalIsoDate,
   isValidIsoDate,
   normalizeTimeHHMM,
-  rangesOverlap,
-  timeToMinutes,
   type BusinessSettingsData,
 } from '../../src/utils/scheduling.ts';
 import {
@@ -69,6 +65,77 @@ interface RecordConsentBody {
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type EnginePayload = Record<string, unknown>;
+
+/** Normaliza o jsonb devolvido pelas RPCs do motor de agendamentos. */
+function toEnginePayload(value: unknown): EnginePayload {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as EnginePayload)
+    : {};
+}
+
+/** Traduz o `code` de create_appointment para HTTP + mensagem em pt-BR. */
+function mapBookingFailure(code: unknown): { status: number; message: string } {
+  switch (code) {
+    case 'slot_taken':
+      return {
+        status: 409,
+        message:
+          'Este horário acabou de ser reservado. Escolha outro horário disponível.',
+      };
+    case 'blocked':
+      return { status: 409, message: 'Este horário está bloqueado na agenda.' };
+    case 'outside_availability':
+      return {
+        status: 409,
+        message:
+          'Horário fora dos períodos de atendimento. Escolha outro horário.',
+      };
+    case 'service_not_found':
+      return { status: 404, message: 'Serviço indisponível ou não encontrado.' };
+    case 'past_time':
+      return { status: 400, message: 'Escolha um horário futuro para hoje.' };
+    case 'invalid_date':
+      return { status: 400, message: 'Escolha uma data atual ou futura válida.' };
+    case 'invalid_time':
+      return { status: 400, message: 'Horário inválido para este serviço.' };
+    case 'forbidden':
+      return {
+        status: 403,
+        message: 'Você só pode agendar para a própria conta.',
+      };
+    default:
+      return {
+        status: 400,
+        message: 'Não foi possível concluir sua reserva. Tente novamente.',
+      };
+  }
+}
+
+/**
+ * Traduz o `code` de cancel_appointment_with_deadline_check.
+ * `deadline_expired` mantém 400 (comportamento anterior da API) e sinaliza a
+ * fila de reagendamento em `suggestQueue`.
+ */
+function mapCancelFailure(code: unknown): { status: number; message: string } {
+  switch (code) {
+    case 'not_found':
+      return { status: 404, message: 'Reserva não encontrada.' };
+    case 'forbidden':
+      return {
+        status: 403,
+        message: 'Esta reserva não pertence à sua conta.',
+      };
+    case 'invalid_status':
+      return {
+        status: 400,
+        message: 'Esta reserva já foi cancelada ou reagendada.',
+      };
+    default:
+      return { status: 400, message: 'Não é possível cancelar esta reserva.' };
+  }
+}
 
 /**
  * Serverless Function (rota dinâmica): /api/client/[action]
@@ -703,74 +770,53 @@ async function handleClientAppointments(
       return;
     }
 
-    const { data: service, error: serviceErr } = await supabaseAdmin
-      .from('services')
-      .select('id, name, price, duration_minutes, buffer_minutes, is_published')
-      .eq('id', serviceId)
-      .eq('is_published', true)
-      .maybeSingle();
+    // A reserva é criada pela RPC transacional: pg_advisory_xact_lock por data
+    // fecha a janela entre checar disponibilidade e inserir, e a própria RPC
+    // revalida serviço, período, bloqueios e conflito dentro da transação.
+    const { data: bookingResult, error: bookingError } = await supabaseAdmin.rpc(
+      'create_appointment',
+      {
+        p_client_id: userId,
+        p_service_id: serviceId,
+        p_appointment_date: scheduledDate,
+        p_start_time: startTime,
+        p_notes: notes || null,
+      },
+    );
 
-    if (serviceErr || !service) {
-      res.status(404).json({ error: 'Serviço indisponível ou não encontrado.' });
-      return;
-    }
-
-    const durationMinutes = Math.max(15, Number(service.duration_minutes) || 60);
-    const bufferMinutes = Math.max(0, Number(service.buffer_minutes ?? 15));
-    const endTime = addMinutesToTime(startTime, durationMinutes);
-    const startMin = timeToMinutes(startTime);
-    const endMin = timeToMinutes(endTime);
-
-    if (endMin <= startMin) {
-      res.status(400).json({ error: 'Horário excede o encerramento do dia.' });
-      return;
-    }
-
-    const { data: existingDay } = await supabaseAdmin
-      .from('appointments')
-      .select('id, start_time, end_time')
-      .eq('scheduled_date', scheduledDate)
-      .in('status', ['pending', 'confirmed', 'completed']);
-
-    const conflict = (existingDay ?? []).some((item) => {
-      const occStart = timeToMinutes(item.start_time);
-      const occEnd = timeToMinutes(item.end_time);
-      return rangesOverlap(startMin, endMin + bufferMinutes, occStart, occEnd);
-    });
-
-    if (conflict) {
-      res.status(409).json({
-        error: 'Este horário acabou de ser reservado. Escolha outro horário disponível.',
+    if (bookingError) {
+      res.status(500).json({
+        error: 'Não foi possível concluir sua reserva. Tente novamente.',
       });
       return;
     }
 
-    const { data: created, error: insertError } = await supabaseAdmin
+    const result = toEnginePayload(bookingResult);
+
+    if (result.ok !== true) {
+      const failure = mapBookingFailure(result.code);
+      res.status(failure.status).json({
+        ok: false,
+        code: result.code ?? 'unknown',
+        error: failure.message,
+      });
+      return;
+    }
+
+    const appointmentId =
+      typeof result.appointment_id === 'string' ? result.appointment_id : '';
+
+    const { data: created, error: fetchError } = await supabaseAdmin
       .from('appointments')
-      .insert({
-        client_id: userId,
-        service_id: service.id,
-        service_name: service.name,
-        price: Number(service.price),
-        duration_minutes: durationMinutes,
-        scheduled_date: scheduledDate,
-        start_time: `${startTime}:00`,
-        end_time: `${endTime}:00`,
-        status: 'pending',
-        notes: notes || null,
-      })
       .select(
         'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
       )
-      .single();
+      .eq('id', appointmentId)
+      .maybeSingle();
 
-    if (insertError || !created) {
-      const msg = (insertError?.message ?? '').toLowerCase();
-      const duplicateSlot = msg.includes('duplicate') || msg.includes('unique');
-      res.status(duplicateSlot ? 409 : 500).json({
-        error: duplicateSlot
-          ? 'Este horário já está reservado. Escolha outro horário livre.'
-          : 'Não foi possível concluir sua reserva. Tente novamente.',
+    if (fetchError || !created) {
+      res.status(500).json({
+        error: 'Reserva criada, mas não foi possível carregá-la agora.',
       });
       return;
     }
@@ -781,14 +827,22 @@ async function handleClientAppointments(
       resource: 'appointments',
       details: {
         appointment_id: created.id,
-        service_id: service.id,
+        service_id: serviceId,
         scheduled_date: scheduledDate,
         start_time: startTime,
+        booking_code:
+          typeof result.booking_code === 'string'
+            ? result.booking_code
+            : null,
       },
       ip_address: ipHash,
     });
 
-    res.status(201).json({ ok: true, appointment: created });
+    res.status(201).json({
+      ok: true,
+      appointment: created,
+      bookingCode: result.booking_code ?? null,
+    });
     return;
   }
 
@@ -806,49 +860,54 @@ async function handleClientAppointments(
     return;
   }
 
-  const { data: existing, error: fetchErr } = await supabaseAdmin
-    .from('appointments')
-    .select('id, client_id, scheduled_date, start_time, status')
-    .eq('id', appointmentId)
-    .eq('client_id', userId)
-    .maybeSingle();
+  // O prazo é decidido no banco (business_settings.cancellation_limit_hours),
+  // dentro da mesma transação do UPDATE, com a linha da reserva bloqueada.
+  const { data: cancelResult, error: cancelError } = await supabaseAdmin.rpc(
+    'cancel_appointment_with_deadline_check',
+    {
+      p_appointment_id: appointmentId,
+      p_client_id: userId,
+      p_reason: reason || null,
+    },
+  );
 
-  if (fetchErr || !existing) {
-    res.status(404).json({ error: 'Reserva não encontrada.' });
+  if (cancelError) {
+    res.status(500).json({ error: 'Falha ao cancelar a reserva.' });
     return;
   }
 
-  const policyCheck = canClientCancelAppointment(
-    {
-      scheduledDate: existing.scheduled_date,
-      startTime: existing.start_time,
-      status: existing.status,
-    },
-    settings.cancellationLimitHours,
-  );
+  const result = toEnginePayload(cancelResult);
 
-  if (!policyCheck.allowed) {
-    res.status(400).json({
-      error: policyCheck.reason ?? 'Não é possível cancelar esta reserva.',
+  if (result.ok !== true) {
+    const failure = mapCancelFailure(result.code);
+    const deadlineExpired = result.code === 'deadline_expired';
+    res.status(failure.status).json({
+      ok: false,
+      code: result.code ?? 'unknown',
+      error:
+        deadlineExpired && typeof result.message === 'string'
+          ? result.message
+          : failure.message,
+      status: result.status ?? null,
+      suggestQueue: result.suggest_queue === true,
+      cancellationLimitHours:
+        typeof result.cancellation_limit_hours === 'number'
+          ? result.cancellation_limit_hours
+          : null,
     });
     return;
   }
 
-  const { data: updated, error: updateErr } = await supabaseAdmin
+  const { data: updated, error: fetchError } = await supabaseAdmin
     .from('appointments')
-    .update({
-      status: 'cancelled',
-      cancellation_reason: reason || 'Cancelado pela cliente',
-    })
-    .eq('id', appointmentId)
-    .eq('client_id', userId)
     .select(
       'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
     )
-    .single();
+    .eq('id', appointmentId)
+    .maybeSingle();
 
-  if (updateErr || !updated) {
-    res.status(500).json({ error: 'Falha ao cancelar a reserva.' });
+  if (fetchError || !updated) {
+    res.status(500).json({ error: 'Falha ao carregar a reserva cancelada.' });
     return;
   }
 
@@ -856,11 +915,25 @@ async function handleClientAppointments(
     user_id: userId,
     action: 'client_appointment_cancelled',
     resource: 'appointments',
-    details: { appointment_id: appointmentId },
+    details: {
+      appointment_id: appointmentId,
+      status:
+        typeof result.status === 'string'
+          ? result.status
+          : 'cancelled_in_time',
+      hours_before_start:
+        typeof result.hours_before_start === 'number'
+          ? result.hours_before_start
+          : null,
+    },
     ip_address: ipHash,
   });
 
-  res.status(200).json({ ok: true, appointment: updated });
+  res.status(200).json({
+    ok: true,
+    appointment: updated,
+    status: result.status ?? 'cancelled_in_time',
+  });
 }
 
 const SECURITY_CHALLENGE_MAX_ATTEMPTS = 3;

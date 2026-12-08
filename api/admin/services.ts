@@ -28,7 +28,6 @@ import {
   DEFAULT_BUSINESS_SETTINGS,
   isValidIsoDate,
   normalizeTimeHHMM,
-  rangesOverlap,
   timeToMinutes,
   validateBusinessSettingsInput,
   type AppointmentStatus,
@@ -46,6 +45,51 @@ const UUID_PATTERN =
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value.trim());
+}
+
+type EnginePayload = Record<string, unknown>;
+
+/** Normaliza o jsonb devolvido por admin_upsert_appointment. */
+function toEnginePayload(value: unknown): EnginePayload {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as EnginePayload)
+    : {};
+}
+
+/** Traduz o `code` da RPC de agenda do painel para HTTP + mensagem. */
+function mapAppointmentEngineFailure(code: unknown): {
+  status: number;
+  message: string;
+} {
+  switch (code) {
+    case 'slot_taken':
+      return {
+        status: 409,
+        message:
+          'Já existe um atendimento ativo neste horário. Escolha outro horário.',
+      };
+    case 'invalid_status':
+      return { status: 400, message: 'Status de agendamento inválido.' };
+    case 'invalid_time':
+      return {
+        status: 400,
+        message: 'O horário de término deve ser maior que o início.',
+      };
+    case 'invalid_parameters':
+      return { status: 400, message: 'Dados do agendamento inválidos.' };
+    case 'not_found':
+      return { status: 404, message: 'Agendamento não encontrado.' };
+    case 'forbidden':
+      return {
+        status: 403,
+        message: 'Sem permissão para gerenciar a agenda.',
+      };
+    default:
+      return {
+        status: 400,
+        message: 'Não foi possível salvar o agendamento.',
+      };
+  }
 }
 
 function isSameOriginMutation(req: ApiRequest): boolean {
@@ -317,48 +361,54 @@ export default async function handler(
         return;
       }
 
-      if (['pending', 'confirmed', 'completed'].includes(status)) {
-        const { data: dayRows } = await supabaseAdmin
-          .from('appointments')
-          .select('id, start_time, end_time')
-          .eq('scheduled_date', scheduledDate)
-          .in('status', ['pending', 'confirmed', 'completed']);
+      // Criação manual sob o MESMO lock por data usado pelo app da cliente.
+      // Sem isso, uma reserva manual e uma reserva da cliente no mesmo horário
+      // poderiam ser gravadas ao mesmo tempo (a checagem antiga era fora de
+      // transação).
+      const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
+        'admin_upsert_appointment',
+        {
+          p_appointment_id: null,
+          p_client_id: clientId,
+          p_service_id: serviceId,
+          p_service_name: serviceName,
+          p_price: Math.round(price * 100) / 100,
+          p_duration_minutes: durationMinutes,
+          p_appointment_date: scheduledDate,
+          p_start_time: startTime,
+          p_end_time: requestedEndTime,
+          p_status: status,
+          p_notes: notes || null,
+        },
+      );
 
-        const conflict = (dayRows ?? []).some((row) =>
-          rangesOverlap(
-            timeToMinutes(startTime),
-            timeToMinutes(endTime),
-            timeToMinutes(row.start_time),
-            timeToMinutes(row.end_time),
-          ),
-        );
-
-        if (conflict) {
-          res.status(409).json({
-            error: 'Já existe um atendimento ativo neste horário. Escolha outro horário.',
-          });
-          return;
-        }
+      if (rpcError) {
+        res.status(500).json({ error: 'Não foi possível criar o agendamento.' });
+        return;
       }
+
+      const result = toEnginePayload(rpcResult);
+
+      if (result.ok !== true) {
+        const failure = mapAppointmentEngineFailure(result.code);
+        res.status(failure.status).json({
+          ok: false,
+          code: result.code ?? 'unknown',
+          error: failure.message,
+        });
+        return;
+      }
+
+      const appointmentId =
+        typeof result.appointment_id === 'string' ? result.appointment_id : '';
 
       const { data: created, error: createErr } = await supabaseAdmin
         .from('appointments')
-        .insert({
-          client_id: clientId,
-          service_id: serviceId,
-          service_name: serviceName,
-          price: Math.round(price * 100) / 100,
-          duration_minutes: durationMinutes,
-          scheduled_date: scheduledDate,
-          start_time: `${startTime}:00`,
-          end_time: `${endTime}:00`,
-          status,
-          notes: notes || null,
-        })
         .select(
           'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
         )
-        .single();
+        .eq('id', appointmentId)
+        .maybeSingle();
 
       if (createErr || !created) {
         res.status(500).json({ error: 'Não foi possível criar o agendamento.' });
@@ -731,7 +781,7 @@ export default async function handler(
       const { data: current } = await supabaseAdmin
         .from('appointments')
         .select(
-          'id, scheduled_date, start_time, end_time, duration_minutes, status',
+          'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason',
         )
         .eq('id', appointmentId)
         .maybeSingle();
@@ -845,7 +895,6 @@ export default async function handler(
 
       if (('start_time' in patch || 'duration_minutes' in patch) && !('end_time' in patch)) {
         effectiveEnd = addMinutesToTime(effectiveStart, effectiveDuration);
-        patch.end_time = `${effectiveEnd}:00`;
       }
 
       if (timeToMinutes(effectiveEnd) <= timeToMinutes(effectiveStart)) {
@@ -854,42 +903,62 @@ export default async function handler(
       }
 
       const effectiveStatus = String(patch.status ?? current.status);
-      if (['pending', 'confirmed', 'completed'].includes(effectiveStatus)) {
-        const { data: dayRows } = await supabaseAdmin
-          .from('appointments')
-          .select('id, start_time, end_time')
-          .eq('scheduled_date', effectiveDate)
-          .neq('id', appointmentId)
-          .in('status', ['pending', 'confirmed', 'completed']);
+      const effectiveServiceId =
+        'service_id' in patch ? (patch.service_id ?? null) : current.service_id;
+      const effectivePrice = Number(patch.price ?? current.price);
 
-        const conflict = (dayRows ?? []).some((row) =>
-          rangesOverlap(
-            timeToMinutes(effectiveStart),
-            timeToMinutes(effectiveEnd),
-            timeToMinutes(row.start_time),
-            timeToMinutes(row.end_time),
-          ),
-        );
+      // Edição sob o mesmo lock por data do motor: conflito, status e histórico
+      // são resolvidos na mesma transação do banco.
+      const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
+        'admin_upsert_appointment',
+        {
+          p_appointment_id: appointmentId,
+          p_client_id: current.client_id,
+          p_service_id: effectiveServiceId,
+          p_service_name: String(patch.service_name ?? current.service_name),
+          p_price: effectivePrice,
+          p_duration_minutes: effectiveDuration,
+          p_appointment_date: effectiveDate,
+          p_start_time: effectiveStart,
+          p_end_time: effectiveEnd,
+          p_status: effectiveStatus,
+          p_notes: 'notes' in patch ? (patch.notes ?? null) : current.notes,
+          p_cancellation_reason:
+            'cancellation_reason' in patch
+              ? (patch.cancellation_reason ?? null)
+              : current.cancellation_reason,
+        },
+      );
 
-        if (conflict) {
-          res.status(409).json({
-            error: 'Conflito de agenda: já existe outro atendimento ativo neste horário.',
-          });
-          return;
-        }
+      if (rpcError) {
+        res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
+        return;
+      }
+
+      const result = toEnginePayload(rpcResult);
+
+      if (result.ok !== true) {
+        const failure = mapAppointmentEngineFailure(result.code);
+        res.status(failure.status).json({
+          ok: false,
+          code: result.code ?? 'unknown',
+          error: failure.message,
+        });
+        return;
       }
 
       const { data: updated, error: updateErr } = await supabaseAdmin
         .from('appointments')
-        .update(patch)
-        .eq('id', appointmentId)
         .select(
           'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
         )
-        .single();
+        .eq('id', appointmentId)
+        .maybeSingle();
 
       if (updateErr || !updated) {
-        res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
+        res.status(500).json({
+          error: 'Agendamento salvo, mas não foi possível carregá-lo agora.',
+        });
         return;
       }
 
