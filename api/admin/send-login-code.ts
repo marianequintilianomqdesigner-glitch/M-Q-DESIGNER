@@ -2,7 +2,6 @@ import { isValidEmail } from '../../src/utils/validators.ts';
 import {
   extractRequestIp,
   generateNumericOtp6,
-  getAppBaseUrl,
   hashLoginCode,
   signAdminSession,
 } from '../../server/lib/adminAuth.ts';
@@ -15,6 +14,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
 import {
   isMailerConfigured,
   sendTransactionalEmail,
@@ -78,7 +78,21 @@ export default async function handler(
   }
 
   const verifiedUser = await verifyPasswordWithSupabase(email, password);
-  if (!verifiedUser) {
+  if (!verifiedUser.ok) {
+    if (verifiedUser.reason === 'email_not_confirmed') {
+      // Reenvia o código de confirmação para que o acesso seja liberado.
+      const confirmation = await sendSignupConfirmationEmail(email);
+
+      res.status(403).json({
+        error: confirmation.ok
+          ? 'Confirme seu e-mail antes de acessar o portal. Enviamos um novo código para a sua caixa de entrada (verifique também o spam).'
+          : 'Confirme seu e-mail antes de acessar o portal. Não conseguimos reenviar o código agora; tente novamente em alguns instantes.',
+        code: 'email_not_confirmed',
+        confirmationEmailSent: confirmation.ok,
+      });
+      return;
+    }
+
     res.status(401).json({
       error: 'Credenciais inválidas ou acesso não autorizado.',
     });
@@ -133,16 +147,9 @@ export default async function handler(
     return;
   }
 
-  const hostHeader = req.headers?.host;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  const protoHeader = req.headers?.['x-forwarded-proto'];
-  const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
-  const baseUrl = getAppBaseUrl(host, proto);
-
   const emailHtml = buildAdmin2faEmailHtml({
     accessTimestamp: formatAccessTimestamp(now),
     loginCode: code,
-    baseUrl,
   });
 
   const mailResult = await sendTransactionalEmail({

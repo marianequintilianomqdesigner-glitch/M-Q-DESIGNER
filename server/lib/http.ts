@@ -128,14 +128,21 @@ export function extractAdminToken(req: ApiRequest): string | null {
   return readCookieValue(req.headers?.cookie, ADMIN_SESSION_COOKIE_NAME);
 }
 
+export type PasswordVerification =
+  | { readonly ok: true; readonly userId: string; readonly email: string }
+  | { readonly ok: false; readonly reason: 'invalid_credentials' | 'email_not_confirmed' };
+
 /**
  * Verifica credenciais de e-mail e senha usando um cliente Supabase efêmero,
  * sem poluir o estado do singleton administrativo (service_role).
+ *
+ * Distingue credencial inválida de e-mail ainda não confirmado para que o
+ * portal possa pedir a confirmação em vez de acusar senha errada.
  */
 export async function verifyPasswordWithSupabase(
   email: string,
   password: string,
-): Promise<{ readonly userId: string; readonly email: string } | null> {
+): Promise<PasswordVerification> {
   const url = (
     process.env.SUPABASE_URL ??
     process.env.VITE_SUPABASE_URL ??
@@ -149,7 +156,7 @@ export async function verifyPasswordWithSupabase(
   ).trim();
 
   if (!url || !key) {
-    return null;
+    return { ok: false, reason: 'invalid_credentials' };
   }
 
   const ephemeral = createClient<Database>(url, key, {
@@ -165,10 +172,16 @@ export async function verifyPasswordWithSupabase(
   });
 
   if (error || !data.user) {
-    return null;
+    const message = (error?.message ?? '').toLowerCase();
+    const unconfirmed =
+      message.includes('email not confirmed') ||
+      message.includes('email_not_confirmed') ||
+      message.includes('not confirmed');
+    return { ok: false, reason: unconfirmed ? 'email_not_confirmed' : 'invalid_credentials' };
   }
 
   return {
+    ok: true,
     userId: data.user.id,
     email: data.user.email ?? email.trim().toLowerCase(),
   };
@@ -205,8 +218,16 @@ export async function requireAdminRole(
     };
   }
 
-  const verifiedSession: AdminSessionPayload | null = verifyAdminSession(token);
-  if (verifiedSession && !allowedRoles.includes(verifiedSession.role)) {
+  const session = verifyAdminSession(token);
+  if (!session) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Sessão administrativa inválida ou expirada.',
+    };
+  }
+
+  if (!allowedRoles.includes(session.role)) {
     return {
       ok: false,
       status: 403,
@@ -216,13 +237,6 @@ export async function requireAdminRole(
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
-    if (!verifiedSession) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Sessão administrativa inválida ou expirada.',
-      };
-    }
     return {
       ok: false,
       status: 503,
@@ -230,36 +244,10 @@ export async function requireAdminRole(
     };
   }
 
-  let userId: string | null = verifiedSession ? verifiedSession.sub : null;
-
-  if (!userId) {
-    // Suporta também JWT oficial do Supabase Auth para proprietária/administradora
-    // autenticada na tela principal, revalidando estritamente a role na tabela profiles.
-    const bearer = extractBearerToken(req.headers?.authorization);
-    if (!bearer) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Sessão administrativa inválida ou expirada.',
-      };
-    }
-
-    const { data: userData, error: userError } =
-      await supabaseAdmin.auth.getUser(bearer);
-    if (userError || !userData.user) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Sessão administrativa inválida ou expirada.',
-      };
-    }
-    userId = userData.user.id;
-  }
-
   const { data: profile, error } = await supabaseAdmin
     .from('profiles')
     .select('id, role, full_name, email, is_active')
-    .eq('id', userId)
+    .eq('id', session.sub)
     .maybeSingle();
 
   if (error || !profile || !profile.is_active) {
@@ -281,20 +269,10 @@ export async function requireAdminRole(
     };
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const effectiveSession: AdminSessionPayload = verifiedSession ?? {
-    sub: profile.id,
-    role: profile.role,
-    email: profile.email,
-    fullName: profile.full_name,
-    iat: nowSec,
-    exp: nowSec + 3600,
-  };
-
   return {
     ok: true,
     context: {
-      session: effectiveSession,
+      session,
       profile: {
         id: profile.id,
         role: profile.role,

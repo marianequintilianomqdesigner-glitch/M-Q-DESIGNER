@@ -16,6 +16,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface AcceptInviteBody {
@@ -134,7 +135,9 @@ export default async function handler(
     await supabaseAdmin.auth.admin.createUser({
       email: invite.email.toLowerCase(),
       password,
-      email_confirm: true,
+      // A conta administrativa também nasce pendente: sem confirmar o e-mail
+      // ninguém entra no portal, mesmo com o código de convite em mãos.
+      email_confirm: false,
       user_metadata: {
         full_name: invite.full_name,
         cpf: normalizedCpf,
@@ -193,12 +196,33 @@ export default async function handler(
     details: {
       invitation_id: invite.id,
       role: 'admin',
+      email_confirmed: false,
     },
+    ip_address: ipAddress,
+  });
+
+  // Dispara a confirmação de e-mail: o acesso só é liberado depois do código.
+  const confirmation = await sendSignupConfirmationEmail(
+    invite.email.toLowerCase(),
+  );
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: confirmation.ok
+      ? 'admin_invite_confirmation_sent'
+      : 'admin_invite_confirmation_failed',
+    resource: 'auth',
+    details: { email_confirmation_sent: confirmation.ok },
     ip_address: ipAddress,
   });
 
   res.status(201).json({
     ok: true,
+    emailConfirmationRequired: true,
+    emailConfirmationSent: confirmation.ok,
+    message: confirmation.ok
+      ? 'Conta administrativa criada. Confirme o e-mail para liberar o acesso ao portal.'
+      : 'Conta administrativa criada, mas o e-mail de confirmação não pôde ser enviado agora.',
     admin: {
       id: userId,
       role: 'admin',

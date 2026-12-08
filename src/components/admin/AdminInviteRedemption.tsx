@@ -213,9 +213,13 @@ export function AdminInviteRedemption({
                 Conta Administrativa Ativada
               </h2>
               <p className="text-sm leading-relaxed text-mq-muted">
-                Seu acesso foi ativado com perfil de administradora. Utilize seu
-                e-mail, sua nova senha pessoal e o código 2FA enviado por e-mail
-                para entrar.
+                Enviamos um código de confirmação para o seu e-mail. Confirme a
+                mensagem antes de entrar: sem isso o acesso ao portal permanece
+                bloqueado, mesmo com o convite já resgatado.
+              </p>
+              <p className="text-sm leading-relaxed text-mq-muted">
+                Depois de confirmar, use seu e-mail, sua nova senha pessoal e o
+                código 2FA enviado a cada acesso.
               </p>
               <button
                 type="button"

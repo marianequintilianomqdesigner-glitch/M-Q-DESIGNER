@@ -50,6 +50,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface SignupBody {
@@ -95,6 +96,11 @@ export default async function handler(
 
   if (action === 'signup') {
     await handleSignup(req, res);
+    return;
+  }
+
+  if (action === 'resend-confirmation') {
+    await handleResendConfirmation(req, res);
     return;
   }
 
@@ -274,7 +280,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     await supabaseAdmin.auth.admin.createUser({
       email,
       password,
-      email_confirm: true,
+      // A conta nasce PENDENTE: a cliente só entra depois de confirmar o e-mail.
+      email_confirm: false,
       user_metadata: {
         full_name: fullName,
         cpf: normalizedCpf,
@@ -354,7 +361,22 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     details: {
       terms_version_id: termsVersionId,
       consent_recorded: !consentError,
+      email_confirmed: false,
     },
+    ip_address: extractRequestIp(req.headers ?? {}),
+  });
+
+  // Quem entrega a mensagem é o Supabase Auth (SMTP do projeto), e não o
+  // nodemailer: assim o cadastro funciona sem depender do SMTP da Vercel.
+  const confirmation = await sendSignupConfirmationEmail(email);
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: confirmation.ok
+      ? 'client_signup_confirmation_sent'
+      : 'client_signup_confirmation_failed',
+    resource: 'auth',
+    details: { email_confirmation_sent: confirmation.ok },
     ip_address: extractRequestIp(req.headers ?? {}),
   });
 
@@ -363,6 +385,48 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     userId,
     email,
     consentRecorded: !consentError,
+    emailConfirmationRequired: true,
+    emailConfirmationSent: confirmation.ok,
+    message: confirmation.ok
+      ? 'Cadastro criado. Confirme o e-mail para ativar o acesso.'
+      : 'Cadastro criado, mas o e-mail de confirmação não pôde ser enviado agora. Use a opção de reenvio em alguns instantes.',
+  });
+}
+
+async function handleResendConfirmation(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const body = readJsonBody<{ email?: string }>(req);
+  const email =
+    typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+  if (!isValidEmail(email)) {
+    res.status(400).json({ error: 'Informe o e-mail utilizado no cadastro.' });
+    return;
+  }
+
+  const result = await sendSignupConfirmationEmail(email);
+
+  if (!result.ok) {
+    res.status(503).json({
+      ok: false,
+      error:
+        'Não foi possível reenviar o e-mail de confirmação agora. Tente novamente em alguns instantes.',
+    });
+    return;
+  }
+
+  res.status(200).json({
+    ok: true,
+    message:
+      'Se existir uma conta pendente para este e-mail, enviamos um novo código de confirmação.',
   });
 }
 

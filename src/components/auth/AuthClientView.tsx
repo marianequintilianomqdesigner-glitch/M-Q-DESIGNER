@@ -302,6 +302,8 @@ export function AuthClientView({
         ok?: boolean;
         error?: string;
         consentRecorded?: boolean;
+        emailConfirmationSent?: boolean;
+        emailConfirmationRequired?: boolean;
       };
 
       if (!signupResponse.ok || !signupData.ok) {
@@ -314,49 +316,21 @@ export function AuthClientView({
         return;
       }
 
-      const client = supabase;
-      if (!client) {
-        setFeedback({
-          type: 'info',
-          message:
-            'Conta criada. Recarregue a página e entre com o e-mail e a senha cadastrados.',
-        });
-        return;
-      }
-
-      const { data: sessionData, error: sessionError } =
-        await client.auth.signInWithPassword({
-          email: normalizedEmail,
-          password: signupPassword,
-        });
-
-      if (sessionError || !sessionData.session) {
-        setPendingConsentRecorded(Boolean(signupData.consentRecorded));
-        setVerifyEmail(normalizedEmail);
-        setOtpCode('');
-        setMode('login');
-        setLoginEmail(normalizedEmail);
-        setFeedback({
-          type: 'success',
-          message:
-            'Conta criada com sucesso. Entre com o e-mail e a senha que você acabou de cadastrar.',
-        });
-        return;
-      }
-
-      if (
-        !signupData.consentRecorded &&
-        sessionData.session.access_token &&
-        sessionData.user?.id
-      ) {
-        await persistLgpdConsent(
-          sessionData.session.access_token,
-          sessionData.user.id,
-          terms.id,
-        );
-      }
-
-      onAuthenticated();
+      // A conta é criada pendente de confirmação: sem o código recebido por
+      // e-mail a cliente não entra, então conduzimos direto à verificação.
+      setPendingConsentRecorded(Boolean(signupData.consentRecorded));
+      setVerifyEmail(normalizedEmail);
+      setOtpCode('');
+      setLoginEmail(normalizedEmail);
+      setLoginPassword('');
+      setMode('verify');
+      setFeedback({
+        type: 'success',
+        message:
+          signupData.emailConfirmationSent === false
+            ? 'Conta criada! O envio do e-mail falhou agora — toque em "Reenviar código" em alguns instantes.'
+            : `Conta criada! Enviamos um código de confirmação para ${normalizedEmail}. Informe o código abaixo para ativar seu acesso.`,
+      });
     } finally {
       setSubmitting(false);
     }
@@ -374,10 +348,10 @@ export function AuthClientView({
       });
       return;
     }
-    if (cleanCode.length !== 6) {
+    if (cleanCode.length < 6 || cleanCode.length > 10) {
       setFeedback({
         type: 'error',
-        message: 'Digite o código de 6 dígitos recebido no seu e-mail.',
+        message: 'Digite o código numérico recebido no seu e-mail.',
       });
       return;
     }
@@ -437,20 +411,37 @@ export function AuthClientView({
 
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: verifyEmail.trim().toLowerCase(),
+      const response = await fetch('/api/client/resend-confirmation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: verifyEmail.trim().toLowerCase() }),
       });
-      if (error) {
+
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+
+      if (!response.ok || !data.ok) {
         setFeedback({
           type: 'error',
-          message: 'Aguarde 60 segundos antes de solicitar um novo código.',
+          message:
+            data.error ??
+            'Não foi possível reenviar agora. Aguarde alguns instantes e tente novamente.',
         });
         return;
       }
+
       setFeedback({
         type: 'success',
-        message: 'Novo código enviado para o seu e-mail.',
+        message:
+          data.message ?? 'Reenviamos o código de confirmação para o seu e-mail.',
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Falha de conexão ao reenviar o código. Tente novamente.',
       });
     } finally {
       setSubmitting(false);
@@ -483,7 +474,7 @@ export function AuthClientView({
     setSubmitting(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(normalized, {
-        redirectTo: `${window.location.origin}/auth/redefinir-senha?origin=client`,
+        redirectTo: window.location.origin,
       });
 
       if (error) {
@@ -991,7 +982,8 @@ export function AuthClientView({
                   aria-hidden="true"
                 />
                 <span>
-                  Digite o código de 6 dígitos enviado para o seu e-mail.
+                  Digite o código numérico enviado para o seu e-mail. Sem essa
+                  confirmação o acesso permanece bloqueado.
                 </span>
               </div>
 
@@ -1024,11 +1016,11 @@ export function AuthClientView({
                   id="client-verify-code"
                   type="text"
                   inputMode="numeric"
-                  maxLength={6}
+                  maxLength={10}
                   required
                   value={otpCode}
                   onChange={(event) =>
-                    setOtpCode(stripDigits(event.target.value).slice(0, 6))
+                    setOtpCode(stripDigits(event.target.value).slice(0, 10))
                   }
                   placeholder="000000"
                   className="mt-1 h-12 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-xl font-semibold tracking-[0.45em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
