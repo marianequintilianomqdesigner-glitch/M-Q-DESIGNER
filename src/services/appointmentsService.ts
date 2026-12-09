@@ -26,6 +26,7 @@ import {
   type NotificationEventRecord,
   type OccupiedSlotWindow,
   type PreRegisteredClientRecord,
+  type PreRegistrationContactChannel,
   type RenewalDecisionType,
 } from '../utils/scheduling';
 import { formatPhone } from '../utils/validators';
@@ -129,7 +130,9 @@ interface RawRenewalRequestRow {
 interface RawPreRegisteredClientRow {
   readonly id: string;
   readonly first_name: string;
-  readonly phone: string;
+  readonly phone?: string | null;
+  readonly contact_channel?: string | null;
+  readonly status?: string | null;
   readonly created_by?: string | null;
   readonly claimed_user_id?: string | null;
   readonly claimed_at?: string | null;
@@ -269,7 +272,8 @@ function mapPreRegisteredClient(
   return {
     id: row.id,
     firstName: row.first_name,
-    phone: row.phone,
+    phone: row.phone ?? null,
+    contactChannel: row.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
     claimedUserId: row.claimed_user_id ?? null,
     claimedAt: row.claimed_at ?? null,
     createdAt: row.created_at,
@@ -503,6 +507,7 @@ let previewPreRegisteredClientsStore: PreRegisteredClientRecord[] = [
     id: 'preview-pre-1',
     firstName: 'Fernanda',
     phone: '(69) 99876-5432',
+    contactChannel: 'whatsapp',
     claimedUserId: null,
     claimedAt: null,
     createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
@@ -1451,10 +1456,19 @@ export async function fetchAdminAppointments(
  */
 export async function createAdminPreRegisteredClient(
   sessionToken: string | null,
-  input: { readonly firstName: string; readonly phone: string },
+  input: {
+    readonly firstName: string;
+    readonly contactChannel: PreRegistrationContactChannel;
+    readonly phone?: string | null;
+  },
 ): Promise<PreRegisteredClientRecord> {
   const firstName = input.firstName.trim();
-  const formattedPhone = formatPhone(input.phone);
+  const contactChannel: PreRegistrationContactChannel =
+    input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
+  const formattedPhone =
+    contactChannel === 'whatsapp' && input.phone
+      ? formatPhone(input.phone)
+      : null;
 
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
@@ -1462,6 +1476,7 @@ export async function createAdminPreRegisteredClient(
       id: `preview-pre-${Date.now()}`,
       firstName,
       phone: formattedPhone,
+      contactChannel,
       claimedUserId: null,
       claimedAt: null,
       createdAt: new Date().toISOString(),
@@ -1481,6 +1496,7 @@ export async function createAdminPreRegisteredClient(
     body: JSON.stringify({
       action: 'create-pre-registered-client',
       firstName,
+      contactChannel,
       phone: formattedPhone,
     }),
   });
@@ -1506,18 +1522,32 @@ export async function createAdminPreRegisteredClient(
  */
 export async function updateAdminPreRegisteredClient(
   sessionToken: string | null,
-  input: {
+    input: {
     readonly preRegisteredClientId: string;
     readonly firstName: string;
-    readonly phone: string;
+    readonly contactChannel: PreRegistrationContactChannel;
+    readonly phone?: string | null;
   },
 ): Promise<PreRegisteredClientRecord> {
+  const contactChannel: PreRegistrationContactChannel =
+    input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
+  const phone =
+    contactChannel === 'whatsapp' && input.phone
+      ? formatPhone(input.phone)
+      : null;
+
   const client = await resolveActiveSupabase();
   if (!client && !sessionToken) {
     let updated: PreRegisteredClientRecord | null = null;
     previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map((item) => {
       if (item.id !== input.preRegisteredClientId) return item;
-      updated = { ...item, firstName: input.firstName, phone: input.phone };
+
+      updated = {
+        ...item,
+        firstName: input.firstName,
+        phone,
+        contactChannel,
+      };
       return updated;
     });
     if (!updated) throw new Error('Pré-cadastro não encontrado.');
@@ -1533,7 +1563,8 @@ export async function updateAdminPreRegisteredClient(
       action: 'update-pre-registered-client',
       preRegisteredClientId: input.preRegisteredClientId,
       firstName: input.firstName,
-      phone: input.phone,
+      contactChannel,
+      phone,
     }),
   });
 

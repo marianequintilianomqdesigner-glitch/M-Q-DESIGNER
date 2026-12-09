@@ -41,10 +41,13 @@ export type AppointmentBookingOrigin =
 
 export type BlockedTimeType = 'full_day' | 'period' | 'custom_slot';
 
+export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
+
 export interface PreRegisteredClientRecord {
   readonly id: string;
   readonly firstName: string;
-  readonly phone: string;
+  readonly phone: string | null;
+  readonly contactChannel: PreRegistrationContactChannel;
   readonly claimedUserId: string | null;
   readonly claimedAt: string | null;
   readonly createdAt?: string;

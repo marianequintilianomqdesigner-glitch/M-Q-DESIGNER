@@ -41,7 +41,7 @@ interface PreRegistrationAppointmentSummary {
 
 interface PreRegistrationPayload {
   readonly firstName: string;
-  readonly phone: string;
+  readonly phone: string | null;
   readonly expiresAt: string;
   readonly appointment: PreRegistrationAppointmentSummary | null;
 }
@@ -118,7 +118,7 @@ export function PreRegistrationCompleteScreen({
           if (active) {
             setPreReg(mockData);
             setFullName(`${mockData.firstName} `);
-            setPhone(formatPhone(mockData.phone));
+            setPhone(formatPhone(mockData.phone ?? ''));
             setStatus('ready');
           }
         } else if (active) {
@@ -152,7 +152,7 @@ export function PreRegistrationCompleteScreen({
 
         setPreReg(data.preRegistration);
         setFullName(`${data.preRegistration.firstName} `);
-        setPhone(formatPhone(data.preRegistration.phone));
+        setPhone(formatPhone(data.preRegistration.phone ?? ''));
         setStatus('ready');
       } catch {
         if (active) {

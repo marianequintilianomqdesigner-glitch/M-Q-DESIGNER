@@ -48,13 +48,24 @@ claim_pre_registered_account(p_token_hash, p_new_user_id)
 link_pre_registered_to_profile()  →  appointments.client_id = novo perfil
                                     appointment_renewal_requests.client_id
         ↓
-DELETE do pré-cadastro (tokens caem por ON DELETE CASCADE)
+pré-cadastro: status = 'converted', claimed_user_id, claimed_at
+token: status = 'used', used_at
 ```
 
-- O pré-cadastro **deixa de existir** quando a cliente conclui o cadastro.
-  Esse é o requisito “o pré-cadastro deve ser excluído automaticamente”.
+- O pré-cadastro **sai da fila de pendentes** quando a cliente conclui o
+  cadastro. A linha fica guardada como `converted` para histórico e auditoria.
+- O token do link fica como `used` e não pode ser usado de novo.
 - Os agendamentos antigos continuam com o novo `client_id`.
 - `notification_events` registra `pre_registration_converted`.
+
+### 2.0 Canais do pré-cadastro
+
+`pre_registered_clients.contact_channel` aceita `whatsapp` ou `instagram`:
+
+| Canal | Dados | Regra |
+| --- | --- | --- |
+| `whatsapp` | primeiro nome + telefone | telefone com 10 a 15 dígitos |
+| `instagram` | só o primeiro nome | `phone` fica `NULL` |
 
 ### 2.1 Editar e excluir antes da ativação
 

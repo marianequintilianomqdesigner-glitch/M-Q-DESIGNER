@@ -160,7 +160,9 @@ export function normalizeRenewalDbRow(raw: AnyRow): SafeRenewalApiRow {
 export interface SafePreRegisteredClientApiRow {
   readonly id: string;
   readonly first_name: string;
-  readonly phone: string;
+  readonly phone: string | null;
+  readonly contact_channel: 'whatsapp' | 'instagram';
+  readonly status: 'pending' | 'converted' | 'cancelled';
   readonly created_by: string | null;
   readonly claimed_user_id: string | null;
   readonly claimed_at: string | null;
@@ -170,10 +172,19 @@ export interface SafePreRegisteredClientApiRow {
 export function normalizePreRegisteredClientDbRow(
   raw: AnyRow,
 ): SafePreRegisteredClientApiRow {
+  const rawStatus = readString(raw, ['status']);
   return {
     id: readString(raw, ['id']) ?? '',
     first_name: readString(raw, ['first_name', 'name']) ?? 'Cliente',
-    phone: readString(raw, ['phone']) ?? '',
+    phone: readString(raw, ['phone']),
+    contact_channel:
+      readString(raw, ['contact_channel']) === 'instagram'
+        ? 'instagram'
+        : 'whatsapp',
+    status:
+      rawStatus === 'converted' || rawStatus === 'cancelled'
+        ? rawStatus
+        : 'pending',
     created_by: readString(raw, ['created_by']),
     claimed_user_id: readString(raw, ['claimed_user_id', 'user_id']),
     claimed_at: readString(raw, ['claimed_at']),

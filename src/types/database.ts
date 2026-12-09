@@ -55,6 +55,8 @@ export type AppointmentLifecycleStatus =
   | 'missed_deadline'
   | 'no_show';
 export type WhatsappProviderMode = 'wa_me_business' | 'cloud_api';
+export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
+export type PreRegistrationStatus = 'pending' | 'converted' | 'cancelled';
 export type RenewalRequestStatus =
   | 'pending'
   | 'reschedule_late'
@@ -344,7 +346,9 @@ export interface Database {
         {
           id: string;
           first_name: string;
-          phone: string;
+          phone: string | null;
+          contact_channel: PreRegistrationContactChannel;
+          status: PreRegistrationStatus;
           claimed_user_id: string | null;
           claimed_at: string | null;
           created_by: string | null;
@@ -354,7 +358,9 @@ export interface Database {
         {
           id?: string;
           first_name: string;
-          phone: string;
+          phone?: string | null;
+          contact_channel?: PreRegistrationContactChannel;
+          status?: PreRegistrationStatus;
           claimed_user_id?: string | null;
           claimed_at?: string | null;
           created_by?: string | null;
@@ -628,6 +634,14 @@ export interface Database {
           p_appointment_date: string;
           p_start_time: string;
           p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_create_pre_registered_client: {
+        Args: {
+          p_first_name: string;
+          p_contact_channel?: PreRegistrationContactChannel;
+          p_phone?: string | null;
         };
         Returns: Json;
       };

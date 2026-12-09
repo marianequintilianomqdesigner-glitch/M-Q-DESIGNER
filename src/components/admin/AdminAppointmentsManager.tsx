@@ -63,6 +63,7 @@ import {
   type BlockedTimeRecord,
   type BusinessSettingsData,
   type PreRegisteredClientRecord,
+  type PreRegistrationContactChannel,
 } from '../../utils/scheduling';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { ZeroScrollPager } from '../common/ZeroScrollPager';
@@ -82,6 +83,7 @@ interface AppointmentFormState {
   preRegisteredClientId: string;
   inlinePreFirstName: string;
   inlinePrePhone: string;
+  inlinePreChannel: PreRegistrationContactChannel;
   serviceId: string;
   serviceName: string;
   price: string;
@@ -176,6 +178,8 @@ export function AdminAppointmentsManager({
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
   const [preRegFirstName, setPreRegFirstName] = useState<string>('');
   const [preRegPhone, setPreRegPhone] = useState<string>('');
+  const [preRegChannel, setPreRegChannel] =
+    useState<PreRegistrationContactChannel>('whatsapp');
   const [preRegSaving, setPreRegSaving] = useState<boolean>(false);
   const [preRegError, setPreRegError] = useState<string | null>(null);
 
@@ -198,6 +202,7 @@ export function AdminAppointmentsManager({
     preRegisteredClientId: '',
     inlinePreFirstName: '',
     inlinePrePhone: '',
+    inlinePreChannel: 'whatsapp',
     serviceId: '',
     serviceName: '',
     price: '0',
@@ -379,6 +384,7 @@ export function AdminAppointmentsManager({
       preRegisteredClientId: presetPreRegisteredId ?? firstUnclaimedPre?.id ?? '',
       inlinePreFirstName: '',
       inlinePrePhone: '',
+      inlinePreChannel: 'whatsapp',
       serviceId: firstService?.id ?? '',
       serviceName: firstService?.name ?? '',
       price: String(firstService?.price ?? 0),
@@ -402,6 +408,7 @@ export function AdminAppointmentsManager({
       preRegisteredClientId: item.preRegisteredClientId ?? '',
       inlinePreFirstName: '',
       inlinePrePhone: '',
+      inlinePreChannel: 'whatsapp',
       serviceId: item.serviceId ?? '',
       serviceName: item.serviceName,
       price: String(item.price),
@@ -426,7 +433,7 @@ export function AdminAppointmentsManager({
       setPreRegError('Informe o primeiro nome da cliente.');
       return;
     }
-    if (!isValidPhone(preRegPhone)) {
+    if (preRegChannel === 'whatsapp' && !isValidPhone(preRegPhone)) {
       setPreRegError('Informe um telefone/WhatsApp válido com DDD.');
       return;
     }
@@ -435,11 +442,13 @@ export function AdminAppointmentsManager({
     try {
       const created = await createAdminPreRegisteredClient(sessionToken, {
         firstName: name,
-        phone: preRegPhone,
+        contactChannel: preRegChannel,
+        phone: preRegChannel === 'whatsapp' ? preRegPhone : null,
       });
       setPreRegisteredClients((prev) => [created, ...prev]);
       setPreRegFirstName('');
       setPreRegPhone('');
+      setPreRegChannel('whatsapp');
       setFeedback({
         type: 'success',
         message: `Pré-cadastro rápido de ${created.firstName} criado com sucesso.`,
@@ -616,11 +625,14 @@ export function AdminAppointmentsManager({
       pre.firstName,
     );
     if (nextName === null) return;
-    const nextPhone = window.prompt(
-      'WhatsApp com DDD:',
-      pre.phone,
-    );
-    if (nextPhone === null) return;
+    let nextPhone: string | null = null;
+    if (pre.contactChannel === 'whatsapp') {
+      nextPhone = window.prompt(
+        'WhatsApp com DDD:',
+        pre.phone ?? '',
+      );
+      if (nextPhone === null) return;
+    }
 
     setBusyRowId(pre.id);
     setFeedback(null);
@@ -628,7 +640,8 @@ export function AdminAppointmentsManager({
       await updateAdminPreRegisteredClient(sessionToken, {
         preRegisteredClientId: pre.id,
         firstName: nextName.trim(),
-        phone: formatPhone(nextPhone),
+        contactChannel: pre.contactChannel,
+        phone: nextPhone ? formatPhone(nextPhone) : null,
       });
       setFeedback({ type: 'success', message: 'Pré-cadastro atualizado.' });
       await loadData();
@@ -697,6 +710,7 @@ export function AdminAppointmentsManager({
         let targetPreId = form.preRegisteredClientId;
         let targetFirstName = '';
         let targetPhone = '';
+        let targetChannel: PreRegistrationContactChannel = 'whatsapp';
 
         if (!targetPreId || targetPreId === '__new__') {
           const cleanName = form.inlinePreFirstName.trim();
@@ -705,24 +719,31 @@ export function AdminAppointmentsManager({
             setSaving(false);
             return;
           }
-          if (!isValidPhone(form.inlinePrePhone)) {
+          if (
+            form.inlinePreChannel === 'whatsapp' &&
+            !isValidPhone(form.inlinePrePhone)
+          ) {
             setFormError('Informe um telefone/WhatsApp válido com DDD.');
             setSaving(false);
             return;
           }
           const createdPre = await createAdminPreRegisteredClient(sessionToken, {
             firstName: cleanName,
-            phone: form.inlinePrePhone,
+            contactChannel: form.inlinePreChannel,
+            phone:
+              form.inlinePreChannel === 'whatsapp' ? form.inlinePrePhone : null,
           });
           targetPreId = createdPre.id;
           targetFirstName = createdPre.firstName;
-          targetPhone = createdPre.phone;
+          targetPhone = createdPre.phone ?? '';
+          targetChannel = createdPre.contactChannel;
         } else {
           const existingPre = preRegisteredClients.find(
             (p) => p.id === targetPreId,
           );
           targetFirstName = existingPre?.firstName ?? 'Cliente';
           targetPhone = existingPre?.phone ?? '';
+          targetChannel = existingPre?.contactChannel ?? 'whatsapp';
         }
 
         const createdApt = await createAdminAppointment(sessionToken, {
@@ -746,28 +767,37 @@ export function AdminAppointmentsManager({
           },
         );
 
-        const waResult = whatsappService.buildAdminPreRegisteredBooking({
-          clientPhone: targetPhone,
-          firstName: targetFirstName,
-          serviceName: createdApt.serviceName,
-          scheduledDate: createdApt.scheduledDate,
-          period: createdApt.period,
-          startTime: createdApt.startTime,
-          endTime: createdApt.endTime,
-          price: createdApt.price,
-          bookingCode: createdApt.bookingCode,
-          registrationLink,
-          lateToleranceMinutes: settings.lateToleranceMinutes,
-        });
+        if (targetChannel === 'whatsapp') {
+          const waResult = whatsappService.buildAdminPreRegisteredBooking({
+            clientPhone: targetPhone,
+            firstName: targetFirstName,
+            serviceName: createdApt.serviceName,
+            scheduledDate: createdApt.scheduledDate,
+            period: createdApt.period,
+            startTime: createdApt.startTime,
+            endTime: createdApt.endTime,
+            price: createdApt.price,
+            bookingCode: createdApt.bookingCode,
+            registrationLink,
+            lateToleranceMinutes: settings.lateToleranceMinutes,
+          });
 
-        setWhatsappModal({
-          result: waResult,
-          bookingCode: createdApt.bookingCode,
-        });
-        setFeedback({
-          type: 'success',
-          message: `Agendamento e link único de pré-cadastro gerados para ${targetFirstName}.`,
-        });
+          setWhatsappModal({
+            result: waResult,
+            bookingCode: createdApt.bookingCode,
+          });
+          setFeedback({
+            type: 'success',
+            message: `Agendamento e link único de pré-cadastro gerados para ${targetFirstName}.`,
+          });
+        } else {
+          // Instagram não tem telefone: o link vai no aviso do painel.
+          setWhatsappModal(null);
+          setFeedback({
+            type: 'success',
+            message: `Agendamento criado para ${targetFirstName} (Instagram). Envie o link de cadastro: ${registrationLink}`,
+          });
+        }
       } else {
         const createdApt = await createAdminAppointment(sessionToken, {
           clientId: form.clientId,
@@ -1888,7 +1918,7 @@ export function AdminAppointmentsManager({
                           htmlFor="adm-apt-prereg-select"
                           className="block text-xs font-medium text-mq-white"
                         >
-                          Pré-cadastro (Nome + Telefone)
+                          Pré-cadastro (WhatsApp ou Instagram)
                         </label>
                         <select
                           id="adm-apt-prereg-select"
@@ -1909,7 +1939,11 @@ export function AdminAppointmentsManager({
                             .filter((p) => !p.claimedUserId)
                             .map((p) => (
                               <option key={p.id} value={p.id}>
-                                {p.firstName} ({p.phone})
+                                {p.firstName} (
+                                {p.contactChannel === 'instagram'
+                                  ? 'Instagram'
+                                  : p.phone ?? 'WhatsApp'}
+                                )
                               </option>
                             ))}
                         </select>
@@ -1917,52 +1951,84 @@ export function AdminAppointmentsManager({
 
                       {(!form.preRegisteredClientId ||
                         form.preRegisteredClientId === '__new__') && (
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div className="space-y-2.5">
                           <div>
                             <label
-                              htmlFor="adm-inline-pre-name"
+                              htmlFor="adm-inline-pre-channel"
                               className="block text-[11px] font-medium text-mq-gold"
                             >
-                              Primeiro Nome
+                              Canal de contato
                             </label>
-                            <input
-                              id="adm-inline-pre-name"
-                              data-testid="inline-prereg-name-input"
-                              type="text"
-                              required
-                              placeholder="Ex.: Juliana"
-                              value={form.inlinePreFirstName}
+                            <select
+                              id="adm-inline-pre-channel"
+                              data-testid="inline-prereg-channel-select"
+                              value={form.inlinePreChannel}
                               onChange={(event) =>
                                 setForm((prev) => ({
                                   ...prev,
-                                  inlinePreFirstName: event.target.value,
+                                  inlinePreChannel: event.target
+                                    .value as PreRegistrationContactChannel,
                                 }))
                               }
                               className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label
-                              htmlFor="adm-inline-pre-phone"
-                              className="block text-[11px] font-medium text-mq-gold"
                             >
-                              Telefone / WhatsApp
-                            </label>
-                            <input
-                              id="adm-inline-pre-phone"
-                              data-testid="inline-prereg-phone-input"
-                              type="tel"
-                              required
-                              placeholder="(69) 99999-0000"
-                              value={form.inlinePrePhone}
-                              onChange={(event) =>
-                                setForm((prev) => ({
-                                  ...prev,
-                                  inlinePrePhone: formatPhone(event.target.value),
-                                }))
-                              }
-                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                            />
+                              <option value="whatsapp">WhatsApp (com telefone)</option>
+                              <option value="instagram">
+                                Instagram (só o primeiro nome)
+                              </option>
+                            </select>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <div>
+                              <label
+                                htmlFor="adm-inline-pre-name"
+                                className="block text-[11px] font-medium text-mq-gold"
+                              >
+                                Primeiro Nome
+                              </label>
+                              <input
+                                id="adm-inline-pre-name"
+                                data-testid="inline-prereg-name-input"
+                                type="text"
+                                required
+                                placeholder="Ex.: Juliana"
+                                value={form.inlinePreFirstName}
+                                onChange={(event) =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    inlinePreFirstName: event.target.value,
+                                  }))
+                                }
+                                className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                              />
+                            </div>
+                            {form.inlinePreChannel === 'whatsapp' && (
+                              <div>
+                                <label
+                                  htmlFor="adm-inline-pre-phone"
+                                  className="block text-[11px] font-medium text-mq-gold"
+                                >
+                                  Telefone / WhatsApp
+                                </label>
+                                <input
+                                  id="adm-inline-pre-phone"
+                                  data-testid="inline-prereg-phone-input"
+                                  type="tel"
+                                  required
+                                  placeholder="(69) 99999-0000"
+                                  value={form.inlinePrePhone}
+                                  onChange={(event) =>
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      inlinePrePhone: formatPhone(
+                                        event.target.value,
+                                      ),
+                                    }))
+                                  }
+                                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                                />
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -2289,7 +2355,7 @@ export function AdminAppointmentsManager({
                   Clientes · Pré-cadastro Rápido
                 </p>
                 <h2 className="font-display text-base font-semibold text-mq-white">
-                  Cadastrar Primeiro Nome e Telefone
+                  Cadastrar Pré-cadastro Rápido
                 </h2>
               </div>
               <button
@@ -2320,6 +2386,31 @@ export function AdminAppointmentsManager({
 
                 <div>
                   <label
+                    htmlFor="prereg-channel"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Canal de contato
+                  </label>
+                  <select
+                    id="prereg-channel"
+                    data-testid="prereg-channel-select"
+                    value={preRegChannel}
+                    onChange={(event) =>
+                      setPreRegChannel(
+                        event.target.value as PreRegistrationContactChannel,
+                      )
+                    }
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                  >
+                    <option value="whatsapp">WhatsApp (com telefone)</option>
+                    <option value="instagram">
+                      Instagram (só o primeiro nome)
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
                     htmlFor="prereg-first-name"
                     className="block text-xs font-medium text-mq-white"
                   >
@@ -2337,26 +2428,28 @@ export function AdminAppointmentsManager({
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="prereg-phone"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Telefone / WhatsApp
-                  </label>
-                  <input
-                    id="prereg-phone"
-                    data-testid="prereg-phone-input"
-                    type="tel"
-                    required
-                    placeholder="(69) 99999-0000"
-                    value={preRegPhone}
-                    onChange={(event) =>
-                      setPreRegPhone(formatPhone(event.target.value))
-                    }
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
+                {preRegChannel === 'whatsapp' && (
+                  <div>
+                    <label
+                      htmlFor="prereg-phone"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Telefone / WhatsApp
+                    </label>
+                    <input
+                      id="prereg-phone"
+                      data-testid="prereg-phone-input"
+                      type="tel"
+                      required
+                      placeholder="(69) 99999-0000"
+                      value={preRegPhone}
+                      onChange={(event) =>
+                        setPreRegPhone(formatPhone(event.target.value))
+                      }
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 <button
                   type="submit"
@@ -2389,7 +2482,9 @@ export function AdminAppointmentsManager({
                             {pre.firstName}
                           </p>
                           <p className="font-mono text-[11px] text-mq-muted">
-                            {pre.phone}
+                            {pre.contactChannel === 'instagram'
+                              ? 'Instagram'
+                              : pre.phone ?? 'WhatsApp'}
                           </p>
                         </div>
                         {pre.claimedUserId ? (

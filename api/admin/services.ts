@@ -554,6 +554,8 @@ export default async function handler(
         typeof body.firstName === 'string'
           ? body.firstName.trim().slice(0, 60)
           : '';
+      const contactChannel =
+        body.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
       const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
       const phoneDigits = stripDigits(rawPhone);
 
@@ -561,18 +563,21 @@ export default async function handler(
         res.status(400).json({ error: 'Informe o primeiro nome da cliente.' });
         return;
       }
-      if (!isValidPhone(phoneDigits)) {
+      if (contactChannel === 'whatsapp' && !isValidPhone(phoneDigits)) {
         res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
         return;
       }
 
-      const normalizedPhone = formatPhone(phoneDigits);
+      // Instagram: só o primeiro nome, sem telefone.
+      const normalizedPhone =
+        contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null;
 
       const { data: createdPre, error: preErr } = await supabaseAdmin
         .from('pre_registered_clients')
         .insert({
           first_name: firstName,
           phone: normalizedPhone,
+          contact_channel: contactChannel,
           created_by: auth.context.profile.id,
         })
         .select('*')
@@ -609,6 +614,8 @@ export default async function handler(
         typeof body.firstName === 'string'
           ? body.firstName.trim().slice(0, 60)
           : '';
+      const contactChannel =
+        body.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
       const phoneDigits = stripDigits(
         typeof body.phone === 'string' ? body.phone : '',
       );
@@ -621,7 +628,7 @@ export default async function handler(
         res.status(400).json({ error: 'Informe o primeiro nome da cliente.' });
         return;
       }
-      if (!isValidPhone(phoneDigits)) {
+      if (contactChannel === 'whatsapp' && !isValidPhone(phoneDigits)) {
         res.status(400).json({ error: 'Informe um telefone/WhatsApp válido com DDD.' });
         return;
       }
@@ -645,7 +652,12 @@ export default async function handler(
 
       const { data: updatedPre, error: updateErr } = await supabaseAdmin
         .from('pre_registered_clients')
-        .update({ first_name: firstName, phone: formatPhone(phoneDigits) })
+        .update({
+          first_name: firstName,
+          phone:
+            contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null,
+          contact_channel: contactChannel,
+        })
         .eq('id', preId)
         .select('*')
         .single();
