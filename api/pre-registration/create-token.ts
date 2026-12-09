@@ -100,7 +100,7 @@ export default async function handler(
 
   const { data: preClient, error: preErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, claimed_user_id')
+    .select('id, first_name, phone, contact_channel, claimed_user_id')
     .eq('id', preRegisteredClientId)
     .maybeSingle();
 
@@ -115,6 +115,9 @@ export default async function handler(
     });
     return;
   }
+
+  const contactChannel =
+    preClient.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
 
   // Revoga tokens ativos anteriores deste pré-cadastro para manter link único ativo
   await supabaseAdmin
@@ -159,6 +162,7 @@ export default async function handler(
     details: {
       pre_registered_client_id: preRegisteredClientId,
       appointment_id: appointmentId,
+      contact_channel: contactChannel,
       expires_at: expiresAt,
     },
     ip_address: hashClientIp(extractRequestIp(req.headers ?? {})),
@@ -169,6 +173,8 @@ export default async function handler(
     registrationLink,
     expiresAt,
     firstName: preClient.first_name,
-    phone: preClient.phone,
+    phone: preClient.phone ?? null,
+    contactChannel,
+    contact_channel: contactChannel,
   });
 }

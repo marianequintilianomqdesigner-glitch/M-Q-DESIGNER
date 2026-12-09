@@ -7,8 +7,10 @@ import {
   buildCancelInTimeWhatsapp,
   buildMissedDeadlineRebookWhatsapp,
   buildNewBookingWhatsapp,
+  buildPreRegisteredInstagramMessage,
   buildRescheduleWhatsapp,
   buildSuspendedRenewalRequestWhatsapp,
+  INSTAGRAM_DIRECT_URL,
   normalizeWhatsappPhone,
   type AdminPreRegisteredBookingWhatsappParams,
   type AdminRegisteredBookingWhatsappParams,
@@ -17,6 +19,7 @@ import {
   type CancelInTimeWhatsappParams,
   type MissedDeadlineRebookWhatsappParams,
   type NewBookingWhatsappParams,
+  type PreRegisteredInstagramMessageParams,
   type RescheduleWhatsappParams,
   type SuspendedRenewalRequestWhatsappParams,
   type WhatsappFlowType,
@@ -288,6 +291,17 @@ export const whatsappService = {
     };
   },
 
+  buildPreRegisteredInstagramMessage(
+    params: Omit<PreRegisteredInstagramMessageParams, 'lateToleranceMinutes'> & {
+      readonly lateToleranceMinutes?: number;
+    },
+  ): WhatsappMessageResult {
+    return buildPreRegisteredInstagramMessage({
+      ...params,
+      lateToleranceMinutes: resolveToleranceMinutes(params.lateToleranceMinutes),
+    });
+  },
+
   async dispatch(
     prepared: WhatsappMessageResult,
     options?: {
@@ -301,4 +315,5 @@ export const whatsappService = {
   },
 };
 
+export { INSTAGRAM_DIRECT_URL };
 export type { WhatsappFlowType, WhatsappMessageResult };

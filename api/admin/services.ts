@@ -414,6 +414,7 @@ export default async function handler(
           client_name: client?.full_name ?? preClient?.first_name ?? 'Cliente',
           client_phone: client?.phone ?? preClient?.phone ?? '',
           client_email: client?.email ?? '',
+          client_contact_channel: preClient?.contact_channel ?? null,
           is_pre_registered: Boolean(!row.client_id && row.pre_registered_client_id),
           renewal_request: renewalByAppointment.get(row.id) ?? null,
         };
@@ -629,38 +630,77 @@ export default async function handler(
         return;
       }
 
-      const { data: createdPre, error: preErr } = await supabaseAdmin
-        .from('pre_registered_clients')
-        .insert({
-          first_name: firstName,
-          phone: normalizedPhone,
-          contact_channel: contactChannel,
-          created_by: auth.context.profile.id,
-        })
-        .select('*')
-        .single();
+      // Conecta diretamente à RPC `admin_create_pre_registered_client` com fallback seguro para insert direto
+      const rpcCreatePre = await supabaseAdmin.rpc(
+        'admin_create_pre_registered_client',
+        {
+          p_first_name: firstName,
+          p_contact_channel: contactChannel,
+          p_phone: normalizedPhone,
+        },
+      );
 
-      if (preErr || !createdPre) {
-        const isDuplicate =
-          (preErr?.code ?? '') === '23505' ||
-          (preErr?.message ?? '').toLowerCase().includes('duplicate');
-        res.status(isDuplicate ? 409 : 500).json({
-          error: isDuplicate
-            ? 'Já existe um pré-cadastro pendente com este WhatsApp. Selecione-o na lista ou edite o cadastro existente.'
-            : 'Não foi possível criar o pré-cadastro rápido.',
-        });
-        return;
+      let normalizedPre = null as ReturnType<
+        typeof normalizePreRegisteredClientDbRow
+      > | null;
+
+      if (!rpcCreatePre.error && rpcCreatePre.data) {
+        const rpcPayload = toEnginePayload(rpcCreatePre.data);
+        if (rpcPayload.ok === false) {
+          const isDuplicate =
+            rpcPayload.code === 'duplicate_phone' ||
+            rpcPayload.code === 'phone_exists';
+          res.status(isDuplicate ? 409 : 400).json({
+            error:
+              typeof rpcPayload.message === 'string' &&
+              rpcPayload.message.trim().length > 0
+                ? rpcPayload.message
+                : 'Não foi possível criar o pré-cadastro rápido.',
+          });
+          return;
+        }
+        if (typeof rpcPayload.id === 'string' && rpcPayload.id.length > 0) {
+          normalizedPre = normalizePreRegisteredClientDbRow(rpcPayload);
+        }
       }
 
-      const normalizedPre = normalizePreRegisteredClientDbRow(
-        createdPre as Record<string, unknown>,
-      );
+      if (!normalizedPre) {
+        const { data: createdPre, error: preErr } = await supabaseAdmin
+          .from('pre_registered_clients')
+          .insert({
+            first_name: firstName,
+            phone: normalizedPhone,
+            contact_channel: contactChannel,
+            created_by: auth.context.profile.id,
+          })
+          .select('*')
+          .single();
+
+        if (preErr || !createdPre) {
+          const isDuplicate =
+            (preErr?.code ?? '') === '23505' ||
+            (preErr?.message ?? '').toLowerCase().includes('duplicate');
+          res.status(isDuplicate ? 409 : 500).json({
+            error: isDuplicate
+              ? 'Já existe um pré-cadastro pendente com este WhatsApp. Selecione-o na lista ou edite o cadastro existente.'
+              : 'Não foi possível criar o pré-cadastro rápido.',
+          });
+          return;
+        }
+
+        normalizedPre = normalizePreRegisteredClientDbRow(
+          createdPre as Record<string, unknown>,
+        );
+      }
 
       await supabaseAdmin.from('audit_logs').insert({
         user_id: auth.context.profile.id,
         action: 'admin_pre_registered_client_created',
         resource: 'pre_registered_clients',
-        details: { pre_registered_client_id: normalizedPre.id },
+        details: {
+          pre_registered_client_id: normalizedPre.id,
+          contact_channel: normalizedPre.contact_channel,
+        },
         ip_address: ipHash,
       });
 
@@ -910,6 +950,43 @@ export default async function handler(
       rpcData = primaryCall.data;
       rpcErr = primaryCall.error;
 
+      // Fallback para assinatura de 9 parâmetros atualizada com `p_new_pre_contact_channel`
+      if (rpcErr && serviceId) {
+        const newPreFirstName =
+          typeof body.newPreFirstName === 'string' && body.newPreFirstName.trim()
+            ? body.newPreFirstName.trim().slice(0, 60)
+            : null;
+        const newPreChannel =
+          body.newPreContactChannel === 'instagram' ? 'instagram' : 'whatsapp';
+        const newPrePhone =
+          newPreChannel === 'whatsapp' &&
+          typeof body.newPrePhone === 'string' &&
+          body.newPrePhone.trim()
+            ? formatPhone(stripDigits(body.newPrePhone))
+            : null;
+
+        const channelAwareCall = await (
+          supabaseAdmin.rpc as unknown as (
+            fn: string,
+            args: Record<string, unknown>,
+          ) => Promise<{ data: unknown; error: { message?: string } | null }>
+        )('admin_create_appointment', {
+          p_service_id: serviceId,
+          p_appointment_date: scheduledDate,
+          p_start_time: startTime,
+          p_period: derivePeriodFromTime(startTime),
+          p_client_id: clientId,
+          p_pre_client_id: preRegisteredClientId,
+          p_new_pre_first_name: newPreFirstName,
+          p_new_pre_phone: newPrePhone,
+          p_new_pre_contact_channel: newPreChannel,
+        });
+        if (!channelAwareCall.error) {
+          rpcData = channelAwareCall.data;
+          rpcErr = null;
+        }
+      }
+
       // Fallback para assinatura enxuta caso o banco tenha 6 parâmetros em admin_create_appointment
       if (rpcErr && serviceId) {
         const compactCall = await supabaseAdmin.rpc('admin_create_appointment', {
@@ -953,7 +1030,10 @@ export default async function handler(
 
       const result = toEnginePayload(rpcData);
 
-      if (result.ok !== true) {
+      if (
+        result.ok === false ||
+        (result.ok !== true && typeof result.appointment_id !== 'string')
+      ) {
         const failure = mapAppointmentEngineFailure(result.code);
         res.status(failure.status).json({
           ok: false,

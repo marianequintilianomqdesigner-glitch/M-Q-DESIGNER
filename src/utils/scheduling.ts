@@ -90,6 +90,7 @@ export interface AppointmentRecord {
   readonly clientName?: string;
   readonly clientPhone?: string;
   readonly clientEmail?: string;
+  readonly clientContactChannel?: PreRegistrationContactChannel | null;
   readonly serviceId: string | null;
   readonly serviceName: string;
   readonly price: number;

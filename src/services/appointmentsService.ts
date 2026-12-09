@@ -148,6 +148,7 @@ interface RawAppointmentRow {
   readonly client_name?: string | null;
   readonly client_phone?: string | null;
   readonly client_email?: string | null;
+  readonly client_contact_channel?: string | null;
   readonly service_id: string | null;
   readonly service_name: string;
   readonly price: number | string;
@@ -294,6 +295,12 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     clientName: row.client_name ?? undefined,
     clientPhone: row.client_phone ?? undefined,
     clientEmail: row.client_email ?? undefined,
+    clientContactChannel:
+      row.client_contact_channel === 'instagram'
+        ? 'instagram'
+        : row.client_contact_channel === 'whatsapp'
+          ? 'whatsapp'
+          : null,
     serviceId: row.service_id,
     serviceName: row.service_name,
     price: Number(row.price) || 0,
@@ -512,6 +519,15 @@ let previewPreRegisteredClientsStore: PreRegisteredClientRecord[] = [
     claimedUserId: null,
     claimedAt: null,
     createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+  },
+  {
+    id: 'preview-pre-2',
+    firstName: 'Larissa',
+    phone: null,
+    contactChannel: 'instagram',
+    claimedUserId: null,
+    claimedAt: null,
+    createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
   },
 ];
 let previewRenewalRequestsStore: AppointmentRenewalRequestRecord[] = [
@@ -1477,7 +1493,40 @@ export async function fetchAdminAppointments(
 }
 
 /**
- * Módulo 3: Pré-cadastro rápido pelo Admin (APENAS Primeiro Nome + Telefone).
+ * Lista pré-cadastros pendentes para uso na aba Clientes (CRM) e Agenda.
+ */
+export async function fetchAdminPreRegisteredClients(
+  sessionToken: string | null,
+): Promise<PreRegisteredClientRecord[]> {
+  const client = await resolveActiveSupabase();
+  if (!client && !sessionToken) {
+    return [...previewPreRegisteredClientsStore];
+  }
+
+  const headers = await buildAuthHeaders(sessionToken);
+  const response = await fetch('/api/admin/services?resource=clients', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClients?: RawPreRegisteredClientRow[];
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
+    );
+  }
+
+  return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
+}
+
+/**
+ * Módulo 3: Pré-cadastro rápido pelo Admin (WhatsApp ou Instagram).
  */
 export async function createAdminPreRegisteredClient(
   sessionToken: string | null,
@@ -1665,8 +1714,15 @@ export async function createAdminPreRegistrationToken(
   if (!client && !sessionToken) {
     const origin =
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const targetPre = previewPreRegisteredClientsStore.find(
+      (item) => item.id === input.preRegisteredClientId,
+    );
+    const previewToken =
+      targetPre?.contactChannel === 'instagram'
+        ? 'preview-instagram-token'
+        : 'preview-valid-token';
     return {
-      registrationLink: `${origin}/concluir-cadastro?token=preview-valid-token`,
+      registrationLink: `${origin}/concluir-cadastro?token=${previewToken}`,
       expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
     };
   }

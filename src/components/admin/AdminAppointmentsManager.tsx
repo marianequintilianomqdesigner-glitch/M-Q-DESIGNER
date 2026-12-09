@@ -29,11 +29,9 @@ import {
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
   deleteAdminAppointment,
-  deleteAdminPreRegisteredClient,
   fetchAdminAppointments,
   peekCachedAdminAppointments,
   updateAdminAppointment,
-  updateAdminPreRegisteredClient,
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
@@ -72,6 +70,12 @@ import {
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
+import {
+  AdminPreRegistrationModal,
+  ContactChannelBadge,
+  ContactChannelSelector,
+  INSTAGRAM_PREREG_HELPER_TEXT,
+} from './PreRegistrationChannelControls';
 
 type AgendaViewMode = 'day' | 'week' | 'shifts' | 'renewals';
 type ManualBookingClientTab = 'registered' | 'pre_registered';
@@ -171,20 +175,8 @@ export function AdminAppointmentsManager({
     readonly bookingCode?: string;
   } | null>(null);
 
-  // Modal de pré-cadastro rápido (Clientes) + edição/exclusão inline sem dialogs nativos
+  // Modal de pré-cadastro rápido (WhatsApp ou Instagram)
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
-  const [preRegFirstName, setPreRegFirstName] = useState<string>('');
-  const [preRegPhone, setPreRegPhone] = useState<string>('');
-  const [preRegChannel, setPreRegChannel] =
-    useState<PreRegistrationContactChannel>('whatsapp');
-  const [preRegSaving, setPreRegSaving] = useState<boolean>(false);
-  const [preRegError, setPreRegError] = useState<string | null>(null);
-  const [editingPreRegId, setEditingPreRegId] = useState<string | null>(null);
-  const [editingPreRegName, setEditingPreRegName] = useState<string>('');
-  const [editingPreRegPhone, setEditingPreRegPhone] = useState<string>('');
-  const [confirmDeletePreRegId, setConfirmDeletePreRegId] = useState<
-    string | null
-  >(null);
 
   // Modal rápido de pagamento (Etapa 4/5)
   const [paymentModalTarget, setPaymentModalTarget] =
@@ -405,47 +397,6 @@ export function AdminAppointmentsManager({
     setModalOpen(true);
   };
 
-  const handleQuickPreRegistrationSubmit = async (
-    event: FormEvent<HTMLFormElement>,
-  ) => {
-    event.preventDefault();
-    setPreRegError(null);
-    const name = preRegFirstName.trim();
-    if (name.length < 2) {
-      setPreRegError('Informe o primeiro nome da cliente.');
-      return;
-    }
-    if (preRegChannel === 'whatsapp' && !isValidPhone(preRegPhone)) {
-      setPreRegError('Informe um telefone/WhatsApp válido com DDD.');
-      return;
-    }
-
-    setPreRegSaving(true);
-    try {
-      const created = await createAdminPreRegisteredClient(sessionToken, {
-        firstName: name,
-        contactChannel: preRegChannel,
-        phone: preRegChannel === 'whatsapp' ? preRegPhone : null,
-      });
-      setPreRegisteredClients((prev) => [created, ...prev]);
-      setPreRegFirstName('');
-      setPreRegPhone('');
-      setPreRegChannel('whatsapp');
-      setFeedback({
-        type: 'success',
-        message: `Pré-cadastro rápido de ${created.firstName} criado com sucesso.`,
-      });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível salvar o pré-cadastro.',
-      );
-    } finally {
-      setPreRegSaving(false);
-    }
-  };
-
   const handleDecideRenewalReschedule = async (
     event: FormEvent<HTMLFormElement>,
   ) => {
@@ -600,74 +551,6 @@ export function AdminAppointmentsManager({
     }
   };
 
-  const startInlineEditPreRegistered = (pre: PreRegisteredClientRecord) => {
-    if (!pre || pre.claimedUserId) return;
-    setConfirmDeletePreRegId(null);
-    setPreRegError(null);
-    setEditingPreRegId(pre.id);
-    setEditingPreRegName(pre.firstName);
-    setEditingPreRegPhone(pre.phone ?? '');
-  };
-
-  const handleSaveInlinePreRegistered = async (
-    pre: PreRegisteredClientRecord,
-  ) => {
-    if (!pre || pre.claimedUserId) return;
-    const cleanName = editingPreRegName.trim();
-    const cleanPhone = formatPhone(editingPreRegPhone);
-    if (cleanName.length < 2) {
-      setPreRegError('Informe o primeiro nome da cliente (mínimo 2 letras).');
-      return;
-    }
-    if (pre.contactChannel === 'whatsapp' && !isValidPhone(cleanPhone)) {
-      setPreRegError('Informe um WhatsApp válido com DDD.');
-      return;
-    }
-
-    setBusyRowId(pre.id);
-    setPreRegError(null);
-    setFeedback(null);
-    try {
-      await updateAdminPreRegisteredClient(sessionToken, {
-        preRegisteredClientId: pre.id,
-        firstName: cleanName,
-        contactChannel: pre.contactChannel,
-        phone: pre.contactChannel === 'whatsapp' ? cleanPhone : null,
-      });
-      setEditingPreRegId(null);
-      setFeedback({ type: 'success', message: 'Pré-cadastro atualizado.' });
-      await loadData({ forceRefresh: true });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
-      );
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
-  const handleDeletePreRegistered = async (pre: PreRegisteredClientRecord) => {
-    if (!pre || pre.claimedUserId) return;
-    setBusyRowId(pre.id);
-    setPreRegError(null);
-    setFeedback(null);
-    try {
-      await deleteAdminPreRegisteredClient(sessionToken, pre.id);
-      setConfirmDeletePreRegId(null);
-      if (editingPreRegId === pre.id) {
-        setEditingPreRegId(null);
-      }
-      setFeedback({ type: 'success', message: 'Pré-cadastro excluído.' });
-      await loadData({ forceRefresh: true });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
-      );
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
@@ -755,7 +638,28 @@ export function AdminAppointmentsManager({
           },
         );
 
-        if (targetChannel === 'whatsapp') {
+        if (targetChannel === 'instagram') {
+          const igResult = whatsappService.buildPreRegisteredInstagramMessage({
+            firstName: targetFirstName,
+            serviceName: createdApt.serviceName,
+            scheduledDate: createdApt.scheduledDate,
+            period: createdApt.period,
+            startTime: createdApt.startTime,
+            price: createdApt.price,
+            bookingCode: createdApt.bookingCode,
+            registrationLink,
+            lateToleranceMinutes: settings.lateToleranceMinutes,
+          });
+
+          setWhatsappModal({
+            result: igResult,
+            bookingCode: createdApt.bookingCode,
+          });
+          setFeedback({
+            type: 'success',
+            message: `Agendamento criado para ${targetFirstName} (Instagram). Mensagem com link único pronta para o Direct.`,
+          });
+        } else {
           const waResult = whatsappService.buildAdminPreRegisteredBooking({
             clientPhone: targetPhone,
             firstName: targetFirstName,
@@ -777,13 +681,6 @@ export function AdminAppointmentsManager({
           setFeedback({
             type: 'success',
             message: `Agendamento e link único de pré-cadastro gerados para ${targetFirstName}.`,
-          });
-        } else {
-          // Instagram não tem telefone: o link vai no aviso do painel.
-          setWhatsappModal(null);
-          setFeedback({
-            type: 'success',
-            message: `Agendamento criado para ${targetFirstName} (Instagram). Envie o link de cadastro: ${registrationLink}`,
           });
         }
       } else {
@@ -864,10 +761,7 @@ export function AdminAppointmentsManager({
           <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
             <button
               type="button"
-              onClick={() => {
-                setPreRegError(null);
-                setPreRegModalOpen(true);
-              }}
+              onClick={() => setPreRegModalOpen(true)}
               data-testid="open-prereg-modal-btn"
               aria-label="Pré-cadastro rápido"
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap lg:h-10 lg:px-3"
@@ -1528,15 +1422,29 @@ export function AdminAppointmentsManager({
                             </p>
                           </td>
 
-                          <td className="max-w-[180px] px-4 py-2.5">
-                            <p className="truncate font-medium text-mq-white">
-                              {item.clientName ?? 'Cliente'}
-                            </p>
-                            {item.clientPhone && (
+                          <td className="max-w-[200px] px-4 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate font-medium text-mq-white">
+                                {item.clientName ?? 'Cliente'}
+                              </p>
+                              {item.isPreRegistered && (
+                                <ContactChannelBadge
+                                  channel={
+                                    item.clientContactChannel ??
+                                    (item.clientPhone ? 'whatsapp' : 'instagram')
+                                  }
+                                />
+                              )}
+                            </div>
+                            {item.clientPhone ? (
                               <p className="truncate font-mono text-[11px] text-mq-muted tabular-nums">
                                 {item.clientPhone}
                               </p>
-                            )}
+                            ) : item.isPreRegistered ? (
+                              <p className="truncate text-[11px] text-mq-muted">
+                                Pré-cadastro pendente
+                              </p>
+                            ) : null}
                           </td>
 
                           <td className="max-w-[240px] px-4 py-2.5">
@@ -1667,10 +1575,20 @@ export function AdminAppointmentsManager({
                             <h3 className="mt-0.5 truncate text-sm font-semibold text-mq-white">
                               {item.serviceName}
                             </h3>
-                            <p className="truncate text-xs text-mq-muted">
-                              {item.clientName ?? 'Cliente'}
-                              {item.clientPhone ? ` · ${item.clientPhone}` : ''}
-                            </p>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <p className="truncate text-xs text-mq-muted">
+                                {item.clientName ?? 'Cliente'}
+                                {item.clientPhone ? ` · ${item.clientPhone}` : ''}
+                              </p>
+                              {item.isPreRegistered && (
+                                <ContactChannelBadge
+                                  channel={
+                                    item.clientContactChannel ??
+                                    (item.clientPhone ? 'whatsapp' : 'instagram')
+                                  }
+                                />
+                              )}
+                            </div>
                           </div>
                           <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                             {formatPriceBRL(item.price)}
@@ -1890,33 +1808,31 @@ export function AdminAppointmentsManager({
                         form.preRegisteredClientId === '__new__') && (
                         <div className="space-y-2.5">
                           <div>
-                            <label
-                              htmlFor="adm-inline-pre-channel"
-                              className="block text-[11px] font-medium text-mq-gold"
-                            >
+                            <span className="mb-1 block text-[11px] font-medium text-mq-gold">
                               Canal de contato
-                            </label>
-                            <select
-                              id="adm-inline-pre-channel"
-                              data-testid="inline-prereg-channel-select"
+                            </span>
+                            <ContactChannelSelector
                               value={form.inlinePreChannel}
-                              onChange={(event) =>
+                              onChange={(next) =>
                                 setForm((prev) => ({
                                   ...prev,
-                                  inlinePreChannel: event.target
-                                    .value as PreRegistrationContactChannel,
+                                  inlinePreChannel: next,
+                                  inlinePrePhone:
+                                    next === 'instagram' ? '' : prev.inlinePrePhone,
                                 }))
                               }
-                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                            >
-                              <option value="whatsapp">WhatsApp (com telefone)</option>
-                              <option value="instagram">
-                                Instagram (só o primeiro nome)
-                              </option>
-                            </select>
+                              testIdPrefix="inline-prereg-channel"
+                              compact
+                            />
                           </div>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                            <div>
+                            <div
+                              className={
+                                form.inlinePreChannel === 'instagram'
+                                  ? 'sm:col-span-2'
+                                  : ''
+                              }
+                            >
                               <label
                                 htmlFor="adm-inline-pre-name"
                                 className="block text-[11px] font-medium text-mq-gold"
@@ -1967,12 +1883,33 @@ export function AdminAppointmentsManager({
                               </div>
                             )}
                           </div>
+                          {form.inlinePreChannel === 'instagram' && (
+                            <p
+                              data-testid="inline-prereg-instagram-caption"
+                              className="rounded-lg border border-mq-gold/30 bg-mq-charcoal px-3 py-2 text-[11px] leading-relaxed text-mq-muted"
+                            >
+                              {INSTAGRAM_PREREG_HELPER_TEXT}
+                            </p>
+                          )}
                         </div>
                       )}
-                      <p className="text-[11px] text-mq-muted">
-                        Ao salvar, o sistema gera automaticamente um link único para
-                        a cliente concluir o cadastro e o botão de envio no WhatsApp.
-                      </p>
+                      {(() => {
+                        const selectedPre = preRegisteredClients.find(
+                          (p) => p.id === form.preRegisteredClientId,
+                        );
+                        const effectiveChannel =
+                          !form.preRegisteredClientId ||
+                          form.preRegisteredClientId === '__new__'
+                            ? form.inlinePreChannel
+                            : selectedPre?.contactChannel ?? 'whatsapp';
+                        return (
+                          <p className="text-[11px] text-mq-muted">
+                            {effectiveChannel === 'instagram'
+                              ? 'Ao salvar, o sistema gera o link único e abre a mensagem pronta para copiar e colar no Direct do Instagram.'
+                              : 'Ao salvar, o sistema gera automaticamente um link único para a cliente concluir o cadastro e o botão de envio no WhatsApp.'}
+                          </p>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -2272,293 +2209,20 @@ export function AdminAppointmentsManager({
         />
       )}
 
-      {/* Modal de Pré-cadastro Rápido (Módulo 3 — apenas Primeiro Nome + Telefone) */}
-      {preRegModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pré-cadastro rápido de cliente"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
-          onClick={(event) => {
-            if (event.target === event.currentTarget && !preRegSaving) {
-              setPreRegModalOpen(false);
-            }
-          }}
-        >
-          <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
-            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
-              <div>
-                <p className="text-[11px] font-semibold text-mq-gold">
-                  Clientes · Pré-cadastro Rápido
-                </p>
-                <h2 className="font-display text-base font-semibold text-mq-white">
-                  Cadastrar Pré-cadastro Rápido
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreRegModalOpen(false)}
-                aria-label="Fechar pré-cadastro rápido"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </header>
-
-            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 p-5">
-              <form
-                onSubmit={(event) => {
-                  void handleQuickPreRegistrationSubmit(event);
-                }}
-                className="space-y-3"
-              >
-                {preRegError && (
-                  <p
-                    role="alert"
-                    className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
-                  >
-                    {preRegError}
-                  </p>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="prereg-channel"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Canal de contato
-                  </label>
-                  <select
-                    id="prereg-channel"
-                    data-testid="prereg-channel-select"
-                    value={preRegChannel}
-                    onChange={(event) =>
-                      setPreRegChannel(
-                        event.target.value as PreRegistrationContactChannel,
-                      )
-                    }
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  >
-                    <option value="whatsapp">WhatsApp (com telefone)</option>
-                    <option value="instagram">
-                      Instagram (só o primeiro nome)
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="prereg-first-name"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Primeiro Nome
-                  </label>
-                  <input
-                    id="prereg-first-name"
-                    data-testid="prereg-first-name-input"
-                    type="text"
-                    required
-                    placeholder="Ex.: Mariana"
-                    value={preRegFirstName}
-                    onChange={(event) => setPreRegFirstName(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-
-                {preRegChannel === 'whatsapp' && (
-                  <div>
-                    <label
-                      htmlFor="prereg-phone"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Telefone / WhatsApp
-                    </label>
-                    <input
-                      id="prereg-phone"
-                      data-testid="prereg-phone-input"
-                      type="tel"
-                      required
-                      placeholder="(69) 99999-0000"
-                      value={preRegPhone}
-                      onChange={(event) =>
-                        setPreRegPhone(formatPhone(event.target.value))
-                      }
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={preRegSaving}
-                  data-testid="prereg-submit-btn"
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
-                >
-                  <UserPlus size={15} aria-hidden="true" />
-                  <span>{preRegSaving ? 'Salvando...' : 'Salvar pré-cadastro rápido'}</span>
-                </button>
-              </form>
-
-              <div className="border-t border-mq-border pt-3">
-                <p className="mb-2 text-[11px] font-semibold text-mq-muted">
-                  Pré-cadastros aguardando ativação ({preRegisteredClients.filter((p) => !p.claimedUserId).length})
-                </p>
-                <div className="space-y-1.5">
-                  {preRegisteredClients.length === 0 ? (
-                    <p className="text-xs text-mq-muted">
-                      Nenhum pré-cadastro criado ainda.
-                    </p>
-                  ) : (
-                    preRegisteredClients.slice(0, 8).map((pre) => {
-                      const isEditing = editingPreRegId === pre.id;
-                      const isConfirmingDelete = confirmDeletePreRegId === pre.id;
-                      return (
-                        <div
-                          key={pre.id}
-                          data-testid={`prereg-row-${pre.id}`}
-                          className="rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                        >
-                          {isEditing ? (
-                            <div className="space-y-2">
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                <input
-                                  type="text"
-                                  data-testid={`prereg-edit-name-${pre.id}`}
-                                  value={editingPreRegName}
-                                  onChange={(e) =>
-                                    setEditingPreRegName(e.target.value)
-                                  }
-                                  placeholder="Primeiro nome"
-                                  className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                                />
-                                {pre.contactChannel === 'whatsapp' && (
-                                  <input
-                                    type="tel"
-                                    data-testid={`prereg-edit-phone-${pre.id}`}
-                                    value={editingPreRegPhone}
-                                    onChange={(e) =>
-                                      setEditingPreRegPhone(
-                                        formatPhone(e.target.value),
-                                      )
-                                    }
-                                    placeholder="(69) 99999-0000"
-                                    className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                                  />
-                                )}
-                              </div>
-                              <div className="flex justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingPreRegId(null)}
-                                  className="rounded-md border border-mq-border px-2.5 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                                >
-                                  Cancelar
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid={`prereg-save-edit-${pre.id}`}
-                                  disabled={busyRowId === pre.id}
-                                  onClick={() => {
-                                    void handleSaveInlinePreRegistered(pre);
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md bg-mq-gold px-2.5 py-1 text-[11px] font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                                >
-                                  <Check size={12} aria-hidden="true" />
-                                  <span>Salvar</span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="truncate text-xs font-semibold text-mq-white">
-                                  {pre.firstName}
-                                </p>
-                                <p className="font-mono text-[11px] text-mq-muted">
-                                  {pre.contactChannel === 'instagram'
-                                    ? 'Instagram'
-                                    : pre.phone ?? 'WhatsApp'}
-                                </p>
-                              </div>
-                              {pre.claimedUserId ? (
-                                <span className="text-[10px] font-semibold text-emerald-300">
-                                  Ativada
-                                </span>
-                              ) : isConfirmingDelete ? (
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-confirm-delete-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      void handleDeletePreRegistered(pre);
-                                    }}
-                                    className="rounded-md border border-red-400/60 bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
-                                  >
-                                    Confirmar exclusão
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmDeletePreRegId(null)
-                                    }
-                                    className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      setPreRegModalOpen(false);
-                                      openCreateModal(pre.id);
-                                    }}
-                                    className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                                  >
-                                    Agendar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-edit-btn-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() =>
-                                      startInlineEditPreRegistered(pre)
-                                    }
-                                    aria-label={`Editar pré-cadastro de ${pre.firstName}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
-                                  >
-                                    <Pencil size={12} aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-delete-btn-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      setEditingPreRegId(null);
-                                      setConfirmDeletePreRegId(pre.id);
-                                    }}
-                                    aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                                  >
-                                    <Trash2 size={12} aria-hidden="true" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <AdminPreRegistrationModal
+        open={preRegModalOpen}
+        sessionToken={sessionToken}
+        preRegisteredClients={preRegisteredClients}
+        onClose={() => setPreRegModalOpen(false)}
+        onChanged={(nextList, feedbackMessage) => {
+          setPreRegisteredClients(nextList);
+          if (feedbackMessage) {
+            setFeedback({ type: 'success', message: feedbackMessage });
+          }
+          void loadData({ forceRefresh: true, silent: true });
+        }}
+        onSchedulePreClient={(preId) => openCreateModal(preId)}
+      />
 
       {/* Modal de Reagendamento com Atraso para Solicitação de Renovação */}
       {rescheduleRenewalTarget && (

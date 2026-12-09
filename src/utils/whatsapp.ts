@@ -1,6 +1,8 @@
 import { formatPriceBRL, SERVICE_PERIOD_LABELS, type ServicePeriod } from './catalog.ts';
 import { derivePeriodFromTime, formatDateBR, formatTimeShort } from './scheduling.ts';
 
+export const INSTAGRAM_DIRECT_URL = 'https://www.instagram.com/direct/inbox/';
+
 export type WhatsappFlowType =
   | 'new_booking'
   | 'cancel_in_time'
@@ -10,10 +12,12 @@ export type WhatsappFlowType =
   | 'admin_renewal_rescheduled'
   | 'admin_renewal_require_new'
   | 'admin_booking_pre_registered'
+  | 'admin_booking_pre_registered_instagram'
   | 'admin_booking_registered';
 
 export interface WhatsappMessageResult {
   readonly flow: WhatsappFlowType;
+  readonly channel?: 'whatsapp' | 'instagram';
   readonly title: string;
   readonly subtitle: string;
   readonly buttonLabel: string;
@@ -593,6 +597,7 @@ export function buildAdminRegisteredBookingWhatsapp(
 
   return {
     flow: 'admin_booking_registered',
+    channel: 'whatsapp',
     title: 'Agendamento registrado na agenda',
     subtitle:
       'A reserva já aparece na conta da cliente. Envie a confirmação completa com a regra de atrasos pelo WhatsApp.',
@@ -600,5 +605,67 @@ export function buildAdminRegisteredBookingWhatsapp(
     message,
     url: buildWhatsappUrl(params.clientPhone, message),
     phoneDigits,
+  };
+}
+
+export interface PreRegisteredInstagramMessageParams {
+  readonly firstName: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly period?: ServicePeriod;
+  readonly startTime: string;
+  readonly price: number;
+  readonly bookingCode?: string;
+  readonly lateToleranceMinutes: number;
+  readonly registrationLink: string;
+}
+
+/**
+ * Fluxo 10 — Mensagem pronta para Instagram Direct (Cliente Pré-cadastrado via Instagram).
+ * Texto limpo sem asteriscos de markdown, otimizado para cópia automática e colagem no Direct.
+ */
+export function buildPreRegisteredInstagramMessage(
+  params: PreRegisteredInstagramMessageParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.firstName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.period, params.startTime);
+  const startLabel = formatTimeShort(params.startTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+  const safePrice = Number.isFinite(params.price) ? Math.max(0, params.price) : 0;
+  const formattedNumericPrice = safePrice.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const shortCode = cleanBookingCode(params.bookingCode).replace(/^#/, '');
+
+  const lines = [
+    `Olá, ${firstName}! ✨ Seu agendamento no estúdio Mariane Quintiliano — Nail Designer foi confirmado:`,
+    '',
+    `• Serviço: ${params.serviceName}`,
+    `• Data: ${formatDateBR(params.scheduledDate)}`,
+    `• Período / Horário: ${periodLabel} às ${startLabel}`,
+    `• Valor previsto: R$ ${formattedNumericPrice}`,
+    `• Código da reserva: #${shortCode}`,
+    '',
+    `⚠️ Regra de atraso tolerado: aguardamos até ${tolerance} minutos de tolerância. Após esse prazo, o sistema suspende o agendamento automaticamente.`,
+    '',
+    '🔗 Conclua seu cadastro no portal para acompanhar seu agendamento e acessar todas as funções do sistema:',
+    params.registrationLink,
+    '',
+    '(Este link é pessoal, de uso único e fica indisponível automaticamente após a conclusão do cadastro.)',
+  ];
+
+  const message = lines.join('\n');
+
+  return {
+    flow: 'admin_booking_pre_registered_instagram',
+    channel: 'instagram',
+    title: 'Agendamento e mensagem para Instagram prontos',
+    subtitle:
+      'O horário foi reservado e o link pessoal de cadastro foi incluído na mensagem abaixo. Copie e cole diretamente no Direct da cliente.',
+    buttonLabel: 'Copiar mensagem e abrir Direct do Instagram',
+    message,
+    url: INSTAGRAM_DIRECT_URL,
+    phoneDigits: '',
   };
 }
