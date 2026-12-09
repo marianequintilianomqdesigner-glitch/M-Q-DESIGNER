@@ -3,14 +3,11 @@ import type {
   PaymentMethod,
   PaymentStatus,
   PaymentType,
-} from '../types/database';
-import { formatPriceBRL } from './catalog';
-import { formatDateBR, formatTimeShort, getLocalIsoDate } from './scheduling';
-import { formatCpf, formatPhone, stripDigits } from './validators';
-import { buildWhatsappUrl, normalizeWhatsappPhone } from './whatsapp';
-
-export const OPERATIONAL_ESTIMATE_DISCLAIMER =
-  'Estimativa operacional — não substitui escrituração contábil formal';
+} from '../types/database.ts';
+import { formatPriceBRL } from './catalog.ts';
+import { formatDateBR, formatTimeShort, getLocalIsoDate } from './scheduling.ts';
+import { formatCpf, formatPhone, stripDigits } from './validators.ts';
+import { buildWhatsappUrl, normalizeWhatsappPhone } from './whatsapp.ts';
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   pix: 'Pix',
@@ -493,7 +490,7 @@ export function buildDigitalPaymentReceiptText(
     lines.push(`• *Obs.:* ${params.notes.trim()}`);
   }
 
-  lines.push('', `_${OPERATIONAL_ESTIMATE_DISCLAIMER}._`);
+  lines.push('', '_Comprovante registrado no livro caixa do estúdio._');
   return lines.join('\n');
 }
 
@@ -632,4 +629,150 @@ export function getCurrentWeekRangeIso(referenceDate: Date = new Date()): {
     startIso: getLocalIsoDate(start),
     endIso: getLocalIsoDate(end),
   };
+}
+
+export interface PaymentMethodBreakdown {
+  readonly pix: number;
+  readonly cash: number;
+  readonly card: number;
+}
+
+/**
+ * Consolida recebimentos confirmados por forma de pagamento (Pix, Dinheiro, Cartão)
+ * para conciliação contábil diária.
+ */
+export function computePaymentMethodBreakdown(
+  payments: readonly PaymentRecord[],
+  targetDateIso?: string,
+): PaymentMethodBreakdown {
+  let pix = 0;
+  let cash = 0;
+  let card = 0;
+
+  for (const p of payments) {
+    if (p.status !== 'paid') continue;
+    if (targetDateIso && p.paidAt.slice(0, 10) !== targetDateIso) continue;
+    const val = Number(p.amountPaid) || 0;
+    if (p.method === 'pix') pix += val;
+    else if (p.method === 'cash') cash += val;
+    else if (p.method === 'card') card += val;
+  }
+
+  return {
+    pix: roundMoney(pix),
+    cash: roundMoney(cash),
+    card: roundMoney(card),
+  };
+}
+
+function escapeCsvCell(value: string): string {
+  const clean = value.replace(/\r?\n/g, ' ').trim();
+  if (clean.includes(';') || clean.includes('"')) {
+    return `"${clean.replace(/"/g, '""')}"`;
+  }
+  return clean;
+}
+
+function formatMoneyCsv(value: number): string {
+  return roundMoney(value).toFixed(2).replace('.', ',');
+}
+
+/**
+ * Gera Livro Caixa formal em CSV (UTF-8 com BOM, separador ponto e vírgula)
+ * com partidas ordenadas cronologicamente e saldo contábil acumulado.
+ */
+export function buildAccountingLedgerCsv(
+  payments: readonly PaymentRecord[],
+  transactions: readonly CashTransactionRecord[],
+  filterDateIso?: string,
+): string {
+  interface LedgerEntry {
+    readonly dateIso: string;
+    readonly sortKey: string;
+    readonly protocol: string;
+    readonly nature: 'Receita' | 'Despesa';
+    readonly category: string;
+    readonly history: string;
+    readonly methodLabel: string;
+    readonly credit: number;
+    readonly debit: number;
+    readonly receivable: number;
+  }
+
+  const entries: LedgerEntry[] = [];
+
+  for (const p of payments) {
+    if (p.status === 'refunded') continue;
+    const dateIso = p.paidAt.slice(0, 10);
+    if (filterDateIso && dateIso !== filterDateIso) continue;
+    entries.push({
+      dateIso,
+      sortKey: p.paidAt,
+      protocol: p.bookingCode ? `#${p.bookingCode}` : `PG-${p.id.slice(0, 8).toUpperCase()}`,
+      nature: 'Receita',
+      category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
+      history: `${p.clientName ?? 'Cliente'} - ${p.serviceName ?? 'Atendimento'}`,
+      methodLabel: PAYMENT_METHOD_LABELS[p.method],
+      credit: p.status === 'paid' ? roundMoney(p.amountPaid) : 0,
+      debit: 0,
+      receivable: roundMoney(p.amountPending),
+    });
+  }
+
+  for (const tx of transactions) {
+    if (filterDateIso && tx.transactionDate !== filterDateIso) continue;
+    const isIncome = tx.type === 'income';
+    entries.push({
+      dateIso: tx.transactionDate,
+      sortKey: tx.createdAt || `${tx.transactionDate}T00:00:00.000Z`,
+      protocol: `CX-${tx.id.slice(0, 8).toUpperCase()}`,
+      nature: isIncome ? 'Receita' : 'Despesa',
+      category: tx.category,
+      history: tx.description,
+      methodLabel: 'Caixa',
+      credit: isIncome ? roundMoney(tx.amount) : 0,
+      debit: isIncome ? 0 : roundMoney(tx.amount),
+      receivable: 0,
+    });
+  }
+
+  entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  const header = [
+    'Data',
+    'Protocolo',
+    'Natureza',
+    'Categoria Contábil',
+    'Histórico',
+    'Forma',
+    'Entrada (R$)',
+    'Saída (R$)',
+    'Saldo Acumulado (R$)',
+    'A Receber (R$)',
+  ].join(';');
+
+  let runningBalance = 0;
+  const lines: string[] = [header];
+
+  for (const entry of entries) {
+    runningBalance = roundMoney(runningBalance + entry.credit - entry.debit);
+    lines.push(
+      [
+        formatDateBR(entry.dateIso),
+        entry.protocol,
+        entry.nature,
+        entry.category,
+        entry.history,
+        entry.methodLabel,
+        formatMoneyCsv(entry.credit),
+        formatMoneyCsv(entry.debit),
+        formatMoneyCsv(runningBalance),
+        formatMoneyCsv(entry.receivable),
+      ]
+        .map(escapeCsvCell)
+        .join(';'),
+    );
+  }
+
+  return `\uFEFF${lines.join('\n')}`;
 }

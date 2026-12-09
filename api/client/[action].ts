@@ -2242,6 +2242,11 @@ async function handleClientPayments(
     .limit(60);
 
   if (payError) {
+    const code = String((payError as { code?: unknown }).code ?? '');
+    if (code === '42P01' || code === 'PGRST205') {
+      res.status(200).json({ ok: true, receipts: [] });
+      return;
+    }
     res.status(500).json({ error: 'Não foi possível carregar seus recibos.' });
     return;
   }
@@ -2262,15 +2267,16 @@ async function handleClientPayments(
   if (appointmentIds.length > 0) {
     const { data: aptRows } = await supabaseAdmin
       .from('appointments')
-      .select('id, service_name, scheduled_date, start_time, booking_code')
+      .select('*')
       .eq('client_id', userId)
       .in('id', appointmentIds);
 
-    for (const row of aptRows ?? []) {
+    for (const rawRow of aptRows ?? []) {
+      const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
       aptMap.set(row.id, {
-        serviceName: row.service_name ?? 'Atendimento',
-        scheduledDate: row.scheduled_date ?? '',
-        startTime: String(row.start_time ?? '').slice(0, 5),
+        serviceName: row.service_name || 'Atendimento',
+        scheduledDate: row.scheduled_date,
+        startTime: row.start_time,
         bookingCode: row.booking_code ?? '',
       });
     }

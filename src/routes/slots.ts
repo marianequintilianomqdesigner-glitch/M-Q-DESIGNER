@@ -131,8 +131,8 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     path: '#admin-caixa',
     icon: 'wallet',
     showInMobileBottomBar: true,
-    stageLabel: 'Caixa & Pagamentos',
-    summary: 'Pagamentos de agendamentos, recibos e fluxo de caixa manual.',
+    stageLabel: 'Livro Caixa e Pagamentos',
+    summary: 'Escrituração de pagamentos, recibos, conciliação e livro caixa.',
   },
   {
     id: 'admin-servicos',

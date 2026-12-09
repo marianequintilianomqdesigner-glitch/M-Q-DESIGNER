@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
   CalendarClock,
   CheckCheck,
   Clock,
-  Info,
   ReceiptText,
   RefreshCw,
   TrendingUp,
@@ -21,14 +20,11 @@ import {
 } from '../../services/financeService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
-import { OPERATIONAL_ESTIMATE_DISCLAIMER } from '../../utils/crmFinance';
-import { paginateItems } from '../../utils/pagination';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
 } from '../../utils/scheduling';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
@@ -73,8 +69,6 @@ export function AdminDashboardView({
   const [mobileTab, setMobileTab] = useState<'queue' | 'notifications'>(
     'queue',
   );
-  const [queuePage, setQueuePage] = useState<number>(1);
-  const [notifPage, setNotifPage] = useState<number>(1);
   const [paymentTarget, setPaymentTarget] =
     useState<PaymentModalTarget | null>(null);
 
@@ -113,23 +107,8 @@ export function AdminDashboardView({
     },
   });
 
-  const queuePageSize = isMobile ? 3 : 4;
-  const notifPageSize = isMobile ? 4 : 5;
-
-  const pagedQueue = useMemo(
-    () => paginateItems(payload?.todayQueue ?? [], queuePage, queuePageSize),
-    [payload?.todayQueue, queuePage, queuePageSize],
-  );
-
-  const pagedNotifs = useMemo(
-    () =>
-      paginateItems(
-        payload?.recentNotifications ?? [],
-        notifPage,
-        notifPageSize,
-      ),
-    [payload?.recentNotifications, notifPage, notifPageSize],
-  );
+  const todayQueue = payload?.todayQueue ?? [];
+  const recentNotifications = payload?.recentNotifications ?? [];
 
   const handleMarkAllRead = async () => {
     try {
@@ -306,15 +285,6 @@ export function AdminDashboardView({
         </article>
       </section>
 
-      {/* Faixa de aviso operacional em destaque */}
-      <div
-        data-testid="operational-disclaimer-banner"
-        className="flex shrink-0 items-center gap-2 rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-1.5 text-[11px] font-medium text-mq-gold"
-      >
-        <Info size={14} className="shrink-0" aria-hidden="true" />
-        <span className="leading-snug">{OPERATIONAL_ESTIMATE_DISCLAIMER}</span>
-      </div>
-
       {errorMsg && (
         <div
           role="alert"
@@ -376,12 +346,12 @@ export function AdminDashboardView({
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 lg:p-3">
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando fila do dia...
                 </div>
-              ) : pagedQueue.items.length === 0 ? (
+              ) : todayQueue.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                   <CalendarClock
                     size={22}
@@ -400,14 +370,14 @@ export function AdminDashboardView({
                   </button>
                 </div>
               ) : (
-                pagedQueue.items.map((item) => {
+                todayQueue.map((item) => {
                   const isPaidFull =
                     item.paidTotal > 0 && item.pendingTotal <= 0;
                   return (
                     <div
                       key={item.id}
                       data-testid={`dashboard-queue-row-${item.id}`}
-                      className="flex items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                      className="flex shrink-0 items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <div className="flex w-[54px] shrink-0 flex-col items-center rounded-md border border-mq-gold/35 bg-mq-charcoal py-1">
@@ -473,17 +443,6 @@ export function AdminDashboardView({
                 })
               )}
             </div>
-
-            <ZeroScrollPager
-              page={pagedQueue.page}
-              totalPages={pagedQueue.totalPages}
-              totalItems={pagedQueue.totalItems}
-              startIndex={pagedQueue.startIndex}
-              endIndex={pagedQueue.endIndex}
-              itemLabel="hoje"
-              onPageChange={setQueuePage}
-              compact
-            />
           </section>
         )}
 
@@ -514,12 +473,12 @@ export function AdminDashboardView({
               )}
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 lg:p-3">
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando alertas...
                 </div>
-              ) : pagedNotifs.items.length === 0 ? (
+              ) : recentNotifications.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
                   <Bell
                     size={20}
@@ -531,10 +490,10 @@ export function AdminDashboardView({
                   </p>
                 </div>
               ) : (
-                pagedNotifs.items.map((notif) => (
+                recentNotifications.map((notif) => (
                   <div
                     key={notif.id}
-                    className={`rounded-lg border px-3 py-2 ${
+                    className={`shrink-0 rounded-lg border px-3 py-2 ${
                       notif.isRead
                         ? 'border-mq-border bg-mq-black/65'
                         : 'border-mq-gold/45 bg-mq-black'
@@ -555,17 +514,6 @@ export function AdminDashboardView({
                 ))
               )}
             </div>
-
-            <ZeroScrollPager
-              page={pagedNotifs.page}
-              totalPages={pagedNotifs.totalPages}
-              totalItems={pagedNotifs.totalItems}
-              startIndex={pagedNotifs.startIndex}
-              endIndex={pagedNotifs.endIndex}
-              itemLabel="alertas"
-              onPageChange={setNotifPage}
-              compact
-            />
           </section>
         )}
       </div>

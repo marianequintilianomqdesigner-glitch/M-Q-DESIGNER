@@ -31,8 +31,6 @@ import {
   type ServiceMediaItem,
 } from '../../utils/catalog';
 import type { PreparedMediaPayload } from '../../utils/imageCompression';
-import { paginateItems } from '../../utils/pagination';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { ServiceFormModal } from './ServiceFormModal';
 import type { QueuedMediaItem } from './SmartMediaUploader';
 
@@ -59,7 +57,6 @@ export function AdminServicesManager({
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [page, setPage] = useState<number>(1);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [editingService, setEditingService] =
@@ -103,15 +100,6 @@ export function AdminServicesManager({
   const filteredServices = useMemo(
     () => filterServicesByCategory(services, activeCategorySlug, searchQuery),
     [services, activeCategorySlug, searchQuery],
-  );
-
-  useEffect(() => {
-    setPage(1);
-  }, [activeCategorySlug, searchQuery]);
-
-  const servicesSlice = useMemo(
-    () => paginateItems(filteredServices, page, isDesktop ? 5 : 2),
-    [filteredServices, page, isDesktop],
   );
 
   const handleInstantToggle = async (
@@ -409,9 +397,9 @@ export function AdminServicesManager({
         )}
       </div>
 
-      {/* Área principal 100% sem rolagem — tabela desktop / cards mobile + ZeroScrollPager */}
+      {/* Área principal com rolagem interna isolada — tabela desktop e cards mobile */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           {loading ? (
             <div className="flex h-full items-center justify-center">
               <p className="text-sm text-mq-muted">
@@ -429,7 +417,7 @@ export function AdminServicesManager({
             </div>
           ) : isDesktop ? (
             <table className="w-full border-collapse text-left text-xs">
-              <thead className="border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
+              <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
                 <tr>
                   <th className="px-4 py-2.5">Serviço</th>
                   <th className="px-4 py-2.5">Preço</th>
@@ -441,7 +429,7 @@ export function AdminServicesManager({
                 </tr>
               </thead>
               <tbody className="divide-y divide-mq-border">
-                {servicesSlice.items.map((service) => {
+                {filteredServices.map((service) => {
                   const cover = service.media.find(
                     (item) => item.mediaType === 'image',
                   );
@@ -584,13 +572,13 @@ export function AdminServicesManager({
               </tbody>
             </table>
           ) : (
-            <div className="flex h-full flex-col divide-y divide-mq-border overflow-hidden">
-              {servicesSlice.items.map((service) => {
+            <div className="divide-y divide-mq-border">
+              {filteredServices.map((service) => {
                 const isBusy = busyRowId === service.id;
                 return (
                   <div
                     key={service.id}
-                    className="flex flex-1 flex-col justify-between gap-2 px-3.5 py-2.5"
+                    className="flex flex-col justify-between gap-2 px-3.5 py-3"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -665,17 +653,6 @@ export function AdminServicesManager({
             </div>
           )}
         </div>
-
-        <ZeroScrollPager
-          page={servicesSlice.page}
-          totalPages={servicesSlice.totalPages}
-          totalItems={servicesSlice.totalItems}
-          startIndex={servicesSlice.startIndex}
-          endIndex={servicesSlice.endIndex}
-          itemLabel="serviços"
-          onPageChange={setPage}
-          compact={!isDesktop}
-        />
       </div>
 
       <ServiceFormModal

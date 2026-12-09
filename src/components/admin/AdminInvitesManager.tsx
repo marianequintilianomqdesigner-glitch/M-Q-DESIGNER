@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,14 +8,13 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
   supabase,
 } from '../../lib/supabase';
 import type { InvitationStatus, UserRole } from '../../types/database';
-import { paginateItems } from '../../utils/pagination';
+import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import {
   formatCpf,
   formatPhone,
@@ -24,7 +23,6 @@ import {
   isValidPhone,
   stripDigits,
 } from '../../utils/validators';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 
 export interface AdminUserInfo {
   readonly id: string;
@@ -81,10 +79,7 @@ export function AdminInvitesManager({
   admin,
   sessionToken,
 }: AdminInvitesManagerProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isDesktop = shellMode === 'desktop';
   const [mobilePane, setMobilePane] = useState<'create' | 'list'>('create');
-  const [page, setPage] = useState<number>(1);
   const [fullName, setFullName] = useState<string>('');
   const [cpf, setCpf] = useState<string>('');
   const [email, setEmail] = useState<string>('');
@@ -100,11 +95,6 @@ export function AdminInvitesManager({
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
-
-  const invitesSlice = useMemo(
-    () => paginateItems(invitations, page, isDesktop ? 4 : 2),
-    [invitations, page, isDesktop],
-  );
 
   const resolveAuthHeaders = useCallback(async (): Promise<
     Record<string, string>
@@ -242,18 +232,20 @@ export function AdminInvitesManager({
         }),
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         emailSent?: boolean;
         warning?: string;
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
+      if (!response.ok || !data?.ok) {
         setFeedback({
           type: 'error',
-          message:
-            data.error ?? 'Não foi possível criar o convite administrativo.',
+          message: extractApiErrorMessage(
+            data,
+            'Não foi possível criar o convite administrativo.',
+          ),
         });
         return;
       }
@@ -297,11 +289,16 @@ export function AdminInvitesManager({
         body: JSON.stringify({ invitationId }),
       });
 
-      const data = (await response.json()) as { ok?: boolean; error?: string };
-      if (!response.ok || !data.ok) {
+      const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+        response,
+      );
+      if (!response.ok || !data?.ok) {
         setFeedback({
           type: 'error',
-          message: data.error ?? 'Não foi possível revogar o convite.',
+          message: extractApiErrorMessage(
+            data,
+            'Não foi possível revogar o convite.',
+          ),
         });
         return;
       }
@@ -535,7 +532,7 @@ export function AdminInvitesManager({
           </form>
         </section>
 
-        {/* Lista de Convites Emitidos sem scroll — paginada com ZeroScrollPager */}
+        {/* Lista de Convites Emitidos com rolagem interna isolada */}
         <section
           className={`min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-7 lg:flex ${
             mobilePane === 'list' ? 'flex' : 'hidden'
@@ -567,24 +564,24 @@ export function AdminInvitesManager({
             </button>
           </header>
 
-          <div className="flex min-h-0 flex-1 flex-col divide-y divide-mq-border overflow-hidden px-4">
+          <div className="min-h-0 flex-1 divide-y divide-mq-border overflow-y-auto px-4">
             {loadingList && invitations.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center">
+              <div className="flex h-full min-h-[140px] items-center justify-center">
                 <p className="text-sm text-mq-muted">Carregando convites...</p>
               </div>
             ) : invitations.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center">
+              <div className="flex h-full min-h-[140px] items-center justify-center">
                 <p className="text-center text-xs text-mq-muted">
                   Nenhum convite administrativo emitido até o momento.
                 </p>
               </div>
             ) : (
-              invitesSlice.items.map((item) => {
+              invitations.map((item) => {
                 const statusInfo = STATUS_DISPLAY[item.status];
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-1 flex-col justify-center gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col justify-center gap-1.5 py-3 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0">
                       <div className="flex items-baseline gap-2.5">
@@ -626,17 +623,6 @@ export function AdminInvitesManager({
               })
             )}
           </div>
-
-          <ZeroScrollPager
-            page={invitesSlice.page}
-            totalPages={invitesSlice.totalPages}
-            totalItems={invitesSlice.totalItems}
-            startIndex={invitesSlice.startIndex}
-            endIndex={invitesSlice.endIndex}
-            itemLabel="convites"
-            onPageChange={setPage}
-            compact={!isDesktop}
-          />
         </section>
       </div>
     </div>

@@ -15,7 +15,6 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   createAdminClientNote,
   deleteAdminClientNote,
@@ -35,13 +34,11 @@ import {
   formatMaskedPhone,
   type CrmClientSummary,
 } from '../../utils/crmFinance';
-import { paginateItems } from '../../utils/pagination';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
 } from '../../utils/scheduling';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -50,8 +47,6 @@ interface AdminCrmViewProps {
 type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato';
 
 export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isMobile = shellMode === 'mobile';
   const cached = peekCachedAdminCrm();
 
   const [crmPayload, setCrmPayload] = useState<AdminCrmPayload | null>(
@@ -66,7 +61,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>(
     'all',
   );
-  const [page, setPage] = useState<number>(1);
 
   // Ficha Individual da Cliente (Drawer / Modal em 4 abas)
   const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
@@ -76,8 +70,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [historyPage, setHistoryPage] = useState<number>(1);
-  const [notesPage, setNotesPage] = useState<number>(1);
 
   // Formulário de Anotações Privadas (restrito à equipe)
   const [newNoteText, setNewNoteText] = useState<string>('');
@@ -117,8 +109,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const openDossier = async (client: CrmClientSummary) => {
     setSelectedClient(client);
     setDossierTab('dados');
-    setHistoryPage(1);
-    setNotesPage(1);
     setNewNoteText('');
     setNewNotePinned(false);
     setConfirmDeleteNoteId(null);
@@ -169,21 +159,8 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     [crmPayload?.clients],
   );
 
-  const pageSize = isMobile ? 4 : 6;
-  const pagedClients = useMemo(
-    () => paginateItems(filteredClients, page, pageSize),
-    [filteredClients, page, pageSize],
-  );
-
-  const pagedDetailHistory = useMemo(
-    () => paginateItems(detail?.appointments ?? [], historyPage, 4),
-    [detail?.appointments, historyPage],
-  );
-
-  const pagedDetailNotes = useMemo(
-    () => paginateItems(detail?.notes ?? [], notesPage, 3),
-    [detail?.notes, notesPage],
-  );
+  const detailAppointments = detail?.appointments ?? [];
+  const detailNotes = detail?.notes ?? [];
 
   const whatsappTemplates = useMemo(() => {
     if (!selectedClient) return [];
@@ -311,7 +288,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                setPage(1);
               }}
               placeholder="Buscar por nome, CPF ou telefone..."
               className="h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/70 focus:border-mq-gold focus:outline-none"
@@ -321,10 +297,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           <div className="grid shrink-0 grid-cols-3 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
             <button
               type="button"
-              onClick={() => {
-                setStatusFilter('all');
-                setPage(1);
-              }}
+              onClick={() => setStatusFilter('all')}
               className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'all'
                   ? 'bg-mq-gold text-mq-black'
@@ -335,10 +308,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setStatusFilter('active');
-                setPage(1);
-              }}
+              onClick={() => setStatusFilter('active')}
               className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'active'
                   ? 'bg-mq-gold text-mq-black'
@@ -349,10 +319,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setStatusFilter('inactive');
-                setPage(1);
-              }}
+              onClick={() => setStatusFilter('inactive')}
               className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'inactive'
                   ? 'bg-mq-gold text-mq-black'
@@ -374,17 +341,17 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
         </div>
       )}
 
-      {/* Lista Paginada de Clientes */}
+      {/* Lista de Clientes com scroll interno isolado */}
       <section
         aria-label="Lista de clientes"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 lg:p-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
           {loading ? (
             <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
               Carregando clientes do estúdio...
             </div>
-          ) : pagedClients.items.length === 0 ? (
+          ) : filteredClients.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
               <Search size={20} className="text-mq-muted" aria-hidden="true" />
               <p className="text-xs text-mq-muted">
@@ -392,13 +359,13 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               </p>
             </div>
           ) : (
-            pagedClients.items.map((client) => {
+            filteredClients.map((client) => {
               const isActive = client.activityStatus === 'active';
               return (
                 <div
                   key={client.id}
                   data-testid={`crm-client-row-${client.id}`}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
+                  className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -458,16 +425,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             })
           )}
         </div>
-
-        <ZeroScrollPager
-          page={pagedClients.page}
-          totalPages={pagedClients.totalPages}
-          totalItems={pagedClients.totalItems}
-          startIndex={pagedClients.startIndex}
-          endIndex={pagedClients.endIndex}
-          itemLabel="clientes"
-          onPageChange={setPage}
-        />
       </section>
 
       {/* Gaveta Lateral (Drawer) com Ficha Individual em 4 Abas */}
@@ -631,17 +588,17 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               ) : dossierTab === 'historico' ? (
                 /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E CANCELAMENTOS */
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
-                    {pagedDetailHistory.items.length === 0 ? (
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                    {detailAppointments.length === 0 ? (
                       <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
                         <CalendarClock size={20} />
                         <span>Nenhum atendimento registrado ainda.</span>
                       </div>
                     ) : (
-                      pagedDetailHistory.items.map((apt) => (
+                      detailAppointments.map((apt) => (
                         <div
                           key={apt.id}
-                          className="rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
+                          className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <p className="truncate text-xs font-semibold text-mq-white">
@@ -664,16 +621,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       ))
                     )}
                   </div>
-                  <ZeroScrollPager
-                    page={pagedDetailHistory.page}
-                    totalPages={pagedDetailHistory.totalPages}
-                    totalItems={pagedDetailHistory.totalItems}
-                    startIndex={pagedDetailHistory.startIndex}
-                    endIndex={pagedDetailHistory.endIndex}
-                    itemLabel="registros"
-                    onPageChange={setHistoryPage}
-                    compact
-                  />
                 </div>
               ) : dossierTab === 'anotacoes' ? (
                 /* ABA 3: ANOTAÇÕES PRIVADAS DA EQUIPE (INVISÍVEIS AO CLIENTE) */
@@ -724,17 +671,17 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </form>
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
-                      {pagedDetailNotes.items.length === 0 ? (
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                      {detailNotes.length === 0 ? (
                         <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                           Nenhuma anotação privada registrada para esta cliente.
                         </div>
                       ) : (
-                        pagedDetailNotes.items.map((note) => (
+                        detailNotes.map((note) => (
                           <div
                             key={note.id}
                             data-testid={`crm-note-item-${note.id}`}
-                            className={`rounded-lg border p-2.5 ${
+                            className={`shrink-0 rounded-lg border p-2.5 ${
                               note.isPinned
                                 ? 'border-mq-gold/50 bg-mq-charcoal'
                                 : 'border-mq-border bg-mq-charcoal/70'
@@ -811,16 +758,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                         ))
                       )}
                     </div>
-                    <ZeroScrollPager
-                      page={pagedDetailNotes.page}
-                      totalPages={pagedDetailNotes.totalPages}
-                      totalItems={pagedDetailNotes.totalItems}
-                      startIndex={pagedDetailNotes.startIndex}
-                      endIndex={pagedDetailNotes.endIndex}
-                      itemLabel="notas"
-                      onPageChange={setNotesPage}
-                      compact
-                    />
                   </div>
                 </div>
               ) : (

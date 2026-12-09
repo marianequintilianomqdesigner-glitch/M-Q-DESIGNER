@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAccountingLedgerCsv,
   buildCrmWhatsappTemplates,
   buildDigitalPaymentReceiptText,
   buildTelHref,
   computeDailyCashSummary,
   computePaymentAmounts,
+  computePaymentMethodBreakdown,
   filterClientsPredictive,
   formatCountdownParts,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
-  OPERATIONAL_ESTIMATE_DISCLAIMER,
   type CashTransactionRecord,
   type PaymentRecord,
 } from './crmFinance';
@@ -191,7 +192,7 @@ test('buildDigitalPaymentReceiptText and buildCrmWhatsappTemplates format clean 
 
   assert.match(receipt, /RECIBO DIGITAL/);
   assert.match(receipt, /Saldo restante pendente/);
-  assert.ok(receipt.includes(OPERATIONAL_ESTIMATE_DISCLAIMER));
+  assert.match(receipt, /livro caixa do estúdio/i);
 
   const templates = buildCrmWhatsappTemplates({
     clientName: 'Camila Ferreira',
@@ -208,4 +209,60 @@ test('buildDigitalPaymentReceiptText and buildCrmWhatsappTemplates format clean 
   const weekRange = getCurrentWeekRangeIso(new Date(2026, 11, 9)); // Wed Dec 9 2026
   assert.equal(weekRange.startIso, '2026-12-07');
   assert.equal(weekRange.endIso, '2026-12-09');
+});
+
+test('computePaymentMethodBreakdown and buildAccountingLedgerCsv produce formal ledger totals', () => {
+  const payments: PaymentRecord[] = [
+    {
+      id: 'pay-pix-1',
+      appointmentId: 'apt-1',
+      clientId: 'cli-1',
+      clientName: 'Camila',
+      serviceName: 'Alongamento',
+      bookingCode: 'MQ-1001',
+      method: 'pix',
+      paymentType: 'full',
+      status: 'paid',
+      amountPaid: 200,
+      amountPending: 0,
+      notes: '',
+      paidAt: '2026-12-08T10:00:00Z',
+    },
+    {
+      id: 'pay-card-1',
+      appointmentId: 'apt-2',
+      clientId: 'cli-2',
+      clientName: 'Beatriz',
+      serviceName: 'Blindagem',
+      method: 'card',
+      paymentType: 'deposit',
+      status: 'paid',
+      amountPaid: 50,
+      amountPending: 100,
+      notes: '',
+      paidAt: '2026-12-08T12:00:00Z',
+    },
+  ];
+  const transactions: CashTransactionRecord[] = [
+    {
+      id: 'tx-exp-1',
+      type: 'expense',
+      category: 'Insumos e géis',
+      description: 'Compra de gel',
+      amount: 40,
+      transactionDate: '2026-12-08',
+      createdBy: null,
+      createdAt: '2026-12-08T13:00:00Z',
+    },
+  ];
+
+  const breakdown = computePaymentMethodBreakdown(payments, '2026-12-08');
+  assert.equal(breakdown.pix, 200);
+  assert.equal(breakdown.card, 50);
+  assert.equal(breakdown.cash, 0);
+
+  const csv = buildAccountingLedgerCsv(payments, transactions, '2026-12-08');
+  assert.ok(csv.startsWith('\uFEFFData;Protocolo;Natureza;Categoria Contábil'));
+  assert.match(csv, /#MQ-1001;Receita;/);
+  assert.match(csv, /210,00;0,00$/);
 });

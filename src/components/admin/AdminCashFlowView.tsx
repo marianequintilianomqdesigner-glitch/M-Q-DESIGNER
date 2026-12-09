@@ -3,7 +3,8 @@ import {
   AlertCircle,
   ArrowDownCircle,
   ArrowUpCircle,
-  Info,
+  Download,
+  Landmark,
   Plus,
   ReceiptText,
   RefreshCw,
@@ -12,7 +13,6 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   createAdminCashTransaction,
   deleteAdminCashTransaction,
@@ -24,17 +24,16 @@ import {
 import type { CashTransactionType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
+  buildAccountingLedgerCsv,
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
-  OPERATIONAL_ESTIMATE_DISCLAIMER,
+  computePaymentMethodBreakdown,
   PAYMENT_METHOD_LABELS,
   PAYMENT_TYPE_LABELS,
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../utils/crmFinance';
-import { paginateItems } from '../../utils/pagination';
 import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
@@ -62,9 +61,6 @@ interface StatementRow {
 export function AdminCashFlowView({
   sessionToken = null,
 }: AdminCashFlowViewProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isMobile = shellMode === 'mobile';
-
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getLocalIsoDate(new Date()),
   );
@@ -79,7 +75,6 @@ export function AdminCashFlowView({
 
   const [activeTab, setActiveTab] = useState<CashTab>('statement');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [page, setPage] = useState<number>(1);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   // Modal de Lançamento Manual de Caixa (Despesa / Receita Avulsa)
@@ -176,11 +171,36 @@ export function AdminCashFlowView({
     return filtered.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
   }, [payload, activeTab, selectedDate, searchQuery]);
 
-  const pageSize = isMobile ? 3 : 5;
-  const pagedRows = useMemo(
-    () => paginateItems(statementRows, page, pageSize),
-    [statementRows, page, pageSize],
+  const paymentBreakdown = useMemo(
+    () =>
+      computePaymentMethodBreakdown(payload?.payments ?? [], selectedDate),
+    [payload?.payments, selectedDate],
   );
+
+  const settledPaymentsCount = useMemo(
+    () =>
+      (payload?.payments ?? []).filter(
+        (p) => p.status === 'paid' && p.paidAt.slice(0, 10) === selectedDate,
+      ).length,
+    [payload?.payments, selectedDate],
+  );
+
+  const handleExportAccountingCsv = () => {
+    const csv = buildAccountingLedgerCsv(
+      payload?.payments ?? [],
+      payload?.transactions ?? [],
+      selectedDate,
+    );
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `livro-caixa-${selectedDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const openCashModal = (type: CashTransactionType) => {
     setCashType(type);
@@ -254,43 +274,53 @@ export function AdminCashFlowView({
       data-testid="admin-cashflow-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Cabeçalho fixo com Data + Botões de Ação */}
+      {/* Cabeçalho fixo com Data + Botões de Ação Contábil */}
       <header className="flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="min-w-0">
             <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-              Caixa & Pagamentos
+              Livro Caixa e Pagamentos
             </h1>
             <p className="truncate text-[11px] text-mq-muted">
-              Extrato diário, despesas rápidas e pagamentos de agendamentos.
+              Escrituração contábil diária, conciliação por meio de pagamento e saldo líquido.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              void loadCash(selectedDate, true);
-            }}
-            disabled={refreshing}
-            aria-label="Atualizar caixa"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
-          >
-            <RefreshCw
-              size={14}
-              className={refreshing ? 'animate-spin text-mq-gold' : ''}
-            />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+            <button
+              type="button"
+              data-testid="cash-export-csv-mobile-btn"
+              onClick={handleExportAccountingCsv}
+              aria-label="Exportar livro caixa em CSV"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold/10"
+            >
+              <Download size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void loadCash(selectedDate, true);
+              }}
+              disabled={refreshing}
+              aria-label="Atualizar livro caixa"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold"
+            >
+              <RefreshCw
+                size={14}
+                className={refreshing ? 'animate-spin text-mq-gold' : ''}
+              />
+            </button>
+          </div>
         </div>
 
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
           <input
             type="date"
-            aria-label="Data do extrato de caixa"
+            aria-label="Data do livro caixa"
             value={selectedDate}
             onChange={(e) => {
               if (e.target.value) {
                 setSelectedDate(e.target.value);
-                setPage(1);
               }
             }}
             className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
@@ -341,11 +371,21 @@ export function AdminCashFlowView({
 
           <button
             type="button"
+            data-testid="cash-export-csv-btn"
+            onClick={handleExportAccountingCsv}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap lg:inline-flex"
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>Exportar CSV</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               void loadCash(selectedDate, true);
             }}
             disabled={refreshing}
-            aria-label="Atualizar caixa"
+            aria-label="Atualizar livro caixa"
             className="hidden h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
           >
             <RefreshCw
@@ -356,14 +396,14 @@ export function AdminCashFlowView({
         </div>
       </header>
 
-      {/* Cards de Extrato Calculado do Dia */}
+      {/* Cards de Escrituração Contábil do Dia */}
       <section
-        aria-label="Resumo diário do caixa"
+        aria-label="Resumo contábil diário do livro caixa"
         className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
       >
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Entradas do Dia</span>
+            <span>Receitas do Dia</span>
             <ArrowUpCircle size={14} className="text-emerald-400" />
           </div>
           <p
@@ -376,7 +416,7 @@ export function AdminCashFlowView({
 
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Saídas do Dia</span>
+            <span>Despesas do Dia</span>
             <ArrowDownCircle size={14} className="text-red-300" />
           </div>
           <p
@@ -389,7 +429,7 @@ export function AdminCashFlowView({
 
         <article className="rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-gold">
-            <span>Saldo do Dia</span>
+            <span>Saldo Contábil</span>
             <Wallet size={14} className="text-mq-gold" />
           </div>
           <p
@@ -402,7 +442,7 @@ export function AdminCashFlowView({
 
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Pendente (Restante)</span>
+            <span>Contas a Receber</span>
             <ReceiptText size={14} className="text-amber-300" />
           </div>
           <p
@@ -414,29 +454,49 @@ export function AdminCashFlowView({
         </article>
       </section>
 
-      {/* Aviso operacional */}
-      <div className="flex shrink-0 items-center gap-2 rounded-lg border border-mq-gold/35 bg-mq-gold/10 px-3 py-1.5 text-[11px] font-medium text-mq-gold">
-        <Info size={13} className="shrink-0" aria-hidden="true" />
-        <span className="leading-snug">{OPERATIONAL_ESTIMATE_DISCLAIMER}</span>
-      </div>
+      {/* Conciliação Contábil por Meio de Pagamento */}
+      <section
+        aria-label="Conciliação por meio de pagamento"
+        data-testid="cash-reconciliation-bar"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-charcoal/90 px-3 py-1.5 text-[11px]"
+      >
+        <div className="flex items-center gap-1.5 font-semibold text-mq-gold">
+          <Landmark size={13} className="shrink-0" aria-hidden="true" />
+          <span>Conciliação ({formatDateBR(selectedDate)}):</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-mq-white">
+          <span>
+            <span className="text-mq-muted">Pix:</span>{' '}
+            {formatPriceBRL(paymentBreakdown.pix)}
+          </span>
+          <span>
+            <span className="text-mq-muted">Dinheiro:</span>{' '}
+            {formatPriceBRL(paymentBreakdown.cash)}
+          </span>
+          <span>
+            <span className="text-mq-muted">Cartão:</span>{' '}
+            {formatPriceBRL(paymentBreakdown.card)}
+          </span>
+          <span className="text-mq-muted">
+            {settledPaymentsCount} recebimento(s)
+          </span>
+        </div>
+      </section>
 
       {/* Barra fixa de Abas + Busca */}
       <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
         <div className="grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
           {(
             [
-              { id: 'statement', label: 'Extrato do Dia' },
-              { id: 'payments', label: 'Pagamentos' },
-              { id: 'manual', label: 'Caixa Manual' },
+              { id: 'statement', label: 'Livro Diário' },
+              { id: 'payments', label: 'Recebimentos' },
+              { id: 'manual', label: 'Lançamentos' },
             ] as const
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
-              onClick={() => {
-                setActiveTab(tab.id);
-                setPage(1);
-              }}
+              onClick={() => setActiveTab(tab.id)}
               className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 activeTab === tab.id
                   ? 'bg-mq-gold text-mq-black'
@@ -456,10 +516,7 @@ export function AdminCashFlowView({
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filtrar por cliente, categoria ou descrição..."
             className="h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
           />
@@ -475,23 +532,23 @@ export function AdminCashFlowView({
         </div>
       )}
 
-      {/* Lista Paginada de Movimentações */}
+      {/* Lista de Movimentações com rolagem interna isolada */}
       <section
-        aria-label="Movimentações do caixa"
+        aria-label="Movimentações do livro caixa"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
           {loading ? (
-            <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
-              Calculando extrato...
+            <div className="flex h-full min-h-[140px] items-center justify-center text-xs text-mq-muted">
+              Calculando escrituração do caixa...
             </div>
-          ) : pagedRows.items.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+          ) : statementRows.length === 0 ? (
+            <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
               <Wallet size={20} />
               <span>Nenhuma movimentação encontrada para este filtro.</span>
             </div>
           ) : (
-            pagedRows.items.map((row) => (
+            statementRows.map((row) => (
               <div
                 key={row.id}
                 className="flex items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
@@ -571,17 +628,6 @@ export function AdminCashFlowView({
             ))
           )}
         </div>
-
-        <ZeroScrollPager
-          page={pagedRows.page}
-          totalPages={pagedRows.totalPages}
-          totalItems={pagedRows.totalItems}
-          startIndex={pagedRows.startIndex}
-          endIndex={pagedRows.endIndex}
-          itemLabel="lançamentos"
-          onPageChange={setPage}
-          compact
-        />
       </section>
 
       {/* Modal de Lançamento Manual de Caixa */}

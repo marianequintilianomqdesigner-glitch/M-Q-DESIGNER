@@ -29,6 +29,7 @@ import {
   type RenewalDecisionType,
 } from '../utils/scheduling';
 import { formatPhone } from '../utils/validators';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
   invalidateQueryCache,
@@ -429,7 +430,7 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       clientPhone: '(69) 99111-2222',
       clientEmail: 'camila@cliente.com',
       serviceId: PREVIEW_SERVICES[2]?.id ?? null,
-      serviceName: 'Spa dos Pés & Esmaltação em Gel',
+      serviceName: 'Spa dos Pés e Esmaltação em Gel',
       price: 95,
       durationMinutes: 60,
       scheduledDate: soonDate,
@@ -614,15 +615,20 @@ export async function fetchDateAvailability(date: string): Promise<{
     },
   );
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     settings?: BusinessSettingsData;
     occupied?: OccupiedSlotWindow[];
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível consultar os horários livres.',
+      ),
+    );
   }
 
   const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
@@ -695,15 +701,20 @@ export async function fetchServiceAvailableSlots(params: {
         },
       );
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         settings?: BusinessSettingsData;
         slots?: AvailableTimeSlot[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Não foi possível consultar os horários livres.',
+          ),
+        );
       }
 
       const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
@@ -747,15 +758,17 @@ export async function fetchClientAppointments(
         headers,
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         appointments?: RawAppointmentRow[];
         settings?: BusinessSettingsData;
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Não foi possível carregar suas reservas.');
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(data, 'Não foi possível carregar suas reservas.'),
+        );
       }
 
       const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
@@ -895,15 +908,18 @@ export async function requestClientSuspendedRenewal(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     renewalRequest?: RawRenewalRequestRow | null;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
+  if (!response.ok || !data?.ok) {
     throw new SchedulingApiError(
-      data.error ?? 'Não foi possível enviar sua solicitação de renovação.',
+      extractApiErrorMessage(
+        data,
+        'Não foi possível enviar sua solicitação de renovação.',
+      ),
       'renewal_failed',
       response.status,
     );
@@ -1020,17 +1036,17 @@ export async function createClientAppointment(input: {
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     code?: string;
     appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
+  if (!response.ok || !data?.ok || !data.appointment) {
     throw new SchedulingApiError(
-      data.error ?? 'Não foi possível concluir a reserva.',
-      data.code ?? 'unknown',
+      extractApiErrorMessage(data, 'Não foi possível concluir a reserva.'),
+      data?.code ?? 'unknown',
       response.status,
     );
   }
@@ -1117,16 +1133,16 @@ export async function cancelClientAppointmentWithCheck(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     code?: string;
     suggestQueue?: boolean;
     cancellationLimitHours?: number | null;
     appointment?: RawAppointmentRow | null;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (data.code === 'deadline_expired' && data.suggestQueue && data.appointment) {
+  if (data?.code === 'deadline_expired' && data.suggestQueue && data.appointment) {
     return {
       outcome: 'missed_deadline',
       appointment: mapAppointment(data.appointment),
@@ -1134,16 +1150,17 @@ export async function cancelClientAppointmentWithCheck(
         typeof data.cancellationLimitHours === 'number'
           ? data.cancellationLimitHours
           : 24,
-      message:
-        data.error ??
+      message: extractApiErrorMessage(
+        data,
         'O prazo regulamentar de cancelamento expirou. Você pode escolher uma nova data pela fila.',
+      ),
     };
   }
 
-  if (!response.ok || !data.ok || !data.appointment) {
+  if (!response.ok || !data?.ok || !data.appointment) {
     throw new SchedulingApiError(
-      data.error ?? 'Não foi possível cancelar a reserva.',
-      data.code ?? 'unknown',
+      extractApiErrorMessage(data, 'Não foi possível cancelar a reserva.'),
+      data?.code ?? 'unknown',
       response.status,
     );
   }
@@ -1239,18 +1256,18 @@ export async function rescheduleClientAppointment(input: {
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     code?: string;
     appointment?: RawAppointmentRow;
     previousAppointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment || !data.previousAppointment) {
+  if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
     throw new SchedulingApiError(
-      data.error ?? 'Não foi possível concluir o reagendamento.',
-      data.code ?? 'unknown',
+      extractApiErrorMessage(data, 'Não foi possível concluir o reagendamento.'),
+      data?.code ?? 'unknown',
       response.status,
     );
   }
@@ -1334,18 +1351,21 @@ export async function rebookMissedDeadlineQueue(input: {
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     code?: string;
     appointment?: RawAppointmentRow;
     previousAppointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment || !data.previousAppointment) {
+  if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
     throw new SchedulingApiError(
-      data.error ?? 'Não foi possível concluir a nova marcação pela fila.',
-      data.code ?? 'unknown',
+      extractApiErrorMessage(
+        data,
+        'Não foi possível concluir a nova marcação pela fila.',
+      ),
+      data?.code ?? 'unknown',
       response.status,
     );
   }
@@ -1399,7 +1419,7 @@ export async function fetchAdminAppointments(
         headers,
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         appointments?: RawAppointmentRow[];
         clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
@@ -1408,11 +1428,16 @@ export async function fetchAdminAppointments(
         services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
         settings?: RawSettingsRow | null;
         blocks?: RawBlockedTimeRow[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Falha ao carregar agendamentos administrativos.');
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Falha ao carregar agendamentos administrativos.',
+          ),
+        );
       }
 
       const mappedSettings = mapSettings(data.settings);
@@ -1485,15 +1510,18 @@ export async function createAdminPreRegisteredClient(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     preRegisteredClient?: RawPreRegisteredClientRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.preRegisteredClient) {
+  if (!response.ok || !data?.ok || !data.preRegisteredClient) {
     throw new Error(
-      data.error ?? 'Não foi possível salvar o pré-cadastro rápido.',
+      extractApiErrorMessage(
+        data,
+        'Não foi possível salvar o pré-cadastro rápido.',
+      ),
     );
   }
 
@@ -1537,14 +1565,16 @@ export async function updateAdminPreRegisteredClient(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     preRegisteredClient?: RawPreRegisteredClientRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.preRegisteredClient) {
-    throw new Error(data.error ?? 'Não foi possível editar o pré-cadastro.');
+  if (!response.ok || !data?.ok || !data.preRegisteredClient) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível editar o pré-cadastro.'),
+    );
   }
 
   invalidateSchedulingCaches();
@@ -1577,10 +1607,14 @@ export async function deleteAdminPreRegisteredClient(
     }),
   });
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir o pré-cadastro.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o pré-cadastro.'),
+    );
   }
 
   invalidateSchedulingCaches();
@@ -1617,16 +1651,19 @@ export async function createAdminPreRegistrationToken(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     registrationLink?: string;
     expiresAt?: string;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.registrationLink) {
+  if (!response.ok || !data?.ok || !data.registrationLink) {
     throw new Error(
-      data.error ?? 'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+      extractApiErrorMessage(
+        data,
+        'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+      ),
     );
   }
 
@@ -1721,15 +1758,18 @@ export async function decideAdminRenewalRequest(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     result?: { booking_code?: string };
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
+  if (!response.ok || !data?.ok) {
     throw new Error(
-      data.error ?? 'Não foi possível registrar a decisão de renovação.',
+      extractApiErrorMessage(
+        data,
+        'Não foi possível registrar a decisão de renovação.',
+      ),
     );
   }
 
@@ -1802,14 +1842,16 @@ export async function createAdminAppointment(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível criar o agendamento.');
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível criar o agendamento.'),
+    );
   }
 
   invalidateSchedulingCaches();
@@ -1870,14 +1912,16 @@ export async function updateAdminAppointment(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível atualizar o agendamento.');
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível atualizar o agendamento.'),
+    );
   }
 
   invalidateSchedulingCaches();
@@ -1906,9 +1950,13 @@ export async function deleteAdminAppointment(
     },
   );
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir o agendamento.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
+    );
   }
   invalidateSchedulingCaches();
 }
@@ -1938,14 +1986,19 @@ export async function createAdminBlock(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     block?: RawBlockedTimeRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.block) {
-    throw new Error(data.error ?? 'Não foi possível criar o bloqueio de agenda.');
+  if (!response.ok || !data?.ok || !data.block) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível criar o bloqueio de agenda.',
+      ),
+    );
   }
 
   invalidateSchedulingCaches();
@@ -1972,9 +2025,13 @@ export async function deleteAdminBlock(
     },
   );
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível remover o bloqueio.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível remover o bloqueio.'),
+    );
   }
   invalidateSchedulingCaches();
 }
@@ -1994,14 +2051,16 @@ export async function fetchAdminNotifications(
     headers,
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     notifications?: RawNotificationRow[];
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar as notificações.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível carregar as notificações.'),
+    );
   }
 
   return (data.notifications ?? []).map(mapNotification);
@@ -2074,14 +2133,19 @@ export async function fetchAdminBusinessSettings(
         headers,
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         settings?: RawSettingsRow;
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Não foi possível carregar os horários do estúdio.');
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Não foi possível carregar os horários do estúdio.',
+          ),
+        );
       }
 
       return mapSettings(data.settings);
@@ -2112,14 +2176,19 @@ export async function updateAdminBusinessSettings(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     settings?: RawSettingsRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.settings) {
-    throw new Error(data.error ?? 'Não foi possível salvar os horários do estúdio.');
+  if (!response.ok || !data?.ok || !data.settings) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível salvar os horários do estúdio.',
+      ),
+    );
   }
 
   const mapped = mapSettings(data.settings);

@@ -1,5 +1,5 @@
-import { formatPriceBRL, SERVICE_PERIOD_LABELS, type ServicePeriod } from './catalog';
-import { derivePeriodFromTime, formatDateBR, formatTimeShort } from './scheduling';
+import { formatPriceBRL, SERVICE_PERIOD_LABELS, type ServicePeriod } from './catalog.ts';
+import { derivePeriodFromTime, formatDateBR, formatTimeShort } from './scheduling.ts';
 
 export type WhatsappFlowType =
   | 'new_booking'

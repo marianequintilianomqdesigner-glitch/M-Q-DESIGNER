@@ -84,6 +84,60 @@ function toIsoDateOnly(timestampOrDate: string | null | undefined): string {
 }
 
 /**
+ * Consulta resiliente à tabela `appointments`: usa `select('*')` e tolera tanto
+ * `scheduled_date` quanto `appointment_date` sem jamais falhar com erro 42703.
+ */
+async function fetchAppointmentsResilient(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  options: {
+    readonly clientId?: string;
+    readonly limit?: number;
+  } = {},
+) {
+  const limit = options.limit ?? 500;
+  let q1 = supabaseAdmin.from('appointments').select('*');
+  if (options.clientId) q1 = q1.eq('client_id', options.clientId);
+  const res1 = await q1
+    .order('scheduled_date', { ascending: false })
+    .order('start_time', { ascending: false })
+    .limit(limit);
+
+  if (!res1.error) {
+    return (res1.data ?? []).map((row) =>
+      normalizeAppointmentDbRow(row as Record<string, unknown>),
+    );
+  }
+
+  let q2 = supabaseAdmin.from('appointments').select('*');
+  if (options.clientId) q2 = q2.eq('client_id', options.clientId);
+  const res2 = await q2
+    .order('appointment_date', { ascending: false })
+    .order('start_time', { ascending: false })
+    .limit(limit);
+
+  if (!res2.error) {
+    return (res2.data ?? []).map((row) =>
+      normalizeAppointmentDbRow(row as Record<string, unknown>),
+    );
+  }
+
+  let q3 = supabaseAdmin.from('appointments').select('*');
+  if (options.clientId) q3 = q3.eq('client_id', options.clientId);
+  const res3 = await q3.limit(limit);
+  return (res3.data ?? [])
+    .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>))
+    .sort((a, b) => {
+      const cmp = b.scheduled_date.localeCompare(a.scheduled_date);
+      return cmp !== 0 ? cmp : b.start_time.localeCompare(a.start_time);
+    });
+}
+
+function safeProfileString(row: Record<string, unknown>, key: string): string {
+  const val = row[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+/**
  * Endpoint consolidado de Dashboard Executivo, CRM de Clientes (com notas privadas),
  * Pagamentos e Caixa Manual (Etapa 4/5).
  *
@@ -92,6 +146,21 @@ function toIsoDateOnly(timestampOrDate: string | null | undefined): string {
  * - `client_notes` e `cash_transactions` NUNCA são expostos em rotas de perfil `client`.
  */
 export default async function handler(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  try {
+    await handleAdminFinance(req, res);
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message && err.message !== '[object Object]'
+        ? err.message
+        : 'Erro interno ao processar operação financeira.';
+    res.status(500).json({ error: message });
+  }
+}
+
+async function handleAdminFinance(
   req: ApiRequest,
   res: ApiResponse,
 ): Promise<void> {
@@ -134,7 +203,7 @@ export default async function handler(
     // 1. Dashboard Executivo Consolidado
     if (resource === 'dashboard' || resource === '') {
       const [
-        appointmentsRes,
+        allAppointments,
         paymentsRes,
         cashRes,
         notificationsRes,
@@ -142,13 +211,7 @@ export default async function handler(
         profilesRes,
         preRegRes,
       ] = await Promise.all([
-        supabaseAdmin
-          .from('appointments')
-          .select('*')
-          .gte('scheduled_date', weekRange.startIso)
-          .order('scheduled_date', { ascending: true })
-          .order('start_time', { ascending: true })
-          .limit(300),
+        fetchAppointmentsResilient(supabaseAdmin, { limit: 400 }),
         supabaseAdmin
           .from('payments')
           .select(
@@ -179,8 +242,8 @@ export default async function handler(
           .limit(50),
         supabaseAdmin
           .from('profiles')
-          .select('id, full_name, phone, email, role')
-          .limit(300),
+          .select('*')
+          .limit(500),
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
@@ -188,11 +251,22 @@ export default async function handler(
           .limit(200),
       ]);
 
-      const normalizedAppointments = (appointmentsRes.data ?? []).map((row) =>
-        normalizeAppointmentDbRow(row as Record<string, unknown>),
+      const normalizedAppointments = allAppointments
+        .filter((row) => row.scheduled_date >= weekRange.startIso)
+        .sort((a, b) => {
+          const cmp = a.scheduled_date.localeCompare(b.scheduled_date);
+          return cmp !== 0 ? cmp : a.start_time.localeCompare(b.start_time);
+        });
+      const profiles = (profilesRes.data ?? []) as Record<string, unknown>[];
+      const profileMap = new Map(
+        profiles.map((p) => [
+          safeProfileString(p, 'id'),
+          {
+            full_name: safeProfileString(p, 'full_name') || 'Cliente',
+            phone: safeProfileString(p, 'phone'),
+          },
+        ]),
       );
-      const profiles = profilesRes.data ?? [];
-      const profileMap = new Map(profiles.map((p) => [p.id, p]));
       const preClients = (preRegRes.data ?? []).map((row) =>
         normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
       );
@@ -333,19 +407,14 @@ export default async function handler(
 
     // 2. Lista de CRM de Clientes (com status 30 dias e total gasto acumulado)
     if (resource === 'crm') {
-      const [profilesRes, appointmentsRes, paymentsRes, notesRes, preRegRes] =
+      const [profilesRes, allAppointments, paymentsRes, notesRes, preRegRes] =
         await Promise.all([
           supabaseAdmin
             .from('profiles')
-            .select('id, full_name, cpf, phone, email, role, is_active, created_at')
-            .eq('role', 'client')
+            .select('*')
             .order('full_name', { ascending: true })
-            .limit(400),
-          supabaseAdmin
-            .from('appointments')
-            .select('id, client_id, scheduled_date, appointment_date, status, price, price_snapshot')
-            .not('client_id', 'is', null)
-            .limit(1200),
+            .limit(500),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
           supabaseAdmin
             .from('payments')
             .select('id, client_id, status, amount_paid, amount_pending')
@@ -360,11 +429,15 @@ export default async function handler(
             .select('*')
             .is('claimed_user_id', null)
             .order('created_at', { ascending: false })
-            .limit(150),
+            .limit(200),
         ]);
 
       if (profilesRes.error) {
-        res.status(500).json({ error: 'Falha ao carregar lista de clientes.' });
+        res.status(500).json({
+          error:
+            profilesRes.error.message ||
+            'Falha ao carregar lista de clientes.',
+        });
         return;
       }
 
@@ -372,12 +445,14 @@ export default async function handler(
         string,
         { scheduledDate: string; status: string }[]
       >();
-      for (const row of appointmentsRes.data ?? []) {
+      for (const row of allAppointments) {
         const clientId = row.client_id;
         if (!clientId) continue;
-        const dateStr = String(row.scheduled_date ?? row.appointment_date ?? '');
         const list = appointmentsByClient.get(clientId) ?? [];
-        list.push({ scheduledDate: dateStr, status: String(row.status ?? '') });
+        list.push({
+          scheduledDate: row.scheduled_date,
+          status: row.status,
+        });
         appointmentsByClient.set(clientId, list);
       }
 
@@ -411,8 +486,15 @@ export default async function handler(
         'no_show',
       ]);
 
-      const clients = (profilesRes.data ?? []).map((p) => {
-        const apts = appointmentsByClient.get(p.id) ?? [];
+      const rawProfiles = (profilesRes.data ?? []) as Record<string, unknown>[];
+      const clientProfiles = rawProfiles.filter((p) => {
+        const role = safeProfileString(p, 'role').toLowerCase();
+        return role !== 'owner' && role !== 'admin';
+      });
+
+      const clients = clientProfiles.map((p) => {
+        const id = safeProfileString(p, 'id');
+        const apts = appointmentsByClient.get(id) ?? [];
         const completedDates = apts
           .filter((a) => a.status === 'completed' || a.status === 'confirmed')
           .map((a) => a.scheduledDate)
@@ -420,17 +502,17 @@ export default async function handler(
           .sort()
           .reverse();
 
-        const spend = spendByClient.get(p.id) ?? { paid: 0, pending: 0 };
+        const spend = spendByClient.get(id) ?? { paid: 0, pending: 0 };
         const active = isClientActiveLast30Days(apts, todayDate);
 
         return {
-          id: p.id,
-          fullName: p.full_name,
-          cpf: p.cpf,
-          phone: p.phone,
-          email: p.email,
+          id,
+          fullName: safeProfileString(p, 'full_name') || 'Cliente',
+          cpf: safeProfileString(p, 'cpf'),
+          phone: safeProfileString(p, 'phone'),
+          email: safeProfileString(p, 'email'),
           isActiveAccount: p.is_active !== false,
-          createdAt: p.created_at,
+          createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
           cancelledAppointments: apts.filter((a) => cancelledStatuses.has(a.status)).length,
@@ -438,7 +520,7 @@ export default async function handler(
           totalPending: spend.pending,
           lastVisitDate: completedDates[0] ?? null,
           activityStatus: active ? 'active' : 'inactive',
-          notesCount: notesCountByClient.get(p.id) ?? 0,
+          notesCount: notesCountByClient.get(id) ?? 0,
         };
       });
 
@@ -462,20 +544,17 @@ export default async function handler(
         return;
       }
 
-      const [profileRes, appointmentsRes, paymentsRes, notesRes, staffProfilesRes] =
+      const [profileRes, appointments, paymentsRes, notesRes, staffProfilesRes] =
         await Promise.all([
           supabaseAdmin
             .from('profiles')
-            .select('id, full_name, cpf, phone, email, role, is_active, created_at')
+            .select('*')
             .eq('id', clientId)
             .maybeSingle(),
-          supabaseAdmin
-            .from('appointments')
-            .select('*')
-            .eq('client_id', clientId)
-            .order('scheduled_date', { ascending: false })
-            .order('start_time', { ascending: false })
-            .limit(150),
+          fetchAppointmentsResilient(supabaseAdmin, {
+            clientId,
+            limit: 150,
+          }),
           supabaseAdmin
             .from('payments')
             .select(
@@ -503,13 +582,13 @@ export default async function handler(
         return;
       }
 
+      const profileRow = profileRes.data as Record<string, unknown>;
+      const profileFullName = safeProfileString(profileRow, 'full_name') || 'Cliente';
+
       const staffMap = new Map(
         (staffProfilesRes.data ?? []).map((s) => [s.id, s.full_name]),
       );
 
-      const appointments = (appointmentsRes.data ?? []).map((row) =>
-        normalizeAppointmentDbRow(row as Record<string, unknown>),
-      );
       const aptMap = new Map(appointments.map((a) => [a.id, a]));
 
       const payments = (paymentsRes.data ?? []).map((p) => {
@@ -518,7 +597,7 @@ export default async function handler(
           id: p.id,
           appointmentId: p.appointment_id,
           clientId: p.client_id,
-          clientName: profileRes.data!.full_name,
+          clientName: profileFullName,
           serviceName: linked?.service_name ?? 'Atendimento',
           bookingCode: linked?.booking_code ?? null,
           method: p.method as PaymentMethod,
@@ -544,13 +623,15 @@ export default async function handler(
       res.status(200).json({
         ok: true,
         client: {
-          id: profileRes.data.id,
-          fullName: profileRes.data.full_name,
-          cpf: profileRes.data.cpf,
-          phone: profileRes.data.phone,
-          email: profileRes.data.email,
-          isActiveAccount: profileRes.data.is_active !== false,
-          createdAt: profileRes.data.created_at,
+          id: safeProfileString(profileRow, 'id'),
+          fullName: profileFullName,
+          cpf: safeProfileString(profileRow, 'cpf'),
+          phone: safeProfileString(profileRow, 'phone'),
+          email: safeProfileString(profileRow, 'email'),
+          isActiveAccount: profileRow.is_active !== false,
+          createdAt:
+            safeProfileString(profileRow, 'created_at') ||
+            new Date().toISOString(),
         },
         appointments,
         payments,
@@ -559,12 +640,12 @@ export default async function handler(
       return;
     }
 
-    // 4. Fluxo de Caixa Manual e Controle de Pagamentos
+    // 4. Fluxo de Caixa e Controle de Pagamentos
     if (resource === 'cash') {
       const requestedDate = readQueryParam(req, 'date').trim();
       const targetDate = isValidIsoDate(requestedDate) ? requestedDate : todayIso;
 
-      const [cashRes, paymentsRes, appointmentsRes, profilesRes, preRegRes] =
+      const [cashRes, paymentsRes, normalizedApts, profilesRes, preRegRes] =
         await Promise.all([
           supabaseAdmin
             .from('cash_transactions')
@@ -581,29 +662,25 @@ export default async function handler(
             )
             .order('paid_at', { ascending: false })
             .limit(200),
-          supabaseAdmin
-            .from('appointments')
-            .select('*')
-            .order('scheduled_date', { ascending: false })
-            .order('start_time', { ascending: false })
-            .limit(120),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 150 }),
           supabaseAdmin
             .from('profiles')
-            .select('id, full_name, phone')
-            .limit(300),
+            .select('*')
+            .limit(500),
           supabaseAdmin
             .from('pre_registered_clients')
             .select('*')
             .limit(150),
         ]);
 
-      if (cashRes.error || paymentsRes.error) {
-        res.status(500).json({ error: 'Falha ao carregar movimentações financeiras.' });
-        return;
-      }
-
       const profileMap = new Map(
-        (profilesRes.data ?? []).map((p) => [p.id, p]),
+        ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
+          safeProfileString(p, 'id'),
+          {
+            full_name: safeProfileString(p, 'full_name') || 'Cliente',
+            phone: safeProfileString(p, 'phone'),
+          },
+        ]),
       );
       const preClientMap = new Map(
         (preRegRes.data ?? []).map((row) => {
@@ -614,8 +691,7 @@ export default async function handler(
         }),
       );
 
-      const appointments = (appointmentsRes.data ?? []).map((row) => {
-        const norm = normalizeAppointmentDbRow(row as Record<string, unknown>);
+      const appointments = normalizedApts.map((norm) => {
         const cli = norm.client_id ? profileMap.get(norm.client_id) : undefined;
         const pre = norm.pre_registered_client_id
           ? preClientMap.get(norm.pre_registered_client_id)
@@ -774,19 +850,22 @@ export default async function handler(
       if (appointmentId) {
         const { data: aptRow } = await supabaseAdmin
           .from('appointments')
-          .select('id, client_id, price, price_snapshot, service_name, booking_code')
+          .select('*')
           .eq('id', appointmentId)
           .maybeSingle();
 
         if (aptRow) {
-          if (!clientId && aptRow.client_id) {
-            clientId = aptRow.client_id;
+          const normApt = normalizeAppointmentDbRow(
+            aptRow as Record<string, unknown>,
+          );
+          if (!clientId && normApt.client_id) {
+            clientId = normApt.client_id;
           }
           if (!Number.isFinite(resolvedTotalPrice) || resolvedTotalPrice <= 0) {
-            resolvedTotalPrice = Number(aptRow.price ?? aptRow.price_snapshot ?? 0);
+            resolvedTotalPrice = normApt.price;
           }
-          linkedServiceName = aptRow.service_name || linkedServiceName;
-          linkedBookingCode = aptRow.booking_code ?? null;
+          linkedServiceName = normApt.service_name || linkedServiceName;
+          linkedBookingCode = normApt.booking_code ?? null;
         }
       }
 

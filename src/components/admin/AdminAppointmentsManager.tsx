@@ -47,7 +47,6 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
-import { paginateItems } from '../../utils/pagination';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
@@ -66,7 +65,6 @@ import {
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import { formatPhone, isValidPhone } from '../../utils/validators';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
 import {
   AdminPaymentModal,
@@ -157,17 +155,11 @@ export function AdminAppointmentsManager({
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [page, setPage] = useState<number>(1);
   const [selectedWeekIso, setSelectedWeekIso] = useState<string>(
     () => getLocalIsoDate(),
   );
   const [activeShiftMobile, setActiveShiftMobile] =
     useState<ServicePeriod>('morning');
-  const [shiftPages, setShiftPages] = useState<Record<ServicePeriod, number>>({
-    morning: 1,
-    afternoon: 1,
-    night: 1,
-  });
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
 
@@ -335,11 +327,6 @@ export function AdminAppointmentsManager({
     }
   }, [weekDays, selectedWeekIso]);
 
-  useEffect(() => {
-    setPage(1);
-    setShiftPages({ morning: 1, afternoon: 1, night: 1 });
-  }, [viewMode, statusFilter, dateFilter, searchQuery, activeShiftMobile, selectedWeekIso]);
-
   const appointmentsByShift = useMemo(() => {
     const grouped: Record<ServicePeriod, AppointmentRecord[]> = {
       morning: [],
@@ -353,32 +340,12 @@ export function AdminAppointmentsManager({
     return grouped;
   }, [filteredAppointments]);
 
-  const daySlice = useMemo(
-    () => paginateItems(filteredAppointments, page, isDesktop ? 5 : 3),
-    [filteredAppointments, page, isDesktop],
-  );
-
-  const renewalsSlice = useMemo(
-    () => paginateItems(renewalRequests, page, isDesktop ? 4 : 1),
-    [renewalRequests, page, isDesktop],
-  );
-
   const selectedWeekDayAppointments = useMemo(
     () =>
       filteredAppointments
         .filter((apt) => apt.scheduledDate === selectedWeekIso)
         .sort((a, b) => a.startTime.localeCompare(b.startTime)),
     [filteredAppointments, selectedWeekIso],
-  );
-
-  const mobileWeekSlice = useMemo(
-    () => paginateItems(selectedWeekDayAppointments, page, 2),
-    [selectedWeekDayAppointments, page],
-  );
-
-  const mobileShiftSlice = useMemo(
-    () => paginateItems(appointmentsByShift[activeShiftMobile], page, 2),
-    [appointmentsByShift, activeShiftMobile, page],
   );
 
   const openCreateModal = (presetPreRegisteredId?: string) => {
@@ -1052,7 +1019,7 @@ export function AdminAppointmentsManager({
         )}
       </div>
 
-      {/* Área principal 100% sem rolagem — paginação limpa via ZeroScrollPager */}
+      {/* Área principal com rolagem interna isolada */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
         {loading ? (
           <div className="flex flex-1 items-center justify-center p-6">
@@ -1079,14 +1046,16 @@ export function AdminAppointmentsManager({
               </span>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden p-3 lg:p-4">
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
               {renewalRequests.length === 0 ? (
-                <p className="text-center text-xs text-mq-muted">
-                  Nenhuma solicitação de renovação registrada até o momento.
-                </p>
+                <div className="flex h-full min-h-[140px] items-center justify-center">
+                  <p className="text-center text-xs text-mq-muted">
+                    Nenhuma solicitação de renovação registrada até o momento.
+                  </p>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  {renewalsSlice.items.map((reqItem) => {
+                  {renewalRequests.map((reqItem) => {
                     const isPending = reqItem.status === 'pending';
                     return (
                       <div
@@ -1181,16 +1150,6 @@ export function AdminAppointmentsManager({
                 </div>
               )}
             </div>
-
-            <ZeroScrollPager
-              page={renewalsSlice.page}
-              totalPages={renewalsSlice.totalPages}
-              totalItems={renewalsSlice.totalItems}
-              startIndex={renewalsSlice.startIndex}
-              endIndex={renewalsSlice.endIndex}
-              itemLabel="solicitações"
-              onPageChange={setPage}
-            />
           </div>
         ) : viewMode === 'week' ? (
           <div
@@ -1207,8 +1166,6 @@ export function AdminAppointmentsManager({
                     (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
                   );
                   const isToday = day.iso === getLocalIsoDate();
-                  const visibleItems = dayItems.slice(0, 3);
-                  const extraCount = Math.max(0, dayItems.length - visibleItems.length);
                   return (
                     <div
                       key={day.iso}
@@ -1243,8 +1200,8 @@ export function AdminAppointmentsManager({
                           <p className="text-[11px] text-mq-muted/70">Livre</p>
                         </div>
                       ) : (
-                        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
-                          {visibleItems.map((apt) => (
+                        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+                          {dayItems.map((apt) => (
                             <button
                               key={apt.id}
                               type="button"
@@ -1262,18 +1219,6 @@ export function AdminAppointmentsManager({
                               </p>
                             </button>
                           ))}
-                          {extraCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDateFilter(day.iso);
-                                setViewMode('day');
-                              }}
-                              className="mt-auto w-full shrink-0 rounded-md border border-mq-gold/45 bg-mq-gold/10 py-1 text-center font-mono text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                            >
-                              +{extraCount} ver dia
-                            </button>
-                          )}
                         </div>
                       )}
                     </div>
@@ -1317,20 +1262,20 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
-                  {mobileWeekSlice.items.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center">
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                  {selectedWeekDayAppointments.length === 0 ? (
+                    <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
                         Nenhum atendimento em {formatDateBR(selectedWeekIso)}.
                       </p>
                     </div>
                   ) : (
-                    mobileWeekSlice.items.map((apt) => (
+                    selectedWeekDayAppointments.map((apt) => (
                       <button
                         key={apt.id}
                         type="button"
                         onClick={() => openEditModal(apt)}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-mq-border bg-mq-black p-3 text-left transition-colors hover:border-mq-gold/60"
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-mq-border bg-mq-black p-3 text-left transition-colors hover:border-mq-gold/60"
                       >
                         <div className="min-w-0">
                           <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
@@ -1355,17 +1300,6 @@ export function AdminAppointmentsManager({
                     ))
                   )}
                 </div>
-
-                <ZeroScrollPager
-                  page={mobileWeekSlice.page}
-                  totalPages={mobileWeekSlice.totalPages}
-                  totalItems={mobileWeekSlice.totalItems}
-                  startIndex={mobileWeekSlice.startIndex}
-                  endIndex={mobileWeekSlice.endIndex}
-                  itemLabel="no dia"
-                  onPageChange={setPage}
-                  compact
-                />
               </>
             )}
           </div>
@@ -1385,7 +1319,6 @@ export function AdminAppointmentsManager({
                 ).map((shift) => {
                   const Icon = shift.icon;
                   const shiftItems = appointmentsByShift[shift.id];
-                  const slice = paginateItems(shiftItems, shiftPages[shift.id], 3);
                   return (
                     <div
                       key={shift.id}
@@ -1401,15 +1334,15 @@ export function AdminAppointmentsManager({
                         </span>
                       </div>
 
-                      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
-                        {slice.items.length === 0 ? (
-                          <div className="flex flex-1 items-center justify-center">
+                      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+                        {shiftItems.length === 0 ? (
+                          <div className="flex h-full min-h-[120px] items-center justify-center">
                             <p className="text-center text-xs text-mq-muted/75">
                               Nenhum atendimento neste turno.
                             </p>
                           </div>
                         ) : (
-                          slice.items.map((apt) => (
+                          shiftItems.map((apt) => (
                             <div
                               key={apt.id}
                               className="rounded-lg border border-mq-border bg-mq-charcoal p-2.5 transition-colors hover:border-mq-gold/55"
@@ -1444,20 +1377,6 @@ export function AdminAppointmentsManager({
                           ))
                         )}
                       </div>
-
-                      {slice.totalPages > 1 && (
-                        <ZeroScrollPager
-                          page={slice.page}
-                          totalPages={slice.totalPages}
-                          totalItems={slice.totalItems}
-                          startIndex={slice.startIndex}
-                          endIndex={slice.endIndex}
-                          onPageChange={(next) =>
-                            setShiftPages((prev) => ({ ...prev, [shift.id]: next }))
-                          }
-                          compact
-                        />
-                      )}
                     </div>
                   );
                 })}
@@ -1495,15 +1414,15 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
-                  {mobileShiftSlice.items.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center">
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                  {appointmentsByShift[activeShiftMobile].length === 0 ? (
+                    <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
                         Nenhum atendimento neste turno.
                       </p>
                     </div>
                   ) : (
-                    mobileShiftSlice.items.map((apt) => (
+                    appointmentsByShift[activeShiftMobile].map((apt) => (
                       <div
                         key={apt.id}
                         className="rounded-xl border border-mq-border bg-mq-black p-3"
@@ -1538,17 +1457,6 @@ export function AdminAppointmentsManager({
                     ))
                   )}
                 </div>
-
-                <ZeroScrollPager
-                  page={mobileShiftSlice.page}
-                  totalPages={mobileShiftSlice.totalPages}
-                  totalItems={mobileShiftSlice.totalItems}
-                  startIndex={mobileShiftSlice.startIndex}
-                  endIndex={mobileShiftSlice.endIndex}
-                  itemLabel="no turno"
-                  onPageChange={setPage}
-                  compact
-                />
               </>
             )}
           </div>
@@ -1562,11 +1470,10 @@ export function AdminAppointmentsManager({
             </p>
           </div>
         ) : (
-          <>
-            <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="min-h-0 flex-1 overflow-y-auto">
               {isDesktop ? (
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
+                  <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
                     <tr>
                       <th className="px-4 py-2.5">Data / Horário</th>
                       <th className="px-4 py-2.5">Cliente</th>
@@ -1577,7 +1484,7 @@ export function AdminAppointmentsManager({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-mq-border">
-                    {daySlice.items.map((item) => {
+                    {filteredAppointments.map((item) => {
                       const isBusy = busyRowId === item.id;
                       return (
                         <tr
@@ -1708,8 +1615,8 @@ export function AdminAppointmentsManager({
                   </tbody>
                 </table>
               ) : (
-                <div className="flex flex-col gap-2.5 overflow-hidden p-2.5">
-                  {daySlice.items.map((item) => {
+                <div className="space-y-2.5 p-2.5">
+                  {filteredAppointments.map((item) => {
                     const isBusy = busyRowId === item.id;
                     return (
                       <div
@@ -1783,18 +1690,6 @@ export function AdminAppointmentsManager({
                 </div>
               )}
             </div>
-
-            <ZeroScrollPager
-              page={daySlice.page}
-              totalPages={daySlice.totalPages}
-              totalItems={daySlice.totalItems}
-              startIndex={daySlice.startIndex}
-              endIndex={daySlice.endIndex}
-              itemLabel="reservas"
-              onPageChange={setPage}
-              compact={!isDesktop}
-            />
-          </>
         )}
       </div>
 

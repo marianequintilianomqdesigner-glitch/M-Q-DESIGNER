@@ -18,7 +18,6 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
@@ -40,7 +39,6 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
-import { paginateItems } from '../../utils/pagination';
 import {
   APPOINTMENT_STATUS_LABELS,
   BOOKING_ORIGIN_LABELS,
@@ -55,7 +53,6 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
@@ -107,8 +104,6 @@ export function ClientAppointmentsView({
   refreshKey,
   onNewBooking,
 }: ClientAppointmentsViewProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isDesktop = shellMode === 'desktop';
   const initialCached = useMemo(() => peekCachedClientAppointments(), []);
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
@@ -119,7 +114,6 @@ export function ClientAppointmentsView({
   );
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
-  const [page, setPage] = useState<number>(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success' | 'warning';
@@ -300,15 +294,6 @@ export function ClientAppointmentsView({
       return true;
     });
   }, [appointments, filterTab, todayIso]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [filterTab]);
-
-  const appointmentsSlice = useMemo(
-    () => paginateItems(filteredAppointments, page, isDesktop ? 2 : 1),
-    [filteredAppointments, page, isDesktop],
-  );
 
   const pickerWeekDates = useMemo(
     () => upcomingDates.slice(pickerWeekIndex * 7, pickerWeekIndex * 7 + 7),
@@ -689,15 +674,17 @@ export function ClientAppointmentsView({
         )}
       </div>
 
-      {/* Lista de agendamentos 100% sem rolagem + ZeroScrollPager */}
+      {/* Lista de agendamentos com rolagem interna isolada */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
-        <div className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden p-3 lg:p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
           {loading ? (
-            <p className="text-center text-sm text-mq-muted">
-              Carregando suas reservas...
-            </p>
+            <div className="flex h-full min-h-[160px] items-center justify-center">
+              <p className="text-center text-sm text-mq-muted">
+                Carregando suas reservas...
+              </p>
+            </div>
           ) : filteredAppointments.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 text-center">
+            <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 text-center">
               <p className="font-display text-lg font-semibold text-mq-white">
                 Nenhuma reserva encontrada nesta aba.
               </p>
@@ -715,7 +702,7 @@ export function ClientAppointmentsView({
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {appointmentsSlice.items.map((item) => {
+              {filteredAppointments.map((item) => {
               const cancelCheck = canClientCancelAppointment(
                 item,
                 settings.cancellationLimitHours,
@@ -1002,17 +989,6 @@ export function ClientAppointmentsView({
             </div>
           )}
         </div>
-
-        <ZeroScrollPager
-          page={appointmentsSlice.page}
-          totalPages={appointmentsSlice.totalPages}
-          totalItems={appointmentsSlice.totalItems}
-          startIndex={appointmentsSlice.startIndex}
-          endIndex={appointmentsSlice.endIndex}
-          itemLabel="reservas"
-          onPageChange={setPage}
-          compact={!isDesktop}
-        />
       </div>
 
       {/* Modal de Reagendamento no Prazo (Fluxo 3) / Nova Reserva pela Fila (Fluxo 4) */}

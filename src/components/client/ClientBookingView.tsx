@@ -14,7 +14,6 @@ import {
   Sun,
   Sunset,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   fetchPublicCatalog,
   peekCachedPublicCatalog,
@@ -32,7 +31,6 @@ import {
   type PendingBookingIntent,
   type ServicePeriod,
 } from '../../utils/catalog';
-import { paginateItems } from '../../utils/pagination';
 import {
   buildUpcomingDates,
   DEFAULT_BUSINESS_SETTINGS,
@@ -47,7 +45,6 @@ import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationCard } from './WhatsappConfirmationModal';
 
 interface ClientBookingViewProps {
@@ -78,8 +75,6 @@ export function ClientBookingView({
   onOpenServices,
   onOpenReservations,
 }: ClientBookingViewProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isDesktop = shellMode === 'desktop';
   const initialCached = useMemo(() => peekCachedPublicCatalog(), []);
   const initialPublished = useMemo(
     () => (initialCached?.services ?? []).filter((svc) => svc.isPublished),
@@ -96,9 +91,7 @@ export function ClientBookingView({
     () => selectedBookingIntent?.serviceId ?? initialPublished[0]?.id ?? '',
   );
   const [step, setStep] = useState<BookingStep>(1);
-  const [servicePage, setServicePage] = useState<number>(1);
   const [dateWeekIndex, setDateWeekIndex] = useState<0 | 1>(0);
-  const [slotPage, setSlotPage] = useState<number>(1);
 
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
   const [selectedDate, setSelectedDate] = useState<string>(
@@ -213,23 +206,9 @@ export function ClientBookingView({
 
   const visibleSlots = slotsByPeriod[activePeriod];
 
-  useEffect(() => {
-    setSlotPage(1);
-  }, [activePeriod, selectedDate]);
-
-  const serviceListSlice = useMemo(
-    () => paginateItems(services, servicePage, isDesktop ? 6 : 3),
-    [services, servicePage, isDesktop],
-  );
-
   const visibleWeekDates = useMemo(
     () => upcomingDates.slice(dateWeekIndex * 7, dateWeekIndex * 7 + 7),
     [upcomingDates, dateWeekIndex],
-  );
-
-  const slotSlice = useMemo(
-    () => paginateItems(visibleSlots, slotPage, isDesktop ? 12 : 6),
-    [visibleSlots, slotPage, isDesktop],
   );
 
   const emptyPeriodHint = useMemo(() => {
@@ -501,9 +480,9 @@ export function ClientBookingView({
                 Ou troque de procedimento
               </p>
 
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {serviceListSlice.items.map((svc) => {
+                  {services.map((svc) => {
                     const isSelected = svc.id === selectedServiceId;
                     return (
                       <button
@@ -514,7 +493,7 @@ export function ClientBookingView({
                           setSelectedSlot(null);
                           setErrorMessage(null);
                         }}
-                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
                           isSelected
                             ? 'border-mq-gold bg-mq-black text-mq-white'
                             : 'border-mq-border bg-mq-black/50 text-mq-muted hover:border-mq-gold/45 hover:text-mq-white'
@@ -537,34 +516,20 @@ export function ClientBookingView({
                 </div>
               </div>
 
-              <div className="mt-2 flex shrink-0 flex-col gap-2 border-t border-mq-border pt-2">
-                {serviceListSlice.totalPages > 1 && (
-                  <ZeroScrollPager
-                    page={serviceListSlice.page}
-                    totalPages={serviceListSlice.totalPages}
-                    totalItems={serviceListSlice.totalItems}
-                    startIndex={serviceListSlice.startIndex}
-                    endIndex={serviceListSlice.endIndex}
-                    itemLabel="serviços"
-                    onPageChange={setServicePage}
-                    compact
-                  />
-                )}
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={!activeService}
-                    onClick={() => {
-                      setErrorMessage(null);
-                      setStep(2);
-                    }}
-                    data-testid="booking-next-step-2"
-                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
-                  >
-                    <span>Escolher data e horário</span>
-                    <ArrowRight size={15} aria-hidden="true" />
-                  </button>
-                </div>
+              <div className="mt-2.5 flex shrink-0 justify-end border-t border-mq-border pt-2.5">
+                <button
+                  type="button"
+                  disabled={!activeService}
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setStep(2);
+                  }}
+                  data-testid="booking-next-step-2"
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
+                >
+                  <span>Escolher data e horário</span>
+                  <ArrowRight size={15} aria-hidden="true" />
+                </button>
               </div>
             </>
           )}
@@ -690,14 +655,16 @@ export function ClientBookingView({
             </div>
           </div>
 
-          {/* Grade de horários livres sem rolagem + ZeroScrollPager */}
-          <div className="mt-2.5 flex min-h-0 flex-1 flex-col justify-center overflow-hidden">
+          {/* Grade responsiva de horários livres com scroll interno isolado */}
+          <div className="mt-2.5 min-h-0 flex-1 overflow-y-auto pr-0.5">
             {availabilityLoading ? (
-              <p className="text-center text-xs text-mq-muted">
-                Consultando horários livres para {formatDateBR(selectedDate)}...
-              </p>
+              <div className="flex h-full min-h-[120px] items-center justify-center">
+                <p className="text-center text-xs text-mq-muted">
+                  Consultando horários livres para {formatDateBR(selectedDate)}...
+                </p>
+              </div>
             ) : visibleSlots.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-6 text-center">
+              <div className="flex h-full min-h-[120px] flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-6 text-center">
                 <p className="text-xs font-semibold text-mq-white">
                   Sem horários disponíveis no turno da{' '}
                   {SERVICE_PERIOD_LABELS[activePeriod].toLowerCase()} em{' '}
@@ -708,8 +675,8 @@ export function ClientBookingView({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2 lg:grid-cols-4">
-                {slotSlice.items.map((slot) => {
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                {visibleSlots.map((slot) => {
                   const isSelected = selectedSlot?.startTime === slot.startTime;
                   return (
                     <button
@@ -720,7 +687,7 @@ export function ClientBookingView({
                         setSelectedSlot(slot);
                         setErrorMessage(null);
                       }}
-                      className={`flex h-12 flex-col items-center justify-center rounded-lg border px-2 font-mono transition-colors tabular-nums ${
+                      className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 font-mono transition-colors tabular-nums ${
                         isSelected
                           ? 'border-mq-gold bg-mq-gold text-mq-black'
                           : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
@@ -736,21 +703,6 @@ export function ClientBookingView({
               </div>
             )}
           </div>
-
-          {slotSlice.totalPages > 1 && (
-            <div className="mt-2 shrink-0">
-              <ZeroScrollPager
-                page={slotSlice.page}
-                totalPages={slotSlice.totalPages}
-                totalItems={slotSlice.totalItems}
-                startIndex={slotSlice.startIndex}
-                endIndex={slotSlice.endIndex}
-                itemLabel="horários"
-                onPageChange={setSlotPage}
-                compact
-              />
-            </div>
-          )}
 
           <div className="mt-2.5 flex shrink-0 items-center justify-between gap-2 border-t border-mq-border pt-2.5">
             <button

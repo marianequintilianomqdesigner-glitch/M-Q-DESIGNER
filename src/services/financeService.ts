@@ -5,6 +5,7 @@ import type {
   PaymentStatus,
   PaymentType,
 } from '../types/database';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   computeDailyCashSummary,
   computePaymentAmounts,
@@ -834,18 +835,21 @@ export async function fetchAdminDashboard(
         credentials: 'same-origin',
         headers,
       });
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         todayDate?: string;
         weekRange?: { startIso: string; endIso: string };
         metrics?: AdminDashboardMetrics;
         todayQueue?: RawApiAppointment[];
         recentNotifications?: RawNotification[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
       if (!response.ok || !data.ok || !data.metrics) {
         throw new Error(
-          data.error ?? 'Não foi possível carregar o Dashboard Executivo.',
+          extractApiErrorMessage(
+            data,
+            'Não foi possível carregar o Dashboard Executivo.',
+          ),
         );
       }
       return {
@@ -879,7 +883,7 @@ export async function fetchAdminCrm(
         credentials: 'same-origin',
         headers,
       });
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         clients?: CrmClientSummary[];
         preRegisteredClients?: {
@@ -891,10 +895,12 @@ export async function fetchAdminCrm(
           claimed_at?: string | null;
           created_at: string;
         }[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
       if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Falha ao carregar clientes do CRM.');
+        throw new Error(
+          extractApiErrorMessage(data, 'Falha ao carregar clientes do CRM.'),
+        );
       }
       return {
         clients: data.clients ?? [],
@@ -930,16 +936,18 @@ export async function fetchAdminClientDetail(
       headers,
     },
   );
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     client?: AdminClientDetailPayload['client'];
     appointments?: RawApiAppointment[];
     payments?: PaymentRecord[];
     notes?: ClientNoteRecord[];
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
   if (!response.ok || !data.ok || !data.client) {
-    throw new Error(data.error ?? 'Não foi possível carregar a ficha da cliente.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível carregar a ficha da cliente.'),
+    );
   }
   return {
     client: data.client,
@@ -985,13 +993,15 @@ export async function createAdminClientNote(
       isPinned: Boolean(input.isPinned),
     }),
   });
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     note?: ClientNoteRecord;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
   if (!response.ok || !data.ok || !data.note) {
-    throw new Error(data.error ?? 'Não foi possível salvar a anotação.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível salvar a anotação.'),
+    );
   }
   invalidateFinanceCaches();
   return data.note;
@@ -1020,9 +1030,14 @@ export async function toggleAdminClientNotePin(
       isPinned,
     }),
   });
-  const data = (await response.json()) as { ok?: boolean; error?: string };
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível atualizar o destaque da nota.');
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível atualizar o destaque da nota.',
+      ),
+    );
   }
   invalidateFinanceCaches();
 }
@@ -1047,9 +1062,11 @@ export async function deleteAdminClientNote(
       headers,
     },
   );
-  const data = (await response.json()) as { ok?: boolean; error?: string };
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir a anotação.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir a anotação.'),
+    );
   }
   invalidateFinanceCaches();
 }
@@ -1075,17 +1092,19 @@ export async function fetchAdminCashFlow(
           headers,
         },
       );
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         date?: string;
         dailySummary?: DailyCashSummary;
         transactions?: CashTransactionRecord[];
         payments?: PaymentRecord[];
         appointments?: RawApiAppointment[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
       if (!response.ok || !data.ok || !data.dailySummary) {
-        throw new Error(data.error ?? 'Falha ao carregar fluxo de caixa.');
+        throw new Error(
+          extractApiErrorMessage(data, 'Falha ao carregar fluxo de caixa.'),
+        );
       }
       return {
         date: data.date ?? dateIso,
@@ -1161,13 +1180,15 @@ export async function createAdminPayment(
       notes: input.notes ?? '',
     }),
   });
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     payment?: PaymentRecord;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
   if (!response.ok || !data.ok || !data.payment) {
-    throw new Error(data.error ?? 'Não foi possível registrar o pagamento.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível registrar o pagamento.'),
+    );
   }
   invalidateFinanceCaches();
   return {
@@ -1196,9 +1217,11 @@ export async function deleteAdminPayment(
       headers,
     },
   );
-  const data = (await response.json()) as { ok?: boolean; error?: string };
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir o pagamento.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o pagamento.'),
+    );
   }
   invalidateFinanceCaches();
 }
@@ -1244,13 +1267,15 @@ export async function createAdminCashTransaction(
       transactionDate: input.transactionDate,
     }),
   });
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     transaction?: CashTransactionRecord;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
   if (!response.ok || !data.ok || !data.transaction) {
-    throw new Error(data.error ?? 'Não foi possível registrar no caixa.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível registrar no caixa.'),
+    );
   }
   invalidateFinanceCaches();
   return data.transaction;
@@ -1276,9 +1301,11 @@ export async function deleteAdminCashTransaction(
       headers,
     },
   );
-  const data = (await response.json()) as { ok?: boolean; error?: string };
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir o lançamento.');
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o lançamento.'),
+    );
   }
   invalidateFinanceCaches();
 }
