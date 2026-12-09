@@ -1026,6 +1026,44 @@ async function handleAdminFinance(
       return;
     }
 
+    if (action === 'issue-receipt') {
+      const paymentId = isUuid(body.paymentId) ? body.paymentId.trim() : '';
+      if (!paymentId) {
+        res.status(400).json({ error: 'Identificador de pagamento inválido.' });
+        return;
+      }
+
+      const rpcCall = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('issue_payment_receipt', { p_payment_id: paymentId });
+
+      if (rpcCall.error || !rpcCall.data || typeof rpcCall.data !== 'object') {
+        res.status(400).json({
+          error:
+            rpcCall.error?.message ||
+            'Não foi possível emitir o recibo oficial para este pagamento.',
+        });
+        return;
+      }
+
+      const payload = rpcCall.data as Record<string, unknown>;
+      if (payload.ok === false) {
+        res.status(400).json({
+          error:
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Recibo indisponível para este pagamento.',
+        });
+        return;
+      }
+
+      res.status(200).json({ ok: true, receipt: payload });
+      return;
+    }
+
     res.status(400).json({ error: 'Ação financeira não reconhecida.' });
     return;
   }

@@ -2,27 +2,21 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Banknote,
-  Check,
-  CheckCircle2,
-  Copy,
   CreditCard,
-  MessageCircle,
   QrCode,
   ReceiptText,
   X,
 } from 'lucide-react';
 import { createAdminPayment } from '../../services/financeService';
+import { dispatchPushNotification } from '../../services/pushService';
 import type { PaymentMethod, PaymentType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
-  buildDigitalPaymentReceiptText,
   computePaymentAmounts,
-  PAYMENT_METHOD_LABELS,
-  PAYMENT_TYPE_LABELS,
   type PaymentRecord,
 } from '../../utils/crmFinance';
 import { formatDateBR, formatTimeShort } from '../../utils/scheduling';
-import { buildWhatsappUrl } from '../../utils/whatsapp';
+import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 export interface PaymentModalTarget {
   readonly appointmentId?: string | null;
@@ -88,7 +82,6 @@ export function AdminPaymentModal({
   const [recordedPayment, setRecordedPayment] = useState<PaymentRecord | null>(
     null,
   );
-  const [copied, setCopied] = useState<boolean>(false);
 
   useEffect(() => {
     if (!open || !target) return;
@@ -104,7 +97,6 @@ export function AdminPaymentModal({
     setNotes('');
     setErrorMsg(null);
     setRecordedPayment(null);
-    setCopied(false);
   }, [open, target]);
 
   const totalNumeric = useMemo(() => parseMoneyInput(totalInput), [totalInput]);
@@ -120,28 +112,28 @@ export function AdminPaymentModal({
     [totalNumeric, paymentType, paidNumeric],
   );
 
-  const receiptText = useMemo(() => {
-    if (!recordedPayment || !target) return '';
-    return buildDigitalPaymentReceiptText({
-      receiptId: recordedPayment.id,
+  const receiptFallback = useMemo(() => {
+    if (!recordedPayment || !target) return null;
+    return {
+      paymentId: recordedPayment.id,
+      appointmentId: recordedPayment.appointmentId ?? target.appointmentId ?? null,
+      clientId: recordedPayment.clientId ?? target.clientId ?? null,
       clientName: target.clientName,
+      clientPhone: target.clientPhone ?? '',
       serviceName: target.serviceName,
-      scheduledDate: target.scheduledDate,
-      startTime: target.startTime,
-      bookingCode: target.bookingCode,
-      method: recordedPayment.method,
+      appointmentDate: target.scheduledDate ?? null,
+      appointmentTime: target.startTime ?? null,
+      bookingCode: target.bookingCode ?? null,
+      paymentMethod: recordedPayment.method,
       paymentType: recordedPayment.paymentType,
+      paymentStatus: recordedPayment.status,
       amountPaid: recordedPayment.amountPaid,
       amountPending: recordedPayment.amountPending,
-      paidAt: recordedPayment.paidAt,
+      totalServiceValue: totalNumeric || target.totalPrice,
       notes: recordedPayment.notes,
-    });
-  }, [recordedPayment, target]);
-
-  const whatsappUrl = useMemo(() => {
-    if (!receiptText || !target?.clientPhone) return null;
-    return buildWhatsappUrl(target.clientPhone, receiptText);
-  }, [receiptText, target?.clientPhone]);
+      paidAt: recordedPayment.paidAt,
+    };
+  }, [recordedPayment, target, totalNumeric]);
 
   if (!open || !target) return null;
 
@@ -187,6 +179,22 @@ export function AdminPaymentModal({
       );
       setRecordedPayment(created);
       onRecorded?.(created);
+
+      const pushClientId = created.clientId ?? target.clientId ?? null;
+      if (pushClientId) {
+        void dispatchPushNotification(
+          {
+            event_type: 'payment_recorded',
+            recipient_role: 'client',
+            recipient_user_id: pushClientId,
+            category: 'payments',
+            title: 'Recibo de pagamento disponível',
+            body: `Pagamento de ${formatPriceBRL(created.amountPaid)} registrado para ${target.serviceName}. Veja seu recibo no portal.`,
+            url: '/#inicio',
+          },
+          sessionToken,
+        );
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -198,16 +206,18 @@ export function AdminPaymentModal({
     }
   };
 
-  const handleCopyReceipt = async () => {
-    if (!receiptText) return;
-    try {
-      await navigator.clipboard.writeText(receiptText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2400);
-    } catch {
-      setCopied(false);
-    }
-  };
+  if (recordedPayment && receiptFallback) {
+    return (
+      <PaymentReceiptModal
+        open={true}
+        paymentId={recordedPayment.id}
+        fallback={receiptFallback}
+        sessionToken={sessionToken}
+        audience="admin"
+        onClose={onClose}
+      />
+    );
+  }
 
   return (
     <div
@@ -253,101 +263,7 @@ export function AdminPaymentModal({
         </header>
 
         {/* Corpo */}
-        {recordedPayment ? (
-          <div
-            data-testid="digital-receipt-view"
-            className="flex flex-1 flex-col gap-3 overflow-y-auto p-4"
-          >
-            <div className="flex items-center gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-200">
-              <CheckCircle2
-                size={16}
-                className="shrink-0 text-emerald-400"
-                aria-hidden="true"
-              />
-              <span>
-                Pagamento registrado via{' '}
-                <strong>{PAYMENT_METHOD_LABELS[recordedPayment.method]}</strong> (
-                {PAYMENT_TYPE_LABELS[recordedPayment.paymentType]}).
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-lg border border-mq-border bg-mq-black p-3">
-                <p className="text-[11px] text-mq-muted">Valor pago</p>
-                <p className="mt-0.5 font-mono text-base font-semibold text-mq-gold tabular-nums">
-                  {formatPriceBRL(recordedPayment.amountPaid)}
-                </p>
-              </div>
-              <div className="rounded-lg border border-mq-border bg-mq-black p-3">
-                <p className="text-[11px] text-mq-muted">Saldo pendente</p>
-                <p
-                  data-testid="receipt-pending-amount"
-                  className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
-                    recordedPayment.amountPending > 0
-                      ? 'text-amber-300'
-                      : 'text-emerald-400'
-                  }`}
-                >
-                  {formatPriceBRL(recordedPayment.amountPending)}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-mq-border bg-mq-black p-3">
-              <p className="mb-1.5 text-[11px] font-medium text-mq-gold">
-                Prévia do Recibo Digital
-              </p>
-              <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-mq-white/90">
-                {receiptText}
-              </pre>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                data-testid="copy-receipt-btn"
-                onClick={() => {
-                  void handleCopyReceipt();
-                }}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
-              >
-                {copied ? (
-                  <>
-                    <Check size={15} aria-hidden="true" />
-                    <span>Recibo copiado</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy size={15} aria-hidden="true" />
-                    <span>Copiar recibo</span>
-                  </>
-                )}
-              </button>
-
-              {whatsappUrl ? (
-                <a
-                  href={whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="send-receipt-whatsapp-btn"
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
-                >
-                  <MessageCircle size={15} aria-hidden="true" />
-                  <span>Enviar no WhatsApp</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
-                >
-                  Concluir
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <form
+        <form
             onSubmit={(event) => {
               void handleSubmit(event);
             }}
@@ -542,7 +458,6 @@ export function AdminPaymentModal({
               </button>
             </div>
           </form>
-        )}
       </div>
     </div>
   );

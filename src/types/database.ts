@@ -52,11 +52,13 @@ export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
   | 'confirmed'
+  | 'in_progress'
   | 'completed'
   | 'suspended'
   | 'cancelled_after_suspension'
   | 'cancelled'
   | 'cancelled_in_time'
+  | 'cancelled_by_admin'
   | 'rescheduled'
   | 'missed_deadline'
   | 'no_show';
@@ -495,6 +497,7 @@ export interface Database {
           message: string;
           metadata: Json | null;
           is_read: boolean;
+          push_dispatched_at: string | null;
           created_at: string;
         },
         {
@@ -505,6 +508,7 @@ export interface Database {
           message: string;
           metadata?: Json | null;
           is_read?: boolean;
+          push_dispatched_at?: string | null;
           created_at?: string;
         }
       >;
@@ -572,6 +576,100 @@ export interface Database {
           transaction_date?: string;
           created_by?: string | null;
           created_at?: string;
+        }
+      >;
+      payment_receipts: TableSchema<
+        {
+          id: string;
+          receipt_number: string;
+          payment_id: string;
+          appointment_id: string | null;
+          client_id: string | null;
+          studio_name: string;
+          studio_phone: string | null;
+          client_name: string;
+          client_cpf_masked: string | null;
+          client_phone: string | null;
+          client_contact_channel: string;
+          service_name: string;
+          appointment_date: string | null;
+          appointment_time: string | null;
+          payment_method: string;
+          payment_type: string;
+          payment_status: string;
+          amount_paid: number;
+          amount_pending: number;
+          total_amount: number;
+          notes: string | null;
+          paid_at: string;
+          issued_by: string | null;
+          issued_at: string;
+          created_at: string;
+        },
+        {
+          id?: string;
+          receipt_number: string;
+          payment_id: string;
+          appointment_id?: string | null;
+          client_id?: string | null;
+          studio_name?: string;
+          studio_phone?: string | null;
+          client_name: string;
+          client_cpf_masked?: string | null;
+          client_phone?: string | null;
+          client_contact_channel?: string;
+          service_name: string;
+          appointment_date?: string | null;
+          appointment_time?: string | null;
+          payment_method: string;
+          payment_type: string;
+          payment_status?: string;
+          amount_paid: number;
+          amount_pending?: number;
+          total_amount: number;
+          notes?: string | null;
+          paid_at: string;
+          issued_by?: string | null;
+          issued_at?: string;
+          created_at?: string;
+        }
+      >;
+      push_subscriptions: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          role: string;
+          device_fingerprint: string;
+          device_type: string;
+          device_label: string;
+          endpoint: string;
+          p256dh: string;
+          auth: string;
+          is_enabled: boolean;
+          sound_enabled: boolean;
+          preferences: Json;
+          user_agent: string | null;
+          last_seen_at: string;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          role?: string;
+          device_fingerprint: string;
+          device_type: string;
+          device_label: string;
+          endpoint: string;
+          p256dh: string;
+          auth: string;
+          is_enabled?: boolean;
+          sound_enabled?: boolean;
+          preferences?: Json;
+          user_agent?: string | null;
+          last_seen_at?: string;
+          created_at?: string;
+          updated_at?: string;
         }
       >;
     };
@@ -741,6 +839,59 @@ export interface Database {
           p_end_date: string;
         };
         Returns: Json;
+      };
+      admin_reschedule_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_new_date: string;
+          p_new_start_time: string;
+          p_new_end_time?: string | null;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_cancel_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_cancel_type?: 'cancelled_by_admin' | 'no_show';
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      issue_payment_receipt: {
+        Args: {
+          p_payment_id: string;
+        };
+        Returns: Json;
+      };
+      upsert_push_subscription: {
+        Args: {
+          p_device_fingerprint: string;
+          p_device_type: string;
+          p_device_label: string;
+          p_endpoint: string;
+          p_p256dh: string;
+          p_auth: string;
+          p_preferences?: Json | null;
+          p_sound_enabled?: boolean | null;
+          p_user_agent?: string | null;
+        };
+        Returns: Json;
+      };
+      update_device_notification_settings: {
+        Args: {
+          p_device_fingerprint: string;
+          p_is_enabled?: boolean | null;
+          p_sound_enabled?: boolean | null;
+          p_preferences?: Json | null;
+        };
+        Returns: Json;
+      };
+      remove_push_subscription: {
+        Args: {
+          p_endpoint: string;
+        };
+        Returns: boolean;
       };
     };
     Enums: Record<string, never>;

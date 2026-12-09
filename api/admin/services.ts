@@ -55,9 +55,11 @@ import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validato
 const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'pending',
   'confirmed',
+  'in_progress',
   'completed',
   'cancelled',
   'cancelled_in_time',
+  'cancelled_by_admin',
   'rescheduled',
   'missed_deadline',
   'suspended',
@@ -1078,6 +1080,172 @@ export default async function handler(
       });
 
       res.status(201).json({ ok: true, appointment: created });
+      return;
+    }
+
+    if (action === 'reschedule-appointment') {
+      const appointmentId =
+        typeof body.appointmentId === 'string' && isUuid(body.appointmentId)
+          ? body.appointmentId.trim()
+          : '';
+      const newDate =
+        typeof body.newDate === 'string' ? body.newDate.trim() : '';
+      const newStartTime = normalizeTimeHHMM(
+        typeof body.newStartTime === 'string' ? body.newStartTime : '',
+      );
+      const newPeriod =
+        body.newPeriod === 'morning' ||
+        body.newPeriod === 'afternoon' ||
+        body.newPeriod === 'night'
+          ? body.newPeriod
+          : newStartTime
+            ? derivePeriodFromTime(newStartTime)
+            : 'morning';
+      const reason =
+        typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : null;
+
+      if (!appointmentId || !isValidIsoDate(newDate) || !newStartTime) {
+        res.status(400).json({
+          error: 'Informe o agendamento, a nova data e o novo horário válidos.',
+        });
+        return;
+      }
+
+      const normalizedSettings = await getCachedNormalizedSettingsRow(supabaseAdmin);
+      await syncAvailabilityPeriodsFromSettings(
+        supabaseAdmin,
+        businessSettingsRowToData(normalizedSettings),
+      ).catch(() => undefined);
+
+      const rpcCall = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('admin_reschedule_appointment', {
+        p_appointment_id: appointmentId,
+        p_new_date: newDate,
+        p_new_start_time: newStartTime,
+        p_new_period: newPeriod,
+        p_reason: reason || null,
+      });
+
+      if (rpcCall.error) {
+        console.error(
+          '[admin/services] Erro em admin_reschedule_appointment:',
+          rpcCall.error.message,
+        );
+        res.status(400).json({
+          error:
+            rpcCall.error.message ||
+            'Não foi possível reagendar o atendimento neste horário.',
+        });
+        return;
+      }
+
+      const payload = toEnginePayload(rpcCall.data);
+      if (payload.ok === false) {
+        const failure = mapAppointmentEngineFailure(payload.code);
+        res.status(failure.status).json({
+          ok: false,
+          code: payload.code ?? 'reschedule_failed',
+          error:
+            typeof payload.message === 'string' && payload.message.trim().length > 0
+              ? payload.message
+              : failure.message,
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_appointment_rescheduled',
+        resource: 'appointments',
+        details: {
+          old_appointment_id: appointmentId,
+          new_appointment_id:
+            typeof payload.new_appointment_id === 'string'
+              ? payload.new_appointment_id
+              : null,
+          new_date: newDate,
+          new_start_time: newStartTime,
+          requires_new_preregistration_token: Boolean(
+            payload.requires_new_preregistration_token,
+          ),
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, result: payload });
+      return;
+    }
+
+    if (action === 'cancel-appointment') {
+      const appointmentId =
+        typeof body.appointmentId === 'string' && isUuid(body.appointmentId)
+          ? body.appointmentId.trim()
+          : '';
+      const cancelType =
+        body.cancelType === 'no_show' ? 'no_show' : 'cancelled_by_admin';
+      const reason =
+        typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : null;
+
+      if (!appointmentId) {
+        res.status(400).json({ error: 'Identificador de agendamento inválido.' });
+        return;
+      }
+
+      const rpcCall = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('admin_cancel_appointment', {
+        p_appointment_id: appointmentId,
+        p_cancel_type: cancelType,
+        p_reason: reason || null,
+      });
+
+      if (rpcCall.error) {
+        console.error(
+          '[admin/services] Erro em admin_cancel_appointment:',
+          rpcCall.error.message,
+        );
+        res.status(400).json({
+          error:
+            rpcCall.error.message ||
+            'Não foi possível cancelar o agendamento.',
+        });
+        return;
+      }
+
+      const payload = toEnginePayload(rpcCall.data);
+      if (payload.ok === false) {
+        const failure = mapAppointmentEngineFailure(payload.code);
+        res.status(failure.status).json({
+          ok: false,
+          code: payload.code ?? 'cancel_failed',
+          error:
+            typeof payload.message === 'string' && payload.message.trim().length > 0
+              ? payload.message
+              : failure.message,
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_appointment_cancelled',
+        resource: 'appointments',
+        details: {
+          appointment_id: appointmentId,
+          cancel_type: cancelType,
+          slot_released: Boolean(payload.slot_released),
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, result: payload });
       return;
     }
 

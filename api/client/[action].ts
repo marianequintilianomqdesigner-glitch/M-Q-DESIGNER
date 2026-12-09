@@ -308,10 +308,20 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
   }
 
   const config = readPublicSupabaseConfig();
+  const vapidPublicKey = (
+    process.env.VAPID_PUBLIC_KEY ??
+    process.env.VITE_VAPID_PUBLIC_KEY ??
+    ''
+  ).trim();
+
   if (!config.supabaseUrl || !config.supabaseAnonKey) {
-    res.status(503).json({
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
       ok: false,
-      error: 'Servidor Supabase ainda não configurado.',
+      configured: false,
+      supabaseUrl: null,
+      supabaseAnonKey: null,
+      vapidPublicKey: vapidPublicKey || null,
     });
     return;
   }
@@ -319,8 +329,10 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
   res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
   res.status(200).json({
     ok: true,
+    configured: true,
     supabaseUrl: config.supabaseUrl,
     supabaseAnonKey: config.supabaseAnonKey,
+    vapidPublicKey: vapidPublicKey || null,
   });
 }
 

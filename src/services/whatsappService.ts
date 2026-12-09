@@ -1,9 +1,13 @@
 import type { BusinessSettingsData, WhatsappMode } from '../utils/scheduling';
 import {
+  buildAdminCancelInstagram,
+  buildAdminCancelWhatsapp,
   buildAdminPreRegisteredBookingWhatsapp,
   buildAdminRegisteredBookingWhatsapp,
   buildAdminRenewalRequireNewWhatsapp,
   buildAdminRenewalRescheduledWhatsapp,
+  buildAdminRescheduleInstagram,
+  buildAdminRescheduleWhatsapp,
   buildCancelInTimeWhatsapp,
   buildMissedDeadlineRebookWhatsapp,
   buildNewBookingWhatsapp,
@@ -12,10 +16,13 @@ import {
   buildSuspendedRenewalRequestWhatsapp,
   INSTAGRAM_DIRECT_URL,
   normalizeWhatsappPhone,
+  resolveInstagramDirectHref,
+  type AdminCancelNotificationParams,
   type AdminPreRegisteredBookingWhatsappParams,
   type AdminRegisteredBookingWhatsappParams,
   type AdminRenewalRequireNewWhatsappParams,
   type AdminRenewalRescheduledWhatsappParams,
+  type AdminRescheduleNotificationParams,
   type CancelInTimeWhatsappParams,
   type MissedDeadlineRebookWhatsappParams,
   type NewBookingWhatsappParams,
@@ -302,6 +309,46 @@ export const whatsappService = {
     });
   },
 
+  buildAdminRescheduleWhatsapp(
+    params: Omit<AdminRescheduleNotificationParams, 'lateToleranceMinutes'> & {
+      readonly lateToleranceMinutes?: number;
+    },
+  ): WhatsappMessageResult {
+    return {
+      ...buildAdminRescheduleWhatsapp({
+        ...params,
+        lateToleranceMinutes: resolveToleranceMinutes(params.lateToleranceMinutes),
+      }),
+      mode: liveWhatsappConfig.whatsappMode,
+    };
+  },
+
+  buildAdminRescheduleInstagram(
+    params: Omit<AdminRescheduleNotificationParams, 'lateToleranceMinutes'> & {
+      readonly lateToleranceMinutes?: number;
+    },
+  ): WhatsappMessageResult {
+    return buildAdminRescheduleInstagram({
+      ...params,
+      lateToleranceMinutes: resolveToleranceMinutes(params.lateToleranceMinutes),
+    });
+  },
+
+  buildAdminCancelWhatsapp(
+    params: AdminCancelNotificationParams,
+  ): WhatsappMessageResult {
+    return {
+      ...buildAdminCancelWhatsapp(params),
+      mode: liveWhatsappConfig.whatsappMode,
+    };
+  },
+
+  buildAdminCancelInstagram(
+    params: AdminCancelNotificationParams,
+  ): WhatsappMessageResult {
+    return buildAdminCancelInstagram(params);
+  },
+
   async dispatch(
     prepared: WhatsappMessageResult,
     options?: {
@@ -315,5 +362,5 @@ export const whatsappService = {
   },
 };
 
-export { INSTAGRAM_DIRECT_URL };
+export { INSTAGRAM_DIRECT_URL, resolveInstagramDirectHref };
 export type { WhatsappFlowType, WhatsappMessageResult };

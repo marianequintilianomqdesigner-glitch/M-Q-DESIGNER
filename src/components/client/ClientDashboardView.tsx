@@ -34,6 +34,8 @@ import {
   type AppointmentRecord,
 } from '../../utils/scheduling';
 import { buildWhatsappUrl } from '../../utils/whatsapp';
+import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 interface ClientDashboardViewProps {
   readonly clientName: string;
@@ -63,6 +65,10 @@ export function ClientDashboardView({
   const [loading, setLoading] = useState<boolean>(!cachedApts);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [mobileTab, setMobileTab] = useState<'history' | 'receipts'>('history');
+  const [receiptTarget, setReceiptTarget] = useState<{
+    readonly paymentId: string;
+    readonly fallback: ReceiptFallbackInput;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -411,15 +417,48 @@ export function ClientDashboardView({
                         {PAYMENT_TYPE_LABELS[rec.paymentType]})
                       </p>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <p className="font-mono text-xs font-semibold text-emerald-400 tabular-nums">
-                        {formatPriceBRL(rec.amountPaid)}
-                      </p>
-                      {rec.amountPending > 0 && (
-                        <p className="font-mono text-[10px] text-amber-300 tabular-nums">
-                          Resta {formatPriceBRL(rec.amountPending)}
+                    <div className="flex shrink-0 items-center gap-2">
+                      <div className="text-right">
+                        <p className="font-mono text-xs font-semibold text-emerald-400 tabular-nums">
+                          {formatPriceBRL(rec.amountPaid)}
                         </p>
-                      )}
+                        {rec.amountPending > 0 && (
+                          <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                            Resta {formatPriceBRL(rec.amountPending)}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="client-open-receipt-btn"
+                        onClick={() =>
+                          setReceiptTarget({
+                            paymentId: rec.id,
+                            fallback: {
+                              paymentId: rec.id,
+                              appointmentId: rec.appointmentId,
+                              studioWhatsapp: studioPhone,
+                              clientName,
+                              serviceName: rec.serviceName,
+                              appointmentDate: rec.scheduledDate,
+                              appointmentTime: rec.startTime,
+                              bookingCode: rec.bookingCode,
+                              paymentMethod: rec.method,
+                              paymentType: rec.paymentType,
+                              paymentStatus: rec.status,
+                              amountPaid: rec.amountPaid,
+                              amountPending: rec.amountPending,
+                              totalServiceValue: rec.amountPaid + rec.amountPending,
+                              notes: null,
+                              paidAt: rec.paidAt,
+                            },
+                          })
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                      >
+                        <ReceiptText size={12} aria-hidden="true" />
+                        <span>Ver Recibo</span>
+                      </button>
                     </div>
                   </div>
                 ))
@@ -428,6 +467,14 @@ export function ClientDashboardView({
           </section>
         )}
       </div>
+
+      <PaymentReceiptModal
+        open={Boolean(receiptTarget)}
+        paymentId={receiptTarget?.paymentId ?? null}
+        fallback={receiptTarget?.fallback ?? null}
+        audience="client"
+        onClose={() => setReceiptTarget(null)}
+      />
     </div>
   );
 }

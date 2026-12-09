@@ -3,10 +3,12 @@ import type { ServicePeriod } from './catalog';
 export type AppointmentStatus =
   | 'pending'
   | 'confirmed'
+  | 'in_progress'
   | 'completed'
   | 'suspended'
   | 'cancelled_after_suspension'
   | 'cancelled'
+  | 'cancelled_by_admin'
   | 'cancelled_in_time'
   | 'rescheduled'
   | 'missed_deadline'
@@ -37,6 +39,10 @@ export type AppointmentBookingOrigin =
   | 'missed_deadline_queue'
   | 'admin_manual'
   | 'admin_pre_registered'
+  | 'admin_for_registered'
+  | 'admin_for_preregistered'
+  | 'late_reschedule_by_admin'
+  | 'admin_rescheduled_preregistered'
   | 'renewal_rescheduled';
 
 export type BlockedTimeType = 'full_day' | 'period' | 'custom_slot';
@@ -106,6 +112,8 @@ export interface AppointmentRecord {
   readonly bookingOrigin?: AppointmentBookingOrigin;
   readonly rescheduledFromId?: string | null;
   readonly suspendedAt?: string | null;
+  readonly cancelledAt?: string | null;
+  readonly slotReleased?: boolean;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }
@@ -164,10 +172,12 @@ export const LATE_TOLERANCE_PRESETS = [5, 10, 15, 20, 30] as const;
 export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
   pending: 'Pendente',
   confirmed: 'Confirmado',
+  in_progress: 'Em atendimento',
   completed: 'Concluído',
   suspended: 'Suspenso por atraso',
   cancelled_after_suspension: 'Cancelado após suspensão',
   cancelled: 'Cancelado',
+  cancelled_by_admin: 'Cancelado pelo estúdio',
   cancelled_in_time: 'Cancelado no prazo',
   rescheduled: 'Reagendado',
   missed_deadline: 'Prazo perdido',
@@ -176,10 +186,14 @@ export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
 
 export const BOOKING_ORIGIN_LABELS: Record<AppointmentBookingOrigin, string> = {
   standard: 'Reserva padrão',
-  rescheduled: 'Reagendado no prazo',
+  rescheduled: 'Reagendado',
   missed_deadline_queue: 'Fila de prazo perdido',
   admin_manual: 'Agendado pelo estúdio',
   admin_pre_registered: 'Pré-cadastro manual',
+  admin_for_registered: 'Agendado pelo estúdio',
+  admin_for_preregistered: 'Pré-cadastro manual',
+  late_reschedule_by_admin: 'Reagendado com atraso',
+  admin_rescheduled_preregistered: 'Reagendado (pré-cadastro)',
   renewal_rescheduled: 'Renovado com atraso',
 };
 
@@ -190,16 +204,18 @@ export const BLOCK_TYPE_LABELS: Record<BlockedTimeType, string> = {
 };
 
 export const APPOINTMENT_STATUS_ORDER: readonly AppointmentStatus[] = [
-  'pending',
   'confirmed',
+  'in_progress',
   'suspended',
   'completed',
-  'cancelled_in_time',
-  'cancelled_after_suspension',
   'rescheduled',
+  'cancelled_in_time',
+  'cancelled_by_admin',
+  'cancelled_after_suspension',
   'missed_deadline',
-  'cancelled',
   'no_show',
+  'pending',
+  'cancelled',
 ] as const;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;

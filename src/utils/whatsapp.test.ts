@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAdminCancelInstagram,
+  buildAdminCancelWhatsapp,
+  buildAdminRescheduleInstagram,
+  buildAdminRescheduleWhatsapp,
   buildCancelInTimeWhatsapp,
   buildMissedDeadlineRebookWhatsapp,
   buildNewBookingWhatsapp,
@@ -9,6 +13,7 @@ import {
   buildWhatsappUrl,
   INSTAGRAM_DIRECT_URL,
   normalizeWhatsappPhone,
+  resolveInstagramDirectHref,
 } from './whatsapp';
 
 test('normalizeWhatsappPhone formata telefones brasileiros e internacionais com segurança', () => {
@@ -168,3 +173,94 @@ test('Fluxo Instagram Direct gera mensagem limpa sem asteriscos de markdown, com
   assert.equal(result.message.includes(link), true);
   assert.equal(result.message.includes('uso único e fica indisponível automaticamente'), true);
 });
+
+test('resolveInstagramDirectHref adapta deep link para Android, iOS e Desktop', () => {
+  assert.equal(
+    resolveInstagramDirectHref('Mozilla/5.0 (Linux; Android 14; Pixel 8)'),
+    'intent://direct-inbox#Intent;package=com.instagram.android;scheme=instagram;S.browser_fallback_url=https%3A%2F%2Fwww.instagram.com%2Fdirect%2Finbox%2F;end',
+  );
+  assert.equal(
+    resolveInstagramDirectHref('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)'),
+    'instagram://direct-inbox',
+  );
+  assert.equal(
+    resolveInstagramDirectHref('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'),
+    INSTAGRAM_DIRECT_URL,
+  );
+});
+
+test('Fluxos 11 e 12 (Reagendamento Admin WhatsApp e Instagram) incluem horário antigo, novo horário e novo link único', () => {
+  const link = 'https://marianequintiliano.vercel.app/concluir-cadastro?token=new-token-99';
+  const wa = buildAdminRescheduleWhatsapp({
+    clientName: 'Fernanda',
+    clientPhone: '(69) 99876-5432',
+    serviceName: 'Alongamento em Gel Moldado',
+    oldDate: '2026-12-15',
+    oldStartTime: '09:00',
+    newDate: '2026-12-17',
+    newPeriod: 'afternoon',
+    newStartTime: '15:00',
+    newEndTime: '17:00',
+    price: 180,
+    newBookingCode: 'MQ-261217-REAG99',
+    lateToleranceMinutes: 15,
+    registrationLink: link,
+    reason: 'Solicitado pela cliente',
+  });
+
+  assert.equal(wa.flow, 'admin_reschedule_whatsapp');
+  assert.ok(wa.url?.startsWith('https://wa.me/5569998765432?text='));
+  assert.equal(wa.message.includes('15/12/2026 às 09:00'), true);
+  assert.equal(wa.message.includes('17/12/2026'), true);
+  assert.equal(wa.message.includes('15:00 às 17:00'), true);
+  assert.equal(wa.message.includes(link), true);
+
+  const ig = buildAdminRescheduleInstagram({
+    clientName: 'Larissa',
+    serviceName: 'Alongamento em Gel Moldado',
+    oldDate: '2026-12-15',
+    oldStartTime: '09:00',
+    newDate: '2026-12-17',
+    newPeriod: 'afternoon',
+    newStartTime: '15:00',
+    newEndTime: '17:00',
+    price: 180,
+    newBookingCode: 'MQ-261217-REAG99',
+    lateToleranceMinutes: 15,
+    registrationLink: link,
+  });
+
+  assert.equal(ig.flow, 'admin_reschedule_instagram');
+  assert.equal(ig.channel, 'instagram');
+  assert.equal(ig.message.includes('*'), false);
+  assert.equal(ig.message.includes(link), true);
+});
+
+test('Fluxos 13 e 14 (Cancelamento Admin WhatsApp e Instagram) diferenciam cancelamento e falta (no_show)', () => {
+  const cancelWa = buildAdminCancelWhatsapp({
+    clientName: 'Camila Ferreira',
+    clientPhone: '(69) 99111-2222',
+    serviceName: 'Spa dos Pés',
+    scheduledDate: '2026-12-20',
+    startTime: '14:00',
+    bookingCode: 'MQ-261220-CAN01',
+    cancelType: 'cancelled_by_admin',
+    reason: 'Cliente avisou imprevisto',
+  });
+  assert.equal(cancelWa.flow, 'admin_cancel_whatsapp');
+  assert.equal(cancelWa.message.includes('*cancelamento*'), true);
+  assert.equal(cancelWa.message.includes('Cliente avisou imprevisto'), true);
+
+  const noShowIg = buildAdminCancelInstagram({
+    clientName: 'Larissa',
+    serviceName: 'Spa dos Pés',
+    scheduledDate: '2026-12-20',
+    startTime: '14:00',
+    bookingCode: 'MQ-261220-NOSH1',
+    cancelType: 'no_show',
+  });
+  assert.equal(noShowIg.flow, 'admin_cancel_instagram');
+  assert.equal(noShowIg.message.includes('*'), false);
+  assert.equal(noShowIg.message.includes('ausência'), true);
+});
+

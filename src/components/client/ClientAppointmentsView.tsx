@@ -80,6 +80,7 @@ const PERIOD_TABS: readonly { readonly id: ServicePeriod; readonly label: string
 function statusStyle(status: AppointmentStatus): string {
   switch (status) {
     case 'confirmed':
+    case 'in_progress':
       return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
     case 'pending':
       return 'border-mq-gold/50 bg-mq-gold/10 text-mq-gold';
@@ -94,7 +95,9 @@ function statusStyle(status: AppointmentStatus): string {
     case 'cancelled':
     case 'cancelled_in_time':
     case 'cancelled_after_suspension':
+    case 'cancelled_by_admin':
     case 'no_show':
+    default:
       return 'border-red-400/40 bg-red-950/35 text-red-300';
   }
 }

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   AlertTriangle,
+  Ban,
+  CalendarClock,
   CalendarDays,
   CalendarOff,
   Check,
@@ -49,7 +51,6 @@ import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_ORDER,
-  BOOKING_ORIGIN_LABELS,
   buildWeekDates,
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
@@ -70,6 +71,10 @@ import {
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
+import {
+  AdminCancelModal,
+  AdminRescheduleModal,
+} from './AdminRescheduleCancelModals';
 import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
@@ -107,6 +112,8 @@ function statusTextColor(status: AppointmentStatus): string {
   switch (status) {
     case 'confirmed':
       return 'text-emerald-300';
+    case 'in_progress':
+      return 'text-sky-200';
     case 'pending':
       return 'text-mq-gold';
     case 'completed':
@@ -117,11 +124,21 @@ function statusTextColor(status: AppointmentStatus): string {
       return 'text-amber-300';
     case 'cancelled':
     case 'cancelled_in_time':
+    case 'cancelled_by_admin':
     case 'cancelled_after_suspension':
     case 'missed_deadline':
     case 'no_show':
       return 'text-red-300';
   }
+}
+
+function isActionableStatus(status: AppointmentStatus): boolean {
+  return (
+    status === 'pending' ||
+    status === 'confirmed' ||
+    status === 'in_progress' ||
+    status === 'suspended'
+  );
 }
 
 export function AdminAppointmentsManager({
@@ -181,6 +198,12 @@ export function AdminAppointmentsManager({
   // Modal rápido de pagamento (Etapa 4/5)
   const [paymentModalTarget, setPaymentModalTarget] =
     useState<PaymentModalTarget | null>(null);
+
+  // Modais diretos de Reagendar e Cancelar Agendamento com liberação imediata
+  const [rescheduleTarget, setRescheduleTarget] =
+    useState<AppointmentRecord | null>(null);
+  const [cancelTarget, setCancelTarget] =
+    useState<AppointmentRecord | null>(null);
 
   // Modal de reagendamento com atraso para solicitação de renovação
   const [rescheduleRenewalTarget, setRescheduleRenewalTarget] =
@@ -1391,17 +1414,17 @@ export function AdminAppointmentsManager({
             </p>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
               {isDesktop ? (
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
                     <tr>
-                      <th className="px-4 py-2.5">Data / Horário</th>
-                      <th className="px-4 py-2.5">Cliente</th>
-                      <th className="px-4 py-2.5">Serviço</th>
-                      <th className="px-4 py-2.5">Valor</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5 text-right">Ações</th>
+                      <th className="px-2.5 py-2.5">Data / Horário</th>
+                      <th className="px-2 py-2.5">Cliente</th>
+                      <th className="px-2 py-2.5">Serviço</th>
+                      <th className="px-2 py-2.5">Valor</th>
+                      <th className="px-2 py-2.5">Status</th>
+                      <th className="px-2.5 py-2.5 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-mq-border">
@@ -1413,17 +1436,17 @@ export function AdminAppointmentsManager({
                           data-testid="admin-appointment-row"
                           className="transition-colors hover:bg-mq-black/35"
                         >
-                          <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 font-mono text-[11px] tabular-nums whitespace-nowrap">
                             <p className="font-semibold text-mq-white">
                               {formatDateBR(item.scheduledDate)}
                             </p>
-                            <p className="text-[11px] text-mq-muted">
+                            <p className="text-[10px] text-mq-muted">
                               {item.startTime}–{item.endTime} ({formatDuration(item.durationMinutes)})
                             </p>
                           </td>
 
-                          <td className="max-w-[200px] px-4 py-2.5">
-                            <div className="flex items-center gap-1.5">
+                          <td className="max-w-[155px] px-2 py-2.5">
+                            <div className="flex items-center gap-1">
                               <p className="truncate font-medium text-mq-white">
                                 {item.clientName ?? 'Cliente'}
                               </p>
@@ -1437,34 +1460,31 @@ export function AdminAppointmentsManager({
                               )}
                             </div>
                             {item.clientPhone ? (
-                              <p className="truncate font-mono text-[11px] text-mq-muted tabular-nums">
+                              <p className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
                                 {item.clientPhone}
                               </p>
                             ) : item.isPreRegistered ? (
-                              <p className="truncate text-[11px] text-mq-muted">
+                              <p className="truncate text-[10px] text-mq-muted">
                                 Pré-cadastro pendente
                               </p>
                             ) : null}
                           </td>
 
-                          <td className="max-w-[240px] px-4 py-2.5">
+                          <td className="max-w-[180px] px-2 py-2.5">
                             <p className="truncate font-medium text-mq-white">
                               {item.serviceName}
                             </p>
                             <p className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
                               {SERVICE_PERIOD_LABELS[item.period ?? derivePeriodFromTime(item.startTime)]}
                               {item.bookingCode ? ` · ${item.bookingCode}` : ''}
-                              {item.bookingOrigin && item.bookingOrigin !== 'standard'
-                                ? ` · ${BOOKING_ORIGIN_LABELS[item.bookingOrigin]}`
-                                : ''}
                             </p>
                           </td>
 
-                          <td className="px-4 py-2.5 font-mono text-xs font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                          <td className="px-2 py-2.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                             {formatPriceBRL(item.price)}
                           </td>
 
-                          <td className="px-4 py-2.5 whitespace-nowrap">
+                          <td className="px-2 py-2.5 whitespace-nowrap">
                             <span
                               className={`text-[11px] font-semibold ${statusTextColor(item.status)}`}
                             >
@@ -1472,8 +1492,8 @@ export function AdminAppointmentsManager({
                             </span>
                           </td>
 
-                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
+                          <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
                               {item.status === 'pending' && (
                                 <button
                                   type="button"
@@ -1482,9 +1502,9 @@ export function AdminAppointmentsManager({
                                     void handleQuickStatus(item, 'confirmed');
                                   }}
                                   aria-label={`Confirmar reserva de ${item.clientName ?? 'cliente'}`}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-400/40 bg-mq-black px-1.5 text-[10px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
                                 >
-                                  <Check size={12} aria-hidden="true" />
+                                  <Check size={11} aria-hidden="true" />
                                   <span>Confirmar</span>
                                 </button>
                               )}
@@ -1496,11 +1516,36 @@ export function AdminAppointmentsManager({
                                     void handleQuickStatus(item, 'completed');
                                   }}
                                   aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-black px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-mq-gold/50 bg-mq-black px-1.5 text-[10px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
                                 >
-                                  <CheckCircle2 size={12} aria-hidden="true" />
+                                  <CheckCircle2 size={11} aria-hidden="true" />
                                   <span>Concluir</span>
                                 </button>
+                              )}
+                              {isActionableStatus(item.status) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid="agenda-reschedule-btn"
+                                    onClick={() => setRescheduleTarget(item)}
+                                    aria-label={`Reagendar atendimento de ${item.clientName ?? 'cliente'}`}
+                                    title="Reagendar"
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-sky-400/45 bg-mq-black px-1.5 text-[10px] font-semibold text-sky-200 transition-colors hover:bg-sky-950/60"
+                                  >
+                                    <CalendarClock size={11} aria-hidden="true" />
+                                    <span>Reagendar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="agenda-cancel-btn"
+                                    onClick={() => setCancelTarget(item)}
+                                    aria-label={`Cancelar agendamento de ${item.clientName ?? 'cliente'}`}
+                                    title="Cancelar agendamento"
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-amber-400/45 bg-mq-black text-amber-200 transition-colors hover:bg-amber-950/55"
+                                  >
+                                    <Ban size={12} aria-hidden="true" />
+                                  </button>
+                                </>
                               )}
                               <button
                                 type="button"
@@ -1519,17 +1564,17 @@ export function AdminAppointmentsManager({
                                 }
                                 aria-label={`Lançar pagamento de ${item.clientName ?? 'cliente'}`}
                                 title="Lançar pagamento"
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-gold/45 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
                               >
-                                <ReceiptText size={13} aria-hidden="true" />
+                                <ReceiptText size={12} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openEditModal(item)}
                                 aria-label={`Editar reserva ${item.serviceName}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
                               >
-                                <Pencil size={13} aria-hidden="true" />
+                                <Pencil size={12} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
@@ -1538,9 +1583,9 @@ export function AdminAppointmentsManager({
                                   void handleDelete(item);
                                 }}
                                 aria-label={`Excluir reserva ${item.serviceName}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
                               >
-                                <Trash2 size={13} aria-hidden="true" />
+                                <Trash2 size={12} aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -1595,7 +1640,7 @@ export function AdminAppointmentsManager({
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           {item.status === 'pending' && (
                             <button
                               type="button"
@@ -1603,19 +1648,61 @@ export function AdminAppointmentsManager({
                               onClick={() => {
                                 void handleQuickStatus(item, 'confirmed');
                               }}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2.5 text-[11px] font-semibold text-emerald-300"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2 text-[11px] font-semibold text-emerald-300"
                             >
                               <Check size={12} aria-hidden="true" />
                               <span>Confirmar</span>
                             </button>
                           )}
+                          {isActionableStatus(item.status) && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="agenda-reschedule-btn"
+                                onClick={() => setRescheduleTarget(item)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-400/45 bg-mq-black px-2 text-[11px] font-semibold text-sky-200"
+                              >
+                                <CalendarClock size={12} aria-hidden="true" />
+                                <span>Reagendar</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="agenda-cancel-btn"
+                                onClick={() => setCancelTarget(item)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/45 bg-mq-black px-2 text-[11px] font-semibold text-amber-200"
+                              >
+                                <Ban size={12} aria-hidden="true" />
+                                <span>Cancelar</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentModalTarget({
+                                appointmentId: item.id,
+                                clientId: item.clientId,
+                                clientName: item.clientName ?? 'Cliente',
+                                clientPhone: item.clientPhone,
+                                serviceName: item.serviceName,
+                                scheduledDate: item.scheduledDate,
+                                startTime: item.startTime,
+                                bookingCode: item.bookingCode,
+                                totalPrice: item.price,
+                              })
+                            }
+                            aria-label={`Lançar pagamento de ${item.clientName ?? 'cliente'}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold"
+                          >
+                            <ReceiptText size={13} aria-hidden="true" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(item)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-white"
+                            aria-label={`Editar reserva ${item.serviceName}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white"
                           >
                             <Pencil size={12} aria-hidden="true" />
-                            <span>Editar</span>
                           </button>
                           <button
                             type="button"
@@ -2223,6 +2310,39 @@ export function AdminAppointmentsManager({
         }}
         onSchedulePreClient={(preId) => openCreateModal(preId)}
       />
+
+      {rescheduleTarget && (
+        <AdminRescheduleModal
+          appointment={rescheduleTarget}
+          sessionToken={sessionToken}
+          settings={settings}
+          onClose={() => setRescheduleTarget(null)}
+          onRescheduled={(result) => {
+            setFeedback({
+              type: 'success',
+              message: `Atendimento de ${result.clientName} reagendado para ${formatDateBR(result.newDate)} às ${result.newStartTime}.`,
+            });
+            void loadData({ forceRefresh: true, silent: true });
+          }}
+        />
+      )}
+
+      {cancelTarget && (
+        <AdminCancelModal
+          appointment={cancelTarget}
+          sessionToken={sessionToken}
+          onClose={() => setCancelTarget(null)}
+          onCancelled={(result) => {
+            setFeedback({
+              type: 'success',
+              message: result.slotReleased
+                ? 'Agendamento cancelado — vaga liberada imediatamente na agenda!'
+                : 'Agendamento encerrado no histórico.',
+            });
+            void loadData({ forceRefresh: true, silent: true });
+          }}
+        />
+      )}
 
       {/* Modal de Reagendamento com Atraso para Solicitação de Renovação */}
       {rescheduleRenewalTarget && (

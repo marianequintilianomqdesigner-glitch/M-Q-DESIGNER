@@ -7,6 +7,7 @@ import {
   Phone,
   Pin,
   PinOff,
+  ReceiptText,
   RefreshCw,
   Search,
   Send,
@@ -42,6 +43,8 @@ import {
   formatTimeShort,
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
+import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
@@ -82,6 +85,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [receiptTarget, setReceiptTarget] = useState<{
+    readonly paymentId: string;
+    readonly fallback: ReceiptFallbackInput;
+  } | null>(null);
 
   // Formulário de Anotações Privadas (restrito à equipe)
   const [newNoteText, setNewNoteText] = useState<string>('');
@@ -704,40 +711,98 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </div>
                 </div>
               ) : dossierTab === 'historico' ? (
-                /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E CANCELAMENTOS */
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-                    {detailAppointments.length === 0 ? (
-                      <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
-                        <CalendarClock size={20} />
-                        <span>Nenhum atendimento registrado ainda.</span>
+                /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E RECIBOS PAGOS */
+                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+                  {(detail?.payments ?? []).length > 0 && (
+                    <div className="shrink-0 rounded-lg border border-mq-gold/35 bg-mq-black p-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                        Recibos de Pagamento ({detail?.payments.length ?? 0})
+                      </p>
+                      <div className="flex max-h-28 flex-col gap-1.5 overflow-y-auto">
+                        {(detail?.payments ?? []).map((pay) => (
+                          <div
+                            key={pay.id}
+                            className="flex items-center justify-between gap-2 rounded border border-mq-border bg-mq-charcoal px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-mq-white">
+                                {pay.serviceName ?? 'Atendimento'}
+                              </p>
+                              <p className="font-mono text-[10px] text-mq-muted tabular-nums">
+                                {formatDateBR(pay.paidAt.slice(0, 10))} ·{' '}
+                                {formatPriceBRL(pay.amountPaid)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptTarget({
+                                  paymentId: pay.id,
+                                  fallback: {
+                                    paymentId: pay.id,
+                                    appointmentId: pay.appointmentId,
+                                    clientId: selectedClient.id,
+                                    clientName: selectedClient.fullName,
+                                    clientCpf: selectedClient.cpf,
+                                    clientPhone: selectedClient.phone,
+                                    serviceName: pay.serviceName ?? 'Atendimento',
+                                    bookingCode: pay.bookingCode ?? null,
+                                    paymentMethod: pay.method,
+                                    paymentType: pay.paymentType,
+                                    paymentStatus: pay.status,
+                                    amountPaid: pay.amountPaid,
+                                    amountPending: pay.amountPending,
+                                    totalServiceValue: pay.amountPaid + pay.amountPending,
+                                    notes: pay.notes,
+                                    paidAt: pay.paidAt,
+                                  },
+                                })
+                              }
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-mq-gold/55 bg-mq-black px-2 text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              <ReceiptText size={11} aria-hidden="true" />
+                              <span>Recibo</span>
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                    ) : (
-                      detailAppointments.map((apt) => (
-                        <div
-                          key={apt.id}
-                          className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="truncate text-xs font-semibold text-mq-white">
-                              {apt.serviceName}
-                            </p>
-                            <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                              {formatPriceBRL(apt.price)}
-                            </span>
-                          </div>
-                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
-                            <span>
-                              {formatDateBR(apt.scheduledDate)} às{' '}
-                              {formatTimeShort(apt.startTime)}
-                            </span>
-                            <span className="font-medium text-mq-white/90">
-                              {APPOINTMENT_STATUS_LABELS[apt.status]}
-                            </span>
-                          </div>
+                    </div>
+                  )}
+
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                      {detailAppointments.length === 0 ? (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+                          <CalendarClock size={20} />
+                          <span>Nenhum atendimento registrado ainda.</span>
                         </div>
-                      ))
-                    )}
+                      ) : (
+                        detailAppointments.map((apt) => (
+                          <div
+                            key={apt.id}
+                            className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-xs font-semibold text-mq-white">
+                                {apt.serviceName}
+                              </p>
+                              <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                                {formatPriceBRL(apt.price)}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
+                              <span>
+                                {formatDateBR(apt.scheduledDate)} às{' '}
+                                {formatTimeShort(apt.startTime)}
+                              </span>
+                              <span className="font-medium text-mq-white/90">
+                                {APPOINTMENT_STATUS_LABELS[apt.status]}
+                              </span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : dossierTab === 'anotacoes' ? (
@@ -959,6 +1024,15 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             setCrmNotice(feedbackMessage);
           }
         }}
+      />
+
+      <PaymentReceiptModal
+        open={Boolean(receiptTarget)}
+        paymentId={receiptTarget?.paymentId ?? null}
+        fallback={receiptTarget?.fallback ?? null}
+        sessionToken={sessionToken}
+        audience="admin"
+        onClose={() => setReceiptTarget(null)}
       />
     </div>
   );

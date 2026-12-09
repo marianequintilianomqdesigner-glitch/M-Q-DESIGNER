@@ -5,12 +5,14 @@
 export interface RawAppEnv {
   readonly VITE_SUPABASE_URL?: string;
   readonly VITE_SUPABASE_ANON_KEY?: string;
+  readonly VITE_VAPID_PUBLIC_KEY?: string;
 }
 
 export interface AppEnv {
   readonly appName: string;
   readonly supabaseUrl: string | null;
   readonly supabaseAnonKey: string | null;
+  readonly vapidPublicKey: string | null;
 }
 
 export function isValidHttpUrl(value: string): boolean {
@@ -25,11 +27,13 @@ export function isValidHttpUrl(value: string): boolean {
 export function parseAppEnv(raw: RawAppEnv): AppEnv {
   const rawUrl = raw.VITE_SUPABASE_URL?.trim() ?? '';
   const rawKey = raw.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
+  const rawVapid = raw.VITE_VAPID_PUBLIC_KEY?.trim() ?? '';
 
   return {
     appName: 'MQ DESIGNER',
     supabaseUrl: rawUrl && isValidHttpUrl(rawUrl) ? rawUrl : null,
     supabaseAnonKey: rawKey.length > 0 ? rawKey : null,
+    vapidPublicKey: rawVapid.length > 0 ? rawVapid : null,
   };
 }
 
@@ -48,6 +52,7 @@ function readViteEnv(): RawAppEnv {
   return {
     VITE_SUPABASE_URL: metaEnv.VITE_SUPABASE_URL,
     VITE_SUPABASE_ANON_KEY: metaEnv.VITE_SUPABASE_ANON_KEY,
+    VITE_VAPID_PUBLIC_KEY: metaEnv.VITE_VAPID_PUBLIC_KEY,
   };
 }
 

@@ -16,7 +16,9 @@ import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface CreateTokenBody {
   preRegisteredClientId?: string;
+  pre_client_id?: string;
   appointmentId?: string | null;
+  appointment_id?: string | null;
   expiresHours?: number;
 }
 
@@ -73,19 +75,25 @@ export default async function handler(
     return;
   }
 
-  const preRegisteredClientId =
-    typeof body.preRegisteredClientId === 'string'
+  const rawPreClientId =
+    typeof body.preRegisteredClientId === 'string' && body.preRegisteredClientId.trim()
       ? body.preRegisteredClientId.trim()
-      : '';
+      : typeof body.pre_client_id === 'string'
+        ? body.pre_client_id.trim()
+        : '';
+  const preRegisteredClientId = rawPreClientId;
   if (!UUID_PATTERN.test(preRegisteredClientId)) {
     res.status(400).json({ error: 'Identificador de cliente pré-cadastrado inválido.' });
     return;
   }
 
-  const appointmentId =
-    typeof body.appointmentId === 'string' && UUID_PATTERN.test(body.appointmentId.trim())
+  const rawAppointmentId =
+    typeof body.appointmentId === 'string' && body.appointmentId.trim()
       ? body.appointmentId.trim()
-      : null;
+      : typeof body.appointment_id === 'string'
+        ? body.appointment_id.trim()
+        : '';
+  const appointmentId = UUID_PATTERN.test(rawAppointmentId) ? rawAppointmentId : null;
 
   const expiresHours = Math.max(
     1,
