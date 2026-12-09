@@ -3,7 +3,10 @@ import type { UserRole } from '../../src/types/database.ts';
 
 export type AdminSubroute =
   | 'login'
+  | 'dashboard'
   | 'agenda'
+  | 'crm'
+  | 'caixa'
   | 'servicos'
   | 'horarios'
   | 'convites'
@@ -100,8 +103,17 @@ export function resolveAdminPortalRoute(pathname: string): {
   if (normalized === basePath) {
     return { isAdminPortal: true, subroute: 'login' };
   }
+  if (normalized === `${basePath}/dashboard`) {
+    return { isAdminPortal: true, subroute: 'dashboard' };
+  }
   if (normalized === `${basePath}/agenda`) {
     return { isAdminPortal: true, subroute: 'agenda' };
+  }
+  if (normalized === `${basePath}/crm`) {
+    return { isAdminPortal: true, subroute: 'crm' };
+  }
+  if (normalized === `${basePath}/caixa`) {
+    return { isAdminPortal: true, subroute: 'caixa' };
   }
   if (normalized === `${basePath}/servicos`) {
     return { isAdminPortal: true, subroute: 'servicos' };

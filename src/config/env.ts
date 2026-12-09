@@ -27,7 +27,7 @@ export function parseAppEnv(raw: RawAppEnv): AppEnv {
   const rawKey = raw.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
 
   return {
-    appName: 'M&Q DESIGNER',
+    appName: 'MQ DESIGNER',
     supabaseUrl: rawUrl && isValidHttpUrl(rawUrl) ? rawUrl : null,
     supabaseAnonKey: rawKey.length > 0 ? rawKey : null,
   };

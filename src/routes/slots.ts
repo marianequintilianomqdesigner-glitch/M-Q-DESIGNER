@@ -44,9 +44,18 @@ export const NAV_SLOTS: readonly NavSlot[] = [
 ] as const;
 
 /**
- * Navegação dedicada para Clientes (4 abas no Mobile + Sidebar Desktop).
+ * Navegação dedicada para Clientes (4 abas principais no Mobile + Sidebar Desktop completa).
  */
 export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
+  {
+    id: 'inicio',
+    label: 'Início',
+    path: '#inicio',
+    icon: 'home',
+    showInMobileBottomBar: true,
+    stageLabel: 'Meu Painel',
+    summary: 'Próximo atendimento com contagem regressiva, atalhos e recibos.',
+  },
   {
     id: 'servicos',
     label: 'Serviços',
@@ -79,16 +88,25 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     label: 'Conta',
     path: '#perfil',
     icon: 'user',
-    showInMobileBottomBar: true,
+    showInMobileBottomBar: false,
     stageLabel: 'Minha Conta',
     summary: 'Identificação de Cliente, dados pessoais e termos LGPD.',
   },
 ] as const;
 
 /**
- * Navegação dedicada para Administradoras e Proprietária (ícones e telas de gestão total).
+ * Navegação dedicada para Administradoras e Proprietária (4 abas primárias no Mobile + Sidebar Desktop completa).
  */
 export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
+  {
+    id: 'admin-dashboard',
+    label: 'Painel',
+    path: '#admin-dashboard',
+    icon: 'layout-dashboard',
+    showInMobileBottomBar: true,
+    stageLabel: 'Dashboard Executivo',
+    summary: 'Resumo do dia, fila de atendimentos, entradas e avisos.',
+  },
   {
     id: 'admin-agenda',
     label: 'Agenda',
@@ -96,14 +114,32 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     icon: 'calendar-clock',
     showInMobileBottomBar: true,
     stageLabel: 'Gestão de Agendamentos',
-    summary: 'Gerencie reservas, clientes, horários, status e preços.',
+    summary: 'Gerencie reservas, bloqueios, horários, status e pré-cadastros.',
+  },
+  {
+    id: 'admin-crm',
+    label: 'CRM',
+    path: '#admin-crm',
+    icon: 'contact',
+    showInMobileBottomBar: true,
+    stageLabel: 'CRM de Clientes',
+    summary: 'Ficha individual, histórico, anotações privadas e contato rápido.',
+  },
+  {
+    id: 'admin-caixa',
+    label: 'Caixa',
+    path: '#admin-caixa',
+    icon: 'wallet',
+    showInMobileBottomBar: true,
+    stageLabel: 'Livro Caixa e Pagamentos',
+    summary: 'Escrituração de pagamentos, recibos, conciliação e livro caixa.',
   },
   {
     id: 'admin-servicos',
     label: 'Serviços',
     path: '#admin-servicos',
     icon: 'scissors',
-    showInMobileBottomBar: true,
+    showInMobileBottomBar: false,
     stageLabel: 'Serviços e Mídia',
     summary: 'Edite serviços, preços, durações, fotos e vídeos da vitrine.',
   },
@@ -112,7 +148,7 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     label: 'Horários',
     path: '#admin-horarios',
     icon: 'sliders',
-    showInMobileBottomBar: true,
+    showInMobileBottomBar: false,
     stageLabel: 'Horários do Estúdio',
     summary: 'Configure turnos, intervalos e regras de cancelamento.',
   },
@@ -121,7 +157,7 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     label: 'Conta',
     path: '#perfil',
     icon: 'shield',
-    showInMobileBottomBar: true,
+    showInMobileBottomBar: false,
     stageLabel: 'Conta Administrativa',
     summary: 'Identificação de acesso administrativo e segurança.',
   },
@@ -131,6 +167,9 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
   ADMIN_NAV_SLOTS[0],
   ADMIN_NAV_SLOTS[1],
   ADMIN_NAV_SLOTS[2],
+  ADMIN_NAV_SLOTS[3],
+  ADMIN_NAV_SLOTS[4],
+  ADMIN_NAV_SLOTS[5],
   {
     id: 'admin-equipe',
     label: 'Equipe',
@@ -140,7 +179,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     stageLabel: 'Equipe e Convites',
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
-  ADMIN_NAV_SLOTS[3],
+  ADMIN_NAV_SLOTS[6],
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
@@ -153,9 +192,9 @@ export function getSlotsForRole(role: UserRole): readonly NavSlot[] {
 
 export function getDefaultSlotForRole(role: UserRole): AppNavId {
   if (role === 'owner' || role === 'admin') {
-    return 'admin-agenda';
+    return 'admin-dashboard';
   }
-  return 'servicos';
+  return 'inicio';
 }
 
 export function resolveSlotByHash(hash: string): AppNavId {

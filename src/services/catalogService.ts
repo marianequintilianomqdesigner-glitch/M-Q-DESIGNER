@@ -14,6 +14,7 @@ import {
   type ServiceMediaItem,
 } from '../utils/catalog';
 import type { PreparedMediaPayload } from '../utils/imageCompression';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
   invalidateQueryCache,
@@ -264,16 +265,18 @@ export async function fetchAdminCatalog(
         headers: await resolveAdminHeaders(sessionToken),
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         categories?: RawCategoryRow[];
         services?: RawServiceRow[];
         media?: RawMediaRow[];
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? 'Não foi possível carregar o catálogo.');
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(data, 'Não foi possível carregar o catálogo.'),
+        );
       }
 
       return hydrateCatalog(
@@ -338,14 +341,16 @@ export async function createAdminService(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     service?: RawServiceRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.service) {
-    throw new Error(data.error ?? 'Não foi possível criar o serviço.');
+  if (!response.ok || !data?.ok || !data.service) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível criar o serviço.'),
+    );
   }
 
   invalidateQueryCache('catalog:');
@@ -401,14 +406,16 @@ export async function updateAdminService(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     service?: RawServiceRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.service) {
-    throw new Error(data.error ?? 'Não foi possível atualizar o serviço.');
+  if (!response.ok || !data?.ok || !data.service) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível atualizar o serviço.'),
+    );
   }
 
   invalidateQueryCache('catalog:');
@@ -435,9 +442,13 @@ export async function deleteAdminService(
     },
   );
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível remover o serviço.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível remover o serviço.'),
+    );
   }
   invalidateQueryCache('catalog:');
 }
@@ -465,14 +476,16 @@ export async function uploadAdminServiceMedia(
       }),
     });
 
-    const data = (await response.json()) as {
+    const data = await readApiJsonSafe<{
       ok?: boolean;
       media?: RawMediaRow;
-      error?: string;
-    };
+      error?: unknown;
+    }>(response);
 
-    if (!response.ok || !data.ok || !data.media) {
-      throw new Error(data.error ?? 'Falha ao enviar a imagem ao Storage.');
+    if (!response.ok || !data?.ok || !data.media) {
+      throw new Error(
+        extractApiErrorMessage(data, 'Falha ao enviar a imagem ao Storage.'),
+      );
     }
 
     invalidateQueryCache('catalog:');
@@ -502,18 +515,21 @@ export async function uploadAdminServiceMedia(
     }),
   });
 
-  const signedData = (await signedRes.json()) as {
+  const signedData = await readApiJsonSafe<{
     ok?: boolean;
     bucket?: string;
     path?: string;
     signedUrl?: string;
     mediaType?: 'image' | 'video';
-    error?: string;
-  };
+    error?: unknown;
+  }>(signedRes);
 
-  if (!signedRes.ok || !signedData.ok || !signedData.signedUrl || !signedData.path) {
+  if (!signedRes.ok || !signedData?.ok || !signedData.signedUrl || !signedData.path) {
     throw new Error(
-      signedData.error ?? 'Não foi possível preparar o envio do vídeo.',
+      extractApiErrorMessage(
+        signedData,
+        'Não foi possível preparar o envio do vídeo.',
+      ),
     );
   }
 
@@ -546,15 +562,18 @@ export async function uploadAdminServiceMedia(
     }),
   });
 
-  const registerData = (await registerRes.json()) as {
+  const registerData = await readApiJsonSafe<{
     ok?: boolean;
     media?: RawMediaRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(registerRes);
 
-  if (!registerRes.ok || !registerData.ok || !registerData.media) {
+  if (!registerRes.ok || !registerData?.ok || !registerData.media) {
     throw new Error(
-      registerData.error ?? 'Falha ao vincular o vídeo ao serviço.',
+      extractApiErrorMessage(
+        registerData,
+        'Falha ao vincular o vídeo ao serviço.',
+      ),
     );
   }
 
@@ -581,9 +600,13 @@ export async function deleteAdminServiceMedia(
     },
   );
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível remover a mídia.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível remover a mídia.'),
+    );
   }
   invalidateQueryCache('catalog:');
 }

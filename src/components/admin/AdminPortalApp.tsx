@@ -25,7 +25,10 @@ import type { AdminUserInfo } from './AdminInvitesManager';
 
 export type AdminPortalSubroute =
   | 'login'
+  | 'dashboard'
   | 'agenda'
+  | 'crm'
+  | 'caixa'
   | 'servicos'
   | 'horarios'
   | 'convites'
@@ -43,7 +46,10 @@ function derivePortalBasePath(pathname: string): string {
     '/aceitar-convite',
     '/convites',
     '/servicos',
+    '/dashboard',
     '/agenda',
+    '/crm',
+    '/caixa',
     '/horarios',
   ]) {
     if (cleaned.endsWith(suffix)) {
@@ -55,30 +61,42 @@ function derivePortalBasePath(pathname: string): string {
 
 function mapSubrouteToSlot(subroute: AdminPortalSubroute): AppNavId {
   switch (subroute) {
+    case 'agenda':
+      return 'admin-agenda';
+    case 'crm':
+      return 'admin-crm';
+    case 'caixa':
+      return 'admin-caixa';
     case 'servicos':
       return 'admin-servicos';
     case 'horarios':
       return 'admin-horarios';
     case 'convites':
       return 'admin-equipe';
-    case 'agenda':
+    case 'dashboard':
     case 'login':
     default:
-      return 'admin-agenda';
+      return 'admin-dashboard';
   }
 }
 
 function mapSlotToSubroute(slotId: AppNavId): AdminPortalSubroute {
   switch (slotId) {
+    case 'admin-agenda':
+      return 'agenda';
+    case 'admin-crm':
+      return 'crm';
+    case 'admin-caixa':
+      return 'caixa';
     case 'admin-servicos':
       return 'servicos';
     case 'admin-horarios':
       return 'horarios';
     case 'admin-equipe':
       return 'convites';
-    case 'admin-agenda':
+    case 'admin-dashboard':
     default:
-      return 'agenda';
+      return 'dashboard';
   }
 }
 

@@ -20,7 +20,7 @@ test('isValidHttpUrl accepts http/https URLs and rejects invalid inputs', () => 
 
 test('parseAppEnv validates Supabase env vars without crashing when unset', () => {
   const empty = parseAppEnv({});
-  assert.equal(empty.appName, 'M&Q DESIGNER');
+  assert.equal(empty.appName, 'MQ DESIGNER');
   assert.equal(empty.supabaseUrl, null);
   assert.equal(empty.supabaseAnonKey, null);
   assert.equal(isSupabaseConfigured(empty), false);

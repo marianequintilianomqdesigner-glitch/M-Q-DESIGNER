@@ -9,6 +9,9 @@ import type {
 import { isStaffRole } from '../../utils/scheduling';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { AdminAppointmentsManager } from '../admin/AdminAppointmentsManager';
+import { AdminCashFlowView } from '../admin/AdminCashFlowView';
+import { AdminCrmView } from '../admin/AdminCrmView';
+import { AdminDashboardView } from '../admin/AdminDashboardView';
 import { AdminInvitesManager } from '../admin/AdminInvitesManager';
 import { AdminScheduleSettingsManager } from '../admin/AdminScheduleSettingsManager';
 import { AdminServicesManager } from '../admin/AdminServicesManager';
@@ -17,6 +20,7 @@ import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { ClientAppointmentsView } from '../client/ClientAppointmentsView';
 import { ClientBookingView } from '../client/ClientBookingView';
+import { ClientDashboardView } from '../client/ClientDashboardView';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
 interface CleanModuleCanvasProps {
@@ -51,8 +55,25 @@ export function CleanModuleCanvas({
 
   // Módulos Administrativos (acessíveis apenas para role owner | admin)
   if (staff && user) {
+    if (activeSlotId === 'admin-dashboard') {
+      return (
+        <AdminDashboardView
+          sessionToken={adminSessionToken}
+          onNavigateSlot={onNavigateSlot}
+        />
+      );
+    }
+
     if (activeSlotId === 'admin-agenda') {
       return <AdminAppointmentsManager sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-crm') {
+      return <AdminCrmView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-caixa') {
+      return <AdminCashFlowView sessionToken={adminSessionToken} />;
     }
 
     if (activeSlotId === 'admin-servicos') {
@@ -80,8 +101,17 @@ export function CleanModuleCanvas({
     }
   }
 
-  // Tela Início: limpa, elegante e adaptada ao papel
+  // Tela Início: Dashboard do Cliente (autenticada) ou boas-vindas
   if (activeSlotId === 'inicio') {
+    if (user && !staff) {
+      return (
+        <ClientDashboardView
+          clientName={user.fullName}
+          onNavigateSlot={onNavigateSlot}
+        />
+      );
+    }
+
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
         <BrandLogo size="xl" />
@@ -106,7 +136,7 @@ export function CleanModuleCanvas({
               <button
                 type="button"
                 onClick={() =>
-                  onNavigateSlot(staff ? 'admin-agenda' : 'servicos')
+                  onNavigateSlot(staff ? 'admin-dashboard' : 'servicos')
                 }
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-7 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
               >
@@ -116,7 +146,7 @@ export function CleanModuleCanvas({
                   <Sparkles size={16} aria-hidden="true" />
                 )}
                 <span>
-                  {staff ? 'Abrir gestão da agenda' : 'Explorar serviços'}
+                  {staff ? 'Abrir painel executivo' : 'Explorar serviços'}
                 </span>
               </button>
             </div>

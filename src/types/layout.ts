@@ -23,17 +23,23 @@ export type AppNavId =
   | 'agendar'
   | 'reservas'
   | 'perfil'
+  | 'admin-dashboard'
   | 'admin-agenda'
+  | 'admin-crm'
+  | 'admin-caixa'
   | 'admin-servicos'
   | 'admin-horarios'
   | 'admin-equipe';
 
 export type NavIconKey =
   | 'home'
+  | 'layout-dashboard'
   | 'sparkles'
   | 'calendar-plus'
   | 'calendar-check'
   | 'calendar-clock'
+  | 'contact'
+  | 'wallet'
   | 'scissors'
   | 'sliders'
   | 'users'

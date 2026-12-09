@@ -1,0 +1,533 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Bell,
+  CalendarClock,
+  CheckCheck,
+  Clock,
+  ReceiptText,
+  RefreshCw,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
+import { markAllAdminNotificationsRead } from '../../services/appointmentsService';
+import {
+  fetchAdminDashboard,
+  peekCachedAdminDashboard,
+  type AdminDashboardPayload,
+  type DashboardQueueItem,
+} from '../../services/financeService';
+import type { AppNavId } from '../../types/layout';
+import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
+import {
+  APPOINTMENT_STATUS_LABELS,
+  formatDateBR,
+  formatTimeShort,
+} from '../../utils/scheduling';
+import {
+  AdminPaymentModal,
+  type PaymentModalTarget,
+} from './AdminPaymentModal';
+
+interface AdminDashboardViewProps {
+  readonly sessionToken?: string | null;
+  readonly onNavigateSlot: (slotId: AppNavId) => void;
+}
+
+function getStatusAccentClass(status: DashboardQueueItem['status']): string {
+  switch (status) {
+    case 'completed':
+      return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
+    case 'confirmed':
+      return 'border-mq-gold/45 bg-mq-gold/10 text-mq-gold';
+    case 'pending':
+      return 'border-amber-400/45 bg-amber-950/35 text-amber-200';
+    case 'suspended':
+      return 'border-orange-400/45 bg-orange-950/35 text-orange-200';
+    default:
+      return 'border-mq-border bg-mq-black text-mq-muted';
+  }
+}
+
+export function AdminDashboardView({
+  sessionToken = null,
+  onNavigateSlot,
+}: AdminDashboardViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isMobile = shellMode === 'mobile';
+  const cached = peekCachedAdminDashboard();
+
+  const [payload, setPayload] = useState<AdminDashboardPayload | null>(
+    () => cached ?? null,
+  );
+  const [loading, setLoading] = useState<boolean>(!cached);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Mobile alterna entre Fila do Dia e Notificações sem gerar scroll global
+  const [mobileTab, setMobileTab] = useState<'queue' | 'notifications'>(
+    'queue',
+  );
+  const [paymentTarget, setPaymentTarget] =
+    useState<PaymentModalTarget | null>(null);
+
+  const loadDashboard = useCallback(
+    async (force = false) => {
+      if (force) setRefreshing(true);
+      else if (!payload) setLoading(true);
+      setErrorMsg(null);
+      try {
+        const next = await fetchAdminDashboard(sessionToken, { force });
+        setPayload(next);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível atualizar o painel executivo.',
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [sessionToken, payload],
+  );
+
+  useEffect(() => {
+    void loadDashboard(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken]);
+
+  useSyncOverdueAppointments({
+    sessionToken,
+    enabled: true,
+    onSynced: () => {
+      void loadDashboard(true);
+    },
+  });
+
+  const todayQueue = payload?.todayQueue ?? [];
+  const recentNotifications = payload?.recentNotifications ?? [];
+
+  const handleMarkAllRead = async () => {
+    try {
+      await markAllAdminNotificationsRead(sessionToken);
+      await loadDashboard(true);
+    } catch {
+      // silencioso
+    }
+  };
+
+  const metrics = payload?.metrics;
+
+  return (
+    <div
+      data-testid="admin-dashboard-view"
+      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
+    >
+      {/* Cabeçalho compacto + Ações rápidas */}
+      <header className="flex shrink-0 items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+            Dashboard Executivo
+          </h1>
+          <p className="truncate text-[11px] text-mq-muted">
+            {payload?.todayDate
+              ? `Operação de ${formatDateBR(payload.todayDate)}`
+              : 'Visão consolidada do estúdio'}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigateSlot('admin-caixa')}
+            className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 sm:inline-flex whitespace-nowrap"
+          >
+            <Wallet size={14} aria-hidden="true" />
+            <span>Abrir Caixa</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadDashboard(true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar métricas do dashboard"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+              aria-hidden="true"
+            />
+            <span className="hidden sm:inline">Atualizar</span>
+          </button>
+        </div>
+      </header>
+
+      {/* 4 Cards Superiores em Dourado e Chumbo */}
+      <section
+        aria-label="Indicadores executivos"
+        className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
+      >
+        {/* Card 1: Atendimentos Hoje */}
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium text-mq-muted">
+              Atendimentos Hoje
+            </span>
+            <CalendarClock
+              size={15}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              data-testid="kpi-today-appointments"
+              className="font-mono text-xl font-semibold text-mq-white tabular-nums lg:text-2xl"
+            >
+              {loading ? '—' : metrics?.todayAppointmentsCount ?? 0}
+            </span>
+            <span className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
+              {(metrics?.todayCompletedCount ?? 0) === 1
+                ? '1 concluído'
+                : `${metrics?.todayCompletedCount ?? 0} concluídos`}
+            </span>
+          </div>
+        </article>
+
+        {/* Card 2: Faturamento do Dia (Destaque Dourado) */}
+        <article className="flex flex-col justify-between rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium text-mq-gold">
+              Faturamento do Dia
+            </span>
+            <Wallet
+              size={15}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-1">
+            <span
+              data-testid="kpi-today-revenue"
+              className="truncate font-mono text-lg font-semibold text-mq-gold tabular-nums lg:text-2xl"
+            >
+              {loading ? '—' : formatPriceBRL(metrics?.todayRevenue ?? 0)}
+            </span>
+            {(metrics?.todayPending ?? 0) > 0 && (
+              <span className="hidden truncate font-mono text-[10px] text-amber-300 tabular-nums xl:inline">
+                +{formatPriceBRL(metrics?.todayPending ?? 0)} pend.
+              </span>
+            )}
+          </div>
+        </article>
+
+        {/* Card 3: Entradas da Semana */}
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium text-mq-muted">
+              Entradas da Semana
+            </span>
+            <TrendingUp
+              size={15}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              data-testid="kpi-week-entries"
+              className="truncate font-mono text-lg font-semibold text-mq-white tabular-nums lg:text-2xl"
+            >
+              {loading ? '—' : formatPriceBRL(metrics?.weekEntriesTotal ?? 0)}
+            </span>
+          </div>
+        </article>
+
+        {/* Card 4: Avisos Pendentes */}
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium text-mq-muted">
+              Avisos Pendentes
+            </span>
+            <Bell
+              size={15}
+              className={
+                (metrics?.pendingAlertsCount ?? 0) > 0
+                  ? 'shrink-0 text-mq-gold'
+                  : 'shrink-0 text-mq-muted'
+              }
+              aria-hidden="true"
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              data-testid="kpi-pending-alerts"
+              className={`font-mono text-xl font-semibold tabular-nums lg:text-2xl ${
+                (metrics?.pendingAlertsCount ?? 0) > 0
+                  ? 'text-mq-gold'
+                  : 'text-mq-white'
+              }`}
+            >
+              {loading ? '—' : metrics?.pendingAlertsCount ?? 0}
+            </span>
+            <span className="truncate text-[10px] text-mq-muted">
+              {(metrics?.unreadNotificationsCount ?? 0) === 1
+                ? '1 não lido'
+                : `${metrics?.unreadNotificationsCount ?? 0} não lidos`}
+            </span>
+          </div>
+        </article>
+      </section>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="shrink-0 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Alternador Mobile (mantém 100dvh sem scroll global) */}
+      {isMobile && (
+        <div className="grid shrink-0 grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+          <button
+            type="button"
+            onClick={() => setMobileTab('queue')}
+            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
+              mobileTab === 'queue'
+                ? 'bg-mq-gold text-mq-black'
+                : 'text-mq-muted hover:text-mq-white'
+            }`}
+          >
+            Fila de Hoje ({payload?.todayQueue.length ?? 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('notifications')}
+            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
+              mobileTab === 'notifications'
+                ? 'bg-mq-gold text-mq-black'
+                : 'text-mq-muted hover:text-mq-white'
+            }`}
+          >
+            Notificações ({metrics?.unreadNotificationsCount ?? 0})
+          </button>
+        </div>
+      )}
+
+      {/* Área Central em 2 Colunas (Desktop) ou Aba Ativa (Mobile) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-12">
+        {/* Coluna 1: Fila de Atendimentos do Dia */}
+        {(!isMobile || mobileTab === 'queue') && (
+          <section
+            aria-label="Fila de atendimentos do dia"
+            className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-7"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Clock size={15} className="text-mq-gold" aria-hidden="true" />
+                <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
+                  Fila de Atendimentos do Dia
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateSlot('admin-agenda')}
+                className="text-[11px] font-semibold text-mq-gold hover:underline whitespace-nowrap"
+              >
+                Ver agenda completa
+              </button>
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+              {loading ? (
+                <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                  Carregando fila do dia...
+                </div>
+              ) : todayQueue.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                  <CalendarClock
+                    size={22}
+                    className="text-mq-muted"
+                    aria-hidden="true"
+                  />
+                  <p className="text-xs text-mq-muted">
+                    Nenhum atendimento agendado para hoje.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSlot('admin-agenda')}
+                    className="min-h-[36px] rounded-lg border border-mq-gold/50 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                  >
+                    Abrir Agenda
+                  </button>
+                </div>
+              ) : (
+                todayQueue.map((item) => {
+                  const isPaidFull =
+                    item.paidTotal > 0 && item.pendingTotal <= 0;
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`dashboard-queue-row-${item.id}`}
+                      className="flex shrink-0 items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex w-[54px] shrink-0 flex-col items-center rounded-md border border-mq-gold/35 bg-mq-charcoal py-1">
+                          <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                            {formatTimeShort(item.startTime)}
+                          </span>
+                          <span className="text-[9px] text-mq-muted">
+                            {item.period
+                              ? SERVICE_PERIOD_LABELS[item.period]
+                              : 'Turno'}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-xs font-semibold text-mq-white">
+                              {item.clientName}
+                            </p>
+                            <span
+                              className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${getStatusAccentClass(item.status)}`}
+                            >
+                              {APPOINTMENT_STATUS_LABELS[item.status]}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                            {item.serviceName} ·{' '}
+                            <span className="font-mono text-mq-white/90 tabular-nums">
+                              {formatPriceBRL(item.price)}
+                            </span>
+                            {item.paidTotal > 0 && (
+                              <span className="ml-1.5 font-mono text-emerald-400 tabular-nums">
+                                ({isPaidFull ? 'Quitado' : `Pago ${formatPriceBRL(item.paidTotal)}`})
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid={`dashboard-pay-btn-${item.id}`}
+                        onClick={() =>
+                          setPaymentTarget({
+                            appointmentId: item.id,
+                            clientId: item.clientId,
+                            clientName: item.clientName ?? 'Cliente',
+                            clientPhone: item.clientPhone,
+                            serviceName: item.serviceName,
+                            scheduledDate: item.scheduledDate,
+                            startTime: item.startTime,
+                            bookingCode: item.bookingCode,
+                            totalPrice: item.price,
+                            alreadyPaid: item.paidTotal,
+                          })
+                        }
+                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                      >
+                        <ReceiptText size={13} aria-hidden="true" />
+                        <span>{isPaidFull ? 'Novo Pgto' : 'Pagar'}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Coluna 2: Notificações Recentes */}
+        {(!isMobile || mobileTab === 'notifications') && (
+          <section
+            aria-label="Notificações recentes"
+            className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-5"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Bell size={15} className="text-mq-gold" aria-hidden="true" />
+                <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
+                  Notificações Recentes
+                </h2>
+              </div>
+              {(metrics?.unreadNotificationsCount ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleMarkAllRead();
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-mq-gold hover:underline whitespace-nowrap"
+                >
+                  <CheckCheck size={13} aria-hidden="true" />
+                  <span>Marcar lidas</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+              {loading ? (
+                <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                  Carregando alertas...
+                </div>
+              ) : recentNotifications.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
+                  <Bell
+                    size={20}
+                    className="text-mq-muted"
+                    aria-hidden="true"
+                  />
+                  <p className="text-xs text-mq-muted">
+                    Sem notificações recentes no momento.
+                  </p>
+                </div>
+              ) : (
+                recentNotifications.map((notif) => (
+                  <div
+                    key={notif.id}
+                    className={`shrink-0 rounded-lg border px-3 py-2 ${
+                      notif.isRead
+                        ? 'border-mq-border bg-mq-black/65'
+                        : 'border-mq-gold/45 bg-mq-black'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="truncate text-xs font-semibold text-mq-white">
+                        {notif.title}
+                      </p>
+                      {!notif.isRead && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-mq-gold" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-mq-muted">
+                      {notif.message}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Modal rápido de pagamento + Recibo digital */}
+      <AdminPaymentModal
+        open={Boolean(paymentTarget)}
+        target={paymentTarget}
+        sessionToken={sessionToken}
+        onClose={() => setPaymentTarget(null)}
+        onRecorded={() => {
+          void loadDashboard(true);
+        }}
+      />
+    </div>
+  );
+}

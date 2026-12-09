@@ -138,7 +138,7 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
       id: 'preview-owner-id',
       role: param,
       fullName:
-        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora M&Q',
+        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora MQ',
       email:
         param === 'owner'
           ? 'mariane@mqdesigner.com'

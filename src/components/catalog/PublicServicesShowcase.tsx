@@ -13,8 +13,6 @@ import {
   type CatalogServiceItem,
   type ServiceCategoryItem,
 } from '../../utils/catalog';
-import { paginateItems } from '../../utils/pagination';
-import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
@@ -37,7 +35,6 @@ export function PublicServicesShowcase({
   );
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
-  const [page, setPage] = useState<number>(1);
   const [selectedService, setSelectedService] =
     useState<CatalogServiceItem | null>(null);
 
@@ -66,15 +63,6 @@ export function PublicServicesShowcase({
   const filteredServices = useMemo(
     () => filterServicesByCategory(services, activeCategorySlug),
     [services, activeCategorySlug],
-  );
-
-  useEffect(() => {
-    setPage(1);
-  }, [activeCategorySlug]);
-
-  const serviceSlice = useMemo(
-    () => paginateItems(filteredServices, page, isDesktop ? 3 : 1),
-    [filteredServices, page, isDesktop],
   );
 
   const countBySlug = useMemo(() => {
@@ -143,15 +131,15 @@ export function PublicServicesShowcase({
         </div>
       </div>
 
-      {/* Área central 100% sem barra de rolagem — cards enquadrados com ZeroScrollPager */}
+      {/* Área central responsiva com scroll interno isolado (viewport 100dvh fixa) */}
       <div
         data-testid="services-scroll-region"
-        className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-6 lg:py-4"
       >
-        <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col justify-center overflow-hidden">
+        <div className="mx-auto w-full max-w-6xl">
           {loading ? (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {(isDesktop ? [0, 1, 2] : [0]).map((skeleton) => (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {(isDesktop ? [0, 1, 2] : [0, 1]).map((skeleton) => (
                 <div
                   key={skeleton}
                   className="overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
@@ -185,8 +173,8 @@ export function PublicServicesShowcase({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {serviceSlice.items.map((service) => (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredServices.map((service) => (
                 <article
                   key={service.id}
                   data-testid="service-card"
@@ -257,17 +245,6 @@ export function PublicServicesShowcase({
           )}
         </div>
       </div>
-
-      <ZeroScrollPager
-        page={serviceSlice.page}
-        totalPages={serviceSlice.totalPages}
-        totalItems={serviceSlice.totalItems}
-        startIndex={serviceSlice.startIndex}
-        endIndex={serviceSlice.endIndex}
-        itemLabel="serviços"
-        onPageChange={setPage}
-        compact={!isDesktop}
-      />
 
       <ServiceDetailModal
         service={selectedService}
