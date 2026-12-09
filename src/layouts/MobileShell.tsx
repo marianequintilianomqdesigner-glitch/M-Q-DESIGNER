@@ -3,7 +3,9 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarPlus,
+  ContactRound,
   Home,
+  LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
@@ -13,6 +15,7 @@ import {
   Sparkles,
   User,
   Users,
+  Wallet,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -48,10 +51,13 @@ interface MobileShellProps {
 
 export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   home: Home,
+  'layout-dashboard': LayoutDashboard,
   sparkles: Sparkles,
   'calendar-plus': CalendarPlus,
   'calendar-check': CalendarCheck,
   'calendar-clock': CalendarClock,
+  contact: ContactRound,
+  wallet: Wallet,
   scissors: Scissors,
   sliders: SlidersHorizontal,
   users: Users,

@@ -1,0 +1,771 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Info,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Search,
+  Trash2,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import {
+  createAdminCashTransaction,
+  deleteAdminCashTransaction,
+  deleteAdminPayment,
+  fetchAdminCashFlow,
+  peekCachedAdminCashFlow,
+  type AdminCashFlowPayload,
+} from '../../services/financeService';
+import type { CashTransactionType } from '../../types/database';
+import { formatPriceBRL } from '../../utils/catalog';
+import {
+  CASH_EXPENSE_CATEGORIES,
+  CASH_INCOME_CATEGORIES,
+  OPERATIONAL_ESTIMATE_DISCLAIMER,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_TYPE_LABELS,
+  type CashTransactionRecord,
+  type PaymentRecord,
+} from '../../utils/crmFinance';
+import { paginateItems } from '../../utils/pagination';
+import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
+import {
+  AdminPaymentModal,
+  type PaymentModalTarget,
+} from './AdminPaymentModal';
+
+interface AdminCashFlowViewProps {
+  readonly sessionToken?: string | null;
+}
+
+type CashTab = 'statement' | 'payments' | 'manual';
+
+interface StatementRow {
+  readonly id: string;
+  readonly kind: 'payment' | 'cash';
+  readonly direction: 'income' | 'expense';
+  readonly title: string;
+  readonly subtitle: string;
+  readonly amount: number;
+  readonly pending: number;
+  readonly dateIso: string;
+  readonly rawPayment?: PaymentRecord;
+  readonly rawCash?: CashTransactionRecord;
+}
+
+export function AdminCashFlowView({
+  sessionToken = null,
+}: AdminCashFlowViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isMobile = shellMode === 'mobile';
+
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    getLocalIsoDate(new Date()),
+  );
+  const cached = peekCachedAdminCashFlow(selectedDate);
+
+  const [payload, setPayload] = useState<AdminCashFlowPayload | null>(
+    () => cached ?? null,
+  );
+  const [loading, setLoading] = useState<boolean>(!cached);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<CashTab>('statement');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+
+  // Modal de Lançamento Manual de Caixa (Despesa / Receita Avulsa)
+  const [cashModalOpen, setCashModalOpen] = useState<boolean>(false);
+  const [cashType, setCashType] = useState<CashTransactionType>('expense');
+  const [cashCategory, setCashCategory] = useState<string>(
+    CASH_EXPENSE_CATEGORIES[0],
+  );
+  const [cashDescription, setCashDescription] = useState<string>('');
+  const [cashAmount, setCashAmount] = useState<string>('');
+  const [savingCash, setSavingCash] = useState<boolean>(false);
+  const [cashFormError, setCashFormError] = useState<string | null>(null);
+
+  // Modal de Pagamento de Agendamento
+  const [paymentTarget, setPaymentTarget] =
+    useState<PaymentModalTarget | null>(null);
+
+  const loadCash = useCallback(
+    async (dateIso: string, force = false) => {
+      if (force) setRefreshing(true);
+      else if (!payload) setLoading(true);
+      setErrorMsg(null);
+      try {
+        const next = await fetchAdminCashFlow(dateIso, sessionToken, { force });
+        setPayload(next);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar fluxo de caixa.',
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [sessionToken, payload],
+  );
+
+  useEffect(() => {
+    void loadCash(selectedDate, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate, sessionToken]);
+
+  const statementRows = useMemo<StatementRow[]>(() => {
+    const rows: StatementRow[] = [];
+
+    if (activeTab === 'statement' || activeTab === 'payments') {
+      for (const p of payload?.payments ?? []) {
+        const pDate = p.paidAt.slice(0, 10);
+        if (activeTab === 'statement' && pDate !== selectedDate) continue;
+        rows.push({
+          id: `pay:${p.id}`,
+          kind: 'payment',
+          direction: 'income',
+          title: `${p.clientName ?? 'Cliente'} — ${p.serviceName ?? 'Atendimento'}`,
+          subtitle: `${formatDateBR(pDate)} · ${PAYMENT_METHOD_LABELS[p.method]} (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
+          amount: p.amountPaid,
+          pending: p.amountPending,
+          dateIso: pDate,
+          rawPayment: p,
+        });
+      }
+    }
+
+    if (activeTab === 'statement' || activeTab === 'manual') {
+      for (const tx of payload?.transactions ?? []) {
+        if (activeTab === 'statement' && tx.transactionDate !== selectedDate) {
+          continue;
+        }
+        rows.push({
+          id: `cash:${tx.id}`,
+          kind: 'cash',
+          direction: tx.type,
+          title: tx.description,
+          subtitle: `${formatDateBR(tx.transactionDate)} · ${tx.category}`,
+          amount: tx.amount,
+          pending: 0,
+          dateIso: tx.transactionDate,
+          rawCash: tx,
+        });
+      }
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? rows.filter(
+          (r) =>
+            r.title.toLowerCase().includes(q) ||
+            r.subtitle.toLowerCase().includes(q),
+        )
+      : rows;
+
+    return filtered.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+  }, [payload, activeTab, selectedDate, searchQuery]);
+
+  const pageSize = isMobile ? 3 : 5;
+  const pagedRows = useMemo(
+    () => paginateItems(statementRows, page, pageSize),
+    [statementRows, page, pageSize],
+  );
+
+  const openCashModal = (type: CashTransactionType) => {
+    setCashType(type);
+    setCashCategory(
+      type === 'expense'
+        ? CASH_EXPENSE_CATEGORIES[0]
+        : CASH_INCOME_CATEGORIES[0],
+    );
+    setCashDescription('');
+    setCashAmount('');
+    setCashFormError(null);
+    setCashModalOpen(true);
+  };
+
+  const handleSaveCash = async (event: FormEvent) => {
+    event.preventDefault();
+    setCashFormError(null);
+    const parsedAmount = Number(cashAmount.replace(',', '.'));
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setCashFormError('Informe um valor maior que zero.');
+      return;
+    }
+    if (cashDescription.trim().length < 2) {
+      setCashFormError('Informe uma descrição curta do lançamento.');
+      return;
+    }
+
+    setSavingCash(true);
+    try {
+      await createAdminCashTransaction(
+        {
+          type: cashType,
+          category: cashCategory,
+          description: cashDescription.trim(),
+          amount: parsedAmount,
+          transactionDate: selectedDate,
+        },
+        sessionToken,
+      );
+      setCashModalOpen(false);
+      await loadCash(selectedDate, true);
+    } catch (err) {
+      setCashFormError(
+        err instanceof Error ? err.message : 'Erro ao salvar lançamento.',
+      );
+    } finally {
+      setSavingCash(false);
+    }
+  };
+
+  const handleDeleteRow = async (row: StatementRow) => {
+    try {
+      if (row.kind === 'cash' && row.rawCash) {
+        await deleteAdminCashTransaction(row.rawCash.id, sessionToken);
+      } else if (row.kind === 'payment' && row.rawPayment) {
+        await deleteAdminPayment(row.rawPayment.id, sessionToken);
+      }
+      setConfirmDeleteKey(null);
+      await loadCash(selectedDate, true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Falha ao remover registro.',
+      );
+    }
+  };
+
+  const summary = payload?.dailySummary;
+
+  return (
+    <div
+      data-testid="admin-cashflow-view"
+      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
+    >
+      {/* Cabeçalho fixo com Data + Botões de Ação */}
+      <header className="flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+              Caixa & Pagamentos
+            </h1>
+            <p className="truncate text-[11px] text-mq-muted">
+              Extrato diário, despesas rápidas e pagamentos de agendamentos.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadCash(selectedDate, true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar caixa"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+            />
+          </button>
+        </div>
+
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
+          <input
+            type="date"
+            aria-label="Data do extrato de caixa"
+            value={selectedDate}
+            onChange={(e) => {
+              if (e.target.value) {
+                setSelectedDate(e.target.value);
+                setPage(1);
+              }
+            }}
+            className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
+          />
+
+          <button
+            type="button"
+            data-testid="cash-new-entry-btn"
+            onClick={() => openCashModal('expense')}
+            className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:min-h-[38px] sm:gap-1.5 sm:px-3"
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Novo Lançamento</span>
+            <span className="sm:hidden">Lançar</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="cash-record-payment-btn"
+            onClick={() => {
+              const firstApt = payload?.appointments[0];
+              setPaymentTarget(
+                firstApt
+                  ? {
+                      appointmentId: firstApt.id,
+                      clientId: firstApt.clientId,
+                      clientName: firstApt.clientName ?? 'Cliente',
+                      clientPhone: firstApt.clientPhone,
+                      serviceName: firstApt.serviceName,
+                      scheduledDate: firstApt.scheduledDate,
+                      startTime: firstApt.startTime,
+                      bookingCode: firstApt.bookingCode,
+                      totalPrice: firstApt.price,
+                    }
+                  : {
+                      clientName: 'Atendimento Avulso',
+                      serviceName: 'Serviço no Estúdio',
+                      totalPrice: 150,
+                    },
+              );
+            }}
+            className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:min-h-[38px] sm:gap-1.5 sm:px-3"
+          >
+            <ReceiptText size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Lançar Pagamento</span>
+            <span className="sm:hidden">Pagar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadCash(selectedDate, true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar caixa"
+            className="hidden h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+            />
+          </button>
+        </div>
+      </header>
+
+      {/* Cards de Extrato Calculado do Dia */}
+      <section
+        aria-label="Resumo diário do caixa"
+        className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
+      >
+        <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
+          <div className="flex items-center justify-between text-[11px] text-mq-muted">
+            <span>Entradas do Dia</span>
+            <ArrowUpCircle size={14} className="text-emerald-400" />
+          </div>
+          <p
+            data-testid="cash-summary-income"
+            className="mt-1 font-mono text-base font-semibold text-emerald-400 tabular-nums lg:text-lg"
+          >
+            {loading ? '—' : formatPriceBRL(summary?.totalIncome ?? 0)}
+          </p>
+        </article>
+
+        <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
+          <div className="flex items-center justify-between text-[11px] text-mq-muted">
+            <span>Saídas do Dia</span>
+            <ArrowDownCircle size={14} className="text-red-300" />
+          </div>
+          <p
+            data-testid="cash-summary-expense"
+            className="mt-1 font-mono text-base font-semibold text-red-300 tabular-nums lg:text-lg"
+          >
+            {loading ? '—' : formatPriceBRL(summary?.totalExpense ?? 0)}
+          </p>
+        </article>
+
+        <article className="rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2">
+          <div className="flex items-center justify-between text-[11px] text-mq-gold">
+            <span>Saldo do Dia</span>
+            <Wallet size={14} className="text-mq-gold" />
+          </div>
+          <p
+            data-testid="cash-summary-balance"
+            className="mt-1 font-mono text-base font-semibold text-mq-gold tabular-nums lg:text-lg"
+          >
+            {loading ? '—' : formatPriceBRL(summary?.balance ?? 0)}
+          </p>
+        </article>
+
+        <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
+          <div className="flex items-center justify-between text-[11px] text-mq-muted">
+            <span>Pendente (Restante)</span>
+            <ReceiptText size={14} className="text-amber-300" />
+          </div>
+          <p
+            data-testid="cash-summary-pending"
+            className="mt-1 font-mono text-base font-semibold text-amber-300 tabular-nums lg:text-lg"
+          >
+            {loading ? '—' : formatPriceBRL(summary?.pendingTotal ?? 0)}
+          </p>
+        </article>
+      </section>
+
+      {/* Aviso operacional */}
+      <div className="flex shrink-0 items-center gap-2 rounded-lg border border-mq-gold/35 bg-mq-gold/10 px-3 py-1.5 text-[11px] font-medium text-mq-gold">
+        <Info size={13} className="shrink-0" aria-hidden="true" />
+        <span className="leading-snug">{OPERATIONAL_ESTIMATE_DISCLAIMER}</span>
+      </div>
+
+      {/* Barra fixa de Abas + Busca */}
+      <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+          {(
+            [
+              { id: 'statement', label: 'Extrato do Dia' },
+              { id: 'payments', label: 'Pagamentos' },
+              { id: 'manual', label: 'Caixa Manual' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(tab.id);
+                setPage(1);
+              }}
+              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeTab === tab.id
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative flex-1">
+          <Search
+            size={14}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Filtrar por cliente, categoria ou descrição..."
+            className="h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="shrink-0 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Lista Paginada de Movimentações */}
+      <section
+        aria-label="Movimentações do caixa"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+          {loading ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+              Calculando extrato...
+            </div>
+          ) : pagedRows.items.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+              <Wallet size={20} />
+              <span>Nenhuma movimentação encontrada para este filtro.</span>
+            </div>
+          ) : (
+            pagedRows.items.map((row) => (
+              <div
+                key={row.id}
+                className="flex items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {row.direction === 'income' ? (
+                    <ArrowUpCircle
+                      size={17}
+                      className="shrink-0 text-emerald-400"
+                    />
+                  ) : (
+                    <ArrowDownCircle
+                      size={17}
+                      className="shrink-0 text-red-300"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-mq-white">
+                      {row.title}
+                    </p>
+                    <p className="truncate text-[11px] text-mq-muted">
+                      {row.subtitle}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <div className="text-right">
+                    <p
+                      className={`font-mono text-xs font-semibold tabular-nums ${
+                        row.direction === 'income'
+                          ? 'text-emerald-400'
+                          : 'text-red-300'
+                      }`}
+                    >
+                      {row.direction === 'income' ? '+' : '-'}{' '}
+                      {formatPriceBRL(row.amount)}
+                    </p>
+                    {row.pending > 0 && (
+                      <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                        Pend. {formatPriceBRL(row.pending)}
+                      </p>
+                    )}
+                  </div>
+
+                  {confirmDeleteKey === row.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleDeleteRow(row);
+                        }}
+                        className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                      >
+                        Excluir
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(null)}
+                        className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                      >
+                        Não
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteKey(row.id)}
+                      aria-label="Excluir lançamento"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <ZeroScrollPager
+          page={pagedRows.page}
+          totalPages={pagedRows.totalPages}
+          totalItems={pagedRows.totalItems}
+          startIndex={pagedRows.startIndex}
+          endIndex={pagedRows.endIndex}
+          itemLabel="lançamentos"
+          onPageChange={setPage}
+          compact
+        />
+      </section>
+
+      {/* Modal de Lançamento Manual de Caixa */}
+      {cashModalOpen && (
+        <div
+          data-testid="cash-manual-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cash-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCashModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-4 py-3">
+              <h2
+                id="cash-modal-title"
+                className="text-sm font-semibold text-mq-white"
+              >
+                Lançamento Manual de Caixa
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCashModalOpen(false)}
+                aria-label="Fechar modal"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={16} />
+              </button>
+            </header>
+
+            <form
+              onSubmit={(e) => {
+                void handleSaveCash(e);
+              }}
+              className="space-y-3 p-4"
+            >
+              {cashFormError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                >
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{cashFormError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="cash-type-expense"
+                  onClick={() => {
+                    setCashType('expense');
+                    setCashCategory(CASH_EXPENSE_CATEGORIES[0]);
+                  }}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
+                    cashType === 'expense'
+                      ? 'border-red-400/70 bg-red-950/40 text-red-200'
+                      : 'border-mq-border bg-mq-black text-mq-muted'
+                  }`}
+                >
+                  <ArrowDownCircle size={15} />
+                  <span>Despesa / Saída</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="cash-type-income"
+                  onClick={() => {
+                    setCashType('income');
+                    setCashCategory(CASH_INCOME_CATEGORIES[0]);
+                  }}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
+                    cashType === 'income'
+                      ? 'border-emerald-500/70 bg-emerald-950/40 text-emerald-300'
+                      : 'border-mq-border bg-mq-black text-mq-muted'
+                  }`}
+                >
+                  <ArrowUpCircle size={15} />
+                  <span>Receita Avulsa</span>
+                </button>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cash-cat"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Categoria
+                </label>
+                <select
+                  id="cash-cat"
+                  value={cashCategory}
+                  onChange={(e) => setCashCategory(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                >
+                  {(cashType === 'expense'
+                    ? CASH_EXPENSE_CATEGORIES
+                    : CASH_INCOME_CATEGORIES
+                  ).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cash-desc"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Descrição
+                </label>
+                <input
+                  id="cash-desc"
+                  data-testid="cash-description-input"
+                  type="text"
+                  required
+                  maxLength={180}
+                  value={cashDescription}
+                  onChange={(e) => setCashDescription(e.target.value)}
+                  placeholder={
+                    cashType === 'expense'
+                      ? 'Ex.: Reposição urgente de lixas e algodão'
+                      : 'Ex.: Venda de óleo de cutícula avulso'
+                  }
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cash-amount"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Valor (R$)
+                </label>
+                <input
+                  id="cash-amount"
+                  data-testid="cash-amount-input"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={cashAmount}
+                  onChange={(e) => setCashAmount(e.target.value)}
+                  placeholder="0,00"
+                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCashModalOpen(false)}
+                  className="min-h-[42px] rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-muted hover:text-mq-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  data-testid="cash-submit-btn"
+                  disabled={savingCash}
+                  className="min-h-[42px] rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
+                >
+                  {savingCash ? 'Salvando...' : 'Salvar no caixa'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal rápido de pagamento + Recibo digital */}
+      <AdminPaymentModal
+        open={Boolean(paymentTarget)}
+        target={paymentTarget}
+        sessionToken={sessionToken}
+        onClose={() => setPaymentTarget(null)}
+        onRecorded={() => {
+          void loadCash(selectedDate, true);
+        }}
+      />
+    </div>
+  );
+}

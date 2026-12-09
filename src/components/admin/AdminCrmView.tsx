@@ -1,0 +1,898 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  CalendarClock,
+  Lock,
+  MessageCircle,
+  Phone,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+  UserCheck,
+  UserX,
+  X,
+} from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import {
+  createAdminClientNote,
+  deleteAdminClientNote,
+  fetchAdminClientDetail,
+  fetchAdminCrm,
+  peekCachedAdminCrm,
+  toggleAdminClientNotePin,
+  type AdminClientDetailPayload,
+  type AdminCrmPayload,
+} from '../../services/financeService';
+import { formatPriceBRL } from '../../utils/catalog';
+import {
+  buildCrmWhatsappTemplates,
+  buildTelHref,
+  filterClientsPredictive,
+  formatMaskedCpf,
+  formatMaskedPhone,
+  type CrmClientSummary,
+} from '../../utils/crmFinance';
+import { paginateItems } from '../../utils/pagination';
+import {
+  APPOINTMENT_STATUS_LABELS,
+  formatDateBR,
+  formatTimeShort,
+} from '../../utils/scheduling';
+import { ZeroScrollPager } from '../common/ZeroScrollPager';
+
+interface AdminCrmViewProps {
+  readonly sessionToken?: string | null;
+}
+
+type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato';
+
+export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isMobile = shellMode === 'mobile';
+  const cached = peekCachedAdminCrm();
+
+  const [crmPayload, setCrmPayload] = useState<AdminCrmPayload | null>(
+    () => cached ?? null,
+  );
+  const [loading, setLoading] = useState<boolean>(!cached);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Busca preditiva fixa + filtro de status
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>(
+    'all',
+  );
+  const [page, setPage] = useState<number>(1);
+
+  // Ficha Individual da Cliente (Drawer / Modal em 4 abas)
+  const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
+    null,
+  );
+  const [dossierTab, setDossierTab] = useState<DossierTab>('dados');
+  const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
+  const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [historyPage, setHistoryPage] = useState<number>(1);
+  const [notesPage, setNotesPage] = useState<number>(1);
+
+  // Formulário de Anotações Privadas (restrito à equipe)
+  const [newNoteText, setNewNoteText] = useState<string>('');
+  const [newNotePinned, setNewNotePinned] = useState<boolean>(false);
+  const [savingNote, setSavingNote] = useState<boolean>(false);
+  const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(
+    null,
+  );
+
+  const loadCrm = useCallback(
+    async (force = false) => {
+      if (force) setRefreshing(true);
+      else if (!crmPayload) setLoading(true);
+      setErrorMsg(null);
+      try {
+        const next = await fetchAdminCrm(sessionToken, { force });
+        setCrmPayload(next);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar lista de clientes.',
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [sessionToken, crmPayload],
+  );
+
+  useEffect(() => {
+    void loadCrm(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken]);
+
+  const openDossier = async (client: CrmClientSummary) => {
+    setSelectedClient(client);
+    setDossierTab('dados');
+    setHistoryPage(1);
+    setNotesPage(1);
+    setNewNoteText('');
+    setNewNotePinned(false);
+    setConfirmDeleteNoteId(null);
+    setDetailError(null);
+    setDetailLoading(true);
+    try {
+      const data = await fetchAdminClientDetail(client.id, sessionToken);
+      setDetail(data);
+    } catch (err) {
+      setDetailError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar a ficha da cliente.',
+      );
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const refreshSelectedDossier = async () => {
+    if (!selectedClient) return;
+    try {
+      const data = await fetchAdminClientDetail(selectedClient.id, sessionToken);
+      setDetail(data);
+      void loadCrm(true);
+    } catch {
+      // silencioso
+    }
+  };
+
+  const filteredClients = useMemo(() => {
+    const base = crmPayload?.clients ?? [];
+    const byQuery = filterClientsPredictive(base, searchQuery);
+    if (statusFilter === 'all') return byQuery;
+    return byQuery.filter((c) => c.activityStatus === statusFilter);
+  }, [crmPayload?.clients, searchQuery, statusFilter]);
+
+  const activeCount = useMemo(
+    () =>
+      (crmPayload?.clients ?? []).filter((c) => c.activityStatus === 'active')
+        .length,
+    [crmPayload?.clients],
+  );
+  const inactiveCount = useMemo(
+    () =>
+      (crmPayload?.clients ?? []).filter((c) => c.activityStatus === 'inactive')
+        .length,
+    [crmPayload?.clients],
+  );
+
+  const pageSize = isMobile ? 4 : 6;
+  const pagedClients = useMemo(
+    () => paginateItems(filteredClients, page, pageSize),
+    [filteredClients, page, pageSize],
+  );
+
+  const pagedDetailHistory = useMemo(
+    () => paginateItems(detail?.appointments ?? [], historyPage, 4),
+    [detail?.appointments, historyPage],
+  );
+
+  const pagedDetailNotes = useMemo(
+    () => paginateItems(detail?.notes ?? [], notesPage, 3),
+    [detail?.notes, notesPage],
+  );
+
+  const whatsappTemplates = useMemo(() => {
+    if (!selectedClient) return [];
+    const nextApt = (detail?.appointments ?? []).find(
+      (a) => a.status === 'confirmed' || a.status === 'pending',
+    );
+    const lastPay = (detail?.payments ?? []).find((p) => p.status === 'paid');
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    return buildCrmWhatsappTemplates({
+      clientName: selectedClient.fullName,
+      clientPhone: selectedClient.phone,
+      nextAppointment: nextApt
+        ? {
+            serviceName: nextApt.serviceName,
+            scheduledDate: nextApt.scheduledDate,
+            startTime: nextApt.startTime,
+          }
+        : null,
+      lastPayment: lastPay
+        ? {
+            serviceName: lastPay.serviceName,
+            amountPaid: lastPay.amountPaid,
+            amountPending: lastPay.amountPending,
+            method: lastPay.method,
+            paymentType: lastPay.paymentType,
+          }
+        : null,
+      portalUrl: origin,
+    });
+  }, [selectedClient, detail]);
+
+  const handleSaveNote = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedClient || newNoteText.trim().length < 2) return;
+    setSavingNote(true);
+    setDetailError(null);
+    try {
+      await createAdminClientNote(
+        {
+          clientId: selectedClient.id,
+          noteText: newNoteText.trim(),
+          isPinned: newNotePinned,
+        },
+        sessionToken,
+      );
+      setNewNoteText('');
+      setNewNotePinned(false);
+      await refreshSelectedDossier();
+    } catch (err) {
+      setDetailError(
+        err instanceof Error ? err.message : 'Erro ao salvar anotação.',
+      );
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleTogglePin = async (noteId: string, currentPinned: boolean) => {
+    try {
+      await toggleAdminClientNotePin(noteId, !currentPinned, sessionToken);
+      await refreshSelectedDossier();
+    } catch {
+      // silencioso
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    try {
+      await deleteAdminClientNote(noteId, sessionToken);
+      setConfirmDeleteNoteId(null);
+      await refreshSelectedDossier();
+    } catch {
+      // silencioso
+    }
+  };
+
+  const telHref = selectedClient ? buildTelHref(selectedClient.phone) : null;
+
+  return (
+    <div
+      data-testid="admin-crm-view"
+      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
+    >
+      {/* Barra superior fixa: Título + Busca Preditiva + Filtros */}
+      <header className="flex shrink-0 flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+              CRM de Clientes
+            </h1>
+            <p className="truncate text-[11px] text-mq-muted">
+              Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadCrm(true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar CRM"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+              aria-hidden="true"
+            />
+            <span className="hidden sm:inline">Atualizar</span>
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search
+              size={15}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              data-testid="crm-search-input"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Buscar por nome, CPF ou telefone..."
+              className="h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/70 focus:border-mq-gold focus:outline-none"
+            />
+          </div>
+
+          <div className="grid shrink-0 grid-cols-3 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('all');
+                setPage(1);
+              }}
+              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'all'
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Todas ({crmPayload?.clients.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('active');
+                setPage(1);
+              }}
+              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'active'
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Ativas ({activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('inactive');
+                setPage(1);
+              }}
+              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'inactive'
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Inativas ({inactiveCount})
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="shrink-0 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Lista Paginada de Clientes */}
+      <section
+        aria-label="Lista de clientes"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 lg:p-3">
+          {loading ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+              Carregando clientes do estúdio...
+            </div>
+          ) : pagedClients.items.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
+              <Search size={20} className="text-mq-muted" aria-hidden="true" />
+              <p className="text-xs text-mq-muted">
+                Nenhuma cliente encontrada para os filtros aplicados.
+              </p>
+            </div>
+          ) : (
+            pagedClients.items.map((client) => {
+              const isActive = client.activityStatus === 'active';
+              return (
+                <div
+                  key={client.id}
+                  data-testid={`crm-client-row-${client.id}`}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-xs font-semibold text-mq-white sm:text-sm">
+                        {client.fullName}
+                      </p>
+                      <span
+                        data-testid={`crm-status-${client.id}`}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isActive
+                            ? 'border-emerald-500/45 bg-emerald-950/40 text-emerald-300'
+                            : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
+                        }`}
+                      >
+                        {isActive ? (
+                          <UserCheck size={11} aria-hidden="true" />
+                        ) : (
+                          <UserX size={11} aria-hidden="true" />
+                        )}
+                        <span>{isActive ? 'Cliente Ativa' : 'Inativa'}</span>
+                      </span>
+                    </div>
+
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-mq-muted">
+                      <span className="font-mono tabular-nums">
+                        {formatMaskedPhone(client.phone)}
+                      </span>
+                      <span className="hidden font-mono tabular-nums sm:inline">
+                        CPF: {formatMaskedCpf(client.cpf)}
+                      </span>
+                      <span>
+                        Última visita:{' '}
+                        <strong className="font-medium text-mq-white/90">
+                          {client.lastVisitDate
+                            ? formatDateBR(client.lastVisitDate)
+                            : 'Sem visitas'}
+                        </strong>
+                      </span>
+                      <span className="font-mono text-mq-gold tabular-nums">
+                        Gasto: {formatPriceBRL(client.totalSpent)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid={`crm-open-dossier-${client.id}`}
+                    onClick={() => {
+                      void openDossier(client);
+                    }}
+                    className="inline-flex min-h-[38px] shrink-0 items-center rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                  >
+                    Abrir Ficha
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <ZeroScrollPager
+          page={pagedClients.page}
+          totalPages={pagedClients.totalPages}
+          totalItems={pagedClients.totalItems}
+          startIndex={pagedClients.startIndex}
+          endIndex={pagedClients.endIndex}
+          itemLabel="clientes"
+          onPageChange={setPage}
+        />
+      </section>
+
+      {/* Gaveta Lateral (Drawer) com Ficha Individual em 4 Abas */}
+      {selectedClient && (
+        <div
+          data-testid="crm-dossier-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="crm-dossier-title"
+          className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedClient(null);
+          }}
+        >
+          <aside className="flex h-dvh w-full max-w-xl flex-col overflow-hidden border-l border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+            {/* Cabeçalho fixo do Dossiê */}
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2
+                    id="crm-dossier-title"
+                    className="truncate text-base font-semibold text-mq-white"
+                  >
+                    {selectedClient.fullName}
+                  </h2>
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      selectedClient.activityStatus === 'active'
+                        ? 'border-emerald-500/45 bg-emerald-950/40 text-emerald-300'
+                        : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
+                    }`}
+                  >
+                    {selectedClient.activityStatus === 'active'
+                      ? 'Cliente Ativa'
+                      : 'Inativa'}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                  {selectedClient.email}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-testid="crm-close-dossier-btn"
+                onClick={() => setSelectedClient(null)}
+                aria-label="Fechar ficha da cliente"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={17} aria-hidden="true" />
+              </button>
+            </header>
+
+            {/* 4 Abas fixas da Ficha */}
+            <nav
+              aria-label="Abas da ficha da cliente"
+              className="grid shrink-0 grid-cols-4 gap-1 border-b border-mq-border bg-mq-black/70 p-1.5"
+            >
+              {(
+                [
+                  { id: 'dados', label: 'Dados' },
+                  { id: 'historico', label: 'Histórico' },
+                  { id: 'anotacoes', label: 'Anotações' },
+                  { id: 'contato', label: 'Contato' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`crm-tab-${tab.id}`}
+                  onClick={() => setDossierTab(tab.id)}
+                  className={`min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
+                    dossierTab === tab.id
+                      ? 'bg-mq-gold text-mq-black'
+                      : 'text-mq-muted hover:bg-mq-charcoal hover:text-mq-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+
+            {/* Conteúdo da Aba */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
+              {detailError && (
+                <div
+                  role="alert"
+                  className="mb-3 flex items-center gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                >
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{detailError}</span>
+                </div>
+              )}
+
+              {detailLoading ? (
+                <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                  Carregando ficha completa...
+                </div>
+              ) : dossierTab === 'dados' ? (
+                /* ABA 1: DADOS CADASTRAIS + TOTAL GASTO ACUMULADO */
+                <div className="flex flex-col gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-lg border border-mq-gold/45 bg-mq-black p-3">
+                      <p className="text-[11px] text-mq-muted">
+                        Total gasto acumulado
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-mq-gold tabular-nums">
+                        {formatPriceBRL(selectedClient.totalSpent)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-mq-border bg-mq-black p-3">
+                      <p className="text-[11px] text-mq-muted">
+                        Saldo pendente
+                      </p>
+                      <p
+                        className={`mt-1 font-mono text-lg font-semibold tabular-nums ${
+                          selectedClient.totalPending > 0
+                            ? 'text-amber-300'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {formatPriceBRL(selectedClient.totalPending)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3.5 text-xs">
+                    <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                      <span className="text-mq-muted">Nome completo</span>
+                      <span className="font-semibold text-mq-white">
+                        {selectedClient.fullName}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                      <span className="text-mq-muted">CPF</span>
+                      <span className="font-mono text-mq-white tabular-nums">
+                        {formatMaskedCpf(selectedClient.cpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                      <span className="text-mq-muted">Telefone / WhatsApp</span>
+                      <span className="font-mono text-mq-white tabular-nums">
+                        {formatMaskedPhone(selectedClient.phone)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                      <span className="text-mq-muted">E-mail</span>
+                      <span className="truncate text-mq-white">
+                        {selectedClient.email}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-mq-muted">Atendimentos</span>
+                      <span className="font-mono text-mq-white tabular-nums">
+                        {selectedClient.completedAppointments} concluídos ·{' '}
+                        {selectedClient.cancelledAppointments} cancelamentos
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : dossierTab === 'historico' ? (
+                /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E CANCELAMENTOS */
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+                    {pagedDetailHistory.items.length === 0 ? (
+                      <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+                        <CalendarClock size={20} />
+                        <span>Nenhum atendimento registrado ainda.</span>
+                      </div>
+                    ) : (
+                      pagedDetailHistory.items.map((apt) => (
+                        <div
+                          key={apt.id}
+                          className="rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="truncate text-xs font-semibold text-mq-white">
+                              {apt.serviceName}
+                            </p>
+                            <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                              {formatPriceBRL(apt.price)}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
+                            <span>
+                              {formatDateBR(apt.scheduledDate)} às{' '}
+                              {formatTimeShort(apt.startTime)}
+                            </span>
+                            <span className="font-medium text-mq-white/90">
+                              {APPOINTMENT_STATUS_LABELS[apt.status]}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <ZeroScrollPager
+                    page={pagedDetailHistory.page}
+                    totalPages={pagedDetailHistory.totalPages}
+                    totalItems={pagedDetailHistory.totalItems}
+                    startIndex={pagedDetailHistory.startIndex}
+                    endIndex={pagedDetailHistory.endIndex}
+                    itemLabel="registros"
+                    onPageChange={setHistoryPage}
+                    compact
+                  />
+                </div>
+              ) : dossierTab === 'anotacoes' ? (
+                /* ABA 3: ANOTAÇÕES PRIVADAS DA EQUIPE (INVISÍVEIS AO CLIENTE) */
+                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+                  <div className="flex shrink-0 items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-2 text-[11px] text-mq-gold">
+                    <Lock size={14} className="shrink-0" aria-hidden="true" />
+                    <span>
+                      Anotações internas restritas à equipe — totalmente
+                      invisíveis para a cliente.
+                    </span>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      void handleSaveNote(e);
+                    }}
+                    className="flex shrink-0 flex-col gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5"
+                  >
+                    <textarea
+                      data-testid="crm-note-input"
+                      rows={2}
+                      maxLength={800}
+                      value={newNoteText}
+                      onChange={(e) => setNewNoteText(e.target.value)}
+                      placeholder="Preferências de blindagem, alergias, formato favorito..."
+                      className="w-full resize-none rounded-md border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-mq-muted">
+                        <input
+                          type="checkbox"
+                          checked={newNotePinned}
+                          onChange={(e) => setNewNotePinned(e.target.checked)}
+                          className="accent-mq-gold"
+                        />
+                        <span>Fixar no topo</span>
+                      </label>
+                      <button
+                        type="submit"
+                        data-testid="crm-save-note-btn"
+                        disabled={savingNote || newNoteText.trim().length < 2}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Send size={13} aria-hidden="true" />
+                        <span>{savingNote ? 'Salvando...' : 'Salvar nota'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5">
+                      {pagedDetailNotes.items.length === 0 ? (
+                        <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                          Nenhuma anotação privada registrada para esta cliente.
+                        </div>
+                      ) : (
+                        pagedDetailNotes.items.map((note) => (
+                          <div
+                            key={note.id}
+                            data-testid={`crm-note-item-${note.id}`}
+                            className={`rounded-lg border p-2.5 ${
+                              note.isPinned
+                                ? 'border-mq-gold/50 bg-mq-charcoal'
+                                : 'border-mq-border bg-mq-charcoal/70'
+                            }`}
+                          >
+                            <p className="text-xs leading-relaxed text-mq-white">
+                              {note.noteText}
+                            </p>
+                            <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-mq-muted">
+                              <span>
+                                {note.authorName ?? 'Equipe'} ·{' '}
+                                {formatDateBR(note.createdAt.slice(0, 10))}
+                              </span>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void handleTogglePin(
+                                      note.id,
+                                      note.isPinned,
+                                    );
+                                  }}
+                                  aria-label={
+                                    note.isPinned
+                                      ? 'Desafixar anotação'
+                                      : 'Fixar anotação'
+                                  }
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/60 hover:text-mq-gold"
+                                >
+                                  {note.isPinned ? (
+                                    <PinOff size={12} />
+                                  ) : (
+                                    <Pin size={12} />
+                                  )}
+                                </button>
+
+                                {confirmDeleteNoteId === note.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void handleDeleteNote(note.id);
+                                      }}
+                                      className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                                    >
+                                      Confirmar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmDeleteNoteId(null)
+                                      }
+                                      className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                                    >
+                                      Não
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmDeleteNoteId(note.id)
+                                    }
+                                    aria-label="Excluir anotação"
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-mq-border bg-mq-black text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <ZeroScrollPager
+                      page={pagedDetailNotes.page}
+                      totalPages={pagedDetailNotes.totalPages}
+                      totalItems={pagedDetailNotes.totalItems}
+                      startIndex={pagedDetailNotes.startIndex}
+                      endIndex={pagedDetailNotes.endIndex}
+                      itemLabel="notas"
+                      onPageChange={setNotesPage}
+                      compact
+                    />
+                  </div>
+                </div>
+              ) : (
+                /* ABA 4: CONTATO 1 TOQUE (LIGAÇÃO TELEFÔNICA + 3 TEMPLATES WHATSAPP BUSINESS) */
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-mq-gold/45 bg-mq-black p-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-mq-muted">
+                        Ligação direta
+                      </p>
+                      <p className="font-mono text-sm font-semibold text-mq-white tabular-nums">
+                        {formatMaskedPhone(selectedClient.phone)}
+                      </p>
+                    </div>
+                    {telHref ? (
+                      <a
+                        href={telHref}
+                        data-testid="crm-call-phone-btn"
+                        className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90"
+                      >
+                        <Phone size={14} aria-hidden="true" />
+                        <span>Ligar agora</span>
+                      </a>
+                    ) : (
+                      <span className="text-xs text-mq-muted">
+                        Telefone não informado
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                      Templates WhatsApp Business (1 toque)
+                    </p>
+                    {whatsappTemplates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black p-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-mq-white">
+                            {tpl.label}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-mq-muted">
+                            {tpl.description}
+                          </p>
+                        </div>
+                        {tpl.url ? (
+                          <a
+                            href={tpl.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid={`crm-whatsapp-${tpl.id}`}
+                            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                          >
+                            <MessageCircle size={14} aria-hidden="true" />
+                            <span>Enviar</span>
+                          </a>
+                        ) : (
+                          <span className="text-[11px] text-mq-muted">
+                            Sem número
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}

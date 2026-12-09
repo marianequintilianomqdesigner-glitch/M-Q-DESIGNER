@@ -253,7 +253,13 @@ export default async function handler(
     // Rollback seguro para impedir contas órfãs ou reutilização em corrida concorrente
     await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => undefined);
     const code = String(claimPayload.code ?? '');
-    if (code === 'invalid_or_used' || code === 'expired' || code === 'already_claimed') {
+    const errMsg = String(claimError?.message ?? '').toUpperCase();
+    if (
+      code === 'invalid_or_used' ||
+      code === 'expired' ||
+      code === 'already_claimed' ||
+      errMsg.includes('TOKEN_INVALID_OR_USED')
+    ) {
       res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
       return;
     }

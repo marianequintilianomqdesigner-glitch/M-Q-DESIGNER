@@ -12,6 +12,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  ReceiptText,
   RefreshCw,
   Search,
   Sun,
@@ -67,6 +68,10 @@ import {
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { ZeroScrollPager } from '../common/ZeroScrollPager';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
+import {
+  AdminPaymentModal,
+  type PaymentModalTarget,
+} from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
 
 type AgendaViewMode = 'day' | 'week' | 'shifts' | 'renewals';
@@ -172,12 +177,22 @@ export function AdminAppointmentsManager({
     readonly bookingCode?: string;
   } | null>(null);
 
-  // Modal de pré-cadastro rápido (Clientes)
+  // Modal de pré-cadastro rápido (Clientes) + edição/exclusão inline sem dialogs nativos
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
   const [preRegFirstName, setPreRegFirstName] = useState<string>('');
   const [preRegPhone, setPreRegPhone] = useState<string>('');
   const [preRegSaving, setPreRegSaving] = useState<boolean>(false);
   const [preRegError, setPreRegError] = useState<string | null>(null);
+  const [editingPreRegId, setEditingPreRegId] = useState<string | null>(null);
+  const [editingPreRegName, setEditingPreRegName] = useState<string>('');
+  const [editingPreRegPhone, setEditingPreRegPhone] = useState<string>('');
+  const [confirmDeletePreRegId, setConfirmDeletePreRegId] = useState<
+    string | null
+  >(null);
+
+  // Modal rápido de pagamento (Etapa 4/5)
+  const [paymentModalTarget, setPaymentModalTarget] =
+    useState<PaymentModalTarget | null>(null);
 
   // Modal de reagendamento com atraso para solicitação de renovação
   const [rescheduleRenewalTarget, setRescheduleRenewalTarget] =
@@ -609,35 +624,46 @@ export function AdminAppointmentsManager({
     }
   };
 
-  const handleEditPreRegistered = async (pre: PreRegisteredClientRecord) => {
+  const startInlineEditPreRegistered = (pre: PreRegisteredClientRecord) => {
     if (!pre || pre.claimedUserId) return;
-    const nextName = window.prompt(
-      'Primeiro nome da cliente:',
-      pre.firstName,
-    );
-    if (nextName === null) return;
-    const nextPhone = window.prompt(
-      'WhatsApp com DDD:',
-      pre.phone,
-    );
-    if (nextPhone === null) return;
+    setConfirmDeletePreRegId(null);
+    setPreRegError(null);
+    setEditingPreRegId(pre.id);
+    setEditingPreRegName(pre.firstName);
+    setEditingPreRegPhone(pre.phone);
+  };
+
+  const handleSaveInlinePreRegistered = async (
+    pre: PreRegisteredClientRecord,
+  ) => {
+    if (!pre || pre.claimedUserId) return;
+    const cleanName = editingPreRegName.trim();
+    const cleanPhone = formatPhone(editingPreRegPhone);
+    if (cleanName.length < 2) {
+      setPreRegError('Informe o primeiro nome da cliente (mínimo 2 letras).');
+      return;
+    }
+    if (!isValidPhone(cleanPhone)) {
+      setPreRegError('Informe um WhatsApp válido com DDD.');
+      return;
+    }
 
     setBusyRowId(pre.id);
+    setPreRegError(null);
     setFeedback(null);
     try {
       await updateAdminPreRegisteredClient(sessionToken, {
         preRegisteredClientId: pre.id,
-        firstName: nextName.trim(),
-        phone: formatPhone(nextPhone),
+        firstName: cleanName,
+        phone: cleanPhone,
       });
+      setEditingPreRegId(null);
       setFeedback({ type: 'success', message: 'Pré-cadastro atualizado.' });
-      await loadData();
+      await loadData({ forceRefresh: true });
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
-      });
+      setPreRegError(
+        err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
+      );
     } finally {
       setBusyRowId(null);
     }
@@ -645,23 +671,21 @@ export function AdminAppointmentsManager({
 
   const handleDeletePreRegistered = async (pre: PreRegisteredClientRecord) => {
     if (!pre || pre.claimedUserId) return;
-    const confirmed = window.confirm(
-      `Excluir o pré-cadastro de ${pre.firstName}? Esta ação não pode ser desfeita.`,
-    );
-    if (!confirmed) return;
-
     setBusyRowId(pre.id);
+    setPreRegError(null);
     setFeedback(null);
     try {
       await deleteAdminPreRegisteredClient(sessionToken, pre.id);
+      setConfirmDeletePreRegId(null);
+      if (editingPreRegId === pre.id) {
+        setEditingPreRegId(null);
+      }
       setFeedback({ type: 'success', message: 'Pré-cadastro excluído.' });
-      await loadData();
+      await loadData({ forceRefresh: true });
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
-      });
+      setPreRegError(
+        err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
+      );
     } finally {
       setBusyRowId(null);
     }
@@ -1638,6 +1662,27 @@ export function AdminAppointmentsManager({
                               )}
                               <button
                                 type="button"
+                                onClick={() =>
+                                  setPaymentModalTarget({
+                                    appointmentId: item.id,
+                                    clientId: item.clientId,
+                                    clientName: item.clientName ?? 'Cliente',
+                                    clientPhone: item.clientPhone,
+                                    serviceName: item.serviceName,
+                                    scheduledDate: item.scheduledDate,
+                                    startTime: item.startTime,
+                                    bookingCode: item.bookingCode,
+                                    totalPrice: item.price,
+                                  })
+                                }
+                                aria-label={`Lançar pagamento de ${item.clientName ?? 'cliente'}`}
+                                title="Lançar pagamento"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                              >
+                                <ReceiptText size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditModal(item)}
                                 aria-label={`Editar reserva ${item.serviceName}`}
                                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
@@ -2379,62 +2424,145 @@ export function AdminAppointmentsManager({
                       Nenhum pré-cadastro criado ainda.
                     </p>
                   ) : (
-                    preRegisteredClients.slice(0, 8).map((pre) => (
-                      <div
-                        key={pre.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-mq-white">
-                            {pre.firstName}
-                          </p>
-                          <p className="font-mono text-[11px] text-mq-muted">
-                            {pre.phone}
-                          </p>
+                    preRegisteredClients.slice(0, 8).map((pre) => {
+                      const isEditing = editingPreRegId === pre.id;
+                      const isConfirmingDelete = confirmDeletePreRegId === pre.id;
+                      return (
+                        <div
+                          key={pre.id}
+                          data-testid={`prereg-row-${pre.id}`}
+                          className="rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                        >
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <input
+                                  type="text"
+                                  data-testid={`prereg-edit-name-${pre.id}`}
+                                  value={editingPreRegName}
+                                  onChange={(e) =>
+                                    setEditingPreRegName(e.target.value)
+                                  }
+                                  placeholder="Primeiro nome"
+                                  className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                                />
+                                <input
+                                  type="tel"
+                                  data-testid={`prereg-edit-phone-${pre.id}`}
+                                  value={editingPreRegPhone}
+                                  onChange={(e) =>
+                                    setEditingPreRegPhone(
+                                      formatPhone(e.target.value),
+                                    )
+                                  }
+                                  placeholder="(69) 99999-0000"
+                                  className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPreRegId(null)}
+                                  className="rounded-md border border-mq-border px-2.5 py-1 text-[11px] text-mq-muted hover:text-mq-white"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`prereg-save-edit-${pre.id}`}
+                                  disabled={busyRowId === pre.id}
+                                  onClick={() => {
+                                    void handleSaveInlinePreRegistered(pre);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-mq-gold px-2.5 py-1 text-[11px] font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
+                                >
+                                  <Check size={12} aria-hidden="true" />
+                                  <span>Salvar</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-mq-white">
+                                  {pre.firstName}
+                                </p>
+                                <p className="font-mono text-[11px] text-mq-muted">
+                                  {pre.phone}
+                                </p>
+                              </div>
+                              {pre.claimedUserId ? (
+                                <span className="text-[10px] font-semibold text-emerald-300">
+                                  Ativada
+                                </span>
+                              ) : isConfirmingDelete ? (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    data-testid={`prereg-confirm-delete-${pre.id}`}
+                                    disabled={busyRowId === pre.id}
+                                    onClick={() => {
+                                      void handleDeletePreRegistered(pre);
+                                    }}
+                                    className="rounded-md border border-red-400/60 bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
+                                  >
+                                    Confirmar exclusão
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmDeletePreRegId(null)
+                                    }
+                                    className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={busyRowId === pre.id}
+                                    onClick={() => {
+                                      setPreRegModalOpen(false);
+                                      openCreateModal(pre.id);
+                                    }}
+                                    className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                                  >
+                                    Agendar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`prereg-edit-btn-${pre.id}`}
+                                    disabled={busyRowId === pre.id}
+                                    onClick={() =>
+                                      startInlineEditPreRegistered(pre)
+                                    }
+                                    aria-label={`Editar pré-cadastro de ${pre.firstName}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
+                                  >
+                                    <Pencil size={12} aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`prereg-delete-btn-${pre.id}`}
+                                    disabled={busyRowId === pre.id}
+                                    onClick={() => {
+                                      setEditingPreRegId(null);
+                                      setConfirmDeletePreRegId(pre.id);
+                                    }}
+                                    aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                                  >
+                                    <Trash2 size={12} aria-hidden="true" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        {pre.claimedUserId ? (
-                          <span className="text-[10px] font-semibold text-emerald-300">
-                            Ativada
-                          </span>
-                        ) : (
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={busyRowId === pre.id}
-                              onClick={() => {
-                                setPreRegModalOpen(false);
-                                openCreateModal(pre.id);
-                              }}
-                              className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                            >
-                              Agendar
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyRowId === pre.id}
-                              onClick={() => {
-                                void handleEditPreRegistered(pre);
-                              }}
-                              aria-label={`Editar pré-cadastro de ${pre.firstName}`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
-                            >
-                              <Pencil size={12} aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyRowId === pre.id}
-                              onClick={() => {
-                                void handleDeletePreRegistered(pre);
-                              }}
-                              aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                            >
-                              <Trash2 size={12} aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -2573,6 +2701,13 @@ export function AdminAppointmentsManager({
           onClose={() => setWhatsappModal(null)}
         />
       )}
+
+      <AdminPaymentModal
+        open={Boolean(paymentModalTarget)}
+        target={paymentModalTarget}
+        sessionToken={sessionToken}
+        onClose={() => setPaymentModalTarget(null)}
+      />
     </div>
   );
 }

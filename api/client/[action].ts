@@ -254,6 +254,11 @@ export default async function handler(
     return;
   }
 
+  if (action === 'payments') {
+    await handleClientPayments(req, res);
+    return;
+  }
+
   res.status(404).json({ error: 'Ação não encontrada para este recurso.' });
 }
 
@@ -2184,5 +2189,113 @@ async function handleCompleteAuthAction(
     role,
     redirectPath,
     message: successMessages[actionType],
+  });
+}
+
+/**
+ * GET /api/client/payments
+ * Retorna estritamente os pagamentos efetuados (`status = 'paid'`) pertencentes
+ * ao titular autenticado (`client_id = user.id`). Jamais consulta `client_notes`
+ * ou `cash_transactions`.
+ */
+async function handleClientPayments(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para consultar seus recibos.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de recibos indisponível no servidor.',
+    });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const { data: paymentRows, error: payError } = await supabaseAdmin
+    .from('payments')
+    .select(
+      'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at',
+    )
+    .eq('client_id', userId)
+    .eq('status', 'paid')
+    .order('paid_at', { ascending: false })
+    .limit(60);
+
+  if (payError) {
+    res.status(500).json({ error: 'Não foi possível carregar seus recibos.' });
+    return;
+  }
+
+  const appointmentIds = Array.from(
+    new Set(
+      (paymentRows ?? [])
+        .map((r) => r.appointment_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  );
+
+  const aptMap = new Map<
+    string,
+    { serviceName: string; scheduledDate: string; startTime: string; bookingCode: string }
+  >();
+
+  if (appointmentIds.length > 0) {
+    const { data: aptRows } = await supabaseAdmin
+      .from('appointments')
+      .select('id, service_name, scheduled_date, start_time, booking_code')
+      .eq('client_id', userId)
+      .in('id', appointmentIds);
+
+    for (const row of aptRows ?? []) {
+      aptMap.set(row.id, {
+        serviceName: row.service_name ?? 'Atendimento',
+        scheduledDate: row.scheduled_date ?? '',
+        startTime: String(row.start_time ?? '').slice(0, 5),
+        bookingCode: row.booking_code ?? '',
+      });
+    }
+  }
+
+  const receipts = (paymentRows ?? []).map((row) => {
+    const apt = row.appointment_id ? aptMap.get(row.appointment_id) : undefined;
+    return {
+      id: row.id,
+      appointmentId: row.appointment_id,
+      method: row.method,
+      paymentType: row.payment_type,
+      status: row.status,
+      amountPaid: Number(row.amount_paid ?? 0),
+      amountPending: Number(row.amount_pending ?? 0),
+      paidAt: row.paid_at,
+      serviceName: apt?.serviceName ?? 'Atendimento no estúdio',
+      scheduledDate: apt?.scheduledDate ?? '',
+      startTime: apt?.startTime ?? '',
+      bookingCode: apt?.bookingCode ?? '',
+    };
+  });
+
+  res.status(200).json({
+    ok: true,
+    receipts,
   });
 }

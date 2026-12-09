@@ -1812,6 +1812,7 @@ export async function createAdminAppointment(
     throw new Error(data.error ?? 'Não foi possível criar o agendamento.');
   }
 
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
 }
 
@@ -1879,6 +1880,7 @@ export async function updateAdminAppointment(
     throw new Error(data.error ?? 'Não foi possível atualizar o agendamento.');
   }
 
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
 }
 

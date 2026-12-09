@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import healthHandler from './api/health.ts';
 import adminActionHandler from './api/admin/[action].ts';
 import adminServicesHandler from './api/admin/services.ts';
+import adminFinanceHandler from './api/admin/finance.ts';
 import clientActionHandler from './api/client/[action].ts';
 import whatsappDispatchHandler from './api/whatsapp/dispatch.ts';
 import preRegCreateTokenHandler from './api/pre-registration/create-token.ts';
@@ -39,6 +40,9 @@ async function startServer() {
   });
   app.all('/api/admin/services', async (req, res) => {
     await adminServicesHandler(req, res);
+  });
+  app.all('/api/admin/finance', async (req, res) => {
+    await adminFinanceHandler(req, res);
   });
   app.all('/api/admin/:action', async (req, res) => {
     req.query = { ...req.query, action: String(req.params.action) };

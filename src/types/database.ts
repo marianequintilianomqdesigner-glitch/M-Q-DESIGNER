@@ -42,7 +42,13 @@ export type AppointmentBookingOrigin =
   | 'missed_deadline_queue'
   | 'admin_manual'
   | 'admin_pre_registered'
+  | 'admin_for_registered'
+  | 'admin_for_preregistered'
   | 'renewal_rescheduled';
+export type PaymentMethod = 'cash' | 'pix' | 'card';
+export type PaymentType = 'full' | 'partial' | 'deposit';
+export type PaymentStatus = 'paid' | 'pending' | 'refunded';
+export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
   | 'confirmed'
@@ -496,6 +502,72 @@ export interface Database {
           created_at?: string;
         }
       >;
+      client_notes: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          author_id: string | null;
+          note_text: string;
+          is_pinned: boolean;
+          created_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          author_id?: string | null;
+          note_text: string;
+          is_pinned?: boolean;
+          created_at?: string;
+        }
+      >;
+      payments: TableSchema<
+        {
+          id: string;
+          appointment_id: string | null;
+          client_id: string | null;
+          method: PaymentMethod;
+          payment_type: PaymentType;
+          status: PaymentStatus;
+          amount_paid: number;
+          amount_pending: number;
+          notes: string | null;
+          paid_at: string;
+        },
+        {
+          id?: string;
+          appointment_id?: string | null;
+          client_id?: string | null;
+          method: PaymentMethod;
+          payment_type: PaymentType;
+          status?: PaymentStatus;
+          amount_paid: number;
+          amount_pending?: number;
+          notes?: string | null;
+          paid_at?: string;
+        }
+      >;
+      cash_transactions: TableSchema<
+        {
+          id: string;
+          type: CashTransactionType;
+          category: string;
+          description: string;
+          amount: number;
+          transaction_date: string;
+          created_by: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          type: CashTransactionType;
+          category: string;
+          description: string;
+          amount: number;
+          transaction_date?: string;
+          created_by?: string | null;
+          created_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {
@@ -646,6 +718,13 @@ export interface Database {
           p_appointment_date: string;
           p_start_time: string;
           p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      get_dashboard_metrics: {
+        Args: {
+          p_start_date: string;
+          p_end_date: string;
         };
         Returns: Json;
       };

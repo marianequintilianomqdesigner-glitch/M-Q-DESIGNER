@@ -100,6 +100,37 @@ function mapAppointmentEngineFailure(code: unknown): {
         message:
           'Já existe um atendimento ativo neste horário. Escolha outro horário.',
       };
+    case 'blocked':
+      return {
+        status: 409,
+        message: 'Este horário está bloqueado na agenda do estúdio.',
+      };
+    case 'outside_availability':
+      return {
+        status: 409,
+        message:
+          'Horário fora dos períodos configurados (Manhã, Tarde ou Noite). Ajuste o horário ou habilite o turno em Horários.',
+      };
+    case 'past_time':
+      return {
+        status: 400,
+        message: 'Escolha um horário futuro para a data de hoje.',
+      };
+    case 'invalid_date':
+      return {
+        status: 400,
+        message: 'Não é possível agendar em uma data passada.',
+      };
+    case 'client_not_found':
+      return {
+        status: 404,
+        message: 'Cliente selecionada não encontrada.',
+      };
+    case 'pre_client_not_found':
+      return {
+        status: 404,
+        message: 'Pré-cadastro não encontrado ou já convertido em conta ativa.',
+      };
     case 'invalid_status':
       return { status: 400, message: 'Status de agendamento inválido.' };
     case 'invalid_time':
@@ -568,6 +599,26 @@ export default async function handler(
 
       const normalizedPhone = formatPhone(phoneDigits);
 
+      // Evita duplicação de pré-cadastro pendente com o mesmo WhatsApp (índice único no banco)
+      const { data: existingPending } = await supabaseAdmin
+        .from('pre_registered_clients')
+        .select('*')
+        .eq('phone', normalizedPhone)
+        .is('claimed_user_id', null)
+        .maybeSingle();
+
+      if (existingPending) {
+        const normalizedExisting = normalizePreRegisteredClientDbRow(
+          existingPending as Record<string, unknown>,
+        );
+        res.status(200).json({
+          ok: true,
+          reused: true,
+          preRegisteredClient: normalizedExisting,
+        });
+        return;
+      }
+
       const { data: createdPre, error: preErr } = await supabaseAdmin
         .from('pre_registered_clients')
         .insert({
@@ -579,7 +630,14 @@ export default async function handler(
         .single();
 
       if (preErr || !createdPre) {
-        res.status(500).json({ error: 'Não foi possível criar o pré-cadastro rápido.' });
+        const isDuplicate =
+          (preErr?.code ?? '') === '23505' ||
+          (preErr?.message ?? '').toLowerCase().includes('duplicate');
+        res.status(isDuplicate ? 409 : 500).json({
+          error: isDuplicate
+            ? 'Já existe um pré-cadastro pendente com este WhatsApp. Selecione-o na lista ou edite o cadastro existente.'
+            : 'Não foi possível criar o pré-cadastro rápido.',
+        });
         return;
       }
 
@@ -806,6 +864,14 @@ export default async function handler(
         res.status(400).json({ error: 'O horário de término deve ser maior que o início.' });
         return;
       }
+
+      // Garante que os turnos ativos (Manhã, Tarde, Noite) estejam sincronizados em availability_periods
+      // antes de a RPC `admin_create_appointment` executar `mq_slot_check`.
+      const normalizedSettings = await getCachedNormalizedSettingsRow(supabaseAdmin);
+      await syncAvailabilityPeriodsFromSettings(
+        supabaseAdmin,
+        businessSettingsRowToData(normalizedSettings),
+      ).catch(() => undefined);
 
       // Usa a RPC `admin_create_appointment` (suporta tanto cliente cadastrada quanto pré-cadastrada)
       let rpcData: unknown = null;
