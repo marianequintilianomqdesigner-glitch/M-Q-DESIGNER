@@ -12,6 +12,7 @@ import {
   filterSlotsByBlocks,
   generateAvailableSlots,
   getLocalIsoDate,
+  getManausMinutesNow,
   normalizeTimeHHMM,
   rangesOverlap,
   timeToMinutes,
@@ -646,7 +647,7 @@ export async function fetchDateAvailability(date: string): Promise<{
       .filter(
         (item) =>
           item.scheduledDate === date &&
-          ['pending', 'confirmed', 'completed'].includes(item.status),
+          ['pending', 'confirmed', 'in_progress'].includes(item.status),
       )
       .map((item) => ({ startTime: item.startTime, endTime: item.endTime }));
     return { settings: { ...previewSettingsStore }, occupied };
@@ -708,20 +709,23 @@ export async function fetchServiceAvailableSlots(params: {
         (item) =>
           item.scheduledDate === params.date &&
           item.id !== params.excludeAppointmentId &&
-          ['pending', 'confirmed', 'completed'].includes(item.status),
+          ['pending', 'confirmed', 'in_progress'].includes(item.status),
       )
       .map((item) => ({ startTime: item.startTime, endTime: item.endTime }));
 
     const todayIso = getLocalIsoDate();
     const minStartMinutes =
       params.date === todayIso
-        ? new Date().getHours() * 60 + new Date().getMinutes() + 15
+        ? getManausMinutesNow()
         : undefined;
 
     const rawSlots = generateAvailableSlots({
       settings: previewSettingsStore,
       durationMinutes: params.durationMinutes ?? 60,
-      bufferMinutes: params.bufferMinutes ?? 15,
+      bufferMinutes:
+        previewSettingsStore.slotIntervalMinutes === 0
+          ? 0
+          : (params.bufferMinutes ?? 15),
       allowedPeriods:
         params.allowedPeriods && params.allowedPeriods.length > 0
           ? params.allowedPeriods
@@ -840,7 +844,7 @@ export async function syncOverdueAppointments(
   if (!client && !adminSessionToken) {
     const now = new Date();
     const todayIso = getLocalIsoDate(now);
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const nowMinutes = getManausMinutesNow(now);
     const tolerance = previewSettingsStore.lateToleranceMinutes ?? 15;
     let count = 0;
 
@@ -1007,7 +1011,7 @@ export async function createClientAppointment(input: {
     const hasConflict = previewAppointmentsStore.some((item) => {
       if (
         item.scheduledDate !== input.scheduledDate ||
-        !['pending', 'confirmed', 'completed'].includes(item.status)
+        !['pending', 'confirmed', 'in_progress'].includes(item.status)
       ) {
         return false;
       }

@@ -33,13 +33,20 @@ export interface DispatchPushResponse {
   readonly error?: string;
 }
 
-let cachedRuntimeVapidKey: string | null | undefined;
+let cachedRuntimeVapidKey: string | null = null;
+
+function sanitizeVapidKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
 
 export async function resolvePublicVapidKey(): Promise<string | null> {
-  if (appEnv.vapidPublicKey) {
-    return appEnv.vapidPublicKey;
+  const fromBuild = sanitizeVapidKey(appEnv.vapidPublicKey);
+  if (fromBuild) {
+    return fromBuild;
   }
-  if (cachedRuntimeVapidKey !== undefined) {
+  if (cachedRuntimeVapidKey) {
     return cachedRuntimeVapidKey;
   }
   if (typeof window === 'undefined') {
@@ -49,20 +56,19 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
     const response = await fetch('/api/client/config', {
       method: 'GET',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {
-      cachedRuntimeVapidKey = null;
       return null;
     }
     const data = (await response.json()) as { vapidPublicKey?: string | null };
-    cachedRuntimeVapidKey =
-      typeof data.vapidPublicKey === 'string' && data.vapidPublicKey.trim()
-        ? data.vapidPublicKey.trim()
-        : null;
-    return cachedRuntimeVapidKey;
+    const resolved = sanitizeVapidKey(data.vapidPublicKey);
+    if (resolved) {
+      cachedRuntimeVapidKey = resolved;
+    }
+    return resolved;
   } catch {
-    cachedRuntimeVapidKey = null;
     return null;
   }
 }

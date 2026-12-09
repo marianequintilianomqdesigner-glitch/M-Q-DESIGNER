@@ -87,22 +87,31 @@ function isSameOriginMutation(req: ApiRequest): boolean {
   }
 }
 
+function cleanEnv(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 function resolveVapidConfig(): {
   readonly subject: string;
   readonly publicKey: string;
   readonly privateKey: string;
 } | null {
-  const publicKey = (
+  const publicKey = cleanEnv(
     process.env.VAPID_PUBLIC_KEY ??
-    process.env.VITE_VAPID_PUBLIC_KEY ??
-    ''
-  ).trim();
-  const privateKey = (process.env.VAPID_PRIVATE_KEY ?? '').trim();
-  const rawSubject = (process.env.VAPID_SUBJECT ?? '').trim();
+      process.env.VITE_VAPID_PUBLIC_KEY ??
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ??
+      process.env.PUBLIC_VAPID_KEY ??
+      process.env.WEB_PUSH_PUBLIC_KEY,
+  );
+  const privateKey = cleanEnv(
+    process.env.VAPID_PRIVATE_KEY ?? process.env.WEB_PUSH_PRIVATE_KEY,
+  );
+  const rawSubject = cleanEnv(process.env.VAPID_SUBJECT);
   const subject =
     rawSubject ||
-    (process.env.GMAIL_SMTP_USER?.trim()
-      ? `mailto:${process.env.GMAIL_SMTP_USER.trim()}`
+    (cleanEnv(process.env.GMAIL_SMTP_USER)
+      ? `mailto:${cleanEnv(process.env.GMAIL_SMTP_USER)}`
       : 'mailto:contato@mqdesigner.com.br');
 
   if (!publicKey || !privateKey) {

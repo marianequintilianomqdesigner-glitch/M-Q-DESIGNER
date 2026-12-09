@@ -62,10 +62,10 @@ function isSameOriginMutation(req: ApiRequest): boolean {
   }
 }
 
-function getSaoPauloTodayDate(): Date {
+function getManausTodayDate(): Date {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
+      timeZone: 'America/Manaus',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -196,7 +196,7 @@ async function handleAdminFinance(
 
   // ======================== GET ========================
   if (method === 'GET') {
-    const todayDate = getSaoPauloTodayDate();
+    const todayDate = getManausTodayDate();
     const todayIso = getLocalIsoDate(todayDate);
     const weekRange = getCurrentWeekRangeIso(todayDate);
 
@@ -957,7 +957,7 @@ async function handleAdminFinance(
         typeof body.transactionDate === 'string' ? body.transactionDate.trim() : '';
       const transactionDate = isValidIsoDate(rawDate)
         ? rawDate
-        : getLocalIsoDate(getSaoPauloTodayDate());
+        : getLocalIsoDate(getManausTodayDate());
 
       if (!txType) {
         res.status(400).json({ error: 'Selecione Entrada ou Saída.' });

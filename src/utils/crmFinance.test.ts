@@ -206,7 +206,7 @@ test('buildDigitalPaymentReceiptText and buildCrmWhatsappTemplates format clean 
 
   assert.equal(buildTelHref('(69) 99111-2222'), 'tel:+5569991112222');
 
-  const weekRange = getCurrentWeekRangeIso(new Date(2026, 11, 9)); // Wed Dec 9 2026
+  const weekRange = getCurrentWeekRangeIso(new Date('2026-12-09T16:00:00.000Z')); // Qua 09/12/2026 12:00 Manaus
   assert.equal(weekRange.startIso, '2026-12-07');
   assert.equal(weekRange.endIso, '2026-12-09');
 });

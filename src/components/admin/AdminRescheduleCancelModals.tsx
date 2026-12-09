@@ -95,7 +95,7 @@ export function AdminRescheduleModal({
       date: newDate,
       serviceId: appointment.serviceId ?? 'custom-service',
       durationMinutes: appointment.durationMinutes,
-      bufferMinutes: 15,
+      bufferMinutes: settings.slotIntervalMinutes === 0 ? 0 : 15,
       allowedPeriods: ['morning', 'afternoon', 'night'],
       excludeAppointmentId: appointment.id,
     })
@@ -252,7 +252,7 @@ export function AdminRescheduleModal({
         }
       }}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-mq-gold">
@@ -280,157 +280,171 @@ export function AdminRescheduleModal({
 
         {!completed ? (
           <>
-            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3.5 px-4 py-3.5 sm:px-5">
-              {/* Resumo do horário atual */}
-              <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-mq-muted">Horário atual:</span>
-                  <span className="font-mono font-semibold text-mq-white tabular-nums">
-                    {formatDateBR(appointment.scheduledDate)} às{' '}
-                    {appointment.startTime}–{appointment.endTime}
-                  </span>
-                </div>
-                {appointment.isPreRegistered && (
-                  <p className="mt-1.5 text-[11px] text-mq-gold">
-                    Cliente pré-cadastrada: ao confirmar, o link anterior será
-                    revogado e um novo link individual será gerado automaticamente.
-                  </p>
-                )}
-              </div>
-
+            <div className="mq-scroll-isolated min-h-0 flex-1 px-4 py-4 sm:px-5">
               {submitError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                  className="mb-3.5 flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
                 >
                   <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
                   <span>{submitError}</span>
                 </div>
               )}
 
-              {/* Data + Turno */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="reschedule-new-date"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Nova Data
-                  </label>
-                  <input
-                    id="reschedule-new-date"
-                    data-testid="reschedule-date-input"
-                    type="date"
-                    min={todayIso}
-                    value={newDate}
-                    onChange={(event) => setNewDate(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <span className="block text-xs font-medium text-mq-white">
-                    Período
-                  </span>
-                  <div className="mt-1 grid grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-black p-1">
-                    {PERIOD_OPTIONS.map((opt) => {
-                      const Icon = opt.icon;
-                      const active = selectedPeriod === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setSelectedPeriod(opt.id)}
-                          className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors ${
-                            active
-                              ? 'bg-mq-gold text-mq-black'
-                              : 'text-mq-muted hover:text-mq-white'
-                          }`}
-                        >
-                          <Icon size={11} aria-hidden="true" />
-                          <span>{opt.label}</span>
-                          <span className="font-mono text-[10px] opacity-80">
-                            ({periodCounts[opt.id]})
-                          </span>
-                        </button>
-                      );
-                    })}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+                {/* Coluna esquerda: Resumo atual, Nova Data e Turnos */}
+                <div className="space-y-3.5 md:col-span-5">
+                  <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-3 text-xs">
+                    <p className="text-[11px] font-medium text-mq-muted">
+                      Agendamento atual
+                    </p>
+                    <p className="mt-1 font-mono text-sm font-semibold text-mq-white tabular-nums">
+                      {formatDateBR(appointment.scheduledDate)} · {appointment.startTime}–{appointment.endTime}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-mq-muted">
+                      Duração: {appointment.durationMinutes} min
+                    </p>
+                    {appointment.isPreRegistered && (
+                      <p className="mt-2 border-t border-mq-border/70 pt-2 text-[11px] leading-relaxed text-mq-gold">
+                        Cliente pré-cadastrada: o link anterior será revogado e um
+                        novo link individual será gerado ao confirmar.
+                      </p>
+                    )}
                   </div>
-                </div>
-              </div>
 
-              {/* Slots livres calculados por get_available_slots */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-mq-white">
-                    Horários livres em {formatDateBR(newDate)} (
-                    {SERVICE_PERIOD_LABELS[selectedPeriod]})
-                  </span>
-                  {selectedSlot && (
-                    <span className="font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
-                      Selecionado: {selectedSlot.startTime}–{selectedSlot.endTime}
+                  <div>
+                    <label
+                      htmlFor="reschedule-new-date"
+                      className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
+                    >
+                      <CalendarClock size={13} className="text-mq-gold" aria-hidden="true" />
+                      <span>Nova Data</span>
+                    </label>
+                    <input
+                      id="reschedule-new-date"
+                      data-testid="reschedule-date-input"
+                      type="date"
+                      min={todayIso}
+                      value={newDate}
+                      onChange={(event) => setNewDate(event.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-mq-white">
+                      Período de atendimento
                     </span>
-                  )}
-                </div>
-
-                <div className="mt-1.5 rounded-lg border border-mq-border bg-mq-black p-2.5">
-                  {loadingSlots ? (
-                    <div className="flex h-24 items-center justify-center gap-2 text-xs text-mq-muted">
-                      <Loader2 size={14} className="animate-spin text-mq-gold" />
-                      <span>Buscando horários livres...</span>
-                    </div>
-                  ) : slotsError ? (
-                    <p className="py-4 text-center text-xs text-red-300">
-                      {slotsError}
-                    </p>
-                  ) : visibleSlots.length === 0 ? (
-                    <p className="py-4 text-center text-xs text-mq-muted">
-                      Nenhum horário disponível neste turno. Experimente outro
-                      turno ou outra data.
-                    </p>
-                  ) : (
-                    <div className="grid max-h-36 grid-cols-3 gap-1.5 overflow-y-auto sm:grid-cols-4">
-                      {visibleSlots.map((slot) => {
-                        const isSelected =
-                          selectedSlot?.startTime === slot.startTime;
+                    <div className="mt-1.5 grid grid-cols-3 gap-1.5 md:grid-cols-1">
+                      {PERIOD_OPTIONS.map((opt) => {
+                        const Icon = opt.icon;
+                        const active = selectedPeriod === opt.id;
+                        const count = periodCounts[opt.id];
                         return (
                           <button
-                            key={`${slot.period}-${slot.startTime}`}
+                            key={opt.id}
                             type="button"
-                            data-testid="reschedule-slot-btn"
-                            onClick={() => setSelectedSlot(slot)}
-                            className={`h-9 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
-                              isSelected
+                            onClick={() => setSelectedPeriod(opt.id)}
+                            className={`flex h-10 items-center justify-between gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                              active
                                 ? 'border-mq-gold bg-mq-gold text-mq-black'
-                                : 'border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/70 hover:text-mq-gold'
+                                : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
                             }`}
                           >
-                            {slot.startTime}
+                            <span className="inline-flex items-center gap-1.5">
+                              <Icon size={13} aria-hidden="true" />
+                              <span>{opt.label}</span>
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                                active
+                                  ? 'bg-mq-black/15 text-mq-black'
+                                  : 'bg-mq-charcoal text-mq-muted'
+                              }`}
+                            >
+                              {count}
+                            </span>
                           </button>
                         );
                       })}
                     </div>
-                  )}
+                  </div>
                 </div>
-              </div>
 
-              {/* Motivo opcional */}
-              <div>
-                <label
-                  htmlFor="reschedule-reason"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Motivo ou observação (opcional)
-                </label>
-                <input
-                  id="reschedule-reason"
-                  type="text"
-                  maxLength={200}
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
-                  placeholder="Ex.: Ajuste de agenda combinado com a cliente"
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
+                {/* Coluna direita: Grade espaçosa de horários livres + Motivo */}
+                <div className="flex flex-col gap-3.5 md:col-span-7">
+                  <div className="flex flex-1 flex-col">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-mq-white">
+                        Horários livres em {formatDateBR(newDate)} ({SERVICE_PERIOD_LABELS[selectedPeriod]})
+                      </span>
+                      {selectedSlot && (
+                        <span className="rounded-md border border-mq-gold/50 bg-mq-gold/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums">
+                          {selectedSlot.startTime}–{selectedSlot.endTime}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-1.5 flex-1 rounded-lg border border-mq-border bg-mq-black p-3">
+                      {loadingSlots ? (
+                        <div className="flex h-36 items-center justify-center gap-2 text-xs text-mq-muted">
+                          <Loader2 size={15} className="animate-spin text-mq-gold" />
+                          <span>Buscando horários livres...</span>
+                        </div>
+                      ) : slotsError ? (
+                        <p className="py-6 text-center text-xs text-red-300">
+                          {slotsError}
+                        </p>
+                      ) : visibleSlots.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-mq-muted">
+                          Nenhum horário disponível neste turno. Experimente outro
+                          turno ou outra data.
+                        </p>
+                      ) : (
+                        <div className="grid max-h-52 grid-cols-3 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-4">
+                          {visibleSlots.map((slot) => {
+                            const isSelected =
+                              selectedSlot?.startTime === slot.startTime;
+                            return (
+                              <button
+                                key={`${slot.period}-${slot.startTime}`}
+                                type="button"
+                                data-testid="reschedule-slot-btn"
+                                onClick={() => setSelectedSlot(slot)}
+                                className={`h-10 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
+                                  isSelected
+                                    ? 'border-mq-gold bg-mq-gold text-mq-black'
+                                    : 'border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/70 hover:text-mq-gold'
+                                }`}
+                              >
+                                {slot.startTime}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Motivo opcional */}
+                  <div>
+                    <label
+                      htmlFor="reschedule-reason"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Motivo ou observação (opcional)
+                    </label>
+                    <input
+                      id="reschedule-reason"
+                      type="text"
+                      maxLength={200}
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                      placeholder="Ex.: Ajuste de agenda combinado com a cliente"
+                      className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 

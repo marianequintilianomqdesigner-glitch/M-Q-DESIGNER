@@ -156,6 +156,47 @@ export function filterServicesByCategory(
     });
 }
 
+/**
+ * Filtro administrativo com ordenação estável por nome e identificador.
+ * Nunca reordena por `isFeatured` ou `isPublished`, evitando que alternar
+ * "Destacar" faça uma linha saltar e pareça ativar outro serviço.
+ */
+export function filterAdminServices(
+  services: readonly CatalogServiceItem[],
+  categorySlug: string,
+  searchQuery = '',
+): CatalogServiceItem[] {
+  const normalizedSlug = categorySlug.trim().toLowerCase();
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  return services
+    .filter((service) => {
+      if (
+        normalizedSlug &&
+        normalizedSlug !== 'all' &&
+        normalizedSlug !== 'todos' &&
+        service.categorySlug.toLowerCase() !== normalizedSlug
+      ) {
+        return false;
+      }
+
+      if (normalizedQuery) {
+        const haystack =
+          `${service.name} ${service.description} ${service.categoryName}`.toLowerCase();
+        if (!haystack.includes(normalizedQuery)) {
+          return false;
+        }
+      }
+
+      return true;
+    })
+    .sort((a, b) => {
+      const nameDiff = a.name.localeCompare(b.name, 'pt-BR');
+      if (nameDiff !== 0) return nameDiff;
+      return a.id.localeCompare(b.id);
+    });
+}
+
 export function validateServiceDraft(input: ServiceDraftInput): {
   readonly valid: boolean;
   readonly error?: string;

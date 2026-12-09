@@ -52,9 +52,12 @@ import {
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_ORDER,
   buildWeekDates,
+  computeDurationFromTimes,
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
+  findAppointmentTimeConflicts,
   formatDateBR,
+  formatTimeShort,
   getLocalIsoDate,
   type AppointmentRecord,
   type AppointmentRenewalRequestRecord,
@@ -66,6 +69,7 @@ import {
 } from '../../utils/scheduling';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
+import { AdminBookingCalendarPanel } from './AdminBookingCalendarPanel';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
@@ -236,6 +240,30 @@ export function AdminAppointmentsManager({
     notes: '',
     cancellationReason: '',
   });
+
+  // Detecta em tempo real qualquer sobreposição com agendamentos ativos na data escolhida
+  const modalTimeConflicts = useMemo(
+    () =>
+      findAppointmentTimeConflicts({
+        appointments,
+        scheduledDate: form.scheduledDate,
+        startTime: form.startTime,
+        endTime: form.endTime,
+        excludeAppointmentId: editingAppointment?.id ?? null,
+      }),
+    [
+      appointments,
+      form.scheduledDate,
+      form.startTime,
+      form.endTime,
+      editingAppointment?.id,
+    ],
+  );
+
+  const modalConflictIdSet = useMemo(
+    () => new Set(modalTimeConflicts.map((item) => item.id)),
+    [modalTimeConflicts],
+  );
 
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success';
@@ -905,7 +933,7 @@ export function AdminAppointmentsManager({
               aria-label="Filtrar por data"
               value={dateFilter}
               onChange={(event) => setDateFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
+              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
             />
 
             <div className="relative min-w-0 lg:w-48">
@@ -1744,7 +1772,8 @@ export function AdminAppointmentsManager({
             onSubmit={(event) => {
               void handleFormSubmit(event);
             }}
-            className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+            data-testid="admin-appointment-modal-form"
+            className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
           >
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-4">
               <div>
@@ -2145,75 +2174,176 @@ export function AdminAppointmentsManager({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="adm-apt-date"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Data
-                  </label>
-                  <input
-                    id="adm-apt-date"
-                    type="date"
-                    required
-                    value={form.scheduledDate}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        scheduledDate: event.target.value,
-                      }))
-                    }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
+              {/* Data, Início e Término com ícones visíveis, cálculo automático de duração e alerta de conflito */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="adm-apt-date"
+                      className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
+                    >
+                      <CalendarDays size={13} className="text-mq-gold" aria-hidden="true" />
+                      <span>Data</span>
+                    </label>
+                    <input
+                      id="adm-apt-date"
+                      data-testid="adm-apt-date-input"
+                      type="date"
+                      required
+                      value={form.scheduledDate}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          scheduledDate: event.target.value,
+                        }))
+                      }
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adm-apt-start"
+                      className={`flex items-center gap-1.5 text-xs font-medium ${
+                        modalTimeConflicts.length > 0 ? 'text-red-300' : 'text-mq-white'
+                      }`}
+                    >
+                      <Clock
+                        size={13}
+                        className={modalTimeConflicts.length > 0 ? 'text-red-400' : 'text-mq-gold'}
+                        aria-hidden="true"
+                      />
+                      <span>Início</span>
+                    </label>
+                    <input
+                      id="adm-apt-start"
+                      data-testid="adm-apt-start-input"
+                      data-conflict={modalTimeConflicts.length > 0 ? 'true' : 'false'}
+                      type="time"
+                      required
+                      value={form.startTime}
+                      onChange={(event) => {
+                        const nextStart = event.target.value;
+                        setForm((prev) => {
+                          if (!nextStart) {
+                            return { ...prev, startTime: nextStart };
+                          }
+                          const computedDuration = computeDurationFromTimes(
+                            nextStart,
+                            prev.endTime,
+                          );
+                          if (computedDuration !== null) {
+                            return {
+                              ...prev,
+                              startTime: nextStart,
+                              durationMinutes: String(computedDuration),
+                            };
+                          }
+                          const fallbackMins = Number(prev.durationMinutes) || 60;
+                          return {
+                            ...prev,
+                            startTime: nextStart,
+                            endTime: addMinutesToTime(nextStart, fallbackMins),
+                          };
+                        });
+                      }}
+                      className={`mt-1.5 h-11 w-full rounded-lg border px-3 font-mono text-xs tabular-nums [color-scheme:dark] focus:outline-none ${
+                        modalTimeConflicts.length > 0
+                          ? 'border-red-500 bg-red-950/40 font-semibold text-red-300 ring-1 ring-red-500/60 focus:border-red-400'
+                          : 'border-mq-border bg-mq-black text-mq-white focus:border-mq-gold'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adm-apt-end"
+                      className={`flex items-center gap-1.5 text-xs font-medium ${
+                        modalTimeConflicts.length > 0 ? 'text-red-300' : 'text-mq-white'
+                      }`}
+                    >
+                      <Clock
+                        size={13}
+                        className={modalTimeConflicts.length > 0 ? 'text-red-400' : 'text-mq-gold'}
+                        aria-hidden="true"
+                      />
+                      <span>Término</span>
+                    </label>
+                    <input
+                      id="adm-apt-end"
+                      data-testid="adm-apt-end-input"
+                      data-conflict={modalTimeConflicts.length > 0 ? 'true' : 'false'}
+                      type="time"
+                      required
+                      value={form.endTime}
+                      onChange={(event) => {
+                        const nextEnd = event.target.value;
+                        setForm((prev) => {
+                          const computedDuration = computeDurationFromTimes(
+                            prev.startTime,
+                            nextEnd,
+                          );
+                          return {
+                            ...prev,
+                            endTime: nextEnd,
+                            durationMinutes:
+                              computedDuration !== null
+                                ? String(computedDuration)
+                                : prev.durationMinutes,
+                          };
+                        });
+                      }}
+                      className={`mt-1.5 h-11 w-full rounded-lg border px-3 font-mono text-xs tabular-nums [color-scheme:dark] focus:outline-none ${
+                        modalTimeConflicts.length > 0
+                          ? 'border-red-500 bg-red-950/40 font-semibold text-red-300 ring-1 ring-red-500/60 focus:border-red-400'
+                          : 'border-mq-border bg-mq-black text-mq-white focus:border-mq-gold'
+                      }`}
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="adm-apt-start"
-                    className="block text-xs font-medium text-mq-white"
+                {modalTimeConflicts.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid="adm-apt-conflict-alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-500/70 bg-red-950/50 px-3 py-2 text-xs text-red-200"
                   >
-                    Início
-                  </label>
-                  <input
-                    id="adm-apt-start"
-                    type="time"
-                    required
-                    value={form.startTime}
-                    onChange={(event) => {
-                      const st = event.target.value;
-                      const mins = Number(form.durationMinutes) || 60;
-                      setForm((prev) => ({
-                        ...prev,
-                        startTime: st,
-                        endTime: st ? addMinutesToTime(st, mins) : prev.endTime,
-                      }));
-                    }}
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-400" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-red-200">
+                        Horário em conflito com agendamento ativo:
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-red-200/90">
+                        {modalTimeConflicts
+                          .map(
+                            (c) =>
+                              `${formatTimeShort(c.startTime)}–${formatTimeShort(c.endTime)} (${c.clientName ?? 'Cliente'} · ${c.serviceName})`,
+                          )
+                          .join(' | ')}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
-                <div>
-                  <label
-                    htmlFor="adm-apt-end"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Término
-                  </label>
-                  <input
-                    id="adm-apt-end"
-                    type="time"
-                    required
-                    value={form.endTime}
-                    onChange={(event) =>
-                      setForm((prev) => ({
+                <AdminBookingCalendarPanel
+                  selectedDate={form.scheduledDate}
+                  appointments={appointments}
+                  excludeAppointmentId={editingAppointment?.id ?? null}
+                  conflictingIds={modalConflictIdSet}
+                  onSelectDate={(iso) =>
+                    setForm((prev) => ({ ...prev, scheduledDate: iso }))
+                  }
+                  onPickStartAfter={(endHHMM) => {
+                    setForm((prev) => {
+                      const mins = Number(prev.durationMinutes) || 60;
+                      return {
                         ...prev,
-                        endTime: event.target.value,
-                      }))
-                    }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
+                        startTime: endHHMM,
+                        endTime: addMinutesToTime(endHHMM, mins),
+                      };
+                    });
+                  }}
+                />
               </div>
 
               <div>
@@ -2396,9 +2526,10 @@ export function AdminAppointmentsManager({
                 <div>
                   <label
                     htmlFor="renewal-new-date"
-                    className="block text-xs font-medium text-mq-white"
+                    className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
                   >
-                    Nova Data
+                    <CalendarDays size={13} className="text-mq-gold" aria-hidden="true" />
+                    <span>Nova Data</span>
                   </label>
                   <input
                     id="renewal-new-date"
@@ -2406,15 +2537,16 @@ export function AdminAppointmentsManager({
                     required
                     value={renewalDate}
                     onChange={(event) => setRenewalDate(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="renewal-new-time"
-                    className="block text-xs font-medium text-mq-white"
+                    className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
                   >
-                    Novo Horário
+                    <Clock size={13} className="text-mq-gold" aria-hidden="true" />
+                    <span>Novo Horário</span>
                   </label>
                   <input
                     id="renewal-new-time"
@@ -2422,7 +2554,7 @@ export function AdminAppointmentsManager({
                     required
                     value={renewalTime}
                     onChange={(event) => setRenewalTime(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                   />
                 </div>
               </div>

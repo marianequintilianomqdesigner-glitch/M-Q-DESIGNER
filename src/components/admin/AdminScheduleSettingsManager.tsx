@@ -633,6 +633,7 @@ export function AdminScheduleSettingsManager({
                       }
                       className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
                     >
+                      <option value={0}>0 min (sem intervalo)</option>
                       <option value={15}>15 min</option>
                       <option value={30}>30 min</option>
                       <option value={45}>45 min</option>
@@ -717,7 +718,7 @@ export function AdminScheduleSettingsManager({
                                     [`${shift.key}Start`]: event.target.value,
                                   }))
                                 }
-                                className="mt-0.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                                className="mt-0.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                               />
                             </div>
                             <div>
@@ -737,7 +738,7 @@ export function AdminScheduleSettingsManager({
                                     [`${shift.key}End`]: event.target.value,
                                   }))
                                 }
-                                className="mt-0.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                                className="mt-0.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                               />
                             </div>
                           </div>
@@ -820,7 +821,7 @@ export function AdminScheduleSettingsManager({
                                   [`${shift.key}Start`]: event.target.value,
                                 }))
                               }
-                              className="h-8 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                              className="h-8 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                             />
                             <input
                               aria-label={`${shift.label} término`}
@@ -832,7 +833,7 @@ export function AdminScheduleSettingsManager({
                                   [`${shift.key}End`]: event.target.value,
                                 }))
                               }
-                              className="h-8 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                              className="h-8 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                             />
                           </div>
                         )}

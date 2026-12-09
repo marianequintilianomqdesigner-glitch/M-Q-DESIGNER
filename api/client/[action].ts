@@ -31,11 +31,14 @@ import {
   normalizeRenewalDbRow,
 } from '../../server/lib/dbMappers.ts';
 import {
+  addMinutesToTime,
   canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
   filterSlotsByBlocks,
   generateAvailableSlots,
-  getLocalIsoDate,
+  getManausIsoDate,
+  getManausMinutesNow,
   isValidIsoDate,
   normalizeTimeHHMM,
   rangesOverlap,
@@ -139,31 +142,19 @@ function mapBookingFailure(code: unknown): { status: number; message: string } {
 
 // Projeção segura padronizada via server/lib/dbMappers.ts (`normalizeAppointmentDbRow`).
 
-function getSaoPauloNow(): Date {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date());
-    const get = (type: string) =>
-      Number(parts.find((p) => p.type === type)?.value ?? 0);
-    return new Date(
-      get('year'),
-      get('month') - 1,
-      get('day'),
-      get('hour'),
-      get('minute'),
-      get('second'),
-    );
-  } catch {
-    return new Date();
-  }
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function readPublicVapidKeyFromEnv(): string {
+  return cleanEnvValue(
+    process.env.VAPID_PUBLIC_KEY ??
+      process.env.VITE_VAPID_PUBLIC_KEY ??
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ??
+      process.env.PUBLIC_VAPID_KEY ??
+      process.env.WEB_PUSH_PUBLIC_KEY,
+  );
 }
 
 /**
@@ -308,11 +299,7 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
   }
 
   const config = readPublicSupabaseConfig();
-  const vapidPublicKey = (
-    process.env.VAPID_PUBLIC_KEY ??
-    process.env.VITE_VAPID_PUBLIC_KEY ??
-    ''
-  ).trim();
+  const vapidPublicKey = readPublicVapidKeyFromEnv();
 
   if (!config.supabaseUrl || !config.supabaseAnonKey) {
     res.setHeader('Cache-Control', 'no-store');
@@ -326,7 +313,11 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
     return;
   }
 
-  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
+  // Nunca armazena em cache uma resposta sem chave VAPID (evita cache obsoleto após configurar env var)
+  res.setHeader(
+    'Cache-Control',
+    vapidPublicKey ? 'public, max-age=60, s-maxage=60' : 'no-store',
+  );
   res.status(200).json({
     ok: true,
     configured: true,
@@ -754,35 +745,14 @@ async function handleAvailability(
 
   if (serviceId && UUID_PATTERN.test(serviceId)) {
     // Garante que `availability_periods` (Manhã, Tarde e Noite) reflita exatamente `business_settings`
-    const syncResult = await syncAvailabilityPeriodsFromSettings(
+    await syncAvailabilityPeriodsFromSettings(
       supabaseAdmin,
       settings,
     ).catch(() => ({ synced: false, updatedPeriods: [] }));
 
-    if (syncResult.synced) {
-      const { data: rpcSlots, error: rpcError } = await supabaseAdmin.rpc(
-        'get_available_slots',
-        {
-          p_date: date,
-          p_service_id: serviceId,
-        },
-      );
-
-      if (!rpcError) {
-        const slots = (rpcSlots ?? []).map((row) => ({
-          startTime:
-            normalizeTimeHHMM(row.start_time) ?? String(row.start_time).slice(0, 5),
-          endTime:
-            normalizeTimeHHMM(row.end_time) ?? String(row.end_time).slice(0, 5),
-          period: row.period,
-        }));
-
-        res.status(200).json({ ok: true, date, settings, slots, occupied: [] });
-        return;
-      }
-    }
-
-    // Fallback determinístico no servidor caso a sincronização ou a RPC falhem temporariamente
+    // Cálculo determinístico em America/Manaus (UTC-4): garante suporte imediato a
+    // intervalo 0 min (encaixe consecutivo), múltiplos agendamentos da mesma cliente
+    // no mesmo dia em horários diferentes e ocupação estrita por status ativos.
     const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
       await Promise.all([
         supabaseAdmin
@@ -794,7 +764,7 @@ async function handleAvailability(
           .from('appointments')
           .select('start_time, end_time')
           .eq('scheduled_date', date)
-          .in('status', ['pending', 'confirmed', 'completed']),
+          .in('status', ['pending', 'confirmed', 'in_progress']),
         supabaseAdmin
           .from('blocked_times')
           .select(
@@ -811,21 +781,28 @@ async function handleAvailability(
       return;
     }
 
-    const spNow = getSaoPauloNow();
+    const todayManaus = getManausIsoDate();
     const minStartMinutes =
-      date === getLocalIsoDate(spNow)
-        ? spNow.getHours() * 60 + spNow.getMinutes()
-        : undefined;
+      date === todayManaus ? getManausMinutesNow() : undefined;
+
+    const effectiveBuffer =
+      settings.slotIntervalMinutes === 0
+        ? 0
+        : Number(svcRow.buffer_minutes ?? 0);
+
+    const occupiedList = (aptRows ?? []).map((r) => ({
+      startTime:
+        normalizeTimeHHMM(r.start_time) ?? String(r.start_time).slice(0, 5),
+      endTime:
+        normalizeTimeHHMM(r.end_time) ?? String(r.end_time).slice(0, 5),
+    }));
 
     const rawSlots = generateAvailableSlots({
       settings,
       durationMinutes: Number(svcRow.duration_minutes) || 60,
-      bufferMinutes: Number(svcRow.buffer_minutes ?? 0),
+      bufferMinutes: effectiveBuffer,
       allowedPeriods: normalizeAllowedPeriods(svcRow.allowed_periods),
-      occupied: (aptRows ?? []).map((r) => ({
-        startTime: normalizeTimeHHMM(r.start_time) ?? String(r.start_time).slice(0, 5),
-        endTime: normalizeTimeHHMM(r.end_time) ?? String(r.end_time).slice(0, 5),
-      })),
+      occupied: occupiedList,
       minStartMinutes,
     });
 
@@ -841,7 +818,7 @@ async function handleAvailability(
     }));
 
     const slots = filterSlotsByBlocks(rawSlots, date, mappedBlocks);
-    res.status(200).json({ ok: true, date, settings, slots, occupied: [] });
+    res.status(200).json({ ok: true, date, settings, slots, occupied: occupiedList });
     return;
   }
 
@@ -849,7 +826,7 @@ async function handleAvailability(
     .from('appointments')
     .select('start_time, end_time')
     .eq('scheduled_date', date)
-    .in('status', ['pending', 'confirmed', 'completed']);
+    .in('status', ['pending', 'confirmed', 'in_progress']);
 
   if (error) {
     res.status(500).json({ error: 'Não foi possível consultar a disponibilidade desta data.' });
@@ -990,7 +967,7 @@ async function handleClientAppointments(
       res.status(400).json({ error: 'Selecione um serviço válido para agendar.' });
       return;
     }
-    if (!isValidIsoDate(scheduledDate) || scheduledDate < getLocalIsoDate(getSaoPauloNow())) {
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
       res.status(400).json({ error: 'Escolha uma data atual ou futura válida.' });
       return;
     }
@@ -1041,14 +1018,125 @@ async function handleClientAppointments(
       bookingError = standardCall.error;
     }
 
+    let result = bookingError ? { ok: false, code: 'rpc_error' } : toEnginePayload(bookingResult);
+
+    // Resiliência autoritativa em America/Manaus + intervalo 0 min:
+    // Se a RPC legada do banco ainda usar America/Sao_Paulo ou buffer fixo em slotIntervalMinutes = 0,
+    // validamos estritamente turnos, bloqueios e sobreposição real de horários ativos.
+    if (
+      !hasSuspended &&
+      result.ok !== true &&
+      (result.code === 'slot_taken' || result.code === 'past_time')
+    ) {
+      const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('services')
+            .select('id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published')
+            .eq('id', serviceId)
+            .maybeSingle(),
+          supabaseAdmin
+            .from('appointments')
+            .select('start_time, end_time')
+            .eq('scheduled_date', scheduledDate)
+            .in('status', ['pending', 'confirmed', 'in_progress']),
+          supabaseAdmin
+            .from('blocked_times')
+            .select('id, block_type, start_date, end_date, period_name, start_time, end_time, reason')
+            .lte('start_date', scheduledDate)
+            .gte('end_date', scheduledDate),
+        ]);
+
+      if (svcRow && svcRow.is_published !== false) {
+        const duration = Math.max(15, Number(svcRow.duration_minutes) || 60);
+        const startMin = timeToMinutes(startTime);
+        const endTimeCalc = addMinutesToTime(startTime, duration);
+        const endMin = timeToMinutes(endTimeCalc);
+        const isPastManaus =
+          scheduledDate < getManausIsoDate() ||
+          (scheduledDate === getManausIsoDate() && startMin < getManausMinutesNow());
+        const allowed = normalizeAllowedPeriods(svcRow.allowed_periods);
+        const shifts: readonly { period: 'morning' | 'afternoon' | 'night'; s: string | null; e: string | null }[] = [
+          { period: 'morning', s: settings.morningStart, e: settings.morningEnd },
+          { period: 'afternoon', s: settings.afternoonStart, e: settings.afternoonEnd },
+          { period: 'night', s: settings.nightStart, e: settings.nightEnd },
+        ];
+        const matchingShift = shifts.find(
+          (sh) =>
+            allowed.includes(sh.period) &&
+            sh.s &&
+            sh.e &&
+            startMin >= timeToMinutes(sh.s) &&
+            endMin <= timeToMinutes(sh.e),
+        );
+        const effectiveBuffer =
+          settings.slotIntervalMinutes === 0 ? 0 : Math.max(0, Number(svcRow.buffer_minutes ?? 0));
+        const hasRealOverlap = (aptRows ?? []).some((row) => {
+          const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+          const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+          if (aStart < 0 || aEnd <= aStart) return false;
+          return rangesOverlap(startMin, endMin + effectiveBuffer, aStart, aEnd + effectiveBuffer);
+        });
+        const mappedBlocks: BlockedTimeRecord[] = (blockRows ?? []).map((b) => ({
+          id: b.id,
+          blockType: b.block_type,
+          startDate: b.start_date,
+          endDate: b.end_date,
+          periodName: b.period_name,
+          startTime: normalizeTimeHHMM(b.start_time),
+          endTime: normalizeTimeHHMM(b.end_time),
+          reason: b.reason ?? '',
+        }));
+        const slotAfterBlocks = filterSlotsByBlocks(
+          matchingShift
+            ? [{ startTime, endTime: endTimeCalc, period: matchingShift.period }]
+            : [],
+          scheduledDate,
+          mappedBlocks,
+        );
+
+        if (!isPastManaus && matchingShift && !hasRealOverlap && slotAfterBlocks.length === 1) {
+          const fallbackCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${Math.random()
+            .toString(36)
+            .slice(2, 10)
+            .toUpperCase()}`;
+          const { data: insertedFallback, error: insertFallbackErr } =
+            await supabaseAdmin
+              .from('appointments')
+              .insert({
+                client_id: userId,
+                service_id: svcRow.id,
+                service_name: svcRow.name,
+                price: Number(svcRow.price ?? 0),
+                price_snapshot: Number(svcRow.price ?? 0),
+                duration_minutes: duration,
+                scheduled_date: scheduledDate,
+                appointment_date: scheduledDate,
+                start_time: startTime,
+                end_time: endTimeCalc,
+                period: matchingShift.period ?? derivePeriodFromTime(startTime),
+                status: 'confirmed',
+                booking_origin: 'standard',
+                booking_code: fallbackCode,
+                notes: notes || null,
+              })
+              .select('id')
+              .maybeSingle();
+
+          if (!insertFallbackErr && insertedFallback?.id) {
+            result = { ok: true, code: 'created', appointment_id: insertedFallback.id };
+            bookingError = null;
+          }
+        }
+      }
+    }
+
     if (bookingError) {
       res.status(500).json({
         error: 'Não foi possível concluir sua reserva. Tente novamente.',
       });
       return;
     }
-
-    const result = toEnginePayload(bookingResult);
 
     if (result.ok !== true) {
       const failure = mapBookingFailure(result.code);
@@ -1200,7 +1288,7 @@ async function handleClientAppointments(
     const notes =
       typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
-    if (!isValidIsoDate(scheduledDate) || scheduledDate < getLocalIsoDate(getSaoPauloNow())) {
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
       res.status(400).json({ error: 'Escolha uma data atual ou futura válida.' });
       return;
     }
@@ -1329,7 +1417,7 @@ async function handleClientAppointments(
     const notes =
       typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
-    if (!isValidIsoDate(scheduledDate) || scheduledDate < getLocalIsoDate(getSaoPauloNow())) {
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
       res.status(400).json({ error: 'Escolha uma nova data atual ou futura válida.' });
       return;
     }
@@ -1364,7 +1452,7 @@ async function handleClientAppointments(
         status: current.status,
       },
       settings.cancellationLimitHours,
-      getSaoPauloNow(),
+      new Date(),
     );
 
     if (!deadlineCheck.allowed) {
@@ -1632,12 +1720,12 @@ interface CompleteAuthActionBody {
   completionPhone?: string;
 }
 
-function formatSpTimestamp(date: Date): string {
+function formatManausTimestamp(date: Date): string {
   try {
     return new Intl.DateTimeFormat('pt-BR', {
       dateStyle: 'short',
       timeStyle: 'medium',
-      timeZone: 'America/Sao_Paulo',
+      timeZone: 'America/Manaus',
     }).format(date);
   } catch {
     return date.toISOString();
@@ -2171,7 +2259,7 @@ async function handleCompleteAuthAction(
       fullName: storedFullName || 'Cliente',
       actionTitle: selectedAlert.title,
       actionSummary: selectedAlert.summary,
-      timestamp: formatSpTimestamp(new Date()),
+      timestamp: formatManausTimestamp(new Date()),
       accountScope: isAdminAccount ? 'admin' : 'client',
       baseUrl,
     });

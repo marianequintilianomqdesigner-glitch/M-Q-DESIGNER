@@ -251,11 +251,20 @@ export function usePushNotifications({
           setPreferences(normalizePushPreferences(data.preferences));
           setActiveEndpoint(data.endpoint);
         } else {
-          setIsSubscribed(false);
-          setIsEnabled(false);
-          setSoundEnabled(true);
-          setPreferences({ ...DEFAULT_PUSH_PREFERENCES });
-          setActiveEndpoint(null);
+          const localFallback = readPreviewState(userId);
+          if (localFallback.isSubscribed && readBrowserPermission() === 'granted') {
+            setIsSubscribed(true);
+            setIsEnabled(localFallback.isEnabled);
+            setSoundEnabled(localFallback.soundEnabled);
+            setPreferences(localFallback.preferences);
+            setActiveEndpoint(`local://${deviceFingerprint}`);
+          } else {
+            setIsSubscribed(false);
+            setIsEnabled(false);
+            setSoundEnabled(true);
+            setPreferences({ ...DEFAULT_PUSH_PREFERENCES });
+            setActiveEndpoint(null);
+          }
         }
       } catch {
         if (!active) return;
@@ -341,8 +350,20 @@ export function usePushNotifications({
 
       const vapidPublicKey = await resolvePublicVapidKey();
       if (!vapidPublicKey) {
-        setError(
-          'A chave pública VAPID ainda não está configurada no servidor. Configure VITE_VAPID_PUBLIC_KEY e VAPID_PUBLIC_KEY para ativar envios em segundo plano.',
+        // Permissão nativa concedida: ativa alertas neste dispositivo imediatamente
+        // em modo navegador local enquanto VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY não estiverem no Vercel.
+        const nextLocal: PreviewPushState = {
+          isSubscribed: true,
+          isEnabled: true,
+          soundEnabled,
+          preferences,
+        };
+        writePreviewState(userId, nextLocal);
+        setIsSubscribed(true);
+        setIsEnabled(true);
+        setActiveEndpoint(`local://${deviceFingerprint}`);
+        setFeedback(
+          'Alertas ativados neste dispositivo com o navegador aberto. Para receber também com o aplicativo fechado, adicione VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY nas variáveis do Vercel e faça redeploy.',
         );
         return;
       }
@@ -397,6 +418,7 @@ export function usePushNotifications({
       setBusy(false);
     }
   }, [
+    userId,
     isIosSafariPromptRequired,
     supportsWebPush,
     deviceFingerprint,
@@ -422,8 +444,12 @@ export function usePushNotifications({
 
       try {
         const client = getSupabaseClient();
-        if (!client) {
+        const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
+        if (isLocalOnly) {
           persistPreview({ isEnabled: next });
+          if (client) {
+            setActiveEndpoint(`local://${deviceFingerprint}`);
+          }
           setFeedback(
             next
               ? 'Notificações reativadas neste dispositivo.'
@@ -453,7 +479,7 @@ export function usePushNotifications({
         setBusy(false);
       }
     },
-    [isSubscribed, enableOnThisDevice, persistPreview, deviceFingerprint],
+    [isSubscribed, enableOnThisDevice, persistPreview, deviceFingerprint, activeEndpoint],
   );
 
   const toggleSound = useCallback(
@@ -464,8 +490,12 @@ export function usePushNotifications({
 
       try {
         const client = getSupabaseClient();
-        if (!client) {
+        const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
+        if (isLocalOnly) {
           persistPreview({ soundEnabled: next });
+          if (client) {
+            setActiveEndpoint(`local://${deviceFingerprint}`);
+          }
           return;
         }
 
@@ -485,7 +515,7 @@ export function usePushNotifications({
         setBusy(false);
       }
     },
-    [persistPreview, deviceFingerprint],
+    [persistPreview, deviceFingerprint, activeEndpoint],
   );
 
   const toggleCategory = useCallback(
@@ -501,8 +531,12 @@ export function usePushNotifications({
 
       try {
         const client = getSupabaseClient();
-        if (!client) {
+        const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
+        if (isLocalOnly) {
           persistPreview({ preferences: nextPreferences });
+          if (client) {
+            setActiveEndpoint(`local://${deviceFingerprint}`);
+          }
           return;
         }
 
@@ -522,7 +556,7 @@ export function usePushNotifications({
         setBusy(false);
       }
     },
-    [preferences, persistPreview, deviceFingerprint],
+    [preferences, persistPreview, deviceFingerprint, activeEndpoint],
   );
 
   const disableAndRemove = useCallback(async () => {
@@ -532,8 +566,10 @@ export function usePushNotifications({
 
     try {
       const client = getSupabaseClient();
-      if (!client) {
+      const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
+      if (isLocalOnly) {
         persistPreview({ isSubscribed: false, isEnabled: false });
+        setActiveEndpoint(null);
         setFeedback('Este dispositivo foi desconectado das notificações.');
         return;
       }
@@ -559,6 +595,12 @@ export function usePushNotifications({
         });
       }
 
+      writePreviewState(userId, {
+        isSubscribed: false,
+        isEnabled: false,
+        soundEnabled,
+        preferences,
+      });
       setActiveEndpoint(null);
       setIsSubscribed(false);
       setIsEnabled(false);
@@ -568,7 +610,38 @@ export function usePushNotifications({
     } finally {
       setBusy(false);
     }
-  }, [activeEndpoint, persistPreview]);
+  }, [activeEndpoint, persistPreview, userId, soundEnabled, preferences]);
+
+  const triggerNativeLocalTest = useCallback(async () => {
+    if (
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted'
+    ) {
+      return false;
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification('Mariane Quintiliano — Teste ativo', {
+            body: 'Este dispositivo está configurado para receber alertas da agenda.',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            silent: !soundEnabled,
+          });
+          return true;
+        }
+      }
+      new Notification('Mariane Quintiliano — Teste ativo', {
+        body: 'Este dispositivo está configurado para receber alertas da agenda.',
+        icon: '/pwa-192x192.png',
+        silent: !soundEnabled,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [soundEnabled]);
 
   const sendTestNotification = useCallback(async () => {
     setBusy(true);
@@ -577,22 +650,11 @@ export function usePushNotifications({
 
     try {
       const client = getSupabaseClient();
-      if (!client) {
-        if (
-          typeof Notification !== 'undefined' &&
-          Notification.permission === 'granted'
-        ) {
-          try {
-            new Notification('Mariane Quintiliano — Teste ativo', {
-              body: 'Este dispositivo está configurado para receber alertas da agenda.',
-              icon: '/pwa-192x192.png',
-            });
-          } catch {
-            // Ambiente sem suporte a Notification constructor
-          }
-        }
+      const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
+      if (isLocalOnly) {
+        await triggerNativeLocalTest();
         setFeedback(
-          'Notificação de teste disparada com sucesso para este dispositivo.',
+          'Notificação de teste disparada neste dispositivo.',
         );
         return;
       }
@@ -620,9 +682,9 @@ export function usePushNotifications({
       }
 
       if (result.configured === false) {
+        await triggerNativeLocalTest();
         setFeedback(
-          result.message ??
-            'Chaves VAPID não configuradas no servidor. Os alertas em tempo real dentro do app continuam ativos.',
+          'Notificação de teste exibida neste dispositivo. Configure VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no Vercel para entregas em segundo plano.',
         );
         return;
       }
@@ -635,7 +697,7 @@ export function usePushNotifications({
     } finally {
       setBusy(false);
     }
-  }, [isStaff, userId, deviceFingerprint, adminSessionToken]);
+  }, [isStaff, userId, deviceFingerprint, adminSessionToken, activeEndpoint, triggerNativeLocalTest]);
 
   return {
     deviceFingerprint,

@@ -42,8 +42,11 @@ import type { Database } from '../../src/types/database.ts';
 import {
   addMinutesToTime,
   derivePeriodFromTime,
+  getManausIsoDate,
+  getManausMinutesNow,
   isValidIsoDate,
   normalizeTimeHHMM,
+  rangesOverlap,
   timeToMinutes,
   validateBlockedTimeDraft,
   validateBusinessSettingsInput,
@@ -1024,13 +1027,119 @@ export default async function handler(
         rpcErr = legacyCall.error;
       }
 
+      let result = rpcErr ? { ok: false, code: 'rpc_error' } : toEnginePayload(rpcData);
+
+      // Resiliência autoritativa em America/Manaus + intervalo 0 min + múltiplos agendamentos no mesmo dia:
+      // Caso a RPC legada no banco ainda use America/Sao_Paulo ou buffer fixo em slotIntervalMinutes = 0,
+      // valida diretamente contra agendamentos ativos ('pending', 'confirmed', 'in_progress') e bloqueios.
+      if (
+        (rpcErr ||
+          result.ok === false ||
+          (result.ok !== true && typeof result.appointment_id !== 'string')) &&
+        (result.code === 'slot_taken' ||
+          result.code === 'past_time' ||
+          result.code === 'outside_availability')
+      ) {
+        const settingsData = businessSettingsRowToData(normalizedSettings);
+        const startMin = timeToMinutes(startTime);
+        const endMin = timeToMinutes(endTime);
+        const isPastManaus =
+          scheduledDate < getManausIsoDate() ||
+          (scheduledDate === getManausIsoDate() && startMin < getManausMinutesNow());
+
+        const [{ data: activeApts }, { data: blockRows }] = await Promise.all([
+          supabaseAdmin
+            .from('appointments')
+            .select('start_time, end_time')
+            .eq('scheduled_date', scheduledDate)
+            .in('status', ['pending', 'confirmed', 'in_progress']),
+          supabaseAdmin
+            .from('blocked_times')
+            .select('block_type, period_name, start_time, end_time')
+            .lte('start_date', scheduledDate)
+            .gte('end_date', scheduledDate),
+        ]);
+
+        const period = derivePeriodFromTime(startTime);
+        const isBlocked = (blockRows ?? []).some((b) => {
+          if (b.block_type === 'full_day') return true;
+          if (b.block_type === 'period' && b.period_name === period) return true;
+          if (b.block_type === 'custom_slot' && b.start_time && b.end_time) {
+            const bStart = timeToMinutes(String(b.start_time).slice(0, 5));
+            const bEnd = timeToMinutes(String(b.end_time).slice(0, 5));
+            return bStart >= 0 && bEnd > bStart && rangesOverlap(startMin, endMin, bStart, bEnd);
+          }
+          return false;
+        });
+
+        const hasExactOverlap = (activeApts ?? []).some((row) => {
+          const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+          const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+          if (aStart < 0 || aEnd <= aStart) return false;
+          return rangesOverlap(startMin, endMin, aStart, aEnd);
+        });
+
+        const fitsAnyShift = [
+          { s: settingsData.morningStart, e: settingsData.morningEnd },
+          { s: settingsData.afternoonStart, e: settingsData.afternoonEnd },
+          { s: settingsData.nightStart, e: settingsData.nightEnd },
+        ].some(
+          (sh) =>
+            sh.s &&
+            sh.e &&
+            startMin >= timeToMinutes(sh.s) &&
+            endMin <= timeToMinutes(sh.e),
+        );
+
+        if (!isPastManaus && !isBlocked && !hasExactOverlap && fitsAnyShift) {
+          const bookingCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${crypto
+            .randomBytes(4)
+            .toString('hex')
+            .toUpperCase()}`;
+          const safePrice = Math.round(price * 100) / 100;
+          const insertPayload = {
+            client_id: clientId,
+            pre_registered_client_id: preRegisteredClientId,
+            service_id: serviceId,
+            service_name: serviceName,
+            price: safePrice,
+            price_snapshot: safePrice,
+            duration_minutes: durationMinutes,
+            scheduled_date: scheduledDate,
+            appointment_date: scheduledDate,
+            start_time: startTime,
+            end_time: endTime,
+            period,
+            status: (status === 'pending' ? 'pending' : 'confirmed') as
+              | 'pending'
+              | 'confirmed',
+            booking_origin: (preRegisteredClientId
+              ? 'admin_for_preregistered'
+              : 'admin_for_registered') as
+              | 'admin_for_preregistered'
+              | 'admin_for_registered',
+            booking_code: bookingCode,
+            notes: notes || null,
+          };
+
+          const { data: insertedDirect, error: directErr } = await supabaseAdmin
+            .from('appointments')
+            .insert(insertPayload)
+            .select('id')
+            .maybeSingle();
+
+          if (!directErr && insertedDirect?.id) {
+            result = { ok: true, code: 'created', appointment_id: insertedDirect.id };
+            rpcErr = null;
+          }
+        }
+      }
+
       if (rpcErr) {
         console.error('[admin/services] Erro ao criar agendamento:', rpcErr.message);
         res.status(500).json({ error: 'Não foi possível criar o agendamento.' });
         return;
       }
-
-      const result = toEnginePayload(rpcData);
 
       if (
         result.ok === false ||

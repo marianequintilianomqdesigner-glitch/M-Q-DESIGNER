@@ -20,7 +20,7 @@ import {
   uploadAdminServiceMedia,
 } from '../../services/catalogService';
 import {
-  filterServicesByCategory,
+  filterAdminServices,
   formatDuration,
   formatPriceBRL,
   OFFICIAL_CATEGORIES,
@@ -98,7 +98,7 @@ export function AdminServicesManager({
   }, [loadCatalog, initialCached]);
 
   const filteredServices = useMemo(
-    () => filterServicesByCategory(services, activeCategorySlug, searchQuery),
+    () => filterAdminServices(services, activeCategorySlug, searchQuery),
     [services, activeCategorySlug, searchQuery],
   );
 
@@ -106,26 +106,37 @@ export function AdminServicesManager({
     service: CatalogServiceItem,
     field: 'isPublished' | 'isFeatured',
   ) => {
-    const nextValue = !service[field];
-    setBusyRowId(service.id);
+    const targetId = service.id;
+    const previousValue = service[field];
+    const nextValue = !previousValue;
+    setBusyRowId(targetId);
     setFeedback(null);
 
-    // Atualização otimista instantânea na tabela
+    // Atualização otimista estritamente isolada ao service.id clicado
     setServices((prev) =>
       prev.map((item) =>
-        item.id === service.id ? { ...item, [field]: nextValue } : item,
+        item.id === targetId ? { ...item, [field]: nextValue } : item,
       ),
     );
 
     try {
-      await updateAdminService(sessionToken, service.id, {
+      const updated = await updateAdminService(sessionToken, targetId, {
         [field]: nextValue,
       });
-    } catch (err) {
-      // Rollback limpo caso o backend rejeite
+      const confirmedValue =
+        field === 'isFeatured'
+          ? Boolean(updated.is_featured)
+          : Boolean(updated.is_published);
       setServices((prev) =>
         prev.map((item) =>
-          item.id === service.id ? { ...item, [field]: !nextValue } : item,
+          item.id === targetId ? { ...item, [field]: confirmedValue } : item,
+        ),
+      );
+    } catch (err) {
+      // Rollback limpo apenas no serviço clicado caso o backend rejeite
+      setServices((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, [field]: previousValue } : item,
         ),
       );
       setFeedback({
@@ -136,7 +147,7 @@ export function AdminServicesManager({
             : 'Não foi possível atualizar o status do serviço.',
       });
     } finally {
-      setBusyRowId(null);
+      setBusyRowId((current) => (current === targetId ? null : current));
     }
   };
 
@@ -596,8 +607,12 @@ export function AdminServicesManager({
 
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-3 text-xs">
-                        <label className="inline-flex items-center gap-1.5 text-mq-white/90">
+                        <label
+                          htmlFor={`mobile-publish-${service.id}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-mq-white/90"
+                        >
                           <input
+                            id={`mobile-publish-${service.id}`}
                             type="checkbox"
                             checked={service.isPublished}
                             disabled={isBusy}
@@ -608,8 +623,12 @@ export function AdminServicesManager({
                           />
                           <span>Publicado</span>
                         </label>
-                        <label className="inline-flex items-center gap-1.5 text-mq-white/90">
+                        <label
+                          htmlFor={`mobile-feature-${service.id}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-mq-white/90"
+                        >
                           <input
+                            id={`mobile-feature-${service.id}`}
                             type="checkbox"
                             checked={service.isFeatured}
                             disabled={isBusy}
