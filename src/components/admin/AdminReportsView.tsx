@@ -8,6 +8,7 @@ import {
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   fetchAdminReportsData,
@@ -38,6 +39,8 @@ const PERIOD_OPTIONS: readonly ReportPeriod[] = [
 const DONUT_COLORS = ['#D4AF55', '#E7D192', '#8B857C'] as const;
 
 export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const clock = useStudioClock(30_000);
   const initialCached = useMemo(() => peekCachedReportsData(), []);
   const [rawData, setRawData] = useState<ReportsRawPayload | null>(
@@ -317,7 +320,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
             >
               {formatPriceBRL(report.totalRevenue)}
             </p>
-            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+            <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
               Serviços {formatPriceBRL(report.totalPaymentsRevenue)} · Extras{' '}
               {formatPriceBRL(report.totalCashIncome)}
             </p>
@@ -338,7 +341,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
             >
               {formatPriceBRL(report.totalExpense)}
             </p>
-            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+            <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
               Lançamentos de saída no livro caixa
             </p>
           </div>
@@ -362,7 +365,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
             >
               {formatPriceBRL(report.netBalance)}
             </p>
-            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+            <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
               Resultado consolidado do período
             </p>
           </div>
@@ -377,7 +380,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
             >
               {formatPriceBRL(report.averageTicket)}
             </p>
-            <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
+            <p className="mt-0.5 font-mono text-[11px] leading-snug text-mq-muted tabular-nums">
               {report.completedAppointments}/{report.totalAppointments} concluídos (
               {report.completionRatePct}%)
             </p>
@@ -679,44 +682,75 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
               </span>
             </div>
 
-            <div className="mt-3 overflow-x-auto">
+            <div className="mt-3">
               {report.rows.length === 0 ? (
                 <p className="py-6 text-center text-xs text-mq-muted">
                   Sem atendimentos registrados no período selecionado.
                 </p>
-              ) : (
-                <table className="w-full min-w-[460px] text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-mq-border text-[10px] tracking-wider text-mq-muted uppercase">
-                      <th className="py-1.5 pr-2 font-semibold">Data</th>
-                      <th className="py-1.5 pr-2 font-semibold">Cliente</th>
-                      <th className="py-1.5 pr-2 font-semibold">Serviço</th>
-                      <th className="py-1.5 pr-2 font-semibold">Status</th>
-                      <th className="py-1.5 text-right font-semibold">Recebido</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-mq-border/60">
-                    {report.rows.slice(0, 12).map((row, index) => (
-                      <tr key={`${row.date}-${row.startTime}-${index}`}>
-                        <td className="py-2 pr-2 font-mono text-[11px] text-mq-muted tabular-nums whitespace-nowrap">
-                          {formatDateBR(row.date)} · {row.startTime}
-                        </td>
-                        <td className="max-w-[120px] truncate py-2 pr-2 font-medium text-mq-white">
-                          {row.clientName}
-                        </td>
-                        <td className="max-w-[140px] truncate py-2 pr-2 text-mq-muted">
-                          {row.serviceName}
-                        </td>
-                        <td className="py-2 pr-2 text-[11px] text-mq-muted whitespace-nowrap">
-                          {row.statusLabel}
-                        </td>
-                        <td className="py-2 text-right font-mono font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                          {formatPriceBRL(row.amountPaid)}
-                        </td>
+              ) : isDesktop ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[460px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-mq-border text-[10px] tracking-wider text-mq-muted uppercase">
+                        <th className="py-1.5 pr-2 font-semibold">Data</th>
+                        <th className="py-1.5 pr-2 font-semibold">Cliente</th>
+                        <th className="py-1.5 pr-2 font-semibold">Serviço</th>
+                        <th className="py-1.5 pr-2 font-semibold">Status</th>
+                        <th className="py-1.5 text-right font-semibold">Recebido</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-mq-border/60">
+                      {report.rows.slice(0, 12).map((row, index) => (
+                        <tr key={`${row.date}-${row.startTime}-${index}`}>
+                          <td className="py-2 pr-2 font-mono text-[11px] text-mq-muted tabular-nums whitespace-nowrap">
+                            {formatDateBR(row.date)} · {row.startTime}
+                          </td>
+                          <td className="max-w-[140px] truncate py-2 pr-2 font-medium text-mq-white">
+                            {row.clientName}
+                          </td>
+                          <td className="max-w-[160px] truncate py-2 pr-2 text-mq-muted">
+                            {row.serviceName}
+                          </td>
+                          <td className="py-2 pr-2 text-[11px] text-mq-muted whitespace-nowrap">
+                            {row.statusLabel}
+                          </td>
+                          <td className="py-2 text-right font-mono font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                            {formatPriceBRL(row.amountPaid)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="space-y-2" data-testid="report-rows-mobile-cards">
+                  {report.rows.slice(0, 12).map((row, index) => (
+                    <article
+                      key={`${row.date}-${row.startTime}-${index}`}
+                      className="rounded-lg border border-mq-border bg-mq-black px-3 py-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-mq-white">
+                            {row.clientName}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-mq-muted">
+                            {row.serviceName}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                          {formatPriceBRL(row.amountPaid)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-mq-border/50 pt-1.5 text-[11px]">
+                        <span className="font-mono text-mq-muted tabular-nums">
+                          {formatDateBR(row.date)} · {row.startTime}
+                        </span>
+                        <span className="text-mq-muted">{row.statusLabel}</span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
               )}
             </div>
           </div>

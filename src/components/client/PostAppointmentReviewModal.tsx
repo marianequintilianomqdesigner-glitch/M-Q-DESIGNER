@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, Sparkles, Star, X } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { submitClientAppointmentReview } from '../../services/loyaltyPrivacyService';
 import {
   validateClientReviewInput,
@@ -34,6 +35,8 @@ export function PostAppointmentReviewModal({
   onSubmitted,
   onClose,
 }: PostAppointmentReviewModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [rating, setRating] = useState<number>(existingReview?.rating ?? 5);
   const [hoverRating, setHoverRating] = useState<number>(0);
   const [testimonial, setTestimonial] = useState<string>(
@@ -84,14 +87,20 @@ export function PostAppointmentReviewModal({
       aria-modal="true"
       aria-label="Avaliar atendimento concluído"
       data-testid="post-appointment-review-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/60 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/60 bg-mq-charcoal shadow-2xl ${
+          isDesktop ? 'max-w-xl' : 'max-w-md'
+        }`}
+      >
         <header className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">

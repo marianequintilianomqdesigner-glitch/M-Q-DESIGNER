@@ -18,6 +18,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import {
   createAdminClientNote,
@@ -64,6 +65,8 @@ interface AdminCrmViewProps {
 type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato';
 
 export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const cached = peekCachedAdminCrm();
 
   const [crmPayload, setCrmPayload] = useState<AdminCrmPayload | null>(
@@ -292,17 +295,25 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     >
       {/* Barra superior fixa: Título + Busca Preditiva + Filtros */}
       <header className="flex shrink-0 flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
+        <div
+          className={`flex gap-2 ${
+            isDesktop ? 'items-center justify-between' : 'flex-col'
+          }`}
+        >
           <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+            <h1 className="font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
               CRM de Clientes
             </h1>
-            <p className="truncate text-[11px] text-mq-muted">
+            <p className="text-[11px] text-mq-muted">
               Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className={`flex shrink-0 items-center gap-1.5 ${
+              isDesktop ? 'justify-end' : 'justify-between'
+            }`}
+          >
             <button
               type="button"
               data-testid="crm-export-pdf-btn"
@@ -328,15 +339,16 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
             >
               <FileText size={14} aria-hidden="true" />
-              <span className="hidden sm:inline">Exportar PDF</span>
-              <span className="sm:hidden">PDF</span>
+              <span>{isDesktop ? 'Exportar PDF' : 'PDF'}</span>
             </button>
 
             <button
               type="button"
               data-testid="crm-open-prereg-btn"
               onClick={() => setPreRegModalOpen(true)}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap ${
+                isDesktop ? 'shrink-0' : 'flex-1'
+              }`}
             >
               <UserPlus size={14} aria-hidden="true" />
               <span>Pré-cadastro</span>
@@ -356,7 +368,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              <span className="hidden sm:inline">Atualizar</span>
+              {isDesktop && <span>Atualizar</span>}
             </button>
           </div>
         </div>
@@ -479,7 +491,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black"
                 >
                   <UserPlus size={13} aria-hidden="true" />
-                  <span>Novo pré-cadastro</span>
+                  <span>Pré-cadastro</span>
                 </button>
               </div>
             ) : (
@@ -600,7 +612,11 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             if (e.target === e.currentTarget) setSelectedClient(null);
           }}
         >
-          <aside className="flex h-dvh w-full max-w-xl flex-col overflow-hidden border-l border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+          <aside
+            className={`flex h-dvh w-full flex-col overflow-hidden bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl border-l border-mq-gold/50' : ''
+            }`}
+          >
             {/* Cabeçalho fixo do Dossiê */}
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
               <div className="min-w-0">

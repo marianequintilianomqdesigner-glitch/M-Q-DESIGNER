@@ -20,6 +20,7 @@ import {
   parseLocalizedNumber,
   sanitizeDecimalInput,
 } from '../../utils/numericInput';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 export interface PaymentModalTarget {
@@ -74,6 +75,8 @@ export function AdminPaymentModal({
   onClose,
   onRecorded,
 }: AdminPaymentModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [method, setMethod] = useState<PaymentMethod>('pix');
   const [paymentType, setPaymentType] = useState<PaymentType>('full');
   const [totalInput, setTotalInput] = useState<string>('');
@@ -227,14 +230,20 @@ export function AdminPaymentModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+          isDesktop ? 'max-w-3xl' : 'max-w-lg'
+        }`}
+      >
         {/* Cabeçalho fixo */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
               <ReceiptText size={17} aria-hidden="true" />
@@ -258,7 +267,7 @@ export function AdminPaymentModal({
             type="button"
             onClick={onClose}
             aria-label="Fechar modal de pagamento"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-white"
           >
             <X size={17} aria-hidden="true" />
           </button>
@@ -266,201 +275,210 @@ export function AdminPaymentModal({
 
         {/* Corpo */}
         <form
-            onSubmit={(event) => {
-              void handleSubmit(event);
-            }}
-            className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 p-4"
-          >
-            {target.scheduledDate && (
-              <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-2 text-xs">
-                <span className="text-mq-muted">
-                  {formatDateBR(target.scheduledDate)}
-                  {target.startTime ? ` · ${formatTimeShort(target.startTime)}` : ''}
-                </span>
-                <span className="font-mono font-semibold text-mq-gold tabular-nums">
-                  Previsto: {formatPriceBRL(target.totalPrice)}
-                </span>
-              </div>
-            )}
-
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <div className="mq-scroll-isolated min-h-0 flex-1 p-5">
             {errorMsg && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                className="mb-3.5 flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
               >
                 <AlertCircle size={15} className="mt-0.5 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
-            {/* Forma de pagamento */}
-            <div>
-              <span className="block text-[11px] font-medium text-mq-muted">
-                Forma de pagamento
-              </span>
-              <div className="mt-1.5 grid grid-cols-3 gap-2">
-                {METHOD_OPTIONS.map(({ id, label, Icon }) => {
-                  const selected = method === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      data-testid={`payment-method-${id}`}
-                      onClick={() => setMethod(id)}
-                      className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
-                        selected
-                          ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                          : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
-                      }`}
+            <div className={isDesktop ? 'grid grid-cols-12 gap-5' : 'space-y-3.5'}>
+              {/* Coluna esquerda (desktop) / Bloco 1 (mobile): Resumo + Forma + Modalidade */}
+              <div className={isDesktop ? 'col-span-6 space-y-3.5' : 'space-y-3.5'}>
+                {target.scheduledDate && (
+                  <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5 text-xs">
+                    <span className="text-mq-muted">
+                      {formatDateBR(target.scheduledDate)}
+                      {target.startTime ? ` · ${formatTimeShort(target.startTime)}` : ''}
+                    </span>
+                    <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                      Previsto: {formatPriceBRL(target.totalPrice)}
+                    </span>
+                  </div>
+                )}
+
+                {/* Forma de pagamento */}
+                <div>
+                  <span className="block text-[11px] font-medium text-mq-muted">
+                    Forma de pagamento
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    {METHOD_OPTIONS.map(({ id, label, Icon }) => {
+                      const selected = method === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          data-testid={`payment-method-${id}`}
+                          onClick={() => setMethod(id)}
+                          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
+                            selected
+                              ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                              : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
+                          }`}
+                        >
+                          <Icon size={15} aria-hidden="true" />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Modalidade */}
+                <div>
+                  <span className="block text-[11px] font-medium text-mq-muted">
+                    Modalidade
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    {TYPE_OPTIONS.map((opt) => {
+                      const selected = paymentType === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`payment-type-${opt.id}`}
+                          onClick={() => handleSelectType(opt.id)}
+                          className={`flex min-h-[52px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                            selected
+                              ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                              : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
+                          }`}
+                        >
+                          <span className="text-xs font-semibold leading-tight">
+                            {opt.label}
+                          </span>
+                          <span className="mt-0.5 text-[10px] leading-tight text-mq-muted">
+                            {opt.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Coluna direita (desktop) / Bloco 2 (mobile): Valores + Saldo + Observação */}
+              <div className={isDesktop ? 'col-span-6 space-y-3.5' : 'space-y-3.5'}>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="pay-total-value"
+                      className="block text-[11px] font-medium text-mq-muted"
                     >
-                      <Icon size={15} aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      Valor do serviço (R$)
+                    </label>
+                    <input
+                      id="pay-total-value"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={totalInput}
+                      onChange={(e) => {
+                        const sanitized = sanitizeDecimalInput(e.target.value);
+                        setTotalInput(sanitized);
+                        if (paymentType === 'full') {
+                          setPaidInput(sanitized);
+                        }
+                      }}
+                      className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
 
-            {/* Modalidade */}
-            <div>
-              <span className="block text-[11px] font-medium text-mq-muted">
-                Modalidade
-              </span>
-              <div className="mt-1.5 grid grid-cols-3 gap-2">
-                {TYPE_OPTIONS.map((opt) => {
-                  const selected = paymentType === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`payment-type-${opt.id}`}
-                      onClick={() => handleSelectType(opt.id)}
-                      className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                        selected
-                          ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                          : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
-                      }`}
+                  <div>
+                    <label
+                      htmlFor="pay-paid-value"
+                      className="block text-[11px] font-medium text-mq-muted"
                     >
-                      <span className="text-xs font-semibold leading-tight">
-                        {opt.label}
-                      </span>
-                      <span className="mt-0.5 text-[10px] text-mq-muted leading-tight">
-                        {opt.hint}
-                      </span>
-                    </button>
-                  );
-                })}
+                      Valor recebido agora (R$)
+                    </label>
+                    <input
+                      id="pay-paid-value"
+                      data-testid="payment-amount-paid-input"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      disabled={paymentType === 'full'}
+                      value={paymentType === 'full' ? totalInput : paidInput}
+                      onChange={(e) => setPaidInput(sanitizeDecimalInput(e.target.value))}
+                      className="mt-1 h-11 w-full rounded-lg border border-mq-gold/55 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none disabled:opacity-75"
+                    />
+                  </div>
+                </div>
+
+                {/* Resumo ao vivo do saldo restante */}
+                <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-3">
+                  <div>
+                    <p className="text-[11px] text-mq-muted">
+                      Saldo restante pendente
+                    </p>
+                    <p className="text-[10px] text-mq-muted/80">
+                      Calculado automaticamente
+                    </p>
+                  </div>
+                  <span
+                    data-testid="payment-pending-preview"
+                    className={`font-mono text-base font-semibold tabular-nums ${
+                      calculation.amountPending > 0
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {formatPriceBRL(calculation.amountPending)}
+                  </span>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pay-notes"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Observação (opcional)
+                  </label>
+                  <input
+                    id="pay-notes"
+                    type="text"
+                    maxLength={200}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Ex.: Comprovante Pix conferido, sinal de 30%..."
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
+          </div>
 
-            {/* Valores com cálculo automático do saldo restante */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label
-                  htmlFor="pay-total-value"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Valor do serviço (R$)
-                </label>
-                <input
-                  id="pay-total-value"
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={totalInput}
-                  onChange={(e) => {
-                    const sanitized = sanitizeDecimalInput(e.target.value);
-                    setTotalInput(sanitized);
-                    if (paymentType === 'full') {
-                      setPaidInput(sanitized);
-                    }
-                  }}
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pay-paid-value"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Valor recebido agora (R$)
-                </label>
-                <input
-                  id="pay-paid-value"
-                  data-testid="payment-amount-paid-input"
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  disabled={paymentType === 'full'}
-                  value={paymentType === 'full' ? totalInput : paidInput}
-                  onChange={(e) => setPaidInput(sanitizeDecimalInput(e.target.value))}
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/55 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none disabled:opacity-75"
-                />
-              </div>
-            </div>
-
-            {/* Resumo ao vivo do saldo restante */}
-            <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
-              <div>
-                <p className="text-[11px] text-mq-muted">
-                  Saldo restante pendente
-                </p>
-                <p className="text-[10px] text-mq-muted/80">
-                  Calculado automaticamente
-                </p>
-              </div>
-              <span
-                data-testid="payment-pending-preview"
-                className={`font-mono text-base font-semibold tabular-nums ${
-                  calculation.amountPending > 0
-                    ? 'text-amber-300'
-                    : 'text-emerald-400'
-                }`}
-              >
-                {formatPriceBRL(calculation.amountPending)}
+          <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-5 py-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-muted transition-colors hover:text-mq-white"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              data-testid="confirm-payment-btn"
+              disabled={submitting || !calculation.ok}
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <ReceiptText size={15} aria-hidden="true" />
+              <span>
+                {submitting ? 'Registrando...' : 'Confirmar e gerar recibo'}
               </span>
-            </div>
-
-            <div>
-              <label
-                htmlFor="pay-notes"
-                className="block text-[11px] font-medium text-mq-muted"
-              >
-                Observação (opcional)
-              </label>
-              <input
-                id="pay-notes"
-                type="text"
-                maxLength={200}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ex.: Comprovante Pix conferido, sinal de 30%..."
-                className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[44px] rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-muted transition-colors hover:text-mq-white"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                data-testid="confirm-payment-btn"
-                disabled={submitting || !calculation.ok}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                <ReceiptText size={15} aria-hidden="true" />
-                <span>
-                  {submitting ? 'Registrando...' : 'Confirmar e gerar recibo'}
-                </span>
-              </button>
-            </div>
-          </form>
+            </button>
+          </footer>
+        </form>
       </div>
     </div>
   );

@@ -35,6 +35,7 @@ import {
   type ArchivePeriodPreset,
 } from '../utils/archivesNotifications';
 import { formatPriceBRL } from '../utils/catalog';
+import { useAdaptiveDeviceShell } from '../hooks/useAdaptiveDeviceShell';
 import { useStudioClock } from '../hooks/useStudioClock';
 import {
   buildArchiveDossierPdfSpec,
@@ -203,6 +204,8 @@ export function ArchivesPage({
   initialFocusArchiveId = null,
   onConsumeFocusArchiveId,
 }: ArchivesPageProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [category, setCategory] = useState<ArchiveCategory>('all');
   const [periodPreset, setPeriodPreset] = useState<ArchivePeriodPreset>('all');
   const [customFrom, setCustomFrom] = useState<string>('');
@@ -702,7 +705,9 @@ export function ArchivesPage({
       {/* Modal / Drawer de Detalhes do Arquivo (100% humano, zero JSON cru) */}
       {selectedItem && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4"
+          className={`fixed inset-0 z-50 flex justify-center bg-black/75 ${
+            isDesktop ? 'items-center p-6' : 'items-end p-0'
+          }`}
           onClick={() => setSelectedItem(null)}
         >
           <div
@@ -711,7 +716,9 @@ export function ArchivesPage({
             aria-labelledby="archive-detail-title"
             data-testid="archive-detail-modal"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-mq-gold/50 bg-mq-charcoal text-mq-white shadow-2xl sm:rounded-2xl"
+            className={`flex max-h-[88dvh] w-full flex-col overflow-hidden border border-mq-gold/50 bg-mq-charcoal text-mq-white shadow-2xl ${
+              isDesktop ? 'max-w-3xl rounded-2xl' : 'rounded-t-2xl'
+            }`}
           >
             {/* Cabeçalho do Modal */}
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
@@ -849,7 +856,7 @@ export function ArchivesPage({
                         Nenhum atendimento anterior registrado para este
                         titular.
                       </p>
-                    ) : (
+                    ) : isDesktop ? (
                       <div className="overflow-x-auto rounded-lg border border-mq-border bg-mq-black">
                         <table className="w-full min-w-[460px] text-left text-xs">
                           <thead className="border-b border-mq-border bg-mq-charcoal/80 text-[10px] uppercase tracking-wide text-mq-muted">
@@ -885,6 +892,37 @@ export function ArchivesPage({
                             ))}
                           </tbody>
                         </table>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedLgpdDossier.history.map((row, index) => (
+                          <article
+                            key={`${row.bookingCode}-${index}`}
+                            className="rounded-lg border border-mq-border bg-mq-black px-3 py-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-mq-white">
+                                  {row.serviceName}
+                                </p>
+                                <p className="mt-0.5 font-mono text-[11px] text-mq-gold">
+                                  {row.bookingCode}
+                                </p>
+                              </div>
+                              <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                                {row.amount !== null
+                                  ? formatPriceBRL(row.amount)
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-mq-border/50 pt-1.5 text-[11px] text-mq-muted">
+                              <span className="font-mono tabular-nums">
+                                {row.dateLabel} · {row.timeLabel}
+                              </span>
+                              <span>{row.statusLabel}</span>
+                            </div>
+                          </article>
+                        ))}
                       </div>
                     )}
                   </div>

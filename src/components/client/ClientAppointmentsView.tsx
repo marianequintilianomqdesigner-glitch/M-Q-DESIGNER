@@ -19,6 +19,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
@@ -111,6 +112,8 @@ export function ClientAppointmentsView({
   refreshKey,
   onNewBooking,
 }: ClientAppointmentsViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const initialCached = useMemo(() => peekCachedClientAppointments(), []);
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
@@ -1087,14 +1090,20 @@ export function ClientAppointmentsView({
               : 'Perda de prazo e nova reserva na fila'
           }
           data-testid={`slot-picker-modal-${pickerMode.kind}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !pickerSubmitting) {
               setPickerMode(null);
             }
           }}
         >
-          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+          <div
+            className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-3xl' : 'max-w-lg'
+            }`}
+          >
             <header className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
@@ -1311,14 +1320,20 @@ export function ClientAppointmentsView({
           aria-modal="true"
           aria-label="Solicitar renovação de agendamento suspenso"
           data-testid="renewal-request-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !renewalSubmitting) {
               setRenewalModalApt(null);
             }
           }}
         >
-          <div className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+          <div
+            className={`flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
+          >
             <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">

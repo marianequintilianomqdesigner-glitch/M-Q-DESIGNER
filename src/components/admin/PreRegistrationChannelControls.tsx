@@ -18,6 +18,7 @@ import type {
   PreRegisteredClientRecord,
   PreRegistrationContactChannel,
 } from '../../utils/scheduling';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 
 export const INSTAGRAM_PREREG_HELPER_TEXT =
@@ -147,6 +148,8 @@ export function AdminPreRegistrationModal({
   onChanged,
   onSchedulePreClient,
 }: AdminPreRegistrationModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [channel, setChannel] =
     useState<PreRegistrationContactChannel>('whatsapp');
   const [firstName, setFirstName] = useState<string>('');
@@ -290,326 +293,388 @@ export function AdminPreRegistrationModal({
     }
   };
 
+  const formElement = (
+    <form
+      onSubmit={(event) => {
+        void handleSubmit(event);
+      }}
+      className="space-y-3.5"
+    >
+      {errorMsg && (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+        >
+          {errorMsg}
+        </p>
+      )}
+
+      <div>
+        <span className="mb-1.5 block text-xs font-medium text-mq-white">
+          Canal de contato
+        </span>
+        <ContactChannelSelector
+          value={channel}
+          onChange={(next) => {
+            setChannel(next);
+            setErrorMsg(null);
+            if (next === 'instagram') {
+              setPhone('');
+            }
+          }}
+          testIdPrefix="prereg-channel"
+        />
+      </div>
+
+      <div>
+        <label
+          htmlFor="prereg-first-name"
+          className="block text-xs font-medium text-mq-white"
+        >
+          Primeiro Nome
+        </label>
+        <input
+          id="prereg-first-name"
+          data-testid="prereg-first-name-input"
+          type="text"
+          required
+          placeholder="Ex.: Mariana"
+          value={firstName}
+          onChange={(event) => setFirstName(event.target.value)}
+          className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+        />
+      </div>
+
+      {channel === 'whatsapp' ? (
+        <div>
+          <label
+            htmlFor="prereg-phone"
+            className="block text-xs font-medium text-mq-white"
+          >
+            Telefone / WhatsApp
+          </label>
+          <input
+            id="prereg-phone"
+            data-testid="prereg-phone-input"
+            type="tel"
+            required
+            placeholder="(69) 99999-0000"
+            value={phone}
+            onChange={(event) =>
+              setPhone(formatPhone(event.target.value))
+            }
+            className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+          />
+        </div>
+      ) : (
+        <p
+          data-testid="prereg-instagram-caption"
+          className="rounded-lg border border-mq-gold/30 bg-mq-black px-3 py-2 text-[11px] leading-relaxed text-mq-muted"
+        >
+          {INSTAGRAM_PREREG_HELPER_TEXT}
+        </p>
+      )}
+
+      <button
+        type="submit"
+        disabled={saving}
+        data-testid="prereg-submit-btn"
+        className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+      >
+        <UserPlus size={15} aria-hidden="true" />
+        <span>
+          {saving ? 'Salvando...' : 'Salvar pré-cadastro'}
+        </span>
+      </button>
+    </form>
+  );
+
+  const listItemsElement = (
+    <div className="space-y-1.5">
+      {filteredList.length === 0 ? (
+        <p className="py-6 text-center text-xs text-mq-muted">
+          {preRegisteredClients.length === 0
+            ? 'Nenhum pré-cadastro criado ainda.'
+            : 'Nenhum pré-cadastro encontrado na busca.'}
+        </p>
+      ) : (
+        filteredList.slice(0, isDesktop ? 30 : 12).map((pre) => {
+          const isEditing = editingId === pre.id;
+          const isConfirmingDelete = confirmDeleteId === pre.id;
+          return (
+            <div
+              key={pre.id}
+              data-testid={`prereg-row-${pre.id}`}
+              className="rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+            >
+              {isEditing ? (
+                <div className="space-y-2">
+                  <ContactChannelSelector
+                    value={editingChannel}
+                    onChange={(next) => {
+                      setEditingChannel(next);
+                      if (next === 'instagram') setEditingPhone('');
+                    }}
+                    testIdPrefix={`prereg-edit-channel-${pre.id}`}
+                    compact
+                  />
+                  <div className={`grid gap-2 ${isDesktop ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                    <input
+                      type="text"
+                      data-testid={`prereg-edit-name-${pre.id}`}
+                      value={editingName}
+                      onChange={(e) => setEditingName(e.target.value)}
+                      placeholder="Primeiro nome"
+                      className={`h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none ${
+                        editingChannel === 'instagram' && isDesktop
+                          ? 'col-span-2'
+                          : ''
+                      }`}
+                    />
+                    {editingChannel === 'whatsapp' && (
+                      <input
+                        type="tel"
+                        data-testid={`prereg-edit-phone-${pre.id}`}
+                        value={editingPhone}
+                        onChange={(e) =>
+                          setEditingPhone(formatPhone(e.target.value))
+                        }
+                        placeholder="(69) 99999-0000"
+                        className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                      />
+                    )}
+                  </div>
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="rounded-md border border-mq-border px-2.5 py-1 text-[11px] text-mq-muted hover:text-mq-white"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`prereg-save-edit-${pre.id}`}
+                      disabled={busyRowId === pre.id}
+                      onClick={() => {
+                        void handleSaveInlineEdit(pre);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-mq-gold px-2.5 py-1 text-[11px] font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Check size={12} aria-hidden="true" />
+                      <span>Salvar</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-xs font-semibold text-mq-white">
+                        {pre.firstName}
+                      </p>
+                      <ContactChannelBadge
+                        channel={pre.contactChannel}
+                      />
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted">
+                      {pre.contactChannel === 'instagram'
+                        ? 'Sem telefone · link único'
+                        : pre.phone ?? 'Sem telefone'}
+                    </p>
+                  </div>
+                  {pre.claimedUserId ? (
+                    <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
+                      Ativada
+                    </span>
+                  ) : isConfirmingDelete ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`prereg-confirm-delete-${pre.id}`}
+                        disabled={busyRowId === pre.id}
+                        onClick={() => {
+                          void handleDelete(pre);
+                        }}
+                        className="rounded-md border border-red-400/60 bg-red-950/60 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
+                      >
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
+                      >
+                        Não
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onSchedulePreClient && (
+                        <button
+                          type="button"
+                          disabled={busyRowId === pre.id}
+                          onClick={() => {
+                            onClose();
+                            onSchedulePreClient(pre.id);
+                          }}
+                          className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                        >
+                          Agendar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`prereg-edit-btn-${pre.id}`}
+                        disabled={busyRowId === pre.id}
+                        onClick={() => startInlineEdit(pre)}
+                        aria-label={`Editar pré-cadastro de ${pre.firstName}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`prereg-delete-btn-${pre.id}`}
+                        disabled={busyRowId === pre.id}
+                        onClick={() => {
+                          setEditingId(null);
+                          setConfirmDeleteId(pre.id);
+                        }}
+                        aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Pré-cadastro rápido de cliente"
+      aria-label="Pré-cadastro de cliente"
       data-testid="admin-prereg-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !saving) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl ${
+          isDesktop
+            ? 'h-[min(620px,86dvh)] max-w-4xl'
+            : 'max-h-[92dvh] max-w-md'
+        }`}
+      >
         <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
           <div>
             <p className="text-[11px] font-semibold text-mq-gold">
-              Clientes · Pré-cadastro Rápido
+              Clientes · Cadastro Rápido
             </p>
-            <h2 className="font-display text-base font-semibold text-mq-white">
-              Novo Pré-cadastro
+            <h2 className="font-display text-lg font-semibold text-mq-white">
+              Pré-cadastro
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar pré-cadastro rápido"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+            aria-label="Fechar pré-cadastro"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
           >
             <X size={16} aria-hidden="true" />
           </button>
         </header>
 
-        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 p-4 sm:p-5">
-          <form
-            onSubmit={(event) => {
-              void handleSubmit(event);
-            }}
-            className="space-y-3"
-          >
-            {errorMsg && (
-              <p
-                role="alert"
-                className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
-              >
-                {errorMsg}
+        {isDesktop ? (
+          <div className="grid min-h-0 flex-1 grid-cols-12 overflow-hidden">
+            {/* Coluna esquerda: Formulário de Pré-cadastro */}
+            <div className="mq-scroll-isolated col-span-5 border-r border-mq-border p-5">
+              <p className="mb-3 text-xs font-semibold text-mq-white">
+                Cadastrar nova cliente
               </p>
-            )}
-
-            <div>
-              <span className="mb-1.5 block text-xs font-medium text-mq-white">
-                Canal de contato
-              </span>
-              <ContactChannelSelector
-                value={channel}
-                onChange={(next) => {
-                  setChannel(next);
-                  setErrorMsg(null);
-                  if (next === 'instagram') {
-                    setPhone('');
-                  }
-                }}
-                testIdPrefix="prereg-channel"
-              />
+              {formElement}
             </div>
 
-            <div>
-              <label
-                htmlFor="prereg-first-name"
-                className="block text-xs font-medium text-mq-white"
-              >
-                Primeiro Nome
-              </label>
-              <input
-                id="prereg-first-name"
-                data-testid="prereg-first-name-input"
-                type="text"
-                required
-                placeholder="Ex.: Mariana"
-                value={firstName}
-                onChange={(event) => setFirstName(event.target.value)}
-                className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            {channel === 'whatsapp' ? (
-              <div>
-                <label
-                  htmlFor="prereg-phone"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Telefone / WhatsApp
-                </label>
-                <input
-                  id="prereg-phone"
-                  data-testid="prereg-phone-input"
-                  type="tel"
-                  required
-                  placeholder="(69) 99999-0000"
-                  value={phone}
-                  onChange={(event) =>
-                    setPhone(formatPhone(event.target.value))
-                  }
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-            ) : (
-              <p
-                data-testid="prereg-instagram-caption"
-                className="rounded-lg border border-mq-gold/30 bg-mq-black px-3 py-2 text-[11px] leading-relaxed text-mq-muted"
-              >
-                {INSTAGRAM_PREREG_HELPER_TEXT}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={saving}
-              data-testid="prereg-submit-btn"
-              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
-            >
-              <UserPlus size={15} aria-hidden="true" />
-              <span>
-                {saving ? 'Salvando...' : 'Salvar pré-cadastro rápido'}
-              </span>
-            </button>
-          </form>
-
-          <div className="border-t border-mq-border pt-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-[11px] font-semibold text-mq-muted">
-                Pré-cadastros aguardando ativação ({pendingCount})
-              </p>
-            </div>
-
-            {preRegisteredClients.length > 0 && (
-              <div className="relative mb-2.5">
-                <Search
-                  size={13}
-                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  data-testid="prereg-search-input"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar por nome, telefone ou canal..."
-                  className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-8 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              {filteredList.length === 0 ? (
-                <p className="text-xs text-mq-muted">
-                  {preRegisteredClients.length === 0
-                    ? 'Nenhum pré-cadastro criado ainda.'
-                    : 'Nenhum pré-cadastro encontrado na busca.'}
+            {/* Coluna direita: Lista pesquisável de pré-cadastros aguardando ativação */}
+            <div className="col-span-7 flex min-h-0 flex-col overflow-hidden p-5">
+              <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-mq-white">
+                  Aguardando ativação ({pendingCount})
                 </p>
-              ) : (
-                filteredList.slice(0, 12).map((pre) => {
-                  const isEditing = editingId === pre.id;
-                  const isConfirmingDelete = confirmDeleteId === pre.id;
-                  return (
-                    <div
-                      key={pre.id}
-                      data-testid={`prereg-row-${pre.id}`}
-                      className="rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                    >
-                      {isEditing ? (
-                        <div className="space-y-2">
-                          <ContactChannelSelector
-                            value={editingChannel}
-                            onChange={(next) => {
-                              setEditingChannel(next);
-                              if (next === 'instagram') setEditingPhone('');
-                            }}
-                            testIdPrefix={`prereg-edit-channel-${pre.id}`}
-                            compact
-                          />
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <input
-                              type="text"
-                              data-testid={`prereg-edit-name-${pre.id}`}
-                              value={editingName}
-                              onChange={(e) => setEditingName(e.target.value)}
-                              placeholder="Primeiro nome"
-                              className={`h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none ${
-                                editingChannel === 'instagram'
-                                  ? 'sm:col-span-2'
-                                  : ''
-                              }`}
-                            />
-                            {editingChannel === 'whatsapp' && (
-                              <input
-                                type="tel"
-                                data-testid={`prereg-edit-phone-${pre.id}`}
-                                value={editingPhone}
-                                onChange={(e) =>
-                                  setEditingPhone(formatPhone(e.target.value))
-                                }
-                                placeholder="(69) 99999-0000"
-                                className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                              />
-                            )}
-                          </div>
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="rounded-md border border-mq-border px-2.5 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`prereg-save-edit-${pre.id}`}
-                              disabled={busyRowId === pre.id}
-                              onClick={() => {
-                                void handleSaveInlineEdit(pre);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-mq-gold px-2.5 py-1 text-[11px] font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                            >
-                              <Check size={12} aria-hidden="true" />
-                              <span>Salvar</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <p className="truncate text-xs font-semibold text-mq-white">
-                                {pre.firstName}
-                              </p>
-                              <ContactChannelBadge
-                                channel={pre.contactChannel}
-                              />
-                            </div>
-                            <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted">
-                              {pre.contactChannel === 'instagram'
-                                ? 'Sem telefone · link único'
-                                : pre.phone ?? 'Sem telefone'}
-                            </p>
-                          </div>
-                          {pre.claimedUserId ? (
-                            <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
-                              Ativada
-                            </span>
-                          ) : isConfirmingDelete ? (
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button
-                                type="button"
-                                data-testid={`prereg-confirm-delete-${pre.id}`}
-                                disabled={busyRowId === pre.id}
-                                onClick={() => {
-                                  void handleDelete(pre);
-                                }}
-                                className="rounded-md border border-red-400/60 bg-red-950/60 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
-                              >
-                                Confirmar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex shrink-0 items-center gap-1">
-                              {onSchedulePreClient && (
-                                <button
-                                  type="button"
-                                  disabled={busyRowId === pre.id}
-                                  onClick={() => {
-                                    onClose();
-                                    onSchedulePreClient(pre.id);
-                                  }}
-                                  className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                                >
-                                  Agendar
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                data-testid={`prereg-edit-btn-${pre.id}`}
-                                disabled={busyRowId === pre.id}
-                                onClick={() => startInlineEdit(pre)}
-                                aria-label={`Editar pré-cadastro de ${pre.firstName}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
-                              >
-                                <Pencil size={12} aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`prereg-delete-btn-${pre.id}`}
-                                disabled={busyRowId === pre.id}
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setConfirmDeleteId(pre.id);
-                                }}
-                                aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                              >
-                                <Trash2 size={12} aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+                <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                  Total: {preRegisteredClients.length}
+                </span>
+              </div>
+
+              {preRegisteredClients.length > 0 && (
+                <div className="relative mb-3 shrink-0">
+                  <Search
+                    size={13}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    data-testid="prereg-search-input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar por nome, telefone ou canal..."
+                    className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
               )}
+
+              <div className="mq-scroll-isolated min-h-0 flex-1 pr-1">
+                {listItemsElement}
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 p-4">
+            {formElement}
+
+            <div className="border-t border-mq-border pt-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-mq-muted">
+                  Aguardando ativação ({pendingCount})
+                </p>
+              </div>
+
+              {preRegisteredClients.length > 0 && (
+                <div className="relative mb-2.5">
+                  <Search
+                    size={13}
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    data-testid="prereg-search-input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar por nome, telefone ou canal..."
+                    className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-8 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {listItemsElement}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -12,6 +12,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { deleteMyAccount } from '../../services/archivesService';
 import {
@@ -75,6 +76,8 @@ export function AccountProfileView({
   onOpenReservations,
   onOpenTeamInvites,
 }: AccountProfileViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
@@ -229,34 +232,63 @@ export function AccountProfileView({
       data-testid="account-profile-view"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-3 py-3 sm:px-6 lg:py-5">
-        <div className="flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-3">
-          {/* Seletor compacto de abas para manter 100dvh sem rolagem global */}
+      <div
+        className={`flex min-h-0 flex-1 flex-col items-center overflow-hidden ${
+          isDesktop ? 'px-6 py-5' : 'px-3 py-3'
+        }`}
+      >
+        <div
+          className={`flex min-h-0 w-full flex-1 ${
+            isDesktop
+              ? 'max-w-5xl flex-row gap-5'
+              : 'max-w-2xl flex-col gap-3'
+          }`}
+        >
+          {/* Navegação de abas: barra lateral vertical no desktop, abas compactas sem truncamento no mobile */}
           <div
             role="tablist"
             aria-label="Seções da conta"
-            className={`grid shrink-0 gap-1.5 rounded-xl border border-mq-border bg-mq-charcoal p-1 ${
-              showPrivacyTab ? 'grid-cols-3' : 'grid-cols-2'
-            }`}
+            className={
+              isDesktop
+                ? 'flex w-64 shrink-0 flex-col gap-1.5 self-start rounded-xl border border-mq-border bg-mq-charcoal p-2.5'
+                : `grid shrink-0 gap-1 rounded-xl border border-mq-border bg-mq-charcoal p-1 ${
+                    showPrivacyTab ? 'grid-cols-3' : 'grid-cols-2'
+                  }`
+            }
           >
+            {isDesktop && (
+              <div className="mb-1 border-b border-mq-border px-2.5 pb-2.5">
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  {isStaff ? 'Painel Administrativo' : 'Área da Cliente'}
+                </p>
+                <p className="mt-0.5 truncate font-display text-sm font-semibold text-mq-white">
+                  {user.fullName}
+                </p>
+              </div>
+            )}
+
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'profile'}
               data-testid="account-tab-profile"
               onClick={() => setActiveTab('profile')}
-              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+              } ${
                 activeTab === 'profile'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
               }`}
             >
               {isStaff ? (
-                <ShieldCheck size={14} aria-hidden="true" />
+                <ShieldCheck size={14} className="shrink-0" aria-hidden="true" />
               ) : (
-                <User size={14} aria-hidden="true" />
+                <User size={14} className="shrink-0" aria-hidden="true" />
               )}
-              <span className="truncate">Dados da Conta</span>
+              <span className="whitespace-nowrap">
+                {isDesktop ? 'Dados da Conta' : 'Conta'}
+              </span>
             </button>
 
             <button
@@ -265,14 +297,18 @@ export function AccountProfileView({
               aria-selected={activeTab === 'notifications'}
               data-testid="account-tab-notifications"
               onClick={() => setActiveTab('notifications')}
-              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+              } ${
                 activeTab === 'notifications'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
               }`}
             >
-              <BellRing size={14} aria-hidden="true" />
-              <span className="truncate">Notificações</span>
+              <BellRing size={14} className="shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">
+                {isDesktop ? 'Notificações' : 'Alertas'}
+              </span>
             </button>
 
             {showPrivacyTab && (
@@ -282,25 +318,33 @@ export function AccountProfileView({
                 aria-selected={activeTab === 'privacy'}
                 data-testid="account-tab-privacy"
                 onClick={() => setActiveTab('privacy')}
-                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+                className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                  isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+                } ${
                   activeTab === 'privacy'
                     ? 'bg-mq-gold text-mq-black'
                     : 'text-mq-muted hover:text-mq-white'
                 }`}
               >
                 {isOwner ? (
-                  <DatabaseBackup size={14} aria-hidden="true" />
+                  <DatabaseBackup size={14} className="shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock size={14} aria-hidden="true" />
+                  <Lock size={14} className="shrink-0" aria-hidden="true" />
                 )}
-                <span className="truncate">
-                  {isOwner ? 'Backup e LGPD' : 'Privacidade e Meus Dados'}
+                <span className="whitespace-nowrap">
+                  {isDesktop
+                    ? isOwner
+                      ? 'Backup e LGPD'
+                      : 'Privacidade e LGPD'
+                    : isOwner
+                      ? 'Backup'
+                      : 'LGPD'}
                 </span>
               </button>
             )}
           </div>
 
-          <div className="mq-scroll-isolated min-h-0 flex-1 pr-0.5">
+          <div className="mq-scroll-isolated min-h-0 min-w-0 flex-1 pr-0.5">
             {activeTab === 'notifications' ? (
               <DeviceNotificationsCard
                 userId={user.id}
@@ -751,7 +795,9 @@ export function AccountProfileView({
             aria-labelledby="lgpd-delete-modal-title"
             data-testid="lgpd-delete-account-modal"
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-red-400/45 bg-mq-charcoal text-mq-white shadow-2xl"
+            className={`w-full overflow-hidden rounded-2xl border border-red-400/45 bg-mq-charcoal text-mq-white shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
           >
             <div className="border-b border-mq-border bg-mq-black px-5 py-4">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-red-300">

@@ -929,18 +929,24 @@ export function AdminAppointmentsManager({
         </div>
 
         {/* Linha 2: Modo de visão + filtros compactos sem overflow */}
-        <div className="flex flex-col gap-2 border-t border-mq-border/70 pt-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          className={`flex gap-2 border-t border-mq-border/70 pt-2.5 ${
+            isDesktop ? 'flex-row items-center justify-between' : 'flex-col'
+          }`}
+        >
           <div
             role="group"
             aria-label="Modo de visualização da agenda"
-            className="grid grid-cols-4 items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 lg:inline-flex"
+            className={`items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 ${
+              isDesktop ? 'inline-flex' : 'grid grid-cols-4'
+            }`}
           >
             {(
               [
-                { id: 'day', label: 'Diária', icon: List },
-                { id: 'week', label: 'Semanal', icon: CalendarDays },
-                { id: 'shifts', label: 'Turnos', icon: Sun },
-                { id: 'renewals', label: 'Renovações', icon: AlertTriangle },
+                { id: 'day', label: 'Diária', mobileLabel: 'Dia', icon: List },
+                { id: 'week', label: 'Semanal', mobileLabel: 'Semana', icon: CalendarDays },
+                { id: 'shifts', label: 'Turnos', mobileLabel: 'Turnos', icon: Sun },
+                { id: 'renewals', label: 'Renovações', mobileLabel: 'Renov.', icon: AlertTriangle },
               ] as const
             ).map((mode) => {
               const Icon = mode.icon;
@@ -953,14 +959,16 @@ export function AdminAppointmentsManager({
                   type="button"
                   data-testid={`agenda-view-${mode.id}`}
                   onClick={() => setViewMode(mode.id)}
-                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap lg:px-3 ${
+                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isDesktop ? 'px-3' : 'px-1.5'
+                  } ${
                     active
                       ? 'bg-mq-gold text-mq-black'
                       : 'text-mq-muted hover:text-mq-white'
                   }`}
                 >
-                  <Icon size={12} aria-hidden="true" className="hidden sm:block" />
-                  <span className="truncate">{mode.label}</span>
+                  {isDesktop && <Icon size={12} aria-hidden="true" />}
+                  <span>{isDesktop ? mode.label : mode.mobileLabel}</span>
                   {showBadge && (
                     <span
                       className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
@@ -977,13 +985,21 @@ export function AdminAppointmentsManager({
             })}
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 lg:flex lg:items-center lg:gap-2">
+          <div
+            className={
+              isDesktop
+                ? 'flex items-center gap-2'
+                : 'grid grid-cols-2 gap-1.5'
+            }
+          >
             <select
               aria-label="Filtrar agendamentos por status"
               data-testid="agenda-status-select"
               value={statusFilter}
               onChange={(event) => setStatusFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 text-[11px] font-medium text-mq-white focus:border-mq-gold focus:outline-none lg:w-44 lg:px-2.5 lg:text-xs"
+              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black text-mq-white focus:border-mq-gold focus:outline-none ${
+                isDesktop ? 'w-44 px-2.5 text-xs' : 'px-2 text-[11px]'
+              } font-medium`}
             >
               <option value="todos">Ativos ({activeAgendaCount})</option>
               {APPOINTMENT_STATUS_ORDER.map((status) => (
@@ -998,10 +1014,12 @@ export function AdminAppointmentsManager({
               aria-label="Filtrar por data"
               value={dateFilter}
               onChange={(event) => setDateFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
+              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black font-mono text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none ${
+                isDesktop ? 'w-36 px-2.5 text-xs' : 'px-2 text-[11px]'
+              }`}
             />
 
-            <div className="relative min-w-0 lg:w-48">
+            <div className={`relative min-w-0 ${isDesktop ? 'w-48' : 'col-span-2'}`}>
               <Search
                 size={13}
                 className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
@@ -1011,9 +1029,11 @@ export function AdminAppointmentsManager({
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Buscar..."
+                placeholder="Buscar cliente, serviço ou código..."
                 aria-label="Buscar agendamento"
-                className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2 pl-7 text-[11px] text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:pr-2.5 lg:pl-8 lg:text-xs"
+                className={`h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none ${
+                  isDesktop ? 'text-xs' : 'text-[11px]'
+                }`}
               />
             </div>
           </div>
@@ -2017,7 +2037,7 @@ export function AdminAppointmentsManager({
                           className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
                         >
                           <option value="__new__">
-                            + Novo pré-cadastro rápido agora
+                            + Pré-cadastro rápido
                           </option>
                           {preRegisteredClients
                             .filter((p) => !p.claimedUserId)
@@ -2607,7 +2627,9 @@ export function AdminAppointmentsManager({
             onSubmit={(event) => {
               void handleDecideRenewalReschedule(event);
             }}
-            className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+            className={`w-full overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
           >
             <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
               <div>

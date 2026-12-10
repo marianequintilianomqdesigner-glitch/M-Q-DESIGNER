@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import {
   adjustInventoryItem,
   createInventoryItem,
@@ -62,6 +63,8 @@ export function AdminInventoryView({
   sessionToken = null,
   actorName = 'Mariane Quintiliano',
 }: AdminInventoryViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [items, setItems] = useState<InventoryItemRecord[]>([]);
   const [movements, setMovements] = useState<InventoryMovementRecord[]>([]);
   const [isLocalFallback, setIsLocalFallback] = useState<boolean>(false);
@@ -612,18 +615,29 @@ export function AdminInventoryView({
           role="dialog"
           aria-modal="true"
           aria-label="Adicionar produto ao estoque"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(e) => {
             if (e.target === e.currentTarget && !submitting) {
               setModalOpen(false);
             }
           }}
         >
-          <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
-            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-4 py-3">
-              <h2 className="font-display text-base font-semibold text-mq-white">
-                Novo Item de Estoque
-              </h2>
+          <div
+            className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl' : 'max-w-md'
+            }`}
+          >
+            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  Controle de Estoque
+                </p>
+                <h2 className="font-display text-base font-semibold text-mq-white">
+                  Novo Item de Estoque
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
@@ -636,7 +650,7 @@ export function AdminInventoryView({
 
             <form
               onSubmit={handleCreateItem}
-              className="mq-scroll-isolated space-y-3 p-4"
+              className={`mq-scroll-isolated space-y-3.5 ${isDesktop ? 'p-5' : 'p-4'}`}
             >
               {modalError && (
                 <p
@@ -689,7 +703,7 @@ export function AdminInventoryView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className={isDesktop ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-2.5'}>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-mq-white">
                     Qtd. inicial
@@ -718,7 +732,7 @@ export function AdminInventoryView({
                     className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
                   />
                 </div>
-                <div>
+                <div className={isDesktop ? '' : 'col-span-2'}>
                   <label className="mb-1 block text-xs font-medium text-mq-white">
                     Custo (R$)
                   </label>

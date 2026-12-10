@@ -13,6 +13,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   createAdminCashTransaction,
@@ -70,6 +71,8 @@ interface StatementRow {
 export function AdminCashFlowView({
   sessionToken = null,
 }: AdminCashFlowViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const clock = useStudioClock(30_000);
   const manualDatePickedRef = useRef(false);
   const [selectedDate, setSelectedDate] = useState<string>(() => clock.todayIso);
@@ -597,125 +600,245 @@ export function AdminCashFlowView({
               <span>Nenhuma movimentação encontrada para este filtro.</span>
             </div>
           ) : (
-            statementRows.map((row) => (
-              <div
-                key={row.id}
-                className="flex items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  {row.direction === 'income' ? (
-                    <ArrowUpCircle
-                      size={17}
-                      className="shrink-0 text-emerald-400"
-                    />
-                  ) : (
-                    <ArrowDownCircle
-                      size={17}
-                      className="shrink-0 text-red-300"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-mq-white">
-                      {row.title}
-                    </p>
-                    <p className="truncate text-[11px] text-mq-muted">
-                      {row.subtitle}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <div className="text-right">
-                    <p
-                      className={`font-mono text-xs font-semibold tabular-nums ${
-                        row.direction === 'income'
-                          ? 'text-emerald-400'
-                          : 'text-red-300'
-                      }`}
-                    >
-                      {row.direction === 'income' ? '+' : '-'}{' '}
-                      {formatPriceBRL(row.amount)}
-                    </p>
-                    {row.pending > 0 && (
-                      <p className="font-mono text-[10px] text-amber-300 tabular-nums">
-                        Pend. {formatPriceBRL(row.pending)}
+            statementRows.map((row) =>
+              isDesktop ? (
+                <div
+                  key={row.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {row.direction === 'income' ? (
+                      <ArrowUpCircle
+                        size={17}
+                        className="shrink-0 text-emerald-400"
+                      />
+                    ) : (
+                      <ArrowDownCircle
+                        size={17}
+                        className="shrink-0 text-red-300"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-mq-white">
+                        {row.title}
                       </p>
+                      <p className="truncate text-[11px] text-mq-muted">
+                        {row.subtitle}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <div className="text-right">
+                      <p
+                        className={`font-mono text-xs font-semibold tabular-nums ${
+                          row.direction === 'income'
+                            ? 'text-emerald-400'
+                            : 'text-red-300'
+                        }`}
+                      >
+                        {row.direction === 'income' ? '+' : '-'}{' '}
+                        {formatPriceBRL(row.amount)}
+                      </p>
+                      {row.pending > 0 && (
+                        <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                          Pend. {formatPriceBRL(row.pending)}
+                        </p>
+                      )}
+                    </div>
+
+                    {row.kind === 'payment' && row.rawPayment && (
+                      <button
+                        type="button"
+                        data-testid="cash-open-receipt-btn"
+                        onClick={() => {
+                          const pay = row.rawPayment!;
+                          const linkedApt = payload?.appointments.find(
+                            (a) => a.id === pay.appointmentId,
+                          );
+                          setReceiptTarget({
+                            paymentId: pay.id,
+                            fallback: {
+                              paymentId: pay.id,
+                              appointmentId: pay.appointmentId,
+                              clientId: pay.clientId,
+                              clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
+                              clientPhone: linkedApt?.clientPhone ?? '',
+                              serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
+                              appointmentDate: linkedApt?.scheduledDate ?? null,
+                              appointmentTime: linkedApt?.startTime ?? null,
+                              bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
+                              paymentMethod: pay.method,
+                              paymentType: pay.paymentType,
+                              paymentStatus: pay.status,
+                              amountPaid: pay.amountPaid,
+                              amountPending: pay.amountPending,
+                              totalServiceValue: pay.amountPaid + pay.amountPending,
+                              notes: pay.notes,
+                              paidAt: pay.paidAt,
+                            },
+                          });
+                        }}
+                        aria-label="Abrir recibo oficial em imagem"
+                        title="Recibo oficial (PNG / PDF)"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                      >
+                        <ReceiptText size={12} aria-hidden="true" />
+                        <span>Recibo</span>
+                      </button>
+                    )}
+
+                    {confirmDeleteKey === row.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleDeleteRow(row);
+                          }}
+                          className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                        >
+                          Excluir
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(row.id)}
+                        aria-label="Excluir lançamento"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     )}
                   </div>
-
-                  {row.kind === 'payment' && row.rawPayment && (
-                    <button
-                      type="button"
-                      data-testid="cash-open-receipt-btn"
-                      onClick={() => {
-                        const pay = row.rawPayment!;
-                        const linkedApt = payload?.appointments.find(
-                          (a) => a.id === pay.appointmentId,
-                        );
-                        setReceiptTarget({
-                          paymentId: pay.id,
-                          fallback: {
-                            paymentId: pay.id,
-                            appointmentId: pay.appointmentId,
-                            clientId: pay.clientId,
-                            clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                            clientPhone: linkedApt?.clientPhone ?? '',
-                            serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                            appointmentDate: linkedApt?.scheduledDate ?? null,
-                            appointmentTime: linkedApt?.startTime ?? null,
-                            bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
-                            paymentMethod: pay.method,
-                            paymentType: pay.paymentType,
-                            paymentStatus: pay.status,
-                            amountPaid: pay.amountPaid,
-                            amountPending: pay.amountPending,
-                            totalServiceValue: pay.amountPaid + pay.amountPending,
-                            notes: pay.notes,
-                            paidAt: pay.paidAt,
-                          },
-                        });
-                      }}
-                      aria-label="Abrir recibo oficial em imagem"
-                      title="Recibo oficial (PNG / PDF)"
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                    >
-                      <ReceiptText size={12} aria-hidden="true" />
-                      <span className="hidden sm:inline">Recibo</span>
-                    </button>
-                  )}
-
-                  {confirmDeleteKey === row.id ? (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleDeleteRow(row);
-                        }}
-                        className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
-                      >
-                        Excluir
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteKey(null)}
-                        className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
-                      >
-                        Não
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteKey(row.id)}
-                      aria-label="Excluir lançamento"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))
+              ) : (
+                <article
+                  key={row.id}
+                  className="flex flex-col gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      {row.direction === 'income' ? (
+                        <ArrowUpCircle
+                          size={16}
+                          className="mt-0.5 shrink-0 text-emerald-400"
+                        />
+                      ) : (
+                        <ArrowDownCircle
+                          size={16}
+                          className="mt-0.5 shrink-0 text-red-300"
+                        />
+                      )}
+                      <p className="text-xs font-semibold leading-snug text-mq-white">
+                        {row.title}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p
+                        className={`font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
+                          row.direction === 'income'
+                            ? 'text-emerald-400'
+                            : 'text-red-300'
+                        }`}
+                      >
+                        {row.direction === 'income' ? '+' : '-'}{' '}
+                        {formatPriceBRL(row.amount)}
+                      </p>
+                      {row.pending > 0 && (
+                        <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                          Pend. {formatPriceBRL(row.pending)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-mq-border/50 pt-2">
+                    <p className="min-w-0 flex-1 text-[11px] leading-snug text-mq-muted">
+                      {row.subtitle}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {row.kind === 'payment' && row.rawPayment && (
+                        <button
+                          type="button"
+                          data-testid="cash-open-receipt-btn"
+                          onClick={() => {
+                            const pay = row.rawPayment!;
+                            const linkedApt = payload?.appointments.find(
+                              (a) => a.id === pay.appointmentId,
+                            );
+                            setReceiptTarget({
+                              paymentId: pay.id,
+                              fallback: {
+                                paymentId: pay.id,
+                                appointmentId: pay.appointmentId,
+                                clientId: pay.clientId,
+                                clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
+                                clientPhone: linkedApt?.clientPhone ?? '',
+                                serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
+                                appointmentDate: linkedApt?.scheduledDate ?? null,
+                                appointmentTime: linkedApt?.startTime ?? null,
+                                bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
+                                paymentMethod: pay.method,
+                                paymentType: pay.paymentType,
+                                paymentStatus: pay.status,
+                                amountPaid: pay.amountPaid,
+                                amountPending: pay.amountPending,
+                                totalServiceValue: pay.amountPaid + pay.amountPending,
+                                notes: pay.notes,
+                                paidAt: pay.paidAt,
+                              },
+                            });
+                          }}
+                          aria-label="Abrir recibo oficial"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold"
+                        >
+                          <ReceiptText size={12} aria-hidden="true" />
+                          <span>Recibo</span>
+                        </button>
+                      )}
+
+                      {confirmDeleteKey === row.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleDeleteRow(row);
+                            }}
+                            className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                          >
+                            Excluir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(row.id)}
+                          aria-label="Excluir lançamento"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ),
+            )
           )}
         </div>
       </section>
@@ -727,19 +850,30 @@ export function AdminCashFlowView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="cash-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCashModalOpen(false);
           }}
         >
-          <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
-            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-4 py-3">
-              <h2
-                id="cash-modal-title"
-                className="text-sm font-semibold text-mq-white"
-              >
-                Lançamento Manual de Caixa
-              </h2>
+          <div
+            className={`w-full overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl' : 'max-w-md'
+            }`}
+          >
+            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  Livro Caixa · Escrituração
+                </p>
+                <h2
+                  id="cash-modal-title"
+                  className="font-display text-base font-semibold text-mq-white"
+                >
+                  Lançamento Manual de Caixa
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setCashModalOpen(false)}
@@ -754,7 +888,7 @@ export function AdminCashFlowView({
               onSubmit={(e) => {
                 void handleSaveCash(e);
               }}
-              className="space-y-3 p-4"
+              className={`space-y-3.5 ${isDesktop ? 'p-5' : 'p-4'}`}
             >
               {cashFormError && (
                 <div
@@ -801,28 +935,52 @@ export function AdminCashFlowView({
                 </button>
               </div>
 
-              <div>
-                <label
-                  htmlFor="cash-cat"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Categoria
-                </label>
-                <select
-                  id="cash-cat"
-                  value={cashCategory}
-                  onChange={(e) => setCashCategory(e.target.value)}
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                >
-                  {(cashType === 'expense'
-                    ? CASH_EXPENSE_CATEGORIES
-                    : CASH_INCOME_CATEGORIES
-                  ).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+              <div className={isDesktop ? 'grid grid-cols-2 gap-3.5' : 'space-y-3'}>
+                <div>
+                  <label
+                    htmlFor="cash-cat"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Categoria
+                  </label>
+                  <select
+                    id="cash-cat"
+                    value={cashCategory}
+                    onChange={(e) => setCashCategory(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                  >
+                    {(cashType === 'expense'
+                      ? CASH_EXPENSE_CATEGORIES
+                      : CASH_INCOME_CATEGORIES
+                    ).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="cash-amount"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Valor (R$)
+                  </label>
+                  <input
+                    id="cash-amount"
+                    data-testid="cash-amount-input"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={cashAmount}
+                    onChange={(e) =>
+                      setCashAmount(sanitizeDecimalInput(e.target.value))
+                    }
+                    placeholder="0,00"
+                    className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div>
@@ -846,28 +1004,6 @@ export function AdminCashFlowView({
                       : 'Ex.: Venda de óleo de cutícula avulso'
                   }
                   className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="cash-amount"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Valor (R$)
-                </label>
-                <input
-                  id="cash-amount"
-                  data-testid="cash-amount-input"
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  value={cashAmount}
-                  onChange={(e) =>
-                    setCashAmount(sanitizeDecimalInput(e.target.value))
-                  }
-                  placeholder="0,00"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
               </div>
 

@@ -266,17 +266,25 @@ export function AdminServicesManager({
     >
       {/* Barra fixa superior: categorias, busca e criação rápida */}
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
-        <div className="flex items-center justify-between gap-2.5">
+        <div
+          className={`flex gap-2.5 ${
+            isDesktop ? 'items-center justify-between' : 'flex-col'
+          }`}
+        >
           <div className="min-w-0">
-            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+            <h1 className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
               Gestão de Serviços e Mídia
             </h1>
-            <p className="hidden truncate text-xs text-mq-muted sm:block">
+            <p className="text-xs text-mq-muted">
               Publique, destaque e atualize preços, períodos e galeria da vitrine.
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div
+            className={`flex shrink-0 items-center gap-2 ${
+              isDesktop ? 'justify-end' : 'justify-between'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
@@ -299,7 +307,9 @@ export function AdminServicesManager({
                 setEditingService(null);
                 setModalOpen(true);
               }}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0 lg:h-10 lg:px-4"
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap lg:h-10 lg:px-4 ${
+                isDesktop ? 'shrink-0' : 'flex-1'
+              }`}
             >
               <Plus size={14} aria-hidden="true" />
               <span>Novo serviço</span>
