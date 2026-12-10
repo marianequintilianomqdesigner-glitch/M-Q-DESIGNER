@@ -719,8 +719,9 @@ export default async function handler(
       }
 
       // Instagram: só o primeiro nome, sem telefone.
+      // WhatsApp é gravado só com dígitos: o banco normaliza e compara assim.
       const normalizedPhone =
-        contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null;
+        contactChannel === 'whatsapp' ? phoneDigits : null;
 
       // Evita duplicação de pré-cadastro pendente com o mesmo WhatsApp (índice único no banco).
       // Instagram não tem telefone, então não há chave para comparar.
@@ -876,8 +877,7 @@ export default async function handler(
         .from('pre_registered_clients')
         .update({
           first_name: firstName,
-          phone:
-            contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null,
+          phone: contactChannel === 'whatsapp' ? phoneDigits : null,
           contact_channel: contactChannel,
         })
         .eq('id', preId)
