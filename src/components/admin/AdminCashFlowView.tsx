@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowDownCircle,
   ArrowUpCircle,
-  Download,
+  FileText,
   Landmark,
   Plus,
   ReceiptText,
@@ -13,6 +13,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   createAdminCashTransaction,
   deleteAdminCashTransaction,
@@ -24,16 +25,18 @@ import {
 import type { CashTransactionType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
-  buildAccountingLedgerCsv,
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
+  computeDailyCashSummary,
   computePaymentMethodBreakdown,
   PAYMENT_METHOD_LABELS,
   PAYMENT_TYPE_LABELS,
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../utils/crmFinance';
-import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import { buildCashFlowLedgerPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import { formatDateBR, toStudioIsoDate } from '../../utils/scheduling';
 import {
   parseLocalizedNumber,
   sanitizeDecimalInput,
@@ -67,9 +70,9 @@ interface StatementRow {
 export function AdminCashFlowView({
   sessionToken = null,
 }: AdminCashFlowViewProps) {
-  const [selectedDate, setSelectedDate] = useState<string>(() =>
-    getLocalIsoDate(new Date()),
-  );
+  const clock = useStudioClock(30_000);
+  const manualDatePickedRef = useRef(false);
+  const [selectedDate, setSelectedDate] = useState<string>(() => clock.todayIso);
   const cached = peekCachedAdminCashFlow(selectedDate);
 
   const [payload, setPayload] = useState<AdminCashFlowPayload | null>(
@@ -78,6 +81,13 @@ export function AdminCashFlowView({
   const [loading, setLoading] = useState<boolean>(!cached);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!manualDatePickedRef.current && selectedDate !== clock.todayIso) {
+      setSelectedDate(clock.todayIso);
+    }
+  }, [clock.todayIso, selectedDate]);
 
   const [activeTab, setActiveTab] = useState<CashTab>('statement');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -134,7 +144,7 @@ export function AdminCashFlowView({
 
     if (activeTab === 'statement' || activeTab === 'payments') {
       for (const p of payload?.payments ?? []) {
-        const pDate = p.paidAt.slice(0, 10);
+        const pDate = toStudioIsoDate(p.paidAt);
         if (activeTab === 'statement' && pDate !== selectedDate) continue;
         rows.push({
           id: `pay:${p.id}`,
@@ -190,26 +200,30 @@ export function AdminCashFlowView({
   const settledPaymentsCount = useMemo(
     () =>
       (payload?.payments ?? []).filter(
-        (p) => p.status === 'paid' && p.paidAt.slice(0, 10) === selectedDate,
+        (p) => p.status === 'paid' && toStudioIsoDate(p.paidAt) === selectedDate,
       ).length,
     [payload?.payments, selectedDate],
   );
 
-  const handleExportAccountingCsv = () => {
-    const csv = buildAccountingLedgerCsv(
-      payload?.payments ?? [],
-      payload?.transactions ?? [],
+  const handleExportAccountingPdf = () => {
+    const paymentsList = payload?.payments ?? [];
+    const transactionsList = payload?.transactions ?? [];
+    const summary =
+      payload?.dailySummary ??
+      computeDailyCashSummary(transactionsList, paymentsList, selectedDate);
+    const spec = buildCashFlowLedgerPdfSpec({
       selectedDate,
-    );
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `livro-caixa-${selectedDate}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+      dailySummary: summary,
+      paymentBreakdown,
+      payments: paymentsList,
+      transactions: transactionsList,
+      scope: activeTab === 'statement' ? 'day' : 'all',
+    });
+    const result = downloadStudioPdf(spec);
+    setPdfNotice(`Livro Caixa emitido em PDF (${result.filename}).`);
+    window.setTimeout(() => {
+      setPdfNotice((prev) => (prev?.includes(result.filename) ? null : prev));
+    }, 4000);
   };
 
   const openCashModal = (type: CashTransactionType) => {
@@ -299,12 +313,12 @@ export function AdminCashFlowView({
           <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
             <button
               type="button"
-              data-testid="cash-export-csv-mobile-btn"
-              onClick={handleExportAccountingCsv}
-              aria-label="Exportar livro caixa em CSV"
+              data-testid="cash-export-pdf-mobile-btn"
+              onClick={handleExportAccountingPdf}
+              aria-label="Exportar livro caixa em PDF"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold/10"
             >
-              <Download size={14} aria-hidden="true" />
+              <FileText size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -324,17 +338,32 @@ export function AdminCashFlowView({
         </div>
 
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
-          <input
-            type="date"
-            aria-label="Data do livro caixa"
-            value={selectedDate}
-            onChange={(e) => {
-              if (e.target.value) {
-                setSelectedDate(e.target.value);
-              }
-            }}
-            className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
-          />
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="date"
+              aria-label="Data do livro caixa"
+              value={selectedDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  manualDatePickedRef.current = e.target.value !== clock.todayIso;
+                  setSelectedDate(e.target.value);
+                }
+              }}
+              className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
+            />
+            {selectedDate !== clock.todayIso && (
+              <button
+                type="button"
+                onClick={() => {
+                  manualDatePickedRef.current = false;
+                  setSelectedDate(clock.todayIso);
+                }}
+                className="h-9 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap"
+              >
+                Hoje
+              </button>
+            )}
+          </div>
 
           <button
             type="button"
@@ -381,12 +410,12 @@ export function AdminCashFlowView({
 
           <button
             type="button"
-            data-testid="cash-export-csv-btn"
-            onClick={handleExportAccountingCsv}
-            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap lg:inline-flex"
+            data-testid="cash-export-pdf-btn"
+            onClick={handleExportAccountingPdf}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
           >
-            <Download size={14} aria-hidden="true" />
-            <span>Exportar CSV</span>
+            <FileText size={14} aria-hidden="true" />
+            <span>Exportar PDF</span>
           </button>
 
           <button
@@ -405,6 +434,16 @@ export function AdminCashFlowView({
           </button>
         </div>
       </header>
+
+      {pdfNotice && (
+        <div
+          role="status"
+          data-testid="cash-pdf-notice"
+          className="shrink-0 rounded-lg border border-mq-gold/50 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
+        >
+          {pdfNotice}
+        </div>
+      )}
 
       {/* Cards de Escrituração Contábil do Dia */}
       <section

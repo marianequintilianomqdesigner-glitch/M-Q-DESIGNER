@@ -5,7 +5,12 @@ import type {
   PaymentType,
 } from '../types/database.ts';
 import { formatPriceBRL } from './catalog.ts';
-import { formatDateBR, formatTimeShort, getManausDateParts } from './scheduling.ts';
+import {
+  formatDateBR,
+  formatTimeShort,
+  getManausDateParts,
+  toStudioIsoDate,
+} from './scheduling.ts';
 import { formatCpf, formatPhone, stripDigits } from './validators.ts';
 import { buildWhatsappUrl, normalizeWhatsappPhone } from './whatsapp.ts';
 
@@ -200,6 +205,47 @@ export function computePaymentAmounts(input: {
  * Determina automaticamente se a cliente está "Ativa" (atendimento nos últimos 30 dias)
  * ou "Inativa" (> 30 dias sem atendimento concluído ou confirmado).
  */
+/**
+ * Status considerados ativos na "Fila de Atendimentos do Dia" no Dashboard.
+ * Agendamentos concluídos (`completed`), cancelados, reagendados ou falta
+ * saem automaticamente da fila ativa e vão para Relatórios/Arquivos.
+ */
+export const ACTIVE_TODAY_QUEUE_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'confirmed',
+  'suspended',
+]);
+
+/**
+ * Filtra e ordena cronologicamente a fila ativa de atendimentos do dia atual,
+ * garantindo que apenas reservas da data de hoje ainda pendentes/confirmadas
+ * apareçam na fila do Dashboard (nunca concluídos ou de dias anteriores).
+ */
+export function filterActiveTodayQueue<
+  T extends {
+    readonly scheduledDate?: string;
+    readonly scheduled_date?: string;
+    readonly startTime?: string;
+    readonly start_time?: string;
+    readonly status: string;
+  },
+>(appointments: readonly T[], todayIso: string): T[] {
+  const safeToday = toStudioIsoDate(todayIso);
+  if (!safeToday) return [];
+
+  return appointments
+    .filter((apt) => {
+      const dateIso = toStudioIsoDate(apt.scheduledDate ?? apt.scheduled_date ?? '');
+      if (dateIso !== safeToday) return false;
+      return ACTIVE_TODAY_QUEUE_STATUSES.has(String(apt.status ?? '').toLowerCase());
+    })
+    .sort((a, b) => {
+      const tA = String(a.startTime ?? a.start_time ?? '');
+      const tB = String(b.startTime ?? b.start_time ?? '');
+      return tA.localeCompare(tB);
+    });
+}
+
 export function isClientActiveLast30Days(
   appointments: readonly {
     readonly scheduledDate: string;
@@ -208,11 +254,8 @@ export function isClientActiveLast30Days(
   referenceDate: Date = new Date(),
 ): boolean {
   const activeStatuses = new Set(['completed', 'confirmed']);
-  const refUtc = Date.UTC(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate(),
-  );
+  const refParts = getManausDateParts(referenceDate);
+  const refUtc = Date.UTC(refParts.year, refParts.month - 1, refParts.day);
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
 
   for (const apt of appointments) {
@@ -326,7 +369,7 @@ export function computeDailyCashSummary(
   let pendingTotal = 0;
 
   for (const pay of payments) {
-    const payDateIso = pay.paidAt.slice(0, 10);
+    const payDateIso = toStudioIsoDate(pay.paidAt);
     if (payDateIso !== targetDateIso) continue;
     if (pay.status === 'paid') {
       paymentsIncome += Number(pay.amountPaid) || 0;
@@ -452,7 +495,7 @@ export function buildDigitalPaymentReceiptText(
 ): string {
   const studio = params.studioName?.trim() || 'Mariane Quintiliano — Nail Designer';
   const shortId = params.receiptId.slice(0, 8).toUpperCase();
-  const datePart = params.paidAt.slice(0, 10);
+  const datePart = toStudioIsoDate(params.paidAt);
   const lines = [
     `*RECIBO DIGITAL — ${studio}*`,
     `Comprovante: #${shortId}`,
@@ -651,7 +694,7 @@ export function computePaymentMethodBreakdown(
 
   for (const p of payments) {
     if (p.status !== 'paid') continue;
-    if (targetDateIso && p.paidAt.slice(0, 10) !== targetDateIso) continue;
+    if (targetDateIso && toStudioIsoDate(p.paidAt) !== targetDateIso) continue;
     const val = Number(p.amountPaid) || 0;
     if (p.method === 'pix') pix += val;
     else if (p.method === 'cash') cash += val;
@@ -703,7 +746,7 @@ export function buildAccountingLedgerCsv(
 
   for (const p of payments) {
     if (p.status === 'refunded') continue;
-    const dateIso = p.paidAt.slice(0, 10);
+    const dateIso = toStudioIsoDate(p.paidAt);
     if (filterDateIso && dateIso !== filterDateIso) continue;
     entries.push({
       dateIso,

@@ -4,9 +4,7 @@ import {
   CalendarCheck,
   CheckCircle2,
   DatabaseBackup,
-  Download,
-  FileJson,
-  FileSpreadsheet,
+  FileText,
   Lock,
   LogOut,
   ShieldCheck,
@@ -20,17 +18,13 @@ import {
   fetchClientPrivacyData,
   fetchOwnerOperationalBackup,
 } from '../../services/loyaltyPrivacyService';
+import type { ClientPrivacyExportPayload } from '../../utils/loyaltyPrivacy';
 import {
-  buildClientPrivacyCsv,
-  buildClientPrivacyJson,
-  type ClientPrivacyExportPayload,
-} from '../../utils/loyaltyPrivacy';
-import { triggerBrowserFileDownload } from '../../utils/reportsAnalytics';
-import {
-  formatRoleLabel,
-  getLocalIsoDate,
-  isStaffRole,
-} from '../../utils/scheduling';
+  buildClientLgpdPdfSpec,
+  buildOwnerBackupPdfSpec,
+} from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
@@ -139,7 +133,7 @@ export function AccountProfileView({
     };
   }, [activeTab, isStaff, user, terms?.version]);
 
-  const handleDownloadClientData = async (format: 'json' | 'csv') => {
+  const handleDownloadClientDataPdf = async () => {
     setPrivacyError(null);
     setPrivacyNotice(null);
     try {
@@ -151,51 +145,29 @@ export function AccountProfileView({
         }));
       setPrivacyData(payload);
 
-      const todayIso = getLocalIsoDate(new Date());
-      if (format === 'json') {
-        const json = buildClientPrivacyJson(payload);
-        triggerBrowserFileDownload(
-          json,
-          `meus-dados-lgpd-${todayIso}.json`,
-          'application/json;charset=utf-8;',
-        );
-        setPrivacyNotice(
-          'Arquivo JSON com seus dados pessoais, consentimentos e histórico baixado.',
-        );
-      } else {
-        const csv = buildClientPrivacyCsv(payload);
-        triggerBrowserFileDownload(
-          csv,
-          `meus-dados-lgpd-${todayIso}.csv`,
-          'text/csv;charset=utf-8;',
-        );
-        setPrivacyNotice(
-          'Planilha CSV com seus dados pessoais, consentimentos e histórico baixada.',
-        );
-      }
+      const spec = buildClientLgpdPdfSpec(payload);
+      const result = downloadStudioPdf(spec);
+      setPrivacyNotice(
+        `Dossiê LGPD com seus dados pessoais, consentimentos e histórico baixado em PDF (${result.filename}).`,
+      );
     } catch (err) {
       setPrivacyError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o arquivo de exportação agora.',
+          : 'Não foi possível gerar o PDF dos seus dados agora.',
       );
     }
   };
 
-  const handleDownloadOwnerBackup = async () => {
+  const handleDownloadOwnerBackupPdf = async () => {
     if (!isOwner) return;
     setBackupBusy(true);
     setPrivacyError(null);
     setPrivacyNotice(null);
     try {
       const backup = await fetchOwnerOperationalBackup(user, adminSessionToken);
-      const todayIso = getLocalIsoDate(new Date());
-      const content = JSON.stringify(backup, null, 2);
-      triggerBrowserFileDownload(
-        content,
-        `backup-estudio-mariane-${todayIso}.json`,
-        'application/json;charset=utf-8;',
-      );
+      const spec = buildOwnerBackupPdfSpec(backup);
+      const result = downloadStudioPdf(spec);
       const totalRecords = Object.values(backup.tableCounts).reduce(
         (acc, count) => acc + (Number(count) || 0),
         0,
@@ -205,13 +177,13 @@ export function AccountProfileView({
         totalRecords,
       });
       setPrivacyNotice(
-        `Backup seguro concluído (${totalRecords} registros operacionais exportados em JSON).`,
+        `Salvaguarda concluída (${totalRecords} registros operacionais emitidos em PDF: ${result.filename}).`,
       );
     } catch (err) {
       setPrivacyError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o backup operacional.',
+          : 'Não foi possível gerar o PDF de salvaguarda operacional.',
       );
     } finally {
       setBackupBusy(false);
@@ -380,14 +352,15 @@ export function AccountProfileView({
                           Salvaguarda Exclusiva da Proprietária
                         </p>
                         <h2 className="mt-0.5 font-display text-lg font-semibold text-mq-white">
-                          Backup Operacional em JSON
+                          Salvaguarda Operacional em PDF
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-mq-muted">
-                          Faça o download seguro das tabelas operacionais do
-                          estúdio (clientes, pré-cadastros, serviços,
-                          agendamentos, pagamentos, livro caixa, estoque,
-                          avaliações e arquivos). Credenciais, senhas e chaves
-                          privadas nunca entram no arquivo.
+                          Emita o dossiê completo em PDF profissional das
+                          tabelas operacionais do estúdio (clientes,
+                          pré-cadastros, serviços, agendamentos, pagamentos,
+                          livro caixa, estoque, avaliações e arquivos).
+                          Credenciais, senhas e chaves privadas nunca entram no
+                          documento.
                         </p>
                       </div>
                     </div>
@@ -395,7 +368,7 @@ export function AccountProfileView({
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-3">
                       <div className="text-xs text-mq-muted">
                         <p className="font-semibold text-mq-white">
-                          Formato estruturado JSON · Auditoria registrada
+                          Documento oficial PDF · Auditoria registrada
                         </p>
                         {lastBackupInfo ? (
                           <p className="mt-0.5 font-mono text-[11px] text-mq-gold tabular-nums">
@@ -405,7 +378,8 @@ export function AccountProfileView({
                           </p>
                         ) : (
                           <p className="mt-0.5 text-[11px]">
-                            Recomendado realizar cópia semanal para guarda local.
+                            Recomendado emitir cópia semanal em PDF para guarda
+                            segura.
                           </p>
                         )}
                       </div>
@@ -415,15 +389,15 @@ export function AccountProfileView({
                         data-testid="owner-download-backup-btn"
                         disabled={backupBusy}
                         onClick={() => {
-                          void handleDownloadOwnerBackup();
+                          void handleDownloadOwnerBackupPdf();
                         }}
                         className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <Download size={15} aria-hidden="true" />
+                        <FileText size={15} aria-hidden="true" />
                         <span>
                           {backupBusy
-                            ? 'Gerando backup...'
-                            : 'Baixar Backup Seguro (JSON)'}
+                            ? 'Gerando PDF...'
+                            : 'Baixar Salvaguarda (PDF)'}
                         </span>
                       </button>
                     </div>
@@ -506,7 +480,7 @@ export function AccountProfileView({
                       </div>
                     </section>
 
-                    {/* 2. Portabilidade: Download Direto em JSON ou CSV */}
+                    {/* 2. Portabilidade: Download Direto em PDF */}
                     <section
                       aria-label="Download dos meus dados"
                       data-testid="client-lgpd-download-card"
@@ -553,26 +527,14 @@ export function AccountProfileView({
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button
                           type="button"
-                          data-testid="privacy-download-json-btn"
+                          data-testid="privacy-download-pdf-btn"
                           onClick={() => {
-                            void handleDownloadClientData('json');
+                            void handleDownloadClientDataPdf();
                           }}
                           className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
                         >
-                          <FileJson size={15} aria-hidden="true" />
-                          <span>Baixar em JSON</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          data-testid="privacy-download-csv-btn"
-                          onClick={() => {
-                            void handleDownloadClientData('csv');
-                          }}
-                          className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                        >
-                          <FileSpreadsheet size={15} aria-hidden="true" />
-                          <span>Baixar em CSV</span>
+                          <FileText size={15} aria-hidden="true" />
+                          <span>Baixar Meus Dados em PDF</span>
                         </button>
                       </div>
                     </section>

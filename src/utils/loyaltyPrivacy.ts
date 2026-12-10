@@ -1,5 +1,9 @@
 import { escapeCsvCell } from './reportsAnalytics.ts';
-import { formatDateBR, type AppointmentStatus } from './scheduling.ts';
+import {
+  formatDateBR,
+  toStudioIsoDate,
+  type AppointmentStatus,
+} from './scheduling.ts';
 
 export const LOYALTY_STAMPS_PER_REWARD = 5;
 
@@ -298,7 +302,7 @@ export function buildClientPrivacyCsv(
   pushRow(['Data Pagamento', 'Serviço', 'Forma', 'Valor Pago (R$)']);
   for (const rec of payload.receipts) {
     pushRow([
-      formatDateBR(rec.paidAt.slice(0, 10)),
+      formatDateBR(toStudioIsoDate(rec.paidAt)),
       rec.serviceName,
       rec.method,
       Number(rec.amountPaid || 0).toFixed(2).replace('.', ','),

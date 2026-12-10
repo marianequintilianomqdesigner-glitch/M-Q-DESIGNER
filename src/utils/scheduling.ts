@@ -368,6 +368,70 @@ export function getLocalIsoDate(date: Date = new Date()): string {
   return getManausIsoDate(date);
 }
 
+/**
+ * Converte qualquer data ISO (`YYYY-MM-DD`), timestamp completo (`...T...Z` ou com offset)
+ * ou objeto `Date` para a data civil oficial do estúdio (`YYYY-MM-DD` em America/Manaus).
+ * Evita deslocamento de 1 dia causado por `.slice(0, 10)` em timestamps UTC ou duplo shift.
+ */
+export function toStudioIsoDate(
+  value: string | Date | null | undefined,
+): string {
+  if (!value) return '';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : getManausIsoDate(value);
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(trimmed) ||
+    trimmed.endsWith('Z') ||
+    /[+-]\d{2}:?\d{2}$/.test(trimmed)
+  ) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getManausIsoDate(parsed);
+    }
+  }
+  const prefixMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return prefixMatch ? prefixMatch[1] : '';
+}
+
+const STUDIO_WEEKDAYS_FULL = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado',
+] as const;
+
+export function formatStudioClockTime(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+}
+
+export function formatStudioWeekdayAndDate(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  const utcMidday = new Date(Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0));
+  const weekday = STUDIO_WEEKDAYS_FULL[utcMidday.getUTCDay()] ?? '';
+  const dd = String(p.day).padStart(2, '0');
+  const mm = String(p.month).padStart(2, '0');
+  return `${weekday}, ${dd}/${mm}/${p.year}`;
+}
+
+export function formatStudioTimestampBR(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  const dd = String(p.day).padStart(2, '0');
+  const mm = String(p.month).padStart(2, '0');
+  const hh = String(p.hour).padStart(2, '0');
+  const min = String(p.minute).padStart(2, '0');
+  return `${dd}/${mm}/${p.year} às ${hh}:${min}`;
+}
+
 export function buildUpcomingDates(
   daysCount = 14,
   fromDate: Date = new Date(),

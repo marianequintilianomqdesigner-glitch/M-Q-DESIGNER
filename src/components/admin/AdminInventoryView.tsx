@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownCircle,
   ArrowUpCircle,
+  FileText,
   History,
   Minus,
   Package,
@@ -18,6 +19,8 @@ import {
   fetchInventory,
 } from '../../services/inventoryService';
 import { formatPriceBRL } from '../../utils/catalog';
+import { buildInventoryPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   computeInventorySummary,
   getStockStatus,
@@ -285,18 +288,39 @@ export function AdminInventoryView({
             </p>
           </div>
 
-          <button
-            type="button"
-            data-testid="inventory-new-item-btn"
-            onClick={() => {
-              setModalError(null);
-              setModalOpen(true);
-            }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Novo produto</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="inventory-export-pdf-btn"
+              onClick={() => {
+                const spec = buildInventoryPdfSpec(items, movements);
+                const result = downloadStudioPdf(spec);
+                setFeedback({
+                  type: 'success',
+                  message: `Relatório de estoque emitido em PDF (${result.filename}).`,
+                });
+              }}
+              disabled={loading}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Exportar PDF</span>
+              <span className="sm:hidden">PDF</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="inventory-new-item-btn"
+              onClick={() => {
+                setModalError(null);
+                setModalOpen(true);
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Novo produto</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">

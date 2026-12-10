@@ -40,6 +40,7 @@ import {
   formatDateBR,
   formatTimeShort,
   getLocalIsoDate,
+  toStudioIsoDate,
   type AppointmentRecord,
 } from '../../utils/scheduling';
 import { buildWhatsappUrl } from '../../utils/whatsapp';
@@ -550,7 +551,7 @@ export function ClientDashboardView({
                           {rec.serviceName}
                         </p>
                         <p className="text-[11px] text-mq-muted">
-                          {formatDateBR(rec.paidAt.slice(0, 10))} ·{' '}
+                          {formatDateBR(toStudioIsoDate(rec.paidAt))} ·{' '}
                           {PAYMENT_METHOD_LABELS[rec.method]} (
                           {PAYMENT_TYPE_LABELS[rec.paymentType]})
                         </p>

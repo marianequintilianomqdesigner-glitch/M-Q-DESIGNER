@@ -13,6 +13,7 @@ import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   computeDailyCashSummary,
   computePaymentAmounts,
+  filterActiveTodayQueue,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -29,6 +30,8 @@ import {
 } from '../utils/queryCache';
 import {
   getLocalIsoDate,
+  getManausDateParts,
+  toStudioIsoDate,
   type AppointmentRecord,
   type NotificationEventRecord,
   type PreRegisteredClientRecord,
@@ -122,7 +125,14 @@ export function invalidateFinanceCaches(): void {
 }
 
 export function peekCachedAdminDashboard(): AdminDashboardPayload | undefined {
-  return peekCachedValue<AdminDashboardPayload>(CACHE_DASHBOARD);
+  const cached = peekCachedValue<AdminDashboardPayload>(CACHE_DASHBOARD);
+  if (!cached) return undefined;
+  const currentTodayIso = getLocalIsoDate(new Date());
+  if (cached.todayDate !== currentTodayIso) {
+    invalidateQueryCache(CACHE_DASHBOARD);
+    return undefined;
+  }
+  return cached;
 }
 
 export function peekCachedAdminCrm(): AdminCrmPayload | undefined {
@@ -162,6 +172,7 @@ function isPreviewMode(sessionToken?: string | null): boolean {
 
 interface PreviewFinanceState {
   initialized: boolean;
+  builtForDate: string;
   clients: {
     id: string;
     fullName: string;
@@ -180,6 +191,7 @@ interface PreviewFinanceState {
 
 const previewState: PreviewFinanceState = {
   initialized: false,
+  builtForDate: '',
   clients: [],
   appointments: [],
   payments: [],
@@ -189,19 +201,21 @@ const previewState: PreviewFinanceState = {
 };
 
 function offsetIsoDate(baseDate: Date, deltaDays: number): string {
-  const d = new Date(
-    baseDate.getFullYear(),
-    baseDate.getMonth(),
-    baseDate.getDate() + deltaDays,
+  const parts = getManausDateParts(baseDate);
+  const shifted = new Date(
+    Date.UTC(parts.year, parts.month - 1, parts.day + deltaDays, 12, 0, 0),
   );
-  return getLocalIsoDate(d);
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
 }
 
 function ensurePreviewState(): PreviewFinanceState {
-  if (previewState.initialized) return previewState;
-
   const today = new Date();
   const todayIso = getLocalIsoDate(today);
+  if (previewState.initialized && previewState.builtForDate === todayIso) {
+    return previewState;
+  }
+
+  previewState.builtForDate = todayIso;
   const yesterdayIso = offsetIsoDate(today, -1);
   const twoDaysAgoIso = offsetIsoDate(today, -2);
   const tomorrowIso = offsetIsoDate(today, 1);
@@ -553,19 +567,23 @@ function buildPreviewDashboard(): AdminDashboardPayload {
     payByApt.set(p.appointmentId, curr);
   }
 
-  const todayQueue: DashboardQueueItem[] = st.appointments
-    .filter((a) => a.scheduledDate === todayIso)
-    .sort((a, b) => a.startTime.localeCompare(b.startTime))
-    .map((a) => {
-      const totals = payByApt.get(a.id) ?? { paid: 0, pending: 0 };
-      return { ...a, paidTotal: totals.paid, pendingTotal: totals.pending };
-    });
+  const allTodayAppointments = st.appointments.filter(
+    (a) => a.scheduledDate === todayIso,
+  );
 
-  const activeSet = new Set(['pending', 'confirmed', 'completed']);
-  const todayAppointmentsCount = todayQueue.filter((a) =>
+  const todayQueue: DashboardQueueItem[] = filterActiveTodayQueue(
+    allTodayAppointments,
+    todayIso,
+  ).map((a) => {
+    const totals = payByApt.get(a.id) ?? { paid: 0, pending: 0 };
+    return { ...a, paidTotal: totals.paid, pendingTotal: totals.pending };
+  });
+
+  const activeSet = new Set(['pending', 'confirmed', 'completed', 'suspended']);
+  const todayAppointmentsCount = allTodayAppointments.filter((a) =>
     activeSet.has(a.status),
   ).length;
-  const todayCompletedCount = todayQueue.filter(
+  const todayCompletedCount = allTodayAppointments.filter(
     (a) => a.status === 'completed',
   ).length;
 
@@ -576,7 +594,7 @@ function buildPreviewDashboard(): AdminDashboardPayload {
   let weekPending = 0;
 
   for (const p of st.payments) {
-    const pIso = p.paidAt.slice(0, 10);
+    const pIso = toStudioIsoDate(p.paidAt);
     const inWeek = pIso >= weekRange.startIso && pIso <= weekRange.endIso;
     if (p.status === 'paid') {
       if (inWeek) weekPayRev += p.amountPaid;
@@ -814,6 +832,10 @@ export async function fetchAdminDashboard(
     return buildPreviewDashboard();
   }
 
+  const currentTodayIso = getLocalIsoDate(new Date());
+  const cached = peekCachedValue<AdminDashboardPayload>(CACHE_DASHBOARD);
+  const isStaleDay = Boolean(cached && cached.todayDate !== currentTodayIso);
+
   return fetchWithCache(
     CACHE_DASHBOARD,
     async () => {
@@ -821,6 +843,7 @@ export async function fetchAdminDashboard(
       const response = await fetch('/api/admin/finance?resource=dashboard', {
         method: 'GET',
         credentials: 'same-origin',
+        cache: 'no-store',
         headers,
       });
       const data = await readApiJsonSafe<{
@@ -840,17 +863,20 @@ export async function fetchAdminDashboard(
           ),
         );
       }
+      const resolvedTodayIso = data.todayDate ?? currentTodayIso;
+      const mappedQueue = (data.todayQueue ?? []).map(mapRawAppointment);
+      const activeQueue = filterActiveTodayQueue(mappedQueue, resolvedTodayIso);
       return {
-        todayDate: data.todayDate ?? getLocalIsoDate(new Date()),
+        todayDate: resolvedTodayIso,
         weekRange: data.weekRange ?? getCurrentWeekRangeIso(new Date()),
         metrics: data.metrics,
-        todayQueue: (data.todayQueue ?? []).map(mapRawAppointment),
+        todayQueue: activeQueue,
         recentNotifications: (data.recentNotifications ?? []).map(
           mapRawNotification,
         ),
       };
     },
-    { ttlMs: 15_000, forceRefresh: options?.force },
+    { ttlMs: 15_000, forceRefresh: Boolean(options?.force || isStaleDay) },
   );
 }
 

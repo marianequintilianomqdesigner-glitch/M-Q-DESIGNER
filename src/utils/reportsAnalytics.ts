@@ -9,6 +9,7 @@ import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   getLocalIsoDate,
+  toStudioIsoDate,
   type AppointmentStatus,
 } from './scheduling.ts';
 
@@ -156,11 +157,7 @@ function toMonthKey(year: number, monthIndexZero: number): string {
 }
 
 function toIsoDay(value: string): string {
-  const trimmed = String(value ?? '').trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    return trimmed.slice(0, 10);
-  }
-  return '';
+  return toStudioIsoDate(value);
 }
 
 export function computeReportDateRange(

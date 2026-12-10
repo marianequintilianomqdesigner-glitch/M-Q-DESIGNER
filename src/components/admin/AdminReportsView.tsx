@@ -4,21 +4,22 @@ import {
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
-  Download,
+  FileText,
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   fetchAdminReportsData,
   peekCachedReportsData,
   type ReportsRawPayload,
 } from '../../services/reportsService';
 import { formatPriceBRL } from '../../utils/catalog';
+import { buildConsolidatedReportPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   aggregateConsolidatedReport,
-  buildConsolidatedReportCsv,
   REPORT_PERIOD_LABELS,
-  triggerBrowserFileDownload,
   type ReportBucketPoint,
   type ReportPeriod,
 } from '../../utils/reportsAnalytics';
@@ -37,6 +38,7 @@ const PERIOD_OPTIONS: readonly ReportPeriod[] = [
 const DONUT_COLORS = ['#D4AF55', '#E7D192', '#8B857C'] as const;
 
 export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps) {
+  const clock = useStudioClock(30_000);
   const initialCached = useMemo(() => peekCachedReportsData(), []);
   const [rawData, setRawData] = useState<ReportsRawPayload | null>(
     () => initialCached ?? null,
@@ -70,7 +72,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
   useEffect(() => {
     void loadData(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken]);
+  }, [sessionToken, clock.todayIso]);
 
   const report = useMemo(() => {
     return aggregateConsolidatedReport(
@@ -81,7 +83,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
       },
       period,
     );
-  }, [rawData, period]);
+  }, [rawData, period, clock.todayIso]);
 
   const focusedBucket: ReportBucketPoint | null = useMemo(() => {
     if (!report.buckets.length) return null;
@@ -92,12 +94,11 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
     return report.buckets[report.buckets.length - 1] ?? null;
   }, [report.buckets, focusedBucketKey]);
 
-  const handleExportCsv = () => {
-    const csv = buildConsolidatedReportCsv(report);
-    const filename = `relatorio-${period}-${report.endDate}.csv`;
-    triggerBrowserFileDownload(csv, filename, 'text/csv;charset=utf-8;');
+  const handleExportPdf = () => {
+    const spec = buildConsolidatedReportPdfSpec(report);
+    const result = downloadStudioPdf(spec);
     setExportNotice(
-      `Relatório ${REPORT_PERIOD_LABELS[period]} exportado (${report.rows.length} atendimentos).`,
+      `Relatório ${REPORT_PERIOD_LABELS[period]} emitido em PDF (${result.filename} · ${report.rows.length} atendimentos).`,
     );
     window.setTimeout(() => {
       setExportNotice((prev) =>
@@ -198,7 +199,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
       data-testid="admin-reports-view"
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
-      {/* Cabeçalho fixo com seletor de período e exportação CSV */}
+      {/* Cabeçalho fixo com seletor de período e exportação em PDF */}
       <header className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -264,12 +265,12 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
 
           <button
             type="button"
-            data-testid="export-report-csv-btn"
-            onClick={handleExportCsv}
+            data-testid="export-report-pdf-btn"
+            onClick={handleExportPdf}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
           >
-            <Download size={15} aria-hidden="true" />
-            <span>Exportar Relatório CSV</span>
+            <FileText size={15} aria-hidden="true" />
+            <span>Exportar Relatório PDF</span>
           </button>
         </div>
       </header>
@@ -674,7 +675,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                 Atendimentos Consolidados ({report.rows.length})
               </h2>
               <span className="text-[11px] text-mq-muted">
-                Mesma estrutura exportada no CSV
+                Documento completo incluído no PDF
               </span>
             </div>
 

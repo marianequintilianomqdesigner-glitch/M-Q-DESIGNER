@@ -5,10 +5,10 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FileText,
   Instagram,
   Loader2,
   MessageCircle,
-  Printer,
   ReceiptText,
   X,
 } from 'lucide-react';
@@ -18,6 +18,8 @@ import {
   type GeneratedReceiptImage,
 } from '../../services/receiptImageGenerator';
 import { resolveInstagramDirectHref } from '../../services/whatsappService';
+import { buildPaymentReceiptPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   buildReceiptShareCaption,
   type PaymentReceiptData,
@@ -217,9 +219,11 @@ export function PaymentReceiptModal({
     setActionFeedback(`Arquivo ${image.filename} baixado com sucesso!`);
   };
 
-  const handlePrintPdf = () => {
-    if (!image || typeof window === 'undefined') return;
-    window.print();
+  const handleDownloadPdf = () => {
+    if (!receiptData) return;
+    const spec = buildPaymentReceiptPdfSpec(receiptData);
+    const result = downloadStudioPdf(spec);
+    setActionFeedback(`Recibo oficial em PDF baixado (${result.filename})!`);
   };
 
   return (
@@ -358,13 +362,13 @@ export function PaymentReceiptModal({
 
                 <button
                   type="button"
-                  disabled={!image}
-                  data-testid="receipt-print-btn"
-                  onClick={handlePrintPdf}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
+                  disabled={!receiptData}
+                  data-testid="receipt-pdf-btn"
+                  onClick={handleDownloadPdf}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
                 >
-                  <Printer size={15} aria-hidden="true" />
-                  <span>Imprimir / Salvar PDF</span>
+                  <FileText size={15} aria-hidden="true" />
+                  <span>Baixar Recibo (PDF)</span>
                 </button>
               </div>
 

@@ -24,6 +24,7 @@ import type {
 import {
   computeDailyCashSummary,
   computePaymentAmounts,
+  filterActiveTodayQueue,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -35,7 +36,11 @@ import {
   validateNewInventoryItem,
 } from '../../src/utils/inventoryLogic.ts';
 import { sanitizeOwnerBackupPayload } from '../../src/utils/loyaltyPrivacy.ts';
-import { getLocalIsoDate, isValidIsoDate } from '../../src/utils/scheduling.ts';
+import {
+  getLocalIsoDate,
+  isValidIsoDate,
+  toStudioIsoDate,
+} from '../../src/utils/scheduling.ts';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -67,25 +72,8 @@ function isSameOriginMutation(req: ApiRequest): boolean {
   }
 }
 
-function getManausTodayDate(): Date {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Manaus',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const get = (type: string) =>
-      Number(parts.find((p) => p.type === type)?.value ?? 0);
-    return new Date(get('year'), get('month') - 1, get('day'));
-  } catch {
-    return new Date();
-  }
-}
-
 function toIsoDateOnly(timestampOrDate: string | null | undefined): string {
-  if (!timestampOrDate) return '';
-  return String(timestampOrDate).slice(0, 10);
+  return toStudioIsoDate(timestampOrDate);
 }
 
 /**
@@ -96,12 +84,14 @@ async function fetchAppointmentsResilient(
   supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
   options: {
     readonly clientId?: string;
+    readonly dateIso?: string;
     readonly limit?: number;
   } = {},
 ) {
   const limit = options.limit ?? 500;
   let q1 = supabaseAdmin.from('appointments').select('*');
   if (options.clientId) q1 = q1.eq('client_id', options.clientId);
+  if (options.dateIso) q1 = q1.eq('scheduled_date', options.dateIso);
   const res1 = await q1
     .order('scheduled_date', { ascending: false })
     .order('start_time', { ascending: false })
@@ -115,6 +105,7 @@ async function fetchAppointmentsResilient(
 
   let q2 = supabaseAdmin.from('appointments').select('*');
   if (options.clientId) q2 = q2.eq('client_id', options.clientId);
+  if (options.dateIso) q2 = q2.eq('appointment_date', options.dateIso);
   const res2 = await q2
     .order('appointment_date', { ascending: false })
     .order('start_time', { ascending: false })
@@ -131,6 +122,7 @@ async function fetchAppointmentsResilient(
   const res3 = await q3.limit(limit);
   return (res3.data ?? [])
     .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>))
+    .filter((row) => !options.dateIso || row.scheduled_date === options.dateIso)
     .sort((a, b) => {
       const cmp = b.scheduled_date.localeCompare(a.scheduled_date);
       return cmp !== 0 ? cmp : b.start_time.localeCompare(a.start_time);
@@ -250,13 +242,15 @@ async function handleAdminFinance(
 
   // ======================== GET ========================
   if (method === 'GET') {
-    const todayDate = getManausTodayDate();
-    const todayIso = getLocalIsoDate(todayDate);
-    const weekRange = getCurrentWeekRangeIso(todayDate);
+    const now = new Date();
+    const todayDate = now;
+    const todayIso = getLocalIsoDate(now);
+    const weekRange = getCurrentWeekRangeIso(now);
 
     // 1. Dashboard Executivo Consolidado
     if (resource === 'dashboard' || resource === '') {
       const [
+        todayAppointmentsRows,
         allAppointments,
         paymentsRes,
         cashRes,
@@ -265,6 +259,10 @@ async function handleAdminFinance(
         profilesRes,
         preRegRes,
       ] = await Promise.all([
+        fetchAppointmentsResilient(supabaseAdmin, {
+          dateIso: todayIso,
+          limit: 200,
+        }),
         fetchAppointmentsResilient(supabaseAdmin, { limit: 400 }),
         supabaseAdmin
           .from('payments')
@@ -305,7 +303,16 @@ async function handleAdminFinance(
           .limit(200),
       ]);
 
-      const normalizedAppointments = allAppointments
+      // Mescla consulta dedicada de hoje + histórico da semana sem duplicação
+      const mergedById = new Map<string, (typeof allAppointments)[number]>();
+      for (const row of allAppointments) {
+        mergedById.set(row.id, row);
+      }
+      for (const row of todayAppointmentsRows) {
+        mergedById.set(row.id, row);
+      }
+
+      const normalizedAppointments = Array.from(mergedById.values())
         .filter((row) => row.scheduled_date >= weekRange.startIso)
         .sort((a, b) => {
           const cmp = a.scheduled_date.localeCompare(b.scheduled_date);
@@ -356,9 +363,13 @@ async function handleAdminFinance(
         paymentByAppointment.set(pay.appointmentId, curr);
       }
 
-      const todayQueue = normalizedAppointments
-        .filter((a) => a.scheduled_date === todayIso)
-        .map((row) => {
+      const allTodayAppointments = normalizedAppointments.filter(
+        (a) => a.scheduled_date === todayIso,
+      );
+
+      // Fila de Hoje exibe APENAS atendimentos ativos do dia atual (nunca concluídos/cancelados/dias anteriores)
+      const todayQueue = filterActiveTodayQueue(allTodayAppointments, todayIso).map(
+        (row) => {
           const client = row.client_id ? profileMap.get(row.client_id) : undefined;
           const pre = row.pre_registered_client_id
             ? preClientMap.get(row.pre_registered_client_id)
@@ -375,13 +386,14 @@ async function handleAdminFinance(
             paid_total: payTotals.paid,
             pending_total: payTotals.pending,
           };
-        });
+        },
+      );
 
-      const activeTodayStatuses = new Set(['pending', 'confirmed', 'completed']);
-      const todayAppointmentsCount = todayQueue.filter((a) =>
+      const activeTodayStatuses = new Set(['pending', 'confirmed', 'completed', 'suspended']);
+      const todayAppointmentsCount = allTodayAppointments.filter((a) =>
         activeTodayStatuses.has(a.status),
       ).length;
-      const todayCompletedCount = todayQueue.filter(
+      const todayCompletedCount = allTodayAppointments.filter(
         (a) => a.status === 'completed',
       ).length;
 
@@ -394,15 +406,16 @@ async function handleAdminFinance(
       for (const pay of payments) {
         const payIso = toIsoDateOnly(pay.paidAt);
         const isToday = payIso === todayIso;
+        const inWeek = payIso >= weekRange.startIso && payIso <= weekRange.endIso;
         if (pay.status === 'paid') {
-          weekPaymentsRevenue += pay.amountPaid;
+          if (inWeek) weekPaymentsRevenue += pay.amountPaid;
           if (isToday) {
             todayRevenue += pay.amountPaid;
             todayPaymentsCount += 1;
           }
         }
         if (pay.status === 'paid' || pay.status === 'pending') {
-          weekPending += pay.amountPending;
+          if (inWeek) weekPending += pay.amountPending;
           if (isToday) {
             todayPending += pay.amountPending;
           }
@@ -417,11 +430,14 @@ async function handleAdminFinance(
       for (const tx of cashRes.data ?? []) {
         const amount = Number(tx.amount) || 0;
         const isToday = tx.transaction_date === todayIso;
+        const inWeek =
+          tx.transaction_date >= weekRange.startIso &&
+          tx.transaction_date <= weekRange.endIso;
         if (tx.type === 'income') {
-          weekCashIncome += amount;
+          if (inWeek) weekCashIncome += amount;
           if (isToday) todayCashIncome += amount;
         } else if (tx.type === 'expense') {
-          weekCashExpense += amount;
+          if (inWeek) weekCashExpense += amount;
           if (isToday) todayCashExpense += amount;
         }
       }
@@ -433,6 +449,7 @@ async function handleAdminFinance(
       res.status(200).json({
         ok: true,
         todayDate: todayIso,
+        serverTimeIso: now.toISOString(),
         weekRange,
         metrics: {
           todayAppointmentsCount,
@@ -1303,7 +1320,7 @@ async function handleAdminFinance(
         typeof body.transactionDate === 'string' ? body.transactionDate.trim() : '';
       const transactionDate = isValidIsoDate(rawDate)
         ? rawDate
-        : getLocalIsoDate(getManausTodayDate());
+        : getLocalIsoDate(new Date());
 
       if (!txType) {
         res.status(400).json({ error: 'Selecione Entrada ou Saída.' });

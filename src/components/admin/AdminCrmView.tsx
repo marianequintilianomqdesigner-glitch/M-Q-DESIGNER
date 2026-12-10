@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   CalendarClock,
+  FileText,
   Lock,
   MessageCircle,
   Phone,
@@ -38,9 +39,15 @@ import {
   type CrmClientSummary,
 } from '../../utils/crmFinance';
 import {
+  buildCrmClientDossierPdfSpec,
+  buildCrmDirectoryPdfSpec,
+} from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
+  toStudioIsoDate,
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
@@ -296,6 +303,35 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="crm-export-pdf-btn"
+              onClick={() => {
+                const filterLabel =
+                  statusFilter === 'active'
+                    ? 'Clientes ativas (últimos 30 dias)'
+                    : statusFilter === 'inactive'
+                      ? 'Clientes inativas'
+                      : statusFilter === 'prereg'
+                        ? 'Pré-cadastros pendentes'
+                        : 'Base completa de clientes';
+                const spec = buildCrmDirectoryPdfSpec(
+                  filteredClients,
+                  filteredPreRegistered,
+                  filterLabel,
+                );
+                const result = downloadStudioPdf(spec);
+                setCrmNotice(`Relatório CRM emitido em PDF (${result.filename}).`);
+              }}
+              disabled={loading}
+              aria-label="Exportar relatório de clientes em PDF"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Exportar PDF</span>
+              <span className="sm:hidden">PDF</span>
+            </button>
+
             <button
               type="button"
               data-testid="crm-open-prereg-btn"
@@ -592,15 +628,35 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                 </p>
               </div>
 
-              <button
-                type="button"
-                data-testid="crm-close-dossier-btn"
-                onClick={() => setSelectedClient(null)}
-                aria-label="Fechar ficha da cliente"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
-              >
-                <X size={17} aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="crm-dossier-pdf-btn"
+                  onClick={() => {
+                    const spec = buildCrmClientDossierPdfSpec(
+                      selectedClient,
+                      detail,
+                    );
+                    const result = downloadStudioPdf(spec);
+                    setCrmNotice(`Ficha da cliente emitida em PDF (${result.filename}).`);
+                  }}
+                  aria-label="Baixar ficha da cliente em PDF"
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span>Ficha PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="crm-close-dossier-btn"
+                  onClick={() => setSelectedClient(null)}
+                  aria-label="Fechar ficha da cliente"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              </div>
             </header>
 
             {/* 4 Abas fixas da Ficha */}
@@ -729,7 +785,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                                 {pay.serviceName ?? 'Atendimento'}
                               </p>
                               <p className="font-mono text-[10px] text-mq-muted tabular-nums">
-                                {formatDateBR(pay.paidAt.slice(0, 10))} ·{' '}
+                                {formatDateBR(toStudioIsoDate(pay.paidAt))} ·{' '}
                                 {formatPriceBRL(pay.amountPaid)}
                               </p>
                             </div>
@@ -876,7 +932,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                             <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-mq-muted">
                               <span>
                                 {note.authorName ?? 'Equipe'} ·{' '}
-                                {formatDateBR(note.createdAt.slice(0, 10))}
+                                {formatDateBR(toStudioIsoDate(note.createdAt))}
                               </span>
 
                               <div className="flex items-center gap-1.5">

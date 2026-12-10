@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  FileText,
   List,
   MessageCircle,
   Moon,
@@ -24,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   createAdminAppointment,
@@ -48,6 +50,8 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
@@ -326,8 +330,14 @@ export function AdminAppointmentsManager({
     [renewalRequests],
   );
 
+  const clock = useStudioClock();
+
+  useEffect(() => {
+    void loadData({ forceRefresh: true, silent: true });
+  }, [clock.todayIso, loadData]);
+
   const stats = useMemo(() => {
-    const today = getLocalIsoDate();
+    const today = clock.todayIso;
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
@@ -348,7 +358,7 @@ export function AdminAppointmentsManager({
     }
 
     return { pendingCount, confirmedCount, todayCount, activeRevenue };
-  }, [appointments]);
+  }, [appointments, clock.todayIso]);
 
   const activeAgendaCount = useMemo(
     () => appointments.filter((item) => item.status !== 'completed').length,
@@ -376,9 +386,27 @@ export function AdminAppointmentsManager({
   }, [appointments, statusFilter, dateFilter, searchQuery, viewMode]);
 
   const weekDays = useMemo(
-    () => buildWeekDates(dateFilter || getLocalIsoDate()),
-    [dateFilter],
+    () => buildWeekDates(dateFilter || clock.todayIso),
+    [dateFilter, clock.todayIso],
   );
+
+  const handleExportAgendaPdf = () => {
+    const statusLabel =
+      statusFilter === 'todos'
+        ? 'Agenda ativa (exceto concluídos)'
+        : APPOINTMENT_STATUS_LABELS[statusFilter as AppointmentStatus] ??
+          statusFilter;
+    const dateLabel = dateFilter
+      ? `Data: ${formatDateBR(dateFilter)}`
+      : `Semana de referência: ${formatDateBR(clock.todayIso)}`;
+    const filterSummary = `${statusLabel} · ${dateLabel}`;
+    const spec = buildAgendaSchedulePdfSpec(
+      filteredAppointments,
+      filterSummary,
+      new Date(clock.nowMs),
+    );
+    downloadStudioPdf(spec);
+  };
 
   useEffect(() => {
     if (
@@ -858,6 +886,17 @@ export function AdminAppointmentsManager({
               <span className="hidden sm:inline">
                 Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportAgendaPdf}
+              data-testid="agenda-export-pdf-btn"
+              aria-label="Exportar agenda em PDF"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">PDF</span>
             </button>
 
             <button

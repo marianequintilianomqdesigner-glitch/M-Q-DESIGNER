@@ -35,6 +35,12 @@ import {
   type ArchivePeriodPreset,
 } from '../utils/archivesNotifications';
 import { formatPriceBRL } from '../utils/catalog';
+import { useStudioClock } from '../hooks/useStudioClock';
+import {
+  buildArchiveDossierPdfSpec,
+  buildArchivesListPdfSpec,
+} from '../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../utils/pdfStudioEngine';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
 
@@ -220,10 +226,32 @@ export function ArchivesPage({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  const clock = useStudioClock();
+
   const dateRange = useMemo(
     () => resolveArchiveDateRange(periodPreset, customFrom, customTo),
-    [periodPreset, customFrom, customTo],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [periodPreset, customFrom, customTo, clock.todayIso],
   );
+
+  const handleExportArchivesPdf = () => {
+    const categoryMeta = getArchiveCategoryMeta(category);
+    const periodLabel =
+      PERIOD_OPTIONS.find((opt) => opt.id === periodPreset)?.label ?? 'Todos';
+    const filterDescription = `Categoria: ${categoryMeta.label} · Período: ${periodLabel}`;
+    const spec = buildArchivesListPdfSpec(
+      result.items,
+      filterDescription,
+      new Date(clock.nowMs),
+    );
+    downloadStudioPdf(spec);
+  };
+
+  const handleExportSelectedArchivePdf = () => {
+    if (!selectedItem) return;
+    const spec = buildArchiveDossierPdfSpec(selectedItem, new Date(clock.nowMs));
+    downloadStudioPdf(spec);
+  };
 
   const fetchArchives = useCallback(async () => {
     setLoading(true);
@@ -410,20 +438,35 @@ export function ArchivesPage({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void fetchArchives()}
-              disabled={loading}
-              aria-label="Atualizar arquivos"
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:px-3"
-            >
-              <RefreshCw
-                size={13}
-                className={loading ? 'animate-spin text-mq-gold' : ''}
-                aria-hidden="true"
-              />
-              <span className="hidden sm:inline">Atualizar</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportArchivesPdf}
+                disabled={loading || result.items.length === 0}
+                data-testid="archives-export-pdf-btn"
+                aria-label="Exportar arquivos em PDF"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 sm:px-3"
+              >
+                <FileText size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">Exportar PDF</span>
+                <span className="sm:hidden">PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void fetchArchives()}
+                disabled={loading}
+                aria-label="Atualizar arquivos"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:px-3"
+              >
+                <RefreshCw
+                  size={13}
+                  className={loading ? 'animate-spin text-mq-gold' : ''}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">Atualizar</span>
+              </button>
+            </div>
           </div>
 
           {/* Barra de Busca + Período */}
@@ -697,14 +740,26 @@ export function ArchivesPage({
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedItem(null)}
-                aria-label="Fechar detalhes do arquivo"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-gold"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleExportSelectedArchivePdf}
+                  data-testid="archive-detail-pdf-btn"
+                  aria-label="Baixar dossiê em PDF"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span className="hidden sm:inline">Baixar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedItem(null)}
+                  aria-label="Fechar detalhes do arquivo"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-gold"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             {/* Conteúdo do Modal com rolagem isolada */}
