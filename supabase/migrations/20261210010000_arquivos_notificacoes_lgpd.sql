@@ -323,7 +323,7 @@ begin
     v_row.price_snapshot,
     case
       when v_row.appointment_date is not null and v_row.start_time is not null
-        then (v_row.appointment_date + v_row.start_time) at time zone 'America/Sao_Paulo'
+        then (v_row.appointment_date + v_row.start_time) at time zone 'America/Manaus'
       else now()
     end,
     v_payload,
@@ -434,7 +434,7 @@ select
   a.price_snapshot,
   case
     when a.appointment_date is not null and a.start_time is not null
-      then (a.appointment_date + a.start_time) at time zone 'America/Sao_Paulo'
+      then (a.appointment_date + a.start_time) at time zone 'America/Manaus'
     else a.created_at
   end,
   jsonb_build_object(
@@ -677,7 +677,7 @@ begin
       '%s agendamento(s) • %s pagamento(s) • encerrada em %s',
       v_total,
       v_payments_count,
-      to_char(now() at time zone 'America/Sao_Paulo', 'DD/MM/YYYY')
+      to_char(now() at time zone 'America/Manaus', 'DD/MM/YYYY')
     ),
     v_profile.role,
     v_reason,
@@ -857,7 +857,7 @@ begin
 
   v_before := (
     (v_appt.appointment_date + v_appt.start_time)
-      at time zone 'America/Sao_Paulo'
+      at time zone 'America/Manaus'
   ) > now();
 
   update public.appointments
@@ -1001,11 +1001,11 @@ begin
       )
       and (
         p_date_from is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date >= p_date_from
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date >= p_date_from
       )
       and (
         p_date_to is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date <= p_date_to
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date <= p_date_to
       );
 
     select coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
@@ -1039,11 +1039,11 @@ begin
         )
         and (
           p_date_from is null
-          or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date >= p_date_from
+          or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date >= p_date_from
         )
         and (
           p_date_to is null
-          or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date <= p_date_to
+          or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date <= p_date_to
         )
       order by ar.archived_at desc
       limit v_limit
@@ -1066,11 +1066,11 @@ begin
     )
       and (
         p_date_from is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date >= p_date_from
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date >= p_date_from
       )
       and (
         p_date_to is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date <= p_date_to
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date <= p_date_to
       );
 
     return jsonb_build_object(
@@ -1104,11 +1104,11 @@ begin
     )
     and (
       p_date_from is null
-      or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date >= p_date_from
+      or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date >= p_date_from
     )
     and (
       p_date_to is null
-      or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date <= p_date_to
+      or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date <= p_date_to
     );
 
   select coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
@@ -1140,11 +1140,11 @@ begin
       )
       and (
         p_date_from is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date >= p_date_from
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date >= p_date_from
       )
       and (
         p_date_to is null
-        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Sao_Paulo')::date <= p_date_to
+        or (coalesce(ar.reference_date, ar.archived_at) at time zone 'America/Manaus')::date <= p_date_to
       )
     order by ar.archived_at desc
     limit v_limit
