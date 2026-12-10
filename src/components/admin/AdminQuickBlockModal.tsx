@@ -13,6 +13,7 @@ import {
   deleteAdminBlock,
 } from '../../services/appointmentsService';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { SERVICE_PERIOD_LABELS, type ServicePeriod } from '../../utils/catalog';
 import {
   BLOCK_TYPE_LABELS,
@@ -62,6 +63,8 @@ export function AdminQuickBlockModal({
     readonly type: 'error' | 'success';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const impactedAppointments = useMemo(() => {
     return findAppointmentsImpactedByBlock(appointments, {

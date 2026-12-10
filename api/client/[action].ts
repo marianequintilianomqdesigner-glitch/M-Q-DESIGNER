@@ -1051,7 +1051,9 @@ async function handleClientAppointments(
       (result.code === 'slot_taken' ||
         result.code === 'past_time' ||
         result.code === 'outside_availability' ||
-        result.code === 'period_not_allowed')
+        result.code === 'period_not_allowed' ||
+        result.code === 'rpc_error' ||
+        result.code === 'forbidden')
     ) {
       const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
         await Promise.all([
@@ -1253,15 +1255,69 @@ async function handleClientAppointments(
       },
     );
 
-    if (renewalErr) {
-      res.status(500).json({
-        error: 'Não foi possível enviar sua solicitação de renovação agora.',
-      });
-      return;
-    }
+    const payload = renewalErr ? { ok: false, code: 'rpc_error' } : toEnginePayload(renewalResult);
 
-    const payload = toEnginePayload(renewalResult);
-    if (payload.ok === false) {
+    // Fallback seguro quando a RPC rejeita service_role (auth.uid() nulo no Postgres)
+    if (renewalErr || payload.code === 'forbidden' || payload.code === 'rpc_error') {
+      if (owned.status !== 'suspended') {
+        res.status(400).json({
+          ok: false,
+          code: 'invalid_status',
+          error: 'Esta reserva não está suspensa para solicitar renovação.',
+        });
+        return;
+      }
+
+      const { data: existingPendingRenewal } = await supabaseAdmin
+        .from('appointment_renewal_requests')
+        .select('id')
+        .eq('appointment_id', appointmentId)
+        .eq('status', 'pending')
+        .limit(1)
+        .maybeSingle();
+
+      if (existingPendingRenewal) {
+        res.status(409).json({
+          ok: false,
+          code: 'already_requested',
+          error: 'Já existe uma solicitação de renovação pendente para este atendimento.',
+        });
+        return;
+      }
+
+      const { error: directRenewalErr } = await supabaseAdmin
+        .from('appointment_renewal_requests')
+        .insert({
+          appointment_id: appointmentId,
+          client_id: userId,
+          status: 'pending',
+          justification: justification || null,
+        });
+
+      if (directRenewalErr) {
+        console.error('[client/appointments] Falha ao gravar renovação:', directRenewalErr.message);
+        res.status(500).json({
+          error: 'Não foi possível enviar sua solicitação de renovação agora.',
+        });
+        return;
+      }
+
+      await supabaseAdmin
+        .from('notification_events')
+        .insert({
+          recipient_role: 'owner',
+          event_type: 'renewal_requested',
+          title: 'Nova solicitação de renovação',
+          message: justification
+            ? `Cliente solicitou renovação para atendimento suspenso: ${justification.slice(0, 140)}`
+            : 'Cliente solicitou renovação para atendimento suspenso.',
+          metadata: {
+            appointment_id: appointmentId,
+            client_id: userId,
+          },
+        })
+        .then(undefined, () => undefined);
+    } else if (payload.ok === false) {
       res.status(400).json({
         ok: false,
         code: payload.code ?? 'invalid_status',

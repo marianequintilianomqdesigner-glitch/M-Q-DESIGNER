@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   ArrowLeft,
@@ -123,6 +124,8 @@ export function AuthClientView({
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   useEffect(() => {
     setMode(initialMode);

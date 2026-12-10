@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAutoDismiss } from '../hooks/useAutoDismiss';
 import {
   Archive,
   CalendarDays,
@@ -216,6 +217,8 @@ export function ArchivesPage({
   const [result, setResult] = useState<ArchiveListResult>(EMPTY_ARCHIVE_LIST);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  useAutoDismiss(error, () => setError(null), 6000);
   const [selectedItem, setSelectedItem] = useState<ArchiveItem | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;

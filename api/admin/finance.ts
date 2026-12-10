@@ -8,6 +8,7 @@ import {
 } from '../../server/lib/dbMappers.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   readQueryParam,
   requireAdminRole,
@@ -52,24 +53,6 @@ const ALLOWED_CASH_TYPES: readonly CashTransactionType[] = ['income', 'expense']
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value.trim());
-}
-
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-
-  if (!origin || !host) {
-    return true;
-  }
-
-  try {
-    const parsedOrigin = new URL(origin);
-    return parsedOrigin.host === host;
-  } catch {
-    return false;
-  }
 }
 
 function toIsoDateOnly(timestampOrDate: string | null | undefined): string {

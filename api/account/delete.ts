@@ -1,6 +1,7 @@
 import { extractBearerToken } from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
@@ -10,19 +11,6 @@ import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 interface DeleteAccountBody {
   readonly reason?: string;
   readonly confirmation?: string;
-}
-
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!origin || !host) return true;
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

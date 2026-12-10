@@ -8,6 +8,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -259,6 +260,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   // Tenta restaurar sessão ativa via Cookie HttpOnly
   useEffect(() => {

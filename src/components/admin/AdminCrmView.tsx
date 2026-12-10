@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import {
   createAdminClientNote,
@@ -95,6 +96,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  useAutoDismiss(crmNotice, () => setCrmNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
+  useAutoDismiss(detailError, () => setDetailError(null), 6000);
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
     readonly fallback: ReceiptFallbackInput;
@@ -1095,6 +1100,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           if (feedbackMessage) {
             setCrmNotice(feedbackMessage);
           }
+          void loadCrm(true);
         }}
       />
 

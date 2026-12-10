@@ -10,6 +10,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   fetchAdminBusinessSettings,
   peekCachedAdminBusinessSettings,
@@ -64,6 +65,8 @@ export function AdminScheduleSettingsManager({
     readonly type: 'error' | 'success';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const loadSettings = useCallback(
     async (silent = false) => {

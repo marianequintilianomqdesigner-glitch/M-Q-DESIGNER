@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAutoDismiss } from './useAutoDismiss';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   dispatchPushNotification,
@@ -195,6 +196,9 @@ export function usePushNotifications({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
+  useAutoDismiss(error, () => setError(null), 6000);
 
   const clearMessages = useCallback(() => {
     setFeedback(null);

@@ -9,6 +9,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   fetchAdminReportsData,
@@ -51,6 +52,9 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [focusedBucketKey, setFocusedBucketKey] = useState<string | null>(null);
+
+  useAutoDismiss(exportNotice, () => setExportNotice(null));
+  useAutoDismiss(error, () => setError(null), 6000);
 
   const loadData = useCallback(
     async (forceRefresh = false) => {

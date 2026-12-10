@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { deleteMyAccount } from '../../services/archivesService';
 import {
@@ -100,6 +101,10 @@ export function AccountProfileView({
     readonly exportedAt: string;
     readonly totalRecords: number;
   } | null>(null);
+
+  useAutoDismiss(privacyNotice, () => setPrivacyNotice(null));
+  useAutoDismiss(privacyError, () => setPrivacyError(null), 6000);
+  useAutoDismiss(deleteAccountError, () => setDeleteAccountError(null), 6000);
 
   const isStaff = isStaffRole(user.role);
   const isOwner = user.role === 'owner';

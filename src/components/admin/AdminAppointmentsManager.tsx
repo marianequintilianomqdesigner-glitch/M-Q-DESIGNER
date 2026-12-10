@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   AlertTriangle,
@@ -280,6 +281,9 @@ export function AdminAppointmentsManager({
     readonly type: 'error' | 'success';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
+  useAutoDismiss(formError, () => setFormError(null));
 
   const loadData = useCallback(
     async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
@@ -1042,6 +1046,7 @@ export function AdminAppointmentsManager({
         {feedback && (
           <div
             role="alert"
+            data-testid="admin-appointments-feedback"
             className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
               feedback.type === 'error'
                 ? 'border-red-400/50 bg-red-950/40 text-red-200'

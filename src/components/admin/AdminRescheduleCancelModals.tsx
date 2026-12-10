@@ -32,6 +32,7 @@ import {
   type ServicePeriod,
 } from '../../utils/catalog';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   formatDateBR,
   getLocalIsoDate,
@@ -82,6 +83,9 @@ export function AdminRescheduleModal({
   const [reason, setReason] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useAutoDismiss(submitError, () => setSubmitError(null), 6000);
+  useAutoDismiss(slotsError, () => setSlotsError(null), 6000);
 
   const [completed, setCompleted] = useState<AdminRescheduleResult | null>(null);
   const [activeChannel, setActiveChannel] =
@@ -687,6 +691,8 @@ export function AdminCancelModal({
   const [error, setError] = useState<string | null>(null);
   const [completed, setCompleted] = useState<AdminCancelResult | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+
+  useAutoDismiss(error, () => setError(null), 6000);
 
   const portalUrl =
     typeof window !== 'undefined' ? window.location.origin : '';

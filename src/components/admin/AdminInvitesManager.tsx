@@ -13,6 +13,7 @@ import {
   getSupabaseClient,
   supabase,
 } from '../../lib/supabase';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import type { InvitationStatus, UserRole } from '../../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import {
@@ -95,6 +96,8 @@ export function AdminInvitesManager({
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const resolveAuthHeaders = useCallback(async (): Promise<
     Record<string, string>

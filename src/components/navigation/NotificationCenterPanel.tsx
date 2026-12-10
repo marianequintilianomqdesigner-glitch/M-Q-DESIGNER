@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { Archive, Bell, CalendarCheck, CheckCheck, ChevronLeft, X } from 'lucide-react';
 import {
   loadNotificationDetail,
@@ -75,6 +76,8 @@ export function NotificationCenterPanel({
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useAutoDismiss(error, () => setError(null), 6000);
   const [detail, setDetail] = useState<NotificationDetailResult | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [archives, setArchives] = useState<ArchiveListResult | null>(null);

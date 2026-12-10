@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Sparkles, Star, X } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { submitClientAppointmentReview } from '../../services/loyaltyPrivacyService';
 import {
   validateClientReviewInput,
@@ -45,6 +46,8 @@ export function PostAppointmentReviewModal({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<boolean>(false);
+
+  useAutoDismiss(error, () => setError(null), 6000);
 
   if (!open || !appointment) return null;
 

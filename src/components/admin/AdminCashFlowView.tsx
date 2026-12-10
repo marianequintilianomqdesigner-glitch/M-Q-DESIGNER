@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   createAdminCashTransaction,
@@ -106,6 +107,10 @@ export function AdminCashFlowView({
   const [cashAmount, setCashAmount] = useState<string>('');
   const [savingCash, setSavingCash] = useState<boolean>(false);
   const [cashFormError, setCashFormError] = useState<string | null>(null);
+
+  useAutoDismiss(pdfNotice, () => setPdfNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
+  useAutoDismiss(cashFormError, () => setCashFormError(null), 6000);
 
   // Modal de Pagamento de Agendamento
   const [paymentTarget, setPaymentTarget] =

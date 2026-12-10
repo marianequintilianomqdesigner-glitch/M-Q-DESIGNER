@@ -5,6 +5,7 @@ import {
 } from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   readQueryParam,
   requireAdminRole,
@@ -161,22 +162,16 @@ function mapAppointmentEngineFailure(code: unknown): {
   }
 }
 
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-
-  if (!origin || !host) {
+function isForbiddenRpcError(
+  error: { code?: string; message?: string } | null | undefined,
+  payload?: Record<string, unknown> | null,
+): boolean {
+  const errMsg = String(error?.message ?? '').toLowerCase();
+  if (errMsg.includes('forbidden') || errMsg.includes('permiss')) {
     return true;
   }
-
-  try {
-    const parsedOrigin = new URL(origin);
-    return parsedOrigin.host === host;
-  } catch {
-    return false;
-  }
+  const code = typeof payload?.code === 'string' ? payload.code.toLowerCase() : '';
+  return code === 'forbidden' || code === 'unauthorized';
 }
 
 function extractStoragePathFromPublicUrl(
@@ -893,24 +888,26 @@ async function handleAdminServices(
       const normalizedPhone =
         contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null;
 
-      // Evita duplicação de pré-cadastro pendente com o mesmo WhatsApp (índice único no banco).
-      // Instagram não tem telefone, então não há chave para comparar.
-      const existingPending =
-        normalizedPhone === null
-          ? null
-          : (
-              await supabaseAdmin
-                .from('pre_registered_clients')
-                .select('*')
-                .eq('phone', normalizedPhone)
-                .is('claimed_user_id', null)
-                .maybeSingle()
-            ).data;
+      // Evita duplicação de pré-cadastro pendente com o mesmo WhatsApp (comparando por dígitos,
+      // espelhando o índice único regexp_replace(phone, '\D', '', 'g') no banco).
+      // Instagram não tem telefone, então não há chave de duplicidade para comparar.
+      let existingPending: Record<string, unknown> | null = null;
+      if (normalizedPhone !== null) {
+        const { data: pendingRows } = await supabaseAdmin
+          .from('pre_registered_clients')
+          .select('*')
+          .is('claimed_user_id', null)
+          .not('phone', 'is', null)
+          .limit(500);
+
+        const match = ((pendingRows ?? []) as Record<string, unknown>[]).find(
+          (row) => stripDigits(String(row.phone ?? '')) === phoneDigits,
+        );
+        existingPending = match ?? null;
+      }
 
       if (existingPending) {
-        const normalizedExisting = normalizePreRegisteredClientDbRow(
-          existingPending as Record<string, unknown>,
-        );
+        const normalizedExisting = normalizePreRegisteredClientDbRow(existingPending);
         res.status(200).json({
           ok: true,
           reused: true,
@@ -919,7 +916,7 @@ async function handleAdminServices(
         return;
       }
 
-      // Conecta diretamente à RPC `admin_create_pre_registered_client` com fallback seguro para insert direto
+      // Conecta à RPC `admin_create_pre_registered_client` e usa fallback direto seguro via service_role
       const rpcCreatePre = await supabaseAdmin.rpc(
         'admin_create_pre_registered_client',
         {
@@ -939,22 +936,61 @@ async function handleAdminServices(
           const isDuplicate =
             rpcPayload.code === 'duplicate_phone' ||
             rpcPayload.code === 'phone_exists';
-          res.status(isDuplicate ? 409 : 400).json({
-            error:
-              typeof rpcPayload.message === 'string' &&
-              rpcPayload.message.trim().length > 0
-                ? rpcPayload.message
-                : 'Não foi possível criar o pré-cadastro rápido.',
-          });
-          return;
+          const isValidation =
+            rpcPayload.code === 'invalid_phone' ||
+            rpcPayload.code === 'invalid_parameters';
+
+          if (isDuplicate || isValidation) {
+            res.status(isDuplicate ? 409 : 400).json({
+              error:
+                typeof rpcPayload.message === 'string' &&
+                rpcPayload.message.trim().length > 0
+                  ? rpcPayload.message
+                  : isDuplicate
+                    ? 'Já existe um pré-cadastro pendente com este WhatsApp.'
+                    : 'Dados inválidos para o pré-cadastro.',
+            });
+            return;
+          }
+          // Se a RPC retornou `forbidden` ou outro erro de contexto (ex.: auth.uid() nulo em service_role),
+          // segue para o insert direto autenticado abaixo.
+        } else {
+          const resolvedId =
+            (typeof rpcPayload.id === 'string' && rpcPayload.id) ||
+            (typeof rpcPayload.pre_client_id === 'string' &&
+              rpcPayload.pre_client_id) ||
+            (typeof rpcPayload.pre_registered_client_id === 'string' &&
+              rpcPayload.pre_registered_client_id) ||
+            '';
+          if (resolvedId) {
+            normalizedPre = normalizePreRegisteredClientDbRow({
+              ...rpcPayload,
+              id: resolvedId,
+              first_name: rpcPayload.first_name ?? firstName,
+              phone: rpcPayload.phone ?? normalizedPhone,
+              contact_channel: rpcPayload.contact_channel ?? contactChannel,
+            });
+            // Garante que created_by registre o administrador autenticado
+            await supabaseAdmin
+              .from('pre_registered_clients')
+              .update({ created_by: auth.context.profile.id })
+              .eq('id', resolvedId)
+              .is('created_by', null)
+              .then(undefined, () => undefined);
+          }
         }
-        if (typeof rpcPayload.id === 'string' && rpcPayload.id.length > 0) {
-          normalizedPre = normalizePreRegisteredClientDbRow(rpcPayload);
-        }
+      } else if (rpcCreatePre.error) {
+        console.warn(
+          '[admin/services] RPC admin_create_pre_registered_client indisponível/falhou, usando insert direto:',
+          rpcCreatePre.error.message,
+        );
       }
 
       if (!normalizedPre) {
-        const { data: createdPre, error: preErr } = await supabaseAdmin
+        let createdPre: Record<string, unknown> | null = null;
+        let preErr: { code?: string; message?: string } | null = null;
+
+        const primaryInsert = await supabaseAdmin
           .from('pre_registered_clients')
           .insert({
             first_name: firstName,
@@ -965,21 +1001,67 @@ async function handleAdminServices(
           .select('*')
           .single();
 
+        createdPre = (primaryInsert.data as Record<string, unknown> | null) ?? null;
+        preErr = primaryInsert.error;
+
+        // Resiliência para bancos que ainda não tenham a coluna contact_channel (42703)
+        // ou mantenham phone NOT NULL para Instagram (23502)
+        if (preErr && (preErr.code === '42703' || preErr.code === '23502')) {
+          const fallbackPayload: Record<string, unknown> = {
+            first_name: firstName,
+            phone:
+              normalizedPhone ??
+              (preErr.code === '23502' ? 'Instagram' : null),
+            created_by: auth.context.profile.id,
+          };
+          if (preErr.code !== '42703') {
+            fallbackPayload.contact_channel = contactChannel;
+          }
+          const retryInsert = await supabaseAdmin
+            .from('pre_registered_clients')
+            .insert(fallbackPayload as never)
+            .select('*')
+            .single();
+          createdPre = (retryInsert.data as Record<string, unknown> | null) ?? null;
+          preErr = retryInsert.error;
+        }
+
         if (preErr || !createdPre) {
+          console.error(
+            '[admin/services] Erro ao salvar pré-cadastro no banco:',
+            preErr?.code,
+            preErr?.message,
+          );
           const isDuplicate =
             (preErr?.code ?? '') === '23505' ||
             (preErr?.message ?? '').toLowerCase().includes('duplicate');
           res.status(isDuplicate ? 409 : 500).json({
             error: isDuplicate
               ? 'Já existe um pré-cadastro pendente com este WhatsApp. Selecione-o na lista ou edite o cadastro existente.'
-              : 'Não foi possível criar o pré-cadastro rápido.',
+              : 'Não foi possível criar o pré-cadastro rápido no banco de dados.',
           });
           return;
         }
 
-        normalizedPre = normalizePreRegisteredClientDbRow(
-          createdPre as Record<string, unknown>,
-        );
+        normalizedPre = normalizePreRegisteredClientDbRow({
+          ...createdPre,
+          contact_channel: createdPre.contact_channel ?? contactChannel,
+        });
+
+        // Notificação interna não bloqueante para o painel administrativo
+        await supabaseAdmin
+          .from('notification_events')
+          .insert({
+            recipient_role: 'admin',
+            event_type: 'pre_registration_created',
+            title: 'Pré-cadastro criado',
+            message: `Pré-cadastro de ${normalizedPre.first_name} criado pelo canal ${normalizedPre.contact_channel}.`,
+            metadata: {
+              pre_client_id: normalizedPre.id,
+              contact_channel: normalizedPre.contact_channel,
+            },
+          })
+          .then(undefined, () => undefined);
       }
 
       await supabaseAdmin.from('audit_logs').insert({
@@ -1043,19 +1125,67 @@ async function handleAdminServices(
         return;
       }
 
-      const { data: updatedPre, error: updateErr } = await supabaseAdmin
+      const nextPhone =
+        contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null;
+
+      if (nextPhone !== null) {
+        const { data: pendingRows } = await supabaseAdmin
+          .from('pre_registered_clients')
+          .select('id, phone')
+          .is('claimed_user_id', null)
+          .neq('id', preId)
+          .not('phone', 'is', null)
+          .limit(500);
+
+        const duplicateRow = ((pendingRows ?? []) as Record<string, unknown>[]).find(
+          (row) => stripDigits(String(row.phone ?? '')) === phoneDigits,
+        );
+        if (duplicateRow) {
+          res.status(409).json({
+            error: 'Já existe outro pré-cadastro pendente com este WhatsApp.',
+          });
+          return;
+        }
+      }
+
+      let updatedPre: Record<string, unknown> | null = null;
+      let updateErr: { code?: string; message?: string } | null = null;
+
+      const primaryUpdate = await supabaseAdmin
         .from('pre_registered_clients')
         .update({
           first_name: firstName,
-          phone:
-            contactChannel === 'whatsapp' ? formatPhone(phoneDigits) : null,
+          phone: nextPhone,
           contact_channel: contactChannel,
         })
         .eq('id', preId)
         .select('*')
         .single();
 
+      updatedPre = (primaryUpdate.data as Record<string, unknown> | null) ?? null;
+      updateErr = primaryUpdate.error;
+
+      if (updateErr && (updateErr.code === '42703' || updateErr.code === '23502')) {
+        const retryUpdate = await supabaseAdmin
+          .from('pre_registered_clients')
+          .update({
+            first_name: firstName,
+            phone:
+              nextPhone ?? (updateErr.code === '23502' ? 'Instagram' : null),
+          } as never)
+          .eq('id', preId)
+          .select('*')
+          .single();
+        updatedPre = (retryUpdate.data as Record<string, unknown> | null) ?? null;
+        updateErr = retryUpdate.error;
+      }
+
       if (updateErr || !updatedPre) {
+        console.error(
+          '[admin/services] Erro ao editar pré-cadastro:',
+          updateErr?.code,
+          updateErr?.message,
+        );
         res.status(409).json({
           error: 'Não foi possível editar o pré-cadastro. Verifique se o WhatsApp já existe.',
         });
@@ -1325,7 +1455,9 @@ async function handleAdminServices(
           (result.ok !== true && typeof result.appointment_id !== 'string')) &&
         (result.code === 'slot_taken' ||
           result.code === 'past_time' ||
-          result.code === 'outside_availability')
+          result.code === 'outside_availability' ||
+          result.code === 'rpc_error' ||
+          result.code === 'forbidden')
       ) {
         const settingsData = businessSettingsRowToData(normalizedSettings);
         const startMin = timeToMinutes(startTime);
@@ -1523,20 +1655,222 @@ async function handleAdminServices(
         p_reason: reason || null,
       });
 
-      if (rpcCall.error) {
-        console.error(
-          '[admin/services] Erro em admin_reschedule_appointment:',
-          rpcCall.error.message,
+      let payload = rpcCall.error
+        ? { ok: false, code: 'rpc_error' }
+        : toEnginePayload(rpcCall.data);
+
+      // Fallback autoritativo via service_role quando a RPC exige auth.uid() não nulo
+      if (
+        rpcCall.error ||
+        isForbiddenRpcError(rpcCall.error, payload) ||
+        isMissingRpcError(rpcCall.error)
+      ) {
+        const { data: currentRaw } = await supabaseAdmin
+          .from('appointments')
+          .select('*')
+          .eq('id', appointmentId)
+          .maybeSingle();
+
+        if (!currentRaw) {
+          res.status(404).json({ error: 'Agendamento não encontrado.' });
+          return;
+        }
+
+        const currentApt = normalizeAppointmentDbRow(
+          currentRaw as Record<string, unknown>,
         );
-        res.status(400).json({
-          error:
-            rpcCall.error.message ||
-            'Não foi possível reagendar o atendimento neste horário.',
+        if (
+          currentApt.status === 'completed' ||
+          currentApt.status === 'cancelled' ||
+          currentApt.status === 'cancelled_in_time' ||
+          currentApt.status === 'cancelled_by_admin' ||
+          currentApt.status === 'cancelled_after_suspension' ||
+          currentApt.status === 'no_show' ||
+          currentApt.status === 'rescheduled'
+        ) {
+          res.status(409).json({
+            error: 'Este agendamento não pode mais ser reagendado.',
+          });
+          return;
+        }
+
+        const settingsData = businessSettingsRowToData(normalizedSettings);
+        const duration = Math.max(15, Number(currentApt.duration_minutes) || 60);
+        const startMin = timeToMinutes(newStartTime);
+        const newEndTime = addMinutesToTime(newStartTime, duration);
+        const endMin = timeToMinutes(newEndTime);
+        const isPastManaus =
+          newDate < getManausIsoDate() ||
+          (newDate === getManausIsoDate() && startMin < getManausMinutesNow());
+
+        if (isPastManaus) {
+          res.status(400).json({
+            error: 'Não é possível reagendar para uma data ou horário no passado.',
+          });
+          return;
+        }
+
+        const shiftMatch = fitsWithinShiftSpans(settingsData, startMin, endMin);
+        if (!shiftMatch.fits) {
+          res.status(400).json({
+            error: 'O novo horário ultrapassa os turnos de atendimento configurados.',
+          });
+          return;
+        }
+
+        const [{ data: activeApts }, { data: blockRows }] = await Promise.all([
+          supabaseAdmin
+            .from('appointments')
+            .select('id, start_time, end_time')
+            .eq('scheduled_date', newDate)
+            .in('status', ['pending', 'confirmed', 'in_progress'])
+            .neq('id', appointmentId),
+          supabaseAdmin
+            .from('blocked_times')
+            .select('block_type, period_name, start_time, end_time')
+            .lte('start_date', newDate)
+            .gte('end_date', newDate),
+        ]);
+
+        const isBlocked = (blockRows ?? []).some((b) => {
+          if (b.block_type === 'full_day') return true;
+          if (
+            b.block_type === 'period' &&
+            b.period_name &&
+            shiftMatch.spannedPeriods.includes(b.period_name)
+          ) {
+            return true;
+          }
+          if (b.block_type === 'custom_slot' && b.start_time && b.end_time) {
+            const bStart = timeToMinutes(String(b.start_time).slice(0, 5));
+            const bEnd = timeToMinutes(String(b.end_time).slice(0, 5));
+            return (
+              bStart >= 0 &&
+              bEnd > bStart &&
+              rangesOverlap(startMin, endMin, bStart, bEnd)
+            );
+          }
+          return false;
         });
-        return;
+
+        if (isBlocked) {
+          res.status(409).json({
+            error: 'Este período ou horário está bloqueado na agenda.',
+          });
+          return;
+        }
+
+        const hasOverlap = (activeApts ?? []).some((row) => {
+          const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+          const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+          return aStart >= 0 && aEnd > aStart && rangesOverlap(startMin, endMin, aStart, aEnd);
+        });
+
+        if (hasOverlap) {
+          res.status(409).json({
+            error: 'Já existe outro atendimento ocupando o novo horário escolhido.',
+          });
+          return;
+        }
+
+        const newBookingCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${crypto
+          .randomBytes(4)
+          .toString('hex')
+          .toUpperCase()}`;
+
+        const { data: createdNew, error: insertNewErr } = await supabaseAdmin
+          .from('appointments')
+          .insert({
+            client_id: currentApt.client_id,
+            pre_registered_client_id: currentApt.pre_registered_client_id ?? null,
+            service_id: currentApt.service_id,
+            service_name: currentApt.service_name,
+            price: currentApt.price,
+            price_snapshot: currentApt.price,
+            duration_minutes: duration,
+            scheduled_date: newDate,
+            appointment_date: newDate,
+            start_time: newStartTime,
+            end_time: newEndTime,
+            period: shiftMatch.startPeriod ?? newPeriod,
+            status: 'confirmed',
+            booking_origin: 'rescheduled',
+            rescheduled_from_id: appointmentId,
+            booking_code: newBookingCode,
+            notes: currentApt.notes,
+          })
+          .select('id, booking_code')
+          .single();
+
+        if (insertNewErr || !createdNew) {
+          console.error(
+            '[admin/services] Erro no fallback de reagendamento:',
+            insertNewErr?.message,
+          );
+          res.status(500).json({
+            error: 'Não foi possível reagendar o atendimento neste horário.',
+          });
+          return;
+        }
+
+        await supabaseAdmin
+          .from('appointments')
+          .update({
+            status: 'rescheduled',
+            cancellation_reason:
+              reason || `Reagendado pela administração para ${newDate} ${newStartTime}`,
+          })
+          .eq('id', appointmentId);
+
+        let requiresNewToken = false;
+        if (currentApt.pre_registered_client_id && !currentApt.client_id) {
+          requiresNewToken = true;
+          await supabaseAdmin
+            .from('pre_registration_tokens')
+            .update({ status: 'revoked' })
+            .eq('appointment_id', appointmentId)
+            .eq('status', 'active')
+            .then(undefined, () => undefined);
+        }
+
+        await supabaseAdmin
+          .from('appointment_status_history')
+          .insert({
+            appointment_id: appointmentId,
+            old_status: currentApt.status,
+            new_status: 'rescheduled',
+            changed_by: auth.context.profile.id,
+            reason:
+              reason || `Reagendado pela administração para ${newDate} ${newStartTime}`,
+          })
+          .then(undefined, () => undefined);
+
+        await supabaseAdmin
+          .from('notification_events')
+          .insert({
+            recipient_role: currentApt.client_id ? 'client' : 'admin',
+            event_type: 'appointment_rescheduled',
+            title: 'Atendimento reagendado',
+            message: `${currentApt.service_name} reagendado para ${newDate} às ${newStartTime}.`,
+            metadata: {
+              old_appointment_id: appointmentId,
+              new_appointment_id: createdNew.id,
+              client_id: currentApt.client_id,
+              new_booking_code: createdNew.booking_code,
+            },
+          })
+          .then(undefined, () => undefined);
+
+        payload = {
+          ok: true,
+          code: 'rescheduled',
+          old_appointment_id: appointmentId,
+          new_appointment_id: createdNew.id,
+          new_booking_code: createdNew.booking_code,
+          requires_new_preregistration_token: requiresNewToken,
+        };
       }
 
-      const payload = toEnginePayload(rpcCall.data);
       if (payload.ok === false) {
         const failure = mapAppointmentEngineFailure(payload.code);
         res.status(failure.status).json({
@@ -1599,20 +1933,112 @@ async function handleAdminServices(
         p_reason: reason || null,
       });
 
-      if (rpcCall.error) {
-        console.error(
-          '[admin/services] Erro em admin_cancel_appointment:',
-          rpcCall.error.message,
+      let payload = rpcCall.error
+        ? { ok: false, code: 'rpc_error' }
+        : toEnginePayload(rpcCall.data);
+
+      // Fallback autoritativo via service_role quando a RPC exige auth.uid() não nulo
+      if (
+        rpcCall.error ||
+        isForbiddenRpcError(rpcCall.error, payload) ||
+        isMissingRpcError(rpcCall.error)
+      ) {
+        const { data: currentRaw } = await supabaseAdmin
+          .from('appointments')
+          .select('*')
+          .eq('id', appointmentId)
+          .maybeSingle();
+
+        if (!currentRaw) {
+          res.status(404).json({ error: 'Agendamento não encontrado.' });
+          return;
+        }
+
+        const currentApt = normalizeAppointmentDbRow(
+          currentRaw as Record<string, unknown>,
         );
-        res.status(400).json({
-          error:
-            rpcCall.error.message ||
-            'Não foi possível cancelar o agendamento.',
-        });
-        return;
+        if (currentApt.status === 'completed') {
+          res.status(409).json({
+            error: 'Atendimento já concluído não pode ser cancelado.',
+          });
+          return;
+        }
+
+        const effectiveReason =
+          reason ||
+          (cancelType === 'no_show'
+            ? 'Falta registrada pela administração'
+            : 'Cancelado pela administração');
+
+        const { error: cancelUpdateErr } = await supabaseAdmin
+          .from('appointments')
+          .update({
+            status: cancelType,
+            cancellation_reason: effectiveReason,
+          })
+          .eq('id', appointmentId);
+
+        if (cancelUpdateErr) {
+          console.error(
+            '[admin/services] Erro no fallback de cancelamento:',
+            cancelUpdateErr.message,
+          );
+          res.status(500).json({
+            error: 'Não foi possível cancelar o agendamento.',
+          });
+          return;
+        }
+
+        if (currentApt.pre_registered_client_id && !currentApt.client_id) {
+          await supabaseAdmin
+            .from('pre_registration_tokens')
+            .update({ status: 'revoked' })
+            .eq('appointment_id', appointmentId)
+            .eq('status', 'active')
+            .then(undefined, () => undefined);
+        }
+
+        await supabaseAdmin
+          .from('appointment_status_history')
+          .insert({
+            appointment_id: appointmentId,
+            old_status: currentApt.status,
+            new_status: cancelType,
+            changed_by: auth.context.profile.id,
+            reason: effectiveReason,
+          })
+          .then(undefined, () => undefined);
+
+        await supabaseAdmin
+          .from('notification_events')
+          .insert({
+            recipient_role: currentApt.client_id ? 'client' : 'admin',
+            event_type:
+              cancelType === 'no_show'
+                ? 'appointment_no_show'
+                : 'appointment_cancelled',
+            title:
+              cancelType === 'no_show'
+                ? 'Falta registrada'
+                : 'Agendamento cancelado',
+            message: `${currentApt.service_name} em ${currentApt.scheduled_date} às ${currentApt.start_time}: ${effectiveReason}.`,
+            metadata: {
+              appointment_id: appointmentId,
+              client_id: currentApt.client_id,
+              cancel_type: cancelType,
+            },
+          })
+          .then(undefined, () => undefined);
+
+        payload = {
+          ok: true,
+          code: cancelType,
+          appointment_id: appointmentId,
+          status: cancelType,
+          slot_released: true,
+        };
       }
 
-      const payload = toEnginePayload(rpcCall.data);
       if (payload.ok === false) {
         const failure = mapAppointmentEngineFailure(payload.code);
         res.status(failure.status).json({
@@ -2017,12 +2443,176 @@ async function handleAdminServices(
         },
       );
 
-      if (decisionErr) {
-        res.status(500).json({ error: 'Não foi possível registrar a decisão de renovação.' });
-        return;
+      let payload = decisionErr
+        ? { ok: false, code: 'rpc_error' }
+        : toEnginePayload(decisionData);
+
+      // Fallback autoritativo via service_role quando admin_decide_renewal exige auth.uid() não nulo
+      if (
+        decisionErr ||
+        isForbiddenRpcError(decisionErr, payload) ||
+        isMissingRpcError(decisionErr)
+      ) {
+        const { data: reqRow } = await supabaseAdmin
+          .from('appointment_renewal_requests')
+          .select('*')
+          .eq('id', renewalRequestId)
+          .maybeSingle();
+
+        if (!reqRow) {
+          res.status(404).json({ error: 'Solicitação de renovação não encontrada.' });
+          return;
+        }
+
+        if (reqRow.status !== 'pending') {
+          res.status(409).json({
+            error: 'Esta solicitação de renovação já foi decidida.',
+          });
+          return;
+        }
+
+        let newAppointmentId: string | null = null;
+        if (decision === 'reschedule_late' && newDate && newStartTime) {
+          const { data: oldRaw } = await supabaseAdmin
+            .from('appointments')
+            .select('*')
+            .eq('id', reqRow.appointment_id)
+            .maybeSingle();
+
+          if (!oldRaw) {
+            res.status(404).json({ error: 'Agendamento original não encontrado.' });
+            return;
+          }
+
+          const oldApt = normalizeAppointmentDbRow(oldRaw as Record<string, unknown>);
+          const duration = Math.max(15, Number(oldApt.duration_minutes) || 60);
+          const newEndTime = addMinutesToTime(newStartTime, duration);
+          const startMin = timeToMinutes(newStartTime);
+          const endMin = timeToMinutes(newEndTime);
+
+          const { data: activeApts } = await supabaseAdmin
+            .from('appointments')
+            .select('id, start_time, end_time')
+            .eq('scheduled_date', newDate)
+            .in('status', ['pending', 'confirmed', 'in_progress'])
+            .neq('id', oldApt.id);
+
+          const hasOverlap = (activeApts ?? []).some((row) => {
+            const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+            const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+            return aStart >= 0 && aEnd > aStart && rangesOverlap(startMin, endMin, aStart, aEnd);
+          });
+
+          if (hasOverlap) {
+            res.status(409).json({
+              error: 'Já existe outro atendimento no novo horário escolhido.',
+            });
+            return;
+          }
+
+          const newBookingCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${crypto
+            .randomBytes(4)
+            .toString('hex')
+            .toUpperCase()}`;
+
+          const { data: createdLate, error: lateErr } = await supabaseAdmin
+            .from('appointments')
+            .insert({
+              client_id: oldApt.client_id,
+              pre_registered_client_id: oldApt.pre_registered_client_id ?? null,
+              service_id: oldApt.service_id,
+              service_name: oldApt.service_name,
+              price: oldApt.price,
+              price_snapshot: oldApt.price,
+              duration_minutes: duration,
+              scheduled_date: newDate,
+              appointment_date: newDate,
+              start_time: newStartTime,
+              end_time: newEndTime,
+              period: derivePeriodFromTime(newStartTime),
+              status: 'confirmed',
+              booking_origin: 'rescheduled',
+              rescheduled_from_id: oldApt.id,
+              booking_code: newBookingCode,
+              notes: oldApt.notes,
+            })
+            .select('id')
+            .single();
+
+          if (lateErr || !createdLate) {
+            console.error(
+              '[admin/services] Erro no fallback de decide-renewal:',
+              lateErr?.message,
+            );
+            res.status(500).json({
+              error: 'Não foi possível criar o novo agendamento da renovação.',
+            });
+            return;
+          }
+
+          newAppointmentId = createdLate.id;
+          await supabaseAdmin
+            .from('appointments')
+            .update({
+              status: 'rescheduled',
+              cancellation_reason:
+                adminNote || `Renovado com atraso para ${newDate} ${newStartTime}`,
+            })
+            .eq('id', oldApt.id);
+        }
+
+        const { error: updReqErr } = await supabaseAdmin
+          .from('appointment_renewal_requests')
+          .update({
+            status: decision,
+            admin_note: adminNote,
+            decided_by: auth.context.profile.id,
+            decided_at: new Date().toISOString(),
+          })
+          .eq('id', renewalRequestId);
+
+        if (updReqErr) {
+          console.error(
+            '[admin/services] Erro ao atualizar solicitação de renovação:',
+            updReqErr.message,
+          );
+          res.status(500).json({
+            error: 'Não foi possível registrar a decisão de renovação.',
+          });
+          return;
+        }
+
+        await supabaseAdmin
+          .from('notification_events')
+          .insert({
+            recipient_role: 'client',
+            event_type: 'renewal_decided',
+            title:
+              decision === 'reschedule_late'
+                ? 'Renovação aprovada com novo horário'
+                : 'Nova marcação necessária',
+            message:
+              decision === 'reschedule_late'
+                ? `Seu atendimento foi reagendado para ${newDate} às ${newStartTime}.`
+                : adminNote || 'Solicite um novo horário disponível pela agenda.',
+            metadata: {
+              renewal_request_id: renewalRequestId,
+              appointment_id: reqRow.appointment_id,
+              new_appointment_id: newAppointmentId,
+              client_id: reqRow.client_id,
+              decision,
+            },
+          })
+          .then(undefined, () => undefined);
+
+        payload = {
+          ok: true,
+          decision,
+          renewal_request_id: renewalRequestId,
+          new_appointment_id: newAppointmentId,
+        };
       }
 
-      const payload = toEnginePayload(decisionData);
       if (payload.ok === false) {
         const failure = mapAppointmentEngineFailure(payload.code);
         res.status(failure.status).json({
@@ -2313,6 +2903,8 @@ async function handleAdminServices(
         'service_id' in patch ? (patch.service_id ?? null) : current.service_id;
       const effectivePrice = Number(patch.price ?? current.price);
 
+      let usedDirectUpdate = !current.client_id;
+
       if (current.client_id) {
         // Edição sob o mesmo lock por data do motor: conflito, status e histórico
         // são resolvidos na mesma transação do banco.
@@ -2337,14 +2929,18 @@ async function handleAdminServices(
           },
         );
 
-        if (rpcError) {
-          res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
-          return;
-        }
+        const result = rpcError
+          ? { ok: false, code: 'rpc_error' }
+          : toEnginePayload(rpcResult);
 
-        const result = toEnginePayload(rpcResult);
-
-        if (result.ok !== true) {
+        if (
+          rpcError ||
+          isForbiddenRpcError(rpcError, result) ||
+          isMissingRpcError(rpcError)
+        ) {
+          // Fallback direto autenticado quando a RPC rejeita auth.uid() nulo em service_role
+          usedDirectUpdate = true;
+        } else if (result.ok !== true) {
           const failure = mapAppointmentEngineFailure(result.code);
           res.status(failure.status).json({
             ok: false,
@@ -2353,8 +2949,44 @@ async function handleAdminServices(
           });
           return;
         }
-      } else {
-        // Agendamento de cliente pré-cadastrado (client_id nulo até concluir cadastro)
+      }
+
+      if (usedDirectUpdate) {
+        if (
+          effectiveStatus === 'pending' ||
+          effectiveStatus === 'confirmed' ||
+          effectiveStatus === 'in_progress'
+        ) {
+          const startMin = timeToMinutes(effectiveStart);
+          const endMin = timeToMinutes(effectiveEnd);
+          const { data: activeApts } = await supabaseAdmin
+            .from('appointments')
+            .select('id, start_time, end_time')
+            .eq('scheduled_date', effectiveDate)
+            .in('status', ['pending', 'confirmed', 'in_progress'])
+            .neq('id', appointmentId);
+
+          const hasOverlap = (activeApts ?? []).some((row) => {
+            const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+            const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+            return (
+              aStart >= 0 &&
+              aEnd > aStart &&
+              rangesOverlap(startMin, endMin, aStart, aEnd)
+            );
+          });
+
+          if (hasOverlap) {
+            res.status(409).json({
+              ok: false,
+              code: 'slot_taken',
+              error:
+                'Este horário já está ocupado por outro atendimento ativo nesta data.',
+            });
+            return;
+          }
+        }
+
         const { error: directUpdateErr } = await supabaseAdmin
           .from('appointments')
           .update({
@@ -2372,8 +3004,28 @@ async function handleAdminServices(
           .eq('id', appointmentId);
 
         if (directUpdateErr) {
+          console.error(
+            '[admin/services] Erro ao atualizar agendamento:',
+            directUpdateErr.message,
+          );
           res.status(500).json({ error: 'Não foi possível atualizar o agendamento.' });
           return;
+        }
+
+        if (effectiveStatus !== current.status) {
+          await supabaseAdmin
+            .from('appointment_status_history')
+            .insert({
+              appointment_id: appointmentId,
+              old_status: current.status,
+              new_status: effectiveStatus,
+              changed_by: auth.context.profile.id,
+              reason:
+                ('cancellation_reason' in patch
+                  ? patch.cancellation_reason
+                  : null) ?? 'Status atualizado pela administração',
+            })
+            .then(undefined, () => undefined);
         }
       }
 

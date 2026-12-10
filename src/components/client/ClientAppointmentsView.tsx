@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
@@ -129,6 +130,8 @@ export function ClientAppointmentsView({
     readonly type: 'error' | 'success' | 'warning';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   // Modal de WhatsApp Business para todos os fluxos de confirmação
   const [whatsappModal, setWhatsappModal] = useState<{

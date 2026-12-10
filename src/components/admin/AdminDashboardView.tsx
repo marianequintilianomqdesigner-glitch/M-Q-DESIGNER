@@ -11,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { markAllAdminNotificationsRead } from '../../services/appointmentsService';
@@ -74,6 +75,9 @@ export function AdminDashboardView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const lastFetchedAtRef = useRef<number>(0);
+
+  useAutoDismiss(pdfNotice, () => setPdfNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
   // Mobile alterna entre Fila do Dia e Notificações sem gerar scroll global
   const [mobileTab, setMobileTab] = useState<'queue' | 'notifications'>(

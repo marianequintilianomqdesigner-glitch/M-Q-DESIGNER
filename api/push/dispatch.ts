@@ -5,6 +5,7 @@ import {
 } from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
@@ -75,19 +76,6 @@ function sanitizeActionUrl(raw: unknown): string {
     return `/${trimmed.slice(0, 120)}`;
   }
   return '/';
-}
-
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!origin || !host) return true;
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
 }
 
 function cleanEnv(raw: string | undefined): string {

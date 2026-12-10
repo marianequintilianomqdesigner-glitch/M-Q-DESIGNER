@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   createAdminService,
   deleteAdminService,
@@ -68,6 +69,8 @@ export function AdminServicesManager({
     readonly type: 'error' | 'success';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const loadCatalog = useCallback(
     async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {

@@ -35,6 +35,97 @@ export function applyApiSecurityHeaders(
   }
 }
 
+function normalizeHostValue(rawHost: string, protocol?: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (protocol === 'https:' && trimmed.endsWith(':443')) {
+    return trimmed.slice(0, -4);
+  }
+  if (protocol === 'http:' && trimmed.endsWith(':80')) {
+    return trimmed.slice(0, -3);
+  }
+  if (!protocol) {
+    if (trimmed.endsWith(':443')) return trimmed.slice(0, -4);
+    if (trimmed.endsWith(':80')) return trimmed.slice(0, -3);
+  }
+  return trimmed;
+}
+
+function collectCandidateHosts(
+  headerValue: string | string[] | undefined,
+): string[] {
+  const values = Array.isArray(headerValue)
+    ? headerValue
+    : headerValue
+      ? [headerValue]
+      : [];
+  const hosts: string[] = [];
+  for (const value of values) {
+    for (const part of value.split(',')) {
+      const normalized = normalizeHostValue(part);
+      if (normalized && !hosts.includes(normalized)) {
+        hosts.push(normalized);
+      }
+    }
+  }
+  return hosts;
+}
+
+/**
+ * Valida que mutações (POST/PATCH/DELETE) originadas por navegador correspondam
+ * ao mesmo host do aplicativo, tolerando proxies reversos (Vercel/CDN) com
+ * múltiplos valores em `x-forwarded-host`, portas padrão (`:443`/`:80`) e caixa.
+ */
+export function isSameOriginMutation(req: ApiRequest): boolean {
+  const originHeader = req.headers?.origin;
+  const origin = (
+    Array.isArray(originHeader) ? originHeader[0] : originHeader
+  )?.trim();
+
+  if (!origin) {
+    return true;
+  }
+
+  const candidateHosts = [
+    ...collectCandidateHosts(req.headers?.['x-forwarded-host']),
+    ...collectCandidateHosts(req.headers?.host),
+  ];
+
+  const appBaseUrl = (
+    process.env.APP_BASE_URL ??
+    process.env.VITE_APP_BASE_URL ??
+    ''
+  ).trim();
+  if (appBaseUrl) {
+    try {
+      const baseHost = normalizeHostValue(
+        new URL(appBaseUrl).host,
+        new URL(appBaseUrl).protocol,
+      );
+      if (baseHost && !candidateHosts.includes(baseHost)) {
+        candidateHosts.push(baseHost);
+      }
+    } catch {
+      // Ignora APP_BASE_URL malformado
+    }
+  }
+
+  if (candidateHosts.length === 0) {
+    return true;
+  }
+
+  try {
+    const parsedOrigin = new URL(origin);
+    const normalizedOrigin = normalizeHostValue(
+      parsedOrigin.host,
+      parsedOrigin.protocol,
+    );
+    return candidateHosts.includes(normalizedOrigin);
+  } catch {
+    return false;
+  }
+}
+
 export function readQueryParam(req: ApiRequest, key: string): string {
   const fromQuery = req.query?.[key];
   if (typeof fromQuery === 'string') {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAutoDismiss } from '../hooks/useAutoDismiss';
 import {
   Archive,
   Bell,
@@ -109,6 +110,8 @@ export function NotificationsPage({
   const [loading, setLoading] = useState<boolean>(true);
   const [markingAll, setMarkingAll] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useAutoDismiss(error, () => setError(null), 6000);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

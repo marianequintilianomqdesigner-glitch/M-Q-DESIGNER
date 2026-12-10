@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   adjustInventoryItem,
   createInventoryItem,
@@ -90,6 +91,9 @@ export function AdminInventoryView({
   const [newSupplier, setNewSupplier] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
+  useAutoDismiss(modalError, () => setModalError(null), 6000);
 
   const loadInventory = useCallback(async () => {
     setLoading(true);

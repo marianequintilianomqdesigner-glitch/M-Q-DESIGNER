@@ -21,6 +21,7 @@ import {
   sanitizeDecimalInput,
 } from '../../utils/numericInput';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 export interface PaymentModalTarget {
@@ -87,6 +88,8 @@ export function AdminPaymentModal({
   const [recordedPayment, setRecordedPayment] = useState<PaymentRecord | null>(
     null,
   );
+
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
   useEffect(() => {
     if (!open || !target) return;

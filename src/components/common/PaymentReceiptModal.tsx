@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   CheckCircle2,
@@ -78,6 +79,8 @@ export function PaymentReceiptModal({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [waFallbackUrl, setWaFallbackUrl] = useState<string | null>(null);
   const [igReadyToOpen, setIgReadyToOpen] = useState<boolean>(false);
+
+  useAutoDismiss(actionFeedback, () => setActionFeedback(null));
 
   useEffect(() => {
     if (!open || !paymentId || !fallback) {

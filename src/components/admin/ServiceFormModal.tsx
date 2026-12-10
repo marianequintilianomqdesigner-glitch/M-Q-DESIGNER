@@ -17,6 +17,7 @@ import {
   sanitizeIntegerInput,
 } from '../../utils/numericInput';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { SmartMediaUploader, type QueuedMediaItem } from './SmartMediaUploader';
 
 interface ServiceFormModalProps {
@@ -69,6 +70,8 @@ export function ServiceFormModal({
   const [existingMedia, setExistingMedia] = useState<ServiceMediaItem[]>([]);
   const [queuedMedia, setQueuedMedia] = useState<QueuedMediaItem[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useAutoDismiss(errorMessage, () => setErrorMessage(null), 6000);
 
   useEffect(() => {
     if (!isOpen) return;

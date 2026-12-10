@@ -80,6 +80,15 @@ export function peekCachedClientAppointments(): ClientAppointmentsPayload | unde
 function invalidateSchedulingCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
+  invalidateQueryCache('finance:crm');
+  invalidateQueryCache('finance:dashboard');
+}
+
+function isLocalPreviewOnly(
+  client: ReturnType<typeof getSupabaseClient>,
+  sessionToken: string | null,
+): boolean {
+  return Boolean(import.meta.env.DEV) && !client && !sessionToken;
 }
 
 export class SchedulingApiError extends Error {
@@ -863,7 +872,7 @@ export async function syncOverdueAppointments(
   adminSessionToken: string | null = null,
 ): Promise<{ readonly suspendedCount: number }> {
   const client = await resolveActiveSupabase();
-  if (!client && !adminSessionToken) {
+  if (isLocalPreviewOnly(client, adminSessionToken)) {
     const now = new Date();
     const todayIso = getLocalIsoDate(now);
     const nowMinutes = getManausMinutesNow(now);
@@ -925,7 +934,7 @@ export async function requestClientSuspendedRenewal(
   justification?: string,
 ): Promise<AppointmentRenewalRequestRecord> {
   const client = await resolveActiveSupabase();
-  if (!client) {
+  if (isLocalPreviewOnly(client, null)) {
     const target = previewAppointmentsStore.find((a) => a.id === appointmentId);
     if (!target || target.status !== 'suspended') {
       throw new SchedulingApiError(
@@ -1024,7 +1033,7 @@ export async function createClientAppointment(input: {
   readonly notes?: string;
 }): Promise<AppointmentRecord> {
   const client = await resolveActiveSupabase();
-  if (!client) {
+  if (isLocalPreviewOnly(client, null)) {
     const duration = input.durationMinutes ?? 60;
     const endTime = addMinutesToTime(input.startTime, duration);
     const reqStart = timeToMinutes(input.startTime);
@@ -1137,7 +1146,7 @@ export async function cancelClientAppointmentWithCheck(
   cancellationReason?: string,
 ): Promise<CancelWithDeadlineResult> {
   const client = await resolveActiveSupabase();
-  if (!client) {
+  if (isLocalPreviewOnly(client, null)) {
     const target = previewAppointmentsStore.find((item) => item.id === appointmentId);
     if (!target) {
       throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
@@ -1273,7 +1282,7 @@ export async function rescheduleClientAppointment(input: {
   readonly previousAppointment: AppointmentRecord;
 }> {
   const client = await resolveActiveSupabase();
-  if (!client) {
+  if (isLocalPreviewOnly(client, null)) {
     const current = previewAppointmentsStore.find((item) => item.id === input.appointmentId);
     if (!current) {
       throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
@@ -1365,7 +1374,7 @@ export async function rebookMissedDeadlineQueue(input: {
   readonly previousAppointment: AppointmentRecord;
 }> {
   const client = await resolveActiveSupabase();
-  if (!client) {
+  if (isLocalPreviewOnly(client, null)) {
     const previous = previewAppointmentsStore.find(
       (item) => item.id === input.previousAppointmentId,
     );
@@ -1456,7 +1465,7 @@ export async function fetchAdminAppointments(
   options: { readonly forceRefresh?: boolean } = {},
 ): Promise<AdminAppointmentsPayload> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     syncLiveWhatsappConfig(previewSettingsStore);
     const renewalMap = new Map(
       previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
@@ -1550,7 +1559,7 @@ export async function fetchAdminPreRegisteredClients(
   sessionToken: string | null,
 ): Promise<PreRegisteredClientRecord[]> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     return [...previewPreRegisteredClientsStore];
   }
 
@@ -1596,7 +1605,7 @@ export async function createAdminPreRegisteredClient(
       : null;
 
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const created: PreRegisteredClientRecord = {
       id: `preview-pre-${Date.now()}`,
       firstName,
@@ -1665,7 +1674,7 @@ export async function updateAdminPreRegisteredClient(
       : null;
 
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     let updated: PreRegisteredClientRecord | null = null;
     previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map((item) => {
       if (item.id !== input.preRegisteredClientId) return item;
@@ -1720,7 +1729,7 @@ export async function deleteAdminPreRegisteredClient(
   preRegisteredClientId: string,
 ): Promise<void> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
       (item) => item.id !== preRegisteredClientId,
     );
@@ -1762,7 +1771,7 @@ export async function createAdminPreRegistrationToken(
   },
 ): Promise<{ readonly registrationLink: string; readonly expiresAt: string }> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const origin =
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
     const targetPre = previewPreRegisteredClientsStore.find(
@@ -1825,7 +1834,7 @@ export async function decideAdminRenewalRequest(
   },
 ): Promise<{ readonly ok: true; readonly newBookingCode?: string }> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const targetReq = previewRenewalRequestsStore.find(
       (r) => r.id === input.renewalRequestId,
     );
@@ -1932,7 +1941,7 @@ export async function createAdminAppointment(
   },
 ): Promise<AppointmentRecord> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const cli = payload.clientId
       ? PREVIEW_CLIENTS.find((c) => c.id === payload.clientId)
       : undefined;
@@ -2013,7 +2022,7 @@ export async function updateAdminAppointment(
   }>,
 ): Promise<AppointmentRecord> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     let updated: AppointmentRecord | null = null;
     previewAppointmentsStore = previewAppointmentsStore.map((item) => {
       if (item.id !== appointmentId) return item;
@@ -2102,7 +2111,7 @@ export async function deleteAdminAppointment(
   appointmentId: string,
 ): Promise<void> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewAppointmentsStore = previewAppointmentsStore.filter(
       (item) => item.id !== appointmentId,
     );
@@ -2255,7 +2264,7 @@ export async function adminRescheduleAppointment(
   const client = await resolveActiveSupabase();
 
   // Preview mode (sem Supabase conectado)
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const target =
       previewAppointmentsStore.find((item) => item.id === input.appointment.id) ??
       input.appointment;
@@ -2505,7 +2514,7 @@ export async function adminCancelAppointment(
   const client = await resolveActiveSupabase();
 
   // Preview mode (sem Supabase conectado)
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const target =
       previewAppointmentsStore.find((item) => item.id === input.appointment.id) ??
       input.appointment;
@@ -2692,7 +2701,7 @@ export async function createAdminBlock(
   draft: BlockedTimeDraft,
 ): Promise<BlockedTimeRecord> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     const created: BlockedTimeRecord = {
       id: `preview-blk-${Date.now()}`,
       ...draft,
@@ -2736,7 +2745,7 @@ export async function deleteAdminBlock(
   blockId: string,
 ): Promise<void> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewBlocksStore = previewBlocksStore.filter((item) => item.id !== blockId);
     return;
   }
@@ -2766,7 +2775,7 @@ export async function fetchAdminNotifications(
   sessionToken: string | null,
 ): Promise<NotificationEventRecord[]> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     return [...previewNotificationsStore];
   }
 
@@ -2797,7 +2806,7 @@ export async function markAdminNotificationRead(
   id: string,
 ): Promise<void> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewNotificationsStore = previewNotificationsStore.map((item) =>
       item.id === id ? { ...item, isRead: true } : item,
     );
@@ -2820,7 +2829,7 @@ export async function markAllAdminNotificationsRead(
   sessionToken: string | null,
 ): Promise<void> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewNotificationsStore = previewNotificationsStore.map((item) => ({
       ...item,
       isRead: true,
@@ -2844,7 +2853,7 @@ export async function fetchAdminBusinessSettings(
   options: { readonly forceRefresh?: boolean } = {},
 ): Promise<BusinessSettingsData> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     syncLiveWhatsappConfig(previewSettingsStore);
     return { ...previewSettingsStore };
   }
@@ -2885,7 +2894,7 @@ export async function updateAdminBusinessSettings(
   settings: BusinessSettingsData,
 ): Promise<BusinessSettingsData> {
   const client = await resolveActiveSupabase();
-  if (!client && !sessionToken) {
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewSettingsStore = { ...settings };
     syncLiveWhatsappConfig(previewSettingsStore);
     return { ...previewSettingsStore };

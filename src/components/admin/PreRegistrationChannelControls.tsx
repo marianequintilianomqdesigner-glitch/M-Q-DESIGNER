@@ -19,6 +19,7 @@ import type {
   PreRegistrationContactChannel,
 } from '../../utils/scheduling';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 
 export const INSTAGRAM_PREREG_HELPER_TEXT =
@@ -156,7 +157,11 @@ export function AdminPreRegistrationModal({
   const [phone, setPhone] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  useAutoDismiss(successMsg, () => setSuccessMsg(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string>('');
@@ -206,12 +211,11 @@ export function AdminPreRegistrationModal({
         created,
         ...preRegisteredClients.filter((item) => item.id !== created.id),
       ];
+      const msg = `Pré-cadastro de ${created.firstName} (${created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}) salvo com sucesso.`;
       setFirstName('');
       setPhone('');
-      onChanged(
-        deduped,
-        `Pré-cadastro de ${created.firstName} (${created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}) salvo com sucesso.`,
-      );
+      setSuccessMsg(msg);
+      onChanged(deduped, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -260,7 +264,9 @@ export function AdminPreRegistrationModal({
       const nextList = preRegisteredClients.map((item) =>
         item.id === pre.id ? updated : item,
       );
-      onChanged(nextList, 'Pré-cadastro atualizado com sucesso.');
+      const msg = 'Pré-cadastro atualizado com sucesso.';
+      setSuccessMsg(msg);
+      onChanged(nextList, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
@@ -283,7 +289,9 @@ export function AdminPreRegistrationModal({
       const nextList = preRegisteredClients.filter(
         (item) => item.id !== pre.id,
       );
-      onChanged(nextList, 'Pré-cadastro excluído.');
+      const msg = 'Pré-cadastro excluído.';
+      setSuccessMsg(msg);
+      onChanged(nextList, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
@@ -303,9 +311,19 @@ export function AdminPreRegistrationModal({
       {errorMsg && (
         <p
           role="alert"
+          data-testid="prereg-error-banner"
           className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
         >
           {errorMsg}
+        </p>
+      )}
+      {successMsg && (
+        <p
+          role="status"
+          data-testid="prereg-success-banner"
+          className="rounded-lg border border-emerald-400/50 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200"
+        >
+          {successMsg}
         </p>
       )}
 
