@@ -171,6 +171,7 @@ export function AdminAppointmentsManager({
   const [renewalRequests, setRenewalRequests] = useState<
     AppointmentRenewalRequestRecord[]
   >(() => initialCache?.renewalRequests ?? []);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [services, setServices] = useState<AdminServiceOption[]>(
     () => initialCache?.services ?? [],
   );
@@ -591,6 +592,7 @@ export function AdminAppointmentsManager({
         item.id,
         'Excluído pelo painel da agenda',
       );
+      setConfirmDeleteId(null);
       setAppointments((prev) => prev.filter((row) => row.id !== item.id));
       setFeedback({
         type: 'success',
@@ -1611,17 +1613,39 @@ export function AdminAppointmentsManager({
                               >
                                 <Pencil size={12} aria-hidden="true" />
                               </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleDelete(item);
-                                }}
-                                aria-label={`Excluir reserva ${item.serviceName}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
-                              >
-                                <Trash2 size={12} aria-hidden="true" />
-                              </button>
+                              {confirmDeleteId === item.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      void handleDelete(item);
+                                    }}
+                                    aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
+                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                                  >
+                                    Excluir
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    aria-label={`Cancelar exclusão da reserva ${item.serviceName}`}
+                                    className="rounded-md border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteId(item.id)}
+                                  aria-label={`Excluir reserva ${item.serviceName}`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                                >
+                                  <Trash2 size={12} aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1739,17 +1763,39 @@ export function AdminAppointmentsManager({
                           >
                             <Pencil size={12} aria-hidden="true" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              void handleDelete(item);
-                            }}
-                            aria-label={`Excluir reserva ${item.serviceName}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                          </button>
+                          {confirmDeleteId === item.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  void handleDelete(item);
+                                }}
+                                aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
+                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                              >
+                                Excluir
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                aria-label={`Cancelar exclusão da reserva ${item.serviceName}`}
+                                className="rounded-lg border border-mq-border px-2 py-1.5 text-[10px] text-mq-muted"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(item.id)}
+                              aria-label={`Excluir reserva ${item.serviceName}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
