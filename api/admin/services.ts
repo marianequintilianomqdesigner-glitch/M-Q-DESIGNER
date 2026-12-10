@@ -939,11 +939,14 @@ export default async function handler(
 
       // O agendamento precisa de uma identidade (cliente ou pré-cadastro).
       // Sem isso, excluir o pré-cadastro deixaria a reserva órfã.
+      // Agendamentos já excluídos (deleted_at preenchido) saíram da agenda e
+      // ficam guardados em system_archives, então não travam a exclusão.
       const { count: linkedAppointments } = await supabaseAdmin
         .from('appointments')
         .select('id', { count: 'exact', head: true })
         .eq('pre_registered_client_id', preId)
-        .is('client_id', null);
+        .is('client_id', null)
+        .is('deleted_at', null);
 
       if ((linkedAppointments ?? 0) > 0) {
         res.status(409).json({
