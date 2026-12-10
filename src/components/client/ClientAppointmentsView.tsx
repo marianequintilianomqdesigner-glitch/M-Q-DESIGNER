@@ -13,6 +13,7 @@ import {
   Moon,
   RefreshCw,
   Send,
+  Star,
   Sun,
   Sunset,
   X,
@@ -53,6 +54,9 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
+import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
 import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
@@ -135,6 +139,11 @@ export function ClientAppointmentsView({
   const [renewalJustification, setRenewalJustification] = useState<string>('');
   const [renewalSubmitting, setRenewalSubmitting] = useState<boolean>(false);
 
+  // Avaliações pós-atendimento concluído
+  const [reviews, setReviews] = useState<ClientReviewRecord[]>([]);
+  const [reviewModalApt, setReviewModalApt] =
+    useState<AppointmentRecord | null>(null);
+
   // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
   const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
@@ -179,6 +188,9 @@ export function ClientAppointmentsView({
       silent: Boolean(initialCached) && refreshKey === 0,
       forceRefresh: refreshKey > 0,
     });
+    void fetchClientLoyaltyAndReviews()
+      .then((res) => setReviews(res.reviews))
+      .catch(() => undefined);
   }, [loadAppointments, refreshKey, initialCached]);
 
   // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
@@ -1001,6 +1013,35 @@ export function ClientAppointmentsView({
                     </div>
                   )}
 
+                  {item.status === 'completed' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-gold/30 pt-3">
+                      <span className="text-[11px] text-mq-muted">
+                        Atendimento concluído · Carimbo fidelidade contabilizado
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`appointments-rate-btn-${item.id}`}
+                        onClick={() => setReviewModalApt(item)}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                      >
+                        <Star
+                          size={14}
+                          className={
+                            reviews.some((r) => r.appointmentId === item.id)
+                              ? 'fill-mq-gold'
+                              : ''
+                          }
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {reviews.some((r) => r.appointmentId === item.id)
+                            ? `Avaliado (${reviews.find((r) => r.appointmentId === item.id)?.rating}/5)`
+                            : 'Avaliar atendimento'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
                   {(item.status === 'cancelled' ||
                     item.status === 'cancelled_in_time' ||
                     item.status === 'cancelled_by_admin' ||
@@ -1364,6 +1405,33 @@ export function ClientAppointmentsView({
           onClose={() => setWhatsappModal(null)}
         />
       )}
+
+      {/* Modal de Avaliação Pós-Atendimento (1 a 5 estrelas + depoimento opcional) */}
+      <PostAppointmentReviewModal
+        key={reviewModalApt?.id ?? 'closed'}
+        open={Boolean(reviewModalApt)}
+        appointment={
+          reviewModalApt
+            ? {
+                id: reviewModalApt.id,
+                serviceName: reviewModalApt.serviceName,
+                scheduledDate: reviewModalApt.scheduledDate,
+              }
+            : null
+        }
+        existingReview={
+          reviewModalApt
+            ? reviews.find((r) => r.appointmentId === reviewModalApt.id) ?? null
+            : null
+        }
+        onSubmitted={(savedReview) => {
+          setReviews((prev) => [
+            savedReview,
+            ...prev.filter((r) => r.appointmentId !== savedReview.appointmentId),
+          ]);
+        }}
+        onClose={() => setReviewModalApt(null)}
+      />
     </div>
   );
 }

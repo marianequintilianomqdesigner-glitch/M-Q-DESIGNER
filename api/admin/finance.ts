@@ -30,6 +30,11 @@ import {
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../src/utils/crmFinance.ts';
+import {
+  applyStockAdjustment,
+  validateNewInventoryItem,
+} from '../../src/utils/inventoryLogic.ts';
+import { sanitizeOwnerBackupPayload } from '../../src/utils/loyaltyPrivacy.ts';
 import { getLocalIsoDate, isValidIsoDate } from '../../src/utils/scheduling.ts';
 
 const UUID_PATTERN =
@@ -803,6 +808,284 @@ async function handleAdminFinance(
       return;
     }
 
+    // 5. Dados consolidados para Relatórios (Mensal, Trimestral, Anual)
+    if (resource === 'reports') {
+      const [allAppointments, paymentsRes, cashRes, profilesRes, preRegRes] =
+        await Promise.all([
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
+          supabaseAdmin
+            .from('payments')
+            .select(
+              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+            )
+            .order('paid_at', { ascending: false })
+            .limit(1500),
+          supabaseAdmin
+            .from('cash_transactions')
+            .select(
+              'id, type, category, description, amount, transaction_date, created_by, created_at',
+            )
+            .order('transaction_date', { ascending: false })
+            .limit(1500),
+          supabaseAdmin.from('profiles').select('id, full_name').limit(600),
+          supabaseAdmin
+            .from('pre_registered_clients')
+            .select('id, first_name')
+            .limit(300),
+        ]);
+
+      const profileNameMap = new Map(
+        ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
+          safeProfileString(p, 'id'),
+          safeProfileString(p, 'full_name') || 'Cliente',
+        ]),
+      );
+      const preNameMap = new Map(
+        ((preRegRes.data ?? []) as Record<string, unknown>[]).map((p) => [
+          safeProfileString(p, 'id'),
+          safeProfileString(p, 'first_name') || 'Pré-cadastro',
+        ]),
+      );
+
+      const appointments = allAppointments.map((row) => ({
+        id: row.id,
+        scheduledDate: row.scheduled_date,
+        startTime: row.start_time,
+        serviceName: row.service_name,
+        clientName:
+          (row.client_id ? profileNameMap.get(row.client_id) : undefined) ??
+          (row.pre_registered_client_id
+            ? preNameMap.get(row.pre_registered_client_id)
+            : undefined) ??
+          'Cliente',
+        status: row.status,
+        price: Number(row.price) || 0,
+        bookingCode: row.booking_code ?? '',
+      }));
+
+      const aptById = new Map(appointments.map((a) => [a.id, a]));
+
+      const payments = (paymentsRes.data ?? []).map((p) => {
+        const linked = p.appointment_id ? aptById.get(p.appointment_id) : undefined;
+        return {
+          id: p.id,
+          appointmentId: p.appointment_id,
+          clientName:
+            (p.client_id ? profileNameMap.get(p.client_id) : undefined) ??
+            linked?.clientName ??
+            'Cliente',
+          serviceName: linked?.serviceName ?? 'Atendimento',
+          method: p.method as PaymentMethod,
+          paymentType: p.payment_type as PaymentType,
+          status: p.status as PaymentStatus,
+          amountPaid: Number(p.amount_paid) || 0,
+          amountPending: Number(p.amount_pending) || 0,
+          paidAt: p.paid_at,
+        };
+      });
+
+      const cashTransactions = (cashRes.data ?? []).map((tx) => ({
+        id: tx.id,
+        type: tx.type as CashTransactionType,
+        category: tx.category,
+        description: tx.description,
+        amount: Number(tx.amount) || 0,
+        transactionDate: tx.transaction_date,
+      }));
+
+      res.status(200).json({
+        ok: true,
+        todayDate: todayIso,
+        appointments,
+        payments,
+        cashTransactions,
+      });
+      return;
+    }
+
+    // 6. Controle de Estoque Simplificado
+    if (resource === 'inventory') {
+      const [itemsRes, movementsRes] = await Promise.all([
+        supabaseAdmin
+          .from('inventory_items' as never)
+          .select('*')
+          .order('name', { ascending: true })
+          .limit(300),
+        supabaseAdmin
+          .from('inventory_movements' as never)
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ]);
+
+      const errCode = String(
+        (itemsRes.error as { code?: unknown } | null)?.code ?? '',
+      );
+      if (errCode === '42P01' || errCode === 'PGRST205') {
+        res.status(200).json({
+          ok: true,
+          tableReady: false,
+          items: [],
+          movements: [],
+        });
+        return;
+      }
+
+      if (itemsRes.error) {
+        res.status(500).json({
+          error: 'Não foi possível carregar os itens de estoque.',
+        });
+        return;
+      }
+
+      const items = ((itemsRes.data ?? []) as Record<string, unknown>[]).map(
+        (row) => ({
+          id: safeProfileString(row, 'id'),
+          name: safeProfileString(row, 'name') || 'Insumo',
+          category: safeProfileString(row, 'category') || 'Insumos',
+          sku: safeProfileString(row, 'sku'),
+          unit: safeProfileString(row, 'unit') || 'un',
+          quantity: Math.max(0, Math.floor(Number(row.quantity) || 0)),
+          minQuantity: Math.max(0, Math.floor(Number(row.min_quantity) || 0)),
+          unitCost: roundMoney(Number(row.unit_cost) || 0),
+          supplier: safeProfileString(row, 'supplier'),
+          updatedAt:
+            safeProfileString(row, 'updated_at') || new Date().toISOString(),
+        }),
+      );
+
+      const movements = (
+        (movementsRes.data ?? []) as Record<string, unknown>[]
+      ).map((row) => ({
+        id: safeProfileString(row, 'id'),
+        itemId: safeProfileString(row, 'item_id'),
+        itemName: safeProfileString(row, 'item_name') || 'Insumo',
+        type:
+          row.movement_type === 'in' || row.movement_type === 'out'
+            ? row.movement_type
+            : 'adjustment',
+        delta: Math.trunc(Number(row.delta) || 0),
+        previousQuantity: Math.max(
+          0,
+          Math.floor(Number(row.previous_quantity) || 0),
+        ),
+        newQuantity: Math.max(0, Math.floor(Number(row.new_quantity) || 0)),
+        reason: safeProfileString(row, 'reason') || 'Ajuste rápido',
+        actorName: safeProfileString(row, 'actor_name') || 'Equipe',
+        createdAt:
+          safeProfileString(row, 'created_at') || new Date().toISOString(),
+      }));
+
+      res.status(200).json({
+        ok: true,
+        tableReady: true,
+        items,
+        movements,
+      });
+      return;
+    }
+
+    // 7. Backup Operacional Seguro em JSON (EXCLUSIVO PARA PROPRIETÁRIA)
+    if (resource === 'backup') {
+      if (auth.context.profile.role !== 'owner') {
+        res.status(403).json({
+          error:
+            'Acesso restrito: somente a Proprietária pode exportar o backup completo do estúdio.',
+        });
+        return;
+      }
+
+      const safeTableQuery = async (tableName: string, limit = 1500) => {
+        const { data, error } = await supabaseAdmin
+          .from(tableName as never)
+          .select('*')
+          .limit(limit);
+        if (error) return [] as Record<string, unknown>[];
+        return (data ?? []) as Record<string, unknown>[];
+      };
+
+      const [
+        profiles,
+        preRegisteredClients,
+        services,
+        appointments,
+        payments,
+        cashTransactions,
+        businessSettings,
+        inventoryItems,
+        inventoryMovements,
+        appointmentReviews,
+        systemArchives,
+      ] = await Promise.all([
+        safeTableQuery('profiles', 1000),
+        safeTableQuery('pre_registered_clients', 500),
+        safeTableQuery('services', 300),
+        safeTableQuery('appointments', 2500),
+        safeTableQuery('payments', 2500),
+        safeTableQuery('cash_transactions', 2500),
+        safeTableQuery('business_settings', 20),
+        safeTableQuery('inventory_items', 500),
+        safeTableQuery('inventory_movements', 1000),
+        safeTableQuery('appointment_reviews', 1000),
+        safeTableQuery('system_archives', 1500),
+      ]);
+
+      const exportedAt = new Date().toISOString();
+      const backupPayload = sanitizeOwnerBackupPayload({
+        schemaVersion: '1.0.0',
+        platform: 'Mariane Quintiliano — Nail Designer',
+        exportedAt,
+        exportedBy: {
+          id: auth.context.profile.id,
+          fullName: auth.context.profile.full_name,
+          role: auth.context.profile.role,
+        },
+        tableCounts: {
+          profiles: profiles.length,
+          pre_registered_clients: preRegisteredClients.length,
+          services: services.length,
+          appointments: appointments.length,
+          payments: payments.length,
+          cash_transactions: cashTransactions.length,
+          business_settings: businessSettings.length,
+          inventory_items: inventoryItems.length,
+          inventory_movements: inventoryMovements.length,
+          appointment_reviews: appointmentReviews.length,
+          system_archives: systemArchives.length,
+        },
+        tables: {
+          profiles,
+          pre_registered_clients: preRegisteredClients,
+          services,
+          appointments,
+          payments,
+          cash_transactions: cashTransactions,
+          business_settings: businessSettings,
+          inventory_items: inventoryItems,
+          inventory_movements: inventoryMovements,
+          appointment_reviews: appointmentReviews,
+          system_archives: systemArchives,
+        },
+      });
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'owner_backup_downloaded',
+        resource: 'system_backup',
+        details: {
+          exported_at: exportedAt,
+          table_counts: backupPayload.tableCounts,
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({
+        ok: true,
+        backup: backupPayload,
+      });
+      return;
+    }
+
     res.status(400).json({ error: 'Recurso financeiro desconhecido.' });
     return;
   }
@@ -1152,6 +1435,243 @@ async function handleAdminFinance(
       return;
     }
 
+    if (action === 'create-inventory-item') {
+      const name =
+        typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+      const category =
+        typeof body.category === 'string'
+          ? body.category.trim().slice(0, 80)
+          : 'Insumos';
+      const sku =
+        typeof body.sku === 'string' ? body.sku.trim().slice(0, 40) : '';
+      const unit =
+        typeof body.unit === 'string' ? body.unit.trim().slice(0, 24) : 'un';
+      const quantity = Math.max(0, Math.floor(Number(body.quantity) || 0));
+      const minQuantity = Math.max(0, Math.floor(Number(body.minQuantity) || 0));
+      const unitCost = roundMoney(Math.max(0, Number(body.unitCost) || 0));
+      const supplier =
+        typeof body.supplier === 'string'
+          ? body.supplier.trim().slice(0, 100)
+          : '';
+
+      const validation = validateNewInventoryItem({
+        name,
+        category,
+        unit,
+        quantity,
+        minQuantity,
+        unitCost,
+      });
+      if (!validation.valid) {
+        res.status(400).json({ error: validation.error });
+        return;
+      }
+
+      const { data: created, error } = await supabaseAdmin
+        .from('inventory_items' as never)
+        .insert({
+          name,
+          category,
+          sku: sku || null,
+          unit,
+          quantity,
+          min_quantity: minQuantity,
+          unit_cost: unitCost,
+          supplier: supplier || null,
+        } as never)
+        .select('*')
+        .single();
+
+      if (error || !created) {
+        const errCode = String((error as { code?: unknown } | null)?.code ?? '');
+        res.status(errCode === '42P01' || errCode === 'PGRST205' ? 501 : 500).json({
+          error:
+            errCode === '42P01' || errCode === 'PGRST205'
+              ? 'Tabela de estoque ainda não provisionada no banco de dados.'
+              : 'Não foi possível cadastrar o produto no estoque.',
+        });
+        return;
+      }
+
+      const row = created as Record<string, unknown>;
+      const itemId = safeProfileString(row, 'id');
+      let movementRecord: Record<string, unknown> | null = null;
+      if (quantity > 0) {
+        const { data: mov } = await supabaseAdmin
+          .from('inventory_movements' as never)
+          .insert({
+            item_id: itemId,
+            item_name: name,
+            movement_type: 'in',
+            delta: quantity,
+            previous_quantity: 0,
+            new_quantity: quantity,
+            reason: 'Cadastro inicial em estoque',
+            actor_id: actorId,
+            actor_name: auth.context.profile.full_name,
+          } as never)
+          .select('*')
+          .maybeSingle();
+        movementRecord = (mov as Record<string, unknown> | null) ?? null;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'inventory_item_created',
+        resource: 'inventory_items',
+        details: { item_id: itemId, name, quantity, min_quantity: minQuantity },
+        ip_address: ipHash,
+      });
+
+      res.status(201).json({
+        ok: true,
+        item: {
+          id: itemId,
+          name,
+          category,
+          sku,
+          unit,
+          quantity,
+          minQuantity,
+          unitCost,
+          supplier,
+          updatedAt:
+            safeProfileString(row, 'updated_at') || new Date().toISOString(),
+        },
+        movement: movementRecord
+          ? {
+              id: safeProfileString(movementRecord, 'id'),
+              itemId,
+              itemName: name,
+              type: 'in',
+              delta: quantity,
+              previousQuantity: 0,
+              newQuantity: quantity,
+              reason: 'Cadastro inicial em estoque',
+              actorName: auth.context.profile.full_name,
+              createdAt:
+                safeProfileString(movementRecord, 'created_at') ||
+                new Date().toISOString(),
+            }
+          : null,
+      });
+      return;
+    }
+
+    if (action === 'adjust-inventory') {
+      const itemId = isUuid(body.itemId) ? body.itemId.trim() : '';
+      const delta = Math.trunc(Number(body.delta) || 0);
+      const reason =
+        typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : '';
+
+      if (!itemId) {
+        res.status(400).json({ error: 'Item de estoque inválido.' });
+        return;
+      }
+      if (delta === 0 || Math.abs(delta) > 999) {
+        res.status(400).json({ error: 'Informe um ajuste de quantidade válido.' });
+        return;
+      }
+
+      const { data: currentRaw, error: fetchErr } = await supabaseAdmin
+        .from('inventory_items' as never)
+        .select('*')
+        .eq('id', itemId)
+        .maybeSingle();
+
+      if (fetchErr || !currentRaw) {
+        res.status(404).json({ error: 'Produto de estoque não encontrado.' });
+        return;
+      }
+
+      const row = currentRaw as Record<string, unknown>;
+      const currentItem = {
+        id: safeProfileString(row, 'id'),
+        name: safeProfileString(row, 'name') || 'Insumo',
+        category: safeProfileString(row, 'category') || 'Insumos',
+        sku: safeProfileString(row, 'sku'),
+        unit: safeProfileString(row, 'unit') || 'un',
+        quantity: Math.max(0, Math.floor(Number(row.quantity) || 0)),
+        minQuantity: Math.max(0, Math.floor(Number(row.min_quantity) || 0)),
+        unitCost: roundMoney(Number(row.unit_cost) || 0),
+        supplier: safeProfileString(row, 'supplier'),
+        updatedAt:
+          safeProfileString(row, 'updated_at') || new Date().toISOString(),
+      };
+
+      const adjusted = applyStockAdjustment(currentItem, delta, {
+        reason,
+        actorName: auth.context.profile.full_name,
+      });
+
+      if (!adjusted.changed || !adjusted.movement) {
+        res.status(200).json({
+          ok: true,
+          changed: false,
+          item: currentItem,
+          movement: null,
+        });
+        return;
+      }
+
+      const { error: updErr } = await supabaseAdmin
+        .from('inventory_items' as never)
+        .update({
+          quantity: adjusted.updatedItem.quantity,
+          updated_at: adjusted.updatedItem.updatedAt,
+        } as never)
+        .eq('id', itemId);
+
+      if (updErr) {
+        res.status(500).json({ error: 'Não foi possível atualizar a quantidade.' });
+        return;
+      }
+
+      const { data: movRow } = await supabaseAdmin
+        .from('inventory_movements' as never)
+        .insert({
+          item_id: itemId,
+          item_name: currentItem.name,
+          movement_type: adjusted.movement.type,
+          delta: adjusted.movement.delta,
+          previous_quantity: adjusted.movement.previousQuantity,
+          new_quantity: adjusted.movement.newQuantity,
+          reason: adjusted.movement.reason,
+          actor_id: actorId,
+          actor_name: auth.context.profile.full_name,
+        } as never)
+        .select('*')
+        .maybeSingle();
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'inventory_adjusted',
+        resource: 'inventory_items',
+        details: {
+          item_id: itemId,
+          delta: adjusted.movement.delta,
+          new_quantity: adjusted.updatedItem.quantity,
+        },
+        ip_address: ipHash,
+      });
+
+      const savedMov = movRow as Record<string, unknown> | null;
+      res.status(200).json({
+        ok: true,
+        changed: true,
+        item: adjusted.updatedItem,
+        movement: {
+          ...adjusted.movement,
+          id: savedMov ? safeProfileString(savedMov, 'id') : adjusted.movement.id,
+          createdAt: savedMov
+            ? safeProfileString(savedMov, 'created_at') ||
+              adjusted.movement.createdAt
+            : adjusted.movement.createdAt,
+        },
+      });
+      return;
+    }
+
     res.status(400).json({ error: 'Ação financeira não reconhecida.' });
     return;
   }
@@ -1308,6 +1828,31 @@ async function handleAdminFinance(
       action: 'payment_deleted',
       resource: 'payments',
       details: { payment_id: paymentId },
+      ip_address: ipHash,
+    });
+    res.status(200).json({ ok: true });
+    return;
+  }
+
+  const inventoryItemId = readQueryParam(req, 'inventoryItemId').trim();
+  if (inventoryItemId) {
+    if (!isUuid(inventoryItemId)) {
+      res.status(400).json({ error: 'Identificador de produto inválido.' });
+      return;
+    }
+    const { error } = await supabaseAdmin
+      .from('inventory_items' as never)
+      .delete()
+      .eq('id', inventoryItemId);
+    if (error) {
+      res.status(500).json({ error: 'Não foi possível remover o item de estoque.' });
+      return;
+    }
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: actorId,
+      action: 'inventory_item_deleted',
+      resource: 'inventory_items',
+      details: { item_id: inventoryItemId },
       ip_address: ipHash,
     });
     res.status(200).json({ ok: true });

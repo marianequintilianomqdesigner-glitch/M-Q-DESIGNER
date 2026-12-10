@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Archive,
+  BarChart3,
   Bell,
   CalendarCheck,
   CalendarClock,
@@ -11,6 +12,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Package,
   Scissors,
   ShieldCheck,
   SlidersHorizontal,
@@ -62,6 +64,8 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   'calendar-clock': CalendarClock,
   contact: ContactRound,
   wallet: Wallet,
+  'bar-chart': BarChart3,
+  package: Package,
   scissors: Scissors,
   sliders: SlidersHorizontal,
   bell: Bell,

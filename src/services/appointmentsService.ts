@@ -525,6 +525,27 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       bookingOrigin: 'admin_for_preregistered',
       rescheduledFromId: null,
     },
+    {
+      id: 'preview-apt-6',
+      clientId: 'preview-client-1',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Alongamento em Fibra de Vidro',
+      price: 220,
+      durationMinutes: 150,
+      scheduledDate: yesterdayIso,
+      startTime: '09:30',
+      endTime: '12:00',
+      status: 'completed',
+      notes: 'Acabamento natural almond com brilho espelhado.',
+      cancellationReason: '',
+      bookingCode: 'MQ-261209-CONC006',
+      period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
+    },
   ];
 }
 

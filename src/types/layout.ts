@@ -29,6 +29,8 @@ export type AppNavId =
   | 'admin-agenda'
   | 'admin-crm'
   | 'admin-caixa'
+  | 'admin-relatorios'
+  | 'admin-estoque'
   | 'admin-servicos'
   | 'admin-horarios'
   | 'admin-equipe';
@@ -42,6 +44,8 @@ export type NavIconKey =
   | 'calendar-clock'
   | 'contact'
   | 'wallet'
+  | 'bar-chart'
+  | 'package'
   | 'scissors'
   | 'sliders'
   | 'bell'

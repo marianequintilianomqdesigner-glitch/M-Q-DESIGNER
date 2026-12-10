@@ -31,6 +31,11 @@ import {
   normalizeRenewalDbRow,
 } from '../../server/lib/dbMappers.ts';
 import {
+  computeLoyaltyProgress,
+  stripSensitiveFieldsDeep,
+  validateClientReviewInput,
+} from '../../src/utils/loyaltyPrivacy.ts';
+import {
   addMinutesToTime,
   canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
@@ -248,6 +253,16 @@ export default async function handler(
 
   if (action === 'payments') {
     await handleClientPayments(req, res);
+    return;
+  }
+
+  if (action === 'loyalty') {
+    await handleClientLoyalty(req, res);
+    return;
+  }
+
+  if (action === 'privacy-export') {
+    await handleClientPrivacyExport(req, res);
     return;
   }
 
@@ -2393,5 +2408,378 @@ async function handleClientPayments(
   res.status(200).json({
     ok: true,
     receipts,
+  });
+}
+
+/**
+ * GET / POST /api/client/loyalty
+ * Consulta o cartão fidelidade digital (carimbos dourados) e gerencia avaliações
+ * pós-atendimento (1 a 5 estrelas + depoimento opcional) estritamente do titular.
+ */
+async function handleClientLoyalty(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'POST') {
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para acessar sua fidelidade e avaliações.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  if (method === 'GET') {
+    const [aptRes, revRes] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .eq('status', 'completed')
+        .order('scheduled_date', { ascending: false })
+        .limit(120),
+      supabaseAdmin
+        .from('appointment_reviews' as never)
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(120),
+    ]);
+
+    const completedAppointments = (aptRes.data ?? []).map((raw) => {
+      const row = normalizeAppointmentDbRow(raw as Record<string, unknown>);
+      return {
+        id: row.id,
+        scheduledDate: row.scheduled_date,
+        serviceName: row.service_name,
+        status: row.status,
+      };
+    });
+
+    const reviews = revRes.error
+      ? []
+      : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
+          id: String(r.id ?? ''),
+          appointmentId: String(r.appointment_id ?? ''),
+          serviceName: String(r.service_name ?? 'Atendimento'),
+          scheduledDate: String(r.scheduled_date ?? ''),
+          rating: Number(r.rating) || 5,
+          testimonial: String(r.testimonial ?? ''),
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        }));
+
+    const progress = computeLoyaltyProgress(completedAppointments);
+
+    res.status(200).json({
+      ok: true,
+      progress,
+      reviews,
+    });
+    return;
+  }
+
+  // POST: registra avaliação pós-atendimento (1 a 5 estrelas + depoimento opcional)
+  const body = readJsonBody<{
+    appointmentId?: string;
+    rating?: number;
+    testimonial?: string;
+  }>(req);
+
+  const appointmentId =
+    typeof body.appointmentId === 'string' ? body.appointmentId.trim() : '';
+  if (!UUID_PATTERN.test(appointmentId)) {
+    res.status(400).json({ error: 'Atendimento inválido para avaliação.' });
+    return;
+  }
+
+  const validation = validateClientReviewInput({
+    rating: Number(body.rating),
+    testimonial: body.testimonial,
+  });
+  if (!validation.valid) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+
+  const { data: aptRaw } = await supabaseAdmin
+    .from('appointments')
+    .select('*')
+    .eq('id', appointmentId)
+    .eq('client_id', userId)
+    .maybeSingle();
+
+  if (!aptRaw) {
+    res.status(404).json({ error: 'Atendimento não encontrado em sua conta.' });
+    return;
+  }
+
+  const apt = normalizeAppointmentDbRow(aptRaw as Record<string, unknown>);
+  if (apt.status !== 'completed') {
+    res.status(400).json({
+      error: 'A avaliação fica disponível assim que o atendimento for concluído.',
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: inserted, error: insertErr } = await supabaseAdmin
+    .from('appointment_reviews' as never)
+    .upsert(
+      {
+        appointment_id: appointmentId,
+        client_id: userId,
+        service_name: apt.service_name,
+        scheduled_date: apt.scheduled_date,
+        rating: validation.rating,
+        testimonial: validation.testimonial || null,
+      } as never,
+      { onConflict: 'appointment_id' },
+    )
+    .select('*')
+    .maybeSingle();
+
+  const errCode = String((insertErr as { code?: unknown } | null)?.code ?? '');
+  const persistedInTable = !insertErr;
+
+  if (insertErr && errCode !== '42P01' && errCode !== 'PGRST205') {
+    res.status(500).json({ error: 'Não foi possível salvar sua avaliação agora.' });
+    return;
+  }
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: 'client_review_submitted',
+    resource: 'appointment_reviews',
+    details: {
+      appointment_id: appointmentId,
+      rating: validation.rating,
+      has_testimonial: validation.testimonial.length > 0,
+      persisted_in_table: persistedInTable,
+    },
+    ip_address: ipHash,
+  });
+
+  const savedRow = inserted as Record<string, unknown> | null;
+  res.status(201).json({
+    ok: true,
+    review: {
+      id: savedRow ? String(savedRow.id ?? `rev-${appointmentId}`) : `rev-${appointmentId}`,
+      appointmentId,
+      serviceName: apt.service_name,
+      scheduledDate: apt.scheduled_date,
+      rating: validation.rating,
+      testimonial: validation.testimonial,
+      createdAt: savedRow ? String(savedRow.created_at ?? nowIso) : nowIso,
+    },
+  });
+}
+
+/**
+ * GET /api/client/privacy-export
+ * Portabilidade LGPD (Art. 18): retorna exclusivamente os dados do titular
+ * autenticado (perfil, consentimentos, agendamentos, recibos pagos e avaliações).
+ * Jamais inclui `client_notes`, `cash_transactions` ou dados de terceiros.
+ */
+async function handleClientPrivacyExport(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para consultar seus dados LGPD.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  const [profileRes, consentsRes, termsRes, aptRes, payRes, revRes] =
+    await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, email, phone, cpf, role, created_at')
+        .eq('id', userId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('consent_records')
+        .select('id, terms_version_id, consent_given, consented_at')
+        .eq('user_id', userId)
+        .order('consented_at', { ascending: false })
+        .limit(50),
+      supabaseAdmin
+        .from('terms_versions')
+        .select('id, version')
+        .limit(50),
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .order('scheduled_date', { ascending: false })
+        .limit(300),
+      supabaseAdmin
+        .from('payments')
+        .select(
+          'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at',
+        )
+        .eq('client_id', userId)
+        .eq('status', 'paid')
+        .order('paid_at', { ascending: false })
+        .limit(200),
+      supabaseAdmin
+        .from('appointment_reviews' as never)
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(200),
+    ]);
+
+  const termsMap = new Map(
+    (termsRes.data ?? []).map((t) => [
+      t.id,
+      {
+        version: t.version,
+        title: 'Termos de Uso e Política de Privacidade LGPD',
+      },
+    ]),
+  );
+
+  const consents = (consentsRes.data ?? []).map((c) => {
+    const term = c.terms_version_id ? termsMap.get(c.terms_version_id) : undefined;
+    return {
+      id: c.id,
+      termsVersion: term?.version ?? '1.0.0',
+      termsTitle: term?.title ?? 'Termos de Uso e Política de Privacidade LGPD',
+      consentedAt: c.consented_at,
+      consentGiven: Boolean(c.consent_given),
+    };
+  });
+
+  const normalizedApts = (aptRes.data ?? []).map((raw) =>
+    normalizeAppointmentDbRow(raw as Record<string, unknown>),
+  );
+  const aptMap = new Map(normalizedApts.map((a) => [a.id, a]));
+
+  const appointments = normalizedApts.map((a) => ({
+    id: a.id,
+    scheduledDate: a.scheduled_date,
+    startTime: a.start_time,
+    serviceName: a.service_name,
+    status: a.status,
+    price: Number(a.price) || 0,
+    bookingCode: a.booking_code ?? '',
+  }));
+
+  const receipts = (payRes.data ?? []).map((p) => {
+    const apt = p.appointment_id ? aptMap.get(p.appointment_id) : undefined;
+    return {
+      id: p.id,
+      paidAt: p.paid_at,
+      serviceName: apt?.service_name ?? 'Atendimento no estúdio',
+      method: p.method,
+      amountPaid: Number(p.amount_paid) || 0,
+      amountPending: Number(p.amount_pending) || 0,
+    };
+  });
+
+  const reviews = revRes.error
+    ? []
+    : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
+        id: String(r.id ?? ''),
+        appointmentId: String(r.appointment_id ?? ''),
+        serviceName: String(r.service_name ?? 'Atendimento'),
+        scheduledDate: String(r.scheduled_date ?? ''),
+        rating: Number(r.rating) || 5,
+        testimonial: String(r.testimonial ?? ''),
+        createdAt: String(r.created_at ?? ''),
+      }));
+
+  const loyalty = computeLoyaltyProgress(
+    normalizedApts.map((a) => ({
+      id: a.id,
+      scheduledDate: a.scheduled_date,
+      serviceName: a.service_name,
+      status: a.status,
+    })),
+  );
+
+  const profileRow = profileRes.data;
+  const exportPayload = stripSensitiveFieldsDeep({
+    exportedAt: new Date().toISOString(),
+    platform: 'Mariane Quintiliano — Nail Designer',
+    profile: {
+      id: userId,
+      fullName: profileRow?.full_name ?? userData.user.user_metadata?.full_name ?? 'Cliente',
+      email: profileRow?.email ?? userData.user.email ?? '',
+      phone: profileRow?.phone ?? '',
+      cpf: profileRow?.cpf ?? '',
+      role: profileRow?.role ?? 'client',
+      createdAt: profileRow?.created_at ?? userData.user.created_at,
+    },
+    consents,
+    appointments,
+    receipts,
+    reviews,
+    loyaltySummary: {
+      completedAppointments: loyalty.completedCount,
+      currentStamps: loyalty.currentStamps,
+      stampsRequired: loyalty.stampsRequired,
+      rewardsUnlocked: loyalty.rewardsUnlocked,
+    },
+  });
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: 'client_lgpd_export',
+    resource: 'profiles',
+    details: {
+      appointments_count: appointments.length,
+      receipts_count: receipts.length,
+      consents_count: consents.length,
+    },
+    ip_address: ipHash,
+  });
+
+  res.status(200).json({
+    ok: true,
+    exportData: exportPayload,
   });
 }

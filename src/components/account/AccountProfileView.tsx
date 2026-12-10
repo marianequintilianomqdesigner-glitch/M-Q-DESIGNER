@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BellRing,
   CalendarCheck,
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  Lock,
   LogOut,
   ShieldCheck,
   Trash2,
@@ -10,7 +16,21 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { deleteMyAccount } from '../../services/archivesService';
-import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
+import {
+  fetchClientPrivacyData,
+  fetchOwnerOperationalBackup,
+} from '../../services/loyaltyPrivacyService';
+import {
+  buildClientPrivacyCsv,
+  buildClientPrivacyJson,
+  type ClientPrivacyExportPayload,
+} from '../../utils/loyaltyPrivacy';
+import { triggerBrowserFileDownload } from '../../utils/reportsAnalytics';
+import {
+  formatRoleLabel,
+  getLocalIsoDate,
+  isStaffRole,
+} from '../../utils/scheduling';
 import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
@@ -29,7 +49,28 @@ interface AccountProfileViewProps {
   readonly onOpenTeamInvites?: () => void;
 }
 
-type AccountSectionTab = 'profile' | 'notifications';
+type AccountSectionTab = 'profile' | 'notifications' | 'privacy';
+
+function formatConsentTimestamp(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZone: 'America/Manaus',
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function formatVersionTag(version: string): string {
+  const cleaned = String(version || '').trim().replace(/^v/i, '');
+  return cleaned ? `v${cleaned}` : 'v1.0';
+}
+
+function pluralizePt(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
 
 export function AccountProfileView({
   user,
@@ -50,6 +91,132 @@ export function AccountProfileView({
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(
     null,
   );
+
+  // Central de Privacidade LGPD (Cliente) e Backup Seguro (Proprietária)
+  const [privacyData, setPrivacyData] =
+    useState<ClientPrivacyExportPayload | null>(null);
+  const [privacyLoading, setPrivacyLoading] = useState(false);
+  const [privacyError, setPrivacyError] = useState<string | null>(null);
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [lastBackupInfo, setLastBackupInfo] = useState<{
+    readonly exportedAt: string;
+    readonly totalRecords: number;
+  } | null>(null);
+
+  const isStaff = isStaffRole(user.role);
+  const isOwner = user.role === 'owner';
+  const showPrivacyTab = !isStaff || isOwner;
+  const roleLabel = formatRoleLabel(user.role);
+
+  useEffect(() => {
+    if (activeTab !== 'privacy' || isStaff) return;
+    let active = true;
+    const loadPrivacy = async () => {
+      setPrivacyLoading(true);
+      setPrivacyError(null);
+      try {
+        const res = await fetchClientPrivacyData(user, {
+          version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
+          title: 'Termos de Uso e Política de Privacidade LGPD',
+        });
+        if (active) setPrivacyData(res);
+      } catch (err) {
+        if (active) {
+          setPrivacyError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível carregar seus registros de privacidade.',
+          );
+        }
+      } finally {
+        if (active) setPrivacyLoading(false);
+      }
+    };
+    void loadPrivacy();
+    return () => {
+      active = false;
+    };
+  }, [activeTab, isStaff, user, terms?.version]);
+
+  const handleDownloadClientData = async (format: 'json' | 'csv') => {
+    setPrivacyError(null);
+    setPrivacyNotice(null);
+    try {
+      const payload =
+        privacyData ??
+        (await fetchClientPrivacyData(user, {
+          version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
+          title: 'Termos de Uso e Política de Privacidade LGPD',
+        }));
+      setPrivacyData(payload);
+
+      const todayIso = getLocalIsoDate(new Date());
+      if (format === 'json') {
+        const json = buildClientPrivacyJson(payload);
+        triggerBrowserFileDownload(
+          json,
+          `meus-dados-lgpd-${todayIso}.json`,
+          'application/json;charset=utf-8;',
+        );
+        setPrivacyNotice(
+          'Arquivo JSON com seus dados pessoais, consentimentos e histórico baixado.',
+        );
+      } else {
+        const csv = buildClientPrivacyCsv(payload);
+        triggerBrowserFileDownload(
+          csv,
+          `meus-dados-lgpd-${todayIso}.csv`,
+          'text/csv;charset=utf-8;',
+        );
+        setPrivacyNotice(
+          'Planilha CSV com seus dados pessoais, consentimentos e histórico baixada.',
+        );
+      }
+    } catch (err) {
+      setPrivacyError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o arquivo de exportação agora.',
+      );
+    }
+  };
+
+  const handleDownloadOwnerBackup = async () => {
+    if (!isOwner) return;
+    setBackupBusy(true);
+    setPrivacyError(null);
+    setPrivacyNotice(null);
+    try {
+      const backup = await fetchOwnerOperationalBackup(user, adminSessionToken);
+      const todayIso = getLocalIsoDate(new Date());
+      const content = JSON.stringify(backup, null, 2);
+      triggerBrowserFileDownload(
+        content,
+        `backup-estudio-mariane-${todayIso}.json`,
+        'application/json;charset=utf-8;',
+      );
+      const totalRecords = Object.values(backup.tableCounts).reduce(
+        (acc, count) => acc + (Number(count) || 0),
+        0,
+      );
+      setLastBackupInfo({
+        exportedAt: backup.exportedAt,
+        totalRecords,
+      });
+      setPrivacyNotice(
+        `Backup seguro concluído (${totalRecords} registros operacionais exportados em JSON).`,
+      );
+    } catch (err) {
+      setPrivacyError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o backup operacional.',
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil + Supabase Auth.
   const handleDeleteAccount = async () => {
@@ -77,22 +244,28 @@ export function AccountProfileView({
     }
   };
 
-  const isStaff = isStaffRole(user.role);
-  const isOwner = user.role === 'owner';
-  const roleLabel = formatRoleLabel(user.role);
+  const openDeleteModal = () => {
+    setDeleteAccountError(null);
+    setDeleteStep(1);
+    setDeleteConfirmedCheck(false);
+    setDeleteReason('');
+    setDeleteAccountOpen(true);
+  };
 
   return (
     <div
       data-testid="account-profile-view"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-3 sm:px-6">
-        <div className="flex w-full max-w-xl flex-col gap-3">
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-3 py-3 sm:px-6 lg:py-5">
+        <div className="flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-3">
           {/* Seletor compacto de abas para manter 100dvh sem rolagem global */}
           <div
             role="tablist"
             aria-label="Seções da conta"
-            className="grid grid-cols-2 gap-1.5 rounded-xl border border-mq-border bg-mq-charcoal p-1"
+            className={`grid shrink-0 gap-1.5 rounded-xl border border-mq-border bg-mq-charcoal p-1 ${
+              showPrivacyTab ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
           >
             <button
               type="button"
@@ -100,7 +273,7 @@ export function AccountProfileView({
               aria-selected={activeTab === 'profile'}
               data-testid="account-tab-profile"
               onClick={() => setActiveTab('profile')}
-              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
                 activeTab === 'profile'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -111,7 +284,7 @@ export function AccountProfileView({
               ) : (
                 <User size={14} aria-hidden="true" />
               )}
-              <span>Dados da Conta</span>
+              <span className="truncate">Dados da Conta</span>
             </button>
 
             <button
@@ -120,180 +293,492 @@ export function AccountProfileView({
               aria-selected={activeTab === 'notifications'}
               data-testid="account-tab-notifications"
               onClick={() => setActiveTab('notifications')}
-              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
                 activeTab === 'notifications'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
               }`}
             >
               <BellRing size={14} aria-hidden="true" />
-              <span>Notificações</span>
+              <span className="truncate">Notificações</span>
             </button>
+
+            {showPrivacyTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'privacy'}
+                data-testid="account-tab-privacy"
+                onClick={() => setActiveTab('privacy')}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+                  activeTab === 'privacy'
+                    ? 'bg-mq-gold text-mq-black'
+                    : 'text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                {isOwner ? (
+                  <DatabaseBackup size={14} aria-hidden="true" />
+                ) : (
+                  <Lock size={14} aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {isOwner ? 'Backup e LGPD' : 'Privacidade e Meus Dados'}
+                </span>
+              </button>
+            )}
           </div>
 
-          {activeTab === 'notifications' ? (
-            <DeviceNotificationsCard
-              userId={user.id}
-              isStaff={isStaff}
-              adminSessionToken={adminSessionToken}
-            />
-          ) : (
-            <div className="w-full rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-6">
-              {/* Cabeçalho com identificação clara de Cliente vs Administrador */}
-              <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
-                      isStaff
-                        ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-gold'
-                        : 'border-mq-border bg-mq-black text-mq-gold'
-                    }`}
+          <div className="mq-scroll-isolated min-h-0 flex-1 pr-0.5">
+            {activeTab === 'notifications' ? (
+              <DeviceNotificationsCard
+                userId={user.id}
+                isStaff={isStaff}
+                adminSessionToken={adminSessionToken}
+              />
+            ) : activeTab === 'privacy' && showPrivacyTab ? (
+              <div
+                data-testid="account-privacy-panel"
+                className="space-y-3 pb-2"
+              >
+                {privacyError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-400/50 bg-red-950/40 px-3.5 py-2 text-xs text-red-200"
                   >
-                    {isStaff ? (
-                      <ShieldCheck size={18} aria-hidden="true" />
-                    ) : (
-                      <User size={18} aria-hidden="true" />
-                    )}
-                  </span>
-
-                  <div className="min-w-0">
-                    <p
-                      data-testid="account-role-label"
-                      className="text-xs font-semibold text-mq-gold"
-                    >
-                      {isStaff
-                        ? `Conta Administrativa · ${roleLabel}`
-                        : 'Conta de Cliente'}
-                    </p>
-                    <h1 className="mt-0.5 truncate font-display text-xl font-semibold text-mq-white sm:text-2xl">
-                      {user.fullName}
-                    </h1>
+                    {privacyError}
                   </div>
-                </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
-                >
-                  <LogOut size={14} aria-hidden="true" />
-                  <span>Sair</span>
-                </button>
-              </div>
-
-              <dl className="mt-3 divide-y divide-mq-border text-xs sm:text-sm">
-                <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="text-mq-muted">Tipo de acesso</dt>
-                  <dd
-                    data-testid="account-role-value"
-                    className="font-mono text-xs font-semibold text-mq-gold"
+                {privacyNotice && (
+                  <div
+                    role="status"
+                    data-testid="privacy-action-notice"
+                    className="flex items-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3.5 py-2 text-xs text-mq-white"
                   >
-                    {isOwner
-                      ? 'Proprietária (Controle Total)'
-                      : isStaff
-                        ? 'Administradora (Gestão)'
-                        : 'Cliente'}
-                  </dd>
+                    <CheckCircle2
+                      size={14}
+                      className="shrink-0 text-mq-gold"
+                      aria-hidden="true"
+                    />
+                    <span>{privacyNotice}</span>
+                  </div>
+                )}
+
+                {isOwner ? (
+                  /* PAINEL EXCLUSIVO DA PROPRIETÁRIA: SALVAGUARDA E BACKUP SEGURO */
+                  <section
+                    aria-label="Backup seguro do estúdio"
+                    data-testid="owner-backup-card"
+                    className="rounded-xl border border-mq-gold/55 bg-mq-charcoal p-4 sm:p-5"
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
+                        <DatabaseBackup size={18} aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                          Salvaguarda Exclusiva da Proprietária
+                        </p>
+                        <h2 className="mt-0.5 font-display text-lg font-semibold text-mq-white">
+                          Backup Operacional em JSON
+                        </h2>
+                        <p className="mt-1 text-xs leading-relaxed text-mq-muted">
+                          Faça o download seguro das tabelas operacionais do
+                          estúdio (clientes, pré-cadastros, serviços,
+                          agendamentos, pagamentos, livro caixa, estoque,
+                          avaliações e arquivos). Credenciais, senhas e chaves
+                          privadas nunca entram no arquivo.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-3">
+                      <div className="text-xs text-mq-muted">
+                        <p className="font-semibold text-mq-white">
+                          Formato estruturado JSON · Auditoria registrada
+                        </p>
+                        {lastBackupInfo ? (
+                          <p className="mt-0.5 font-mono text-[11px] text-mq-gold tabular-nums">
+                            Último download:{' '}
+                            {formatConsentTimestamp(lastBackupInfo.exportedAt)}{' '}
+                            · {lastBackupInfo.totalRecords} registros
+                          </p>
+                        ) : (
+                          <p className="mt-0.5 text-[11px]">
+                            Recomendado realizar cópia semanal para guarda local.
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="owner-download-backup-btn"
+                        disabled={backupBusy}
+                        onClick={() => {
+                          void handleDownloadOwnerBackup();
+                        }}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Download size={15} aria-hidden="true" />
+                        <span>
+                          {backupBusy
+                            ? 'Gerando backup...'
+                            : 'Baixar Backup Seguro (JSON)'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setTermsModalOpen(true)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                      >
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>Consultar Termos LGPD Vigentes</span>
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  /* ÁREA DO CLIENTE: CENTRAL DE PRIVACIDADE E MEUS DADOS (LGPD) */
+                  <>
+                    {/* 1. Consentimentos Aceitos */}
+                    <section
+                      aria-label="Consentimentos LGPD aceitos"
+                      data-testid="client-lgpd-consents"
+                      className="rounded-xl border border-mq-border bg-mq-charcoal p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
+                            Consentimentos Aceitos (LGPD)
+                          </h2>
+                          <p className="mt-0.5 text-xs text-mq-muted">
+                            Registro transparente das versões dos termos aceitas
+                            pela sua conta.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTermsModalOpen(true)}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                        >
+                          <ShieldCheck size={13} aria-hidden="true" />
+                          <span>Ler Termos</span>
+                        </button>
+                      </div>
+
+                      <div className="mt-3 space-y-2">
+                        {privacyLoading ? (
+                          <p className="text-xs text-mq-muted">
+                            Consultando registros de consentimento...
+                          </p>
+                        ) : (privacyData?.consents ?? []).length === 0 ? (
+                          <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 text-xs text-mq-muted">
+                            Versão vigente:{' '}
+                            <strong className="text-mq-white">
+                              {formatVersionTag(
+                                terms?.version ?? FALLBACK_LGPD_TERMS.version,
+                              )}
+                            </strong>{' '}
+                            — Consentimento ativo vinculado ao cadastro.
+                          </div>
+                        ) : (
+                          privacyData?.consents.map((c) => (
+                            <div
+                              key={c.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-mq-white">
+                                  {c.termsTitle} ({formatVersionTag(c.termsVersion)})
+                                </p>
+                                <p className="font-mono text-[11px] text-mq-muted tabular-nums">
+                                  Aceito em {formatConsentTimestamp(c.consentedAt)}
+                                </p>
+                              </div>
+                              <span className="shrink-0 font-semibold text-emerald-400">
+                                {c.consentGiven ? 'Ativo' : 'Revogado'}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </section>
+
+                    {/* 2. Portabilidade: Download Direto em JSON ou CSV */}
+                    <section
+                      aria-label="Download dos meus dados"
+                      data-testid="client-lgpd-download-card"
+                      className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4"
+                    >
+                      <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
+                        Baixar Meus Dados (Portabilidade LGPD)
+                      </h2>
+                      <p className="mt-1 text-xs leading-relaxed text-mq-muted">
+                        Exporte imediatamente uma cópia completa dos seus dados
+                        cadastrais, consentimentos, histórico de agendamentos,
+                        recibos pagos, cartão fidelidade e avaliações.
+                      </p>
+
+                      {privacyData && (
+                        <p className="mt-2 font-mono text-[11px] text-mq-muted tabular-nums">
+                          Incluídos:{' '}
+                          {pluralizePt(
+                            privacyData.appointments.length,
+                            'agendamento',
+                            'agendamentos',
+                          )}{' '}
+                          ·{' '}
+                          {pluralizePt(
+                            privacyData.receipts.length,
+                            'recibo',
+                            'recibos',
+                          )}{' '}
+                          ·{' '}
+                          {pluralizePt(
+                            privacyData.reviews.length,
+                            'avaliação',
+                            'avaliações',
+                          )}{' '}
+                          ·{' '}
+                          {pluralizePt(
+                            privacyData.consents.length,
+                            'consentimento',
+                            'consentimentos',
+                          )}
+                        </p>
+                      )}
+
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          data-testid="privacy-download-json-btn"
+                          onClick={() => {
+                            void handleDownloadClientData('json');
+                          }}
+                          className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                        >
+                          <FileJson size={15} aria-hidden="true" />
+                          <span>Baixar em JSON</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="privacy-download-csv-btn"
+                          onClick={() => {
+                            void handleDownloadClientData('csv');
+                          }}
+                          className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                        >
+                          <FileSpreadsheet size={15} aria-hidden="true" />
+                          <span>Baixar em CSV</span>
+                        </button>
+                      </div>
+                    </section>
+
+                    {/* 3. Solicitar Anonimização / Exclusão de Conta */}
+                    <section
+                      aria-label="Solicitar anonimização ou exclusão"
+                      className="rounded-xl border border-red-400/40 bg-red-950/20 p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <h2 className="text-xs font-semibold text-red-200">
+                            Solicitar Anonimização e Exclusão de Conta
+                          </h2>
+                          <p className="mt-1 text-xs leading-relaxed text-mq-muted">
+                            Remove seus dados pessoais identificáveis de forma
+                            irreversível, preservando apenas registros anônimos
+                            para obrigação legal do estúdio.
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="privacy-request-anonymization-btn"
+                          onClick={openDeleteModal}
+                          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/55 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 whitespace-nowrap"
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          <span>Solicitar Anonimização / Exclusão</span>
+                        </button>
+                      </div>
+                    </section>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="w-full rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-6">
+                {/* Cabeçalho com identificação clara de Cliente vs Administrador */}
+                <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                        isStaff
+                          ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-gold'
+                          : 'border-mq-border bg-mq-black text-mq-gold'
+                      }`}
+                    >
+                      {isStaff ? (
+                        <ShieldCheck size={18} aria-hidden="true" />
+                      ) : (
+                        <User size={18} aria-hidden="true" />
+                      )}
+                    </span>
+
+                    <div className="min-w-0">
+                      <p
+                        data-testid="account-role-label"
+                        className="text-xs font-semibold text-mq-gold"
+                      >
+                        {isStaff
+                          ? `Conta Administrativa · ${roleLabel}`
+                          : 'Conta de Cliente'}
+                      </p>
+                      <h1 className="mt-0.5 truncate font-display text-xl font-semibold text-mq-white sm:text-2xl">
+                        {user.fullName}
+                      </h1>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
+                  >
+                    <LogOut size={14} aria-hidden="true" />
+                    <span>Sair</span>
+                  </button>
                 </div>
-                <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="text-mq-muted">E-mail</dt>
-                  <dd className="truncate font-mono text-xs text-mq-white">
-                    {user.email}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="text-mq-muted">CPF</dt>
-                  <dd className="font-mono text-xs text-mq-white tabular-nums">
-                    {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="text-mq-muted">Telefone</dt>
-                  <dd className="font-mono text-xs text-mq-white tabular-nums">
-                    {user.phone ? maskPhoneDisplay(user.phone) : 'Não informado'}
-                  </dd>
-                </div>
-                {isStaff && (
+
+                <dl className="mt-3 divide-y divide-mq-border text-xs sm:text-sm">
                   <div className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-mq-muted">Permissões ativas</dt>
-                    <dd className="text-right text-xs text-mq-white/90">
-                      Agenda, Serviços, Preços, Fotos/Vídeos, Horários
-                      {isOwner ? ' e Convites' : ''}
+                    <dt className="text-mq-muted">Tipo de acesso</dt>
+                    <dd
+                      data-testid="account-role-value"
+                      className="font-mono text-xs font-semibold text-mq-gold"
+                    >
+                      {isOwner
+                        ? 'Proprietária (Controle Total)'
+                        : isStaff
+                          ? 'Administradora (Gestão)'
+                          : 'Cliente'}
                     </dd>
                   </div>
-                )}
-              </dl>
-
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                {isOwner && onOpenTeamInvites ? (
-                  <button
-                    type="button"
-                    onClick={onOpenTeamInvites}
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-                  >
-                    <Users size={14} aria-hidden="true" />
-                    <span>Gerenciar Equipe</span>
-                  </button>
-                ) : !isStaff && onOpenReservations ? (
-                  <button
-                    type="button"
-                    onClick={onOpenReservations}
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-                  >
-                    <CalendarCheck size={14} aria-hidden="true" />
-                    <span>Minhas Reservas</span>
-                  </button>
-                ) : (
-                  <span />
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setTermsModalOpen(true)}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-3.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
-                >
-                  <ShieldCheck size={14} aria-hidden="true" />
-                  <span>Termos LGPD</span>
-                </button>
-              </div>
-
-              {!isStaff && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/35 bg-red-950/20 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-red-200">
-                      Privacidade e Exclusão de Conta (LGPD)
-                    </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
-                      Apague definitivamente seus dados pessoais preservando o
-                      histórico anonimizado.
-                    </p>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-mq-muted">E-mail</dt>
+                    <dd className="truncate font-mono text-xs text-mq-white">
+                      {user.email}
+                    </dd>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="open-delete-account-btn"
-                    onClick={() => {
-                      setDeleteAccountError(null);
-                      setDeleteStep(1);
-                      setDeleteConfirmedCheck(false);
-                      setDeleteReason('');
-                      setDeleteAccountOpen(true);
-                    }}
-                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/50 bg-mq-black px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/60"
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                    <span>Excluir minha conta e apagar meus dados</span>
-                  </button>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-mq-muted">CPF</dt>
+                    <dd className="font-mono text-xs text-mq-white tabular-nums">
+                      {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-mq-muted">Telefone</dt>
+                    <dd className="font-mono text-xs text-mq-white tabular-nums">
+                      {user.phone ? maskPhoneDisplay(user.phone) : 'Não informado'}
+                    </dd>
+                  </div>
+                  {isStaff && (
+                    <div className="flex items-center justify-between gap-4 py-2.5">
+                      <dt className="text-mq-muted">Permissões ativas</dt>
+                      <dd className="text-right text-xs text-mq-white/90">
+                        Agenda, Relatórios, Estoque, Serviços, Horários
+                        {isOwner ? ', Convites e Backup' : ''}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                  {isOwner && onOpenTeamInvites ? (
+                    <button
+                      type="button"
+                      onClick={onOpenTeamInvites}
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                    >
+                      <Users size={14} aria-hidden="true" />
+                      <span>Gerenciar Equipe</span>
+                    </button>
+                  ) : !isStaff && onOpenReservations ? (
+                    <button
+                      type="button"
+                      onClick={onOpenReservations}
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                    >
+                      <CalendarCheck size={14} aria-hidden="true" />
+                      <span>Minhas Reservas</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    {showPrivacyTab && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('privacy')}
+                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-3.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                      >
+                        {isOwner ? (
+                          <DatabaseBackup size={14} aria-hidden="true" />
+                        ) : (
+                          <Lock size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {isOwner ? 'Backup Seguro' : 'Privacidade LGPD'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setTermsModalOpen(true)}
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                    >
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>Termos LGPD</span>
+                    </button>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
+
+                {!isStaff && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/35 bg-red-950/20 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-red-200">
+                        Privacidade e Exclusão de Conta (LGPD)
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
+                        Apague definitivamente seus dados pessoais preservando o
+                        histórico anonimizado.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="open-delete-account-btn"
+                      onClick={openDeleteModal}
+                      className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/50 bg-mq-black px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/60"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>Excluir minha conta e apagar meus dados</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Modal de confirmação em 2 etapas para exclusão definitiva LGPD */}
       {deleteAccountOpen && !isStaff && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
           onClick={() => {
             if (!deletingAccount) setDeleteAccountOpen(false);
           }}

@@ -153,6 +153,24 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Escrituração de pagamentos, recibos, conciliação e livro caixa.',
   },
   {
+    id: 'admin-relatorios',
+    label: 'Relatórios',
+    path: '#admin-relatorios',
+    icon: 'bar-chart',
+    showInMobileBottomBar: false,
+    stageLabel: 'Relatórios e Exportação',
+    summary: 'Gráficos mensais, trimestrais e anuais com exportação CSV.',
+  },
+  {
+    id: 'admin-estoque',
+    label: 'Estoque',
+    path: '#admin-estoque',
+    icon: 'package',
+    showInMobileBottomBar: false,
+    stageLabel: 'Controle de Estoque',
+    summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
+  },
+  {
     id: 'admin-servicos',
     label: 'Serviços',
     path: '#admin-servicos',
@@ -195,17 +213,12 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     icon: 'shield',
     showInMobileBottomBar: false,
     stageLabel: 'Conta Administrativa',
-    summary: 'Identificação de acesso administrativo e segurança.',
+    summary: 'Identificação de acesso administrativo, segurança e backup.',
   },
 ] as const;
 
 export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
-  ADMIN_NAV_SLOTS[0],
-  ADMIN_NAV_SLOTS[1],
-  ADMIN_NAV_SLOTS[2],
-  ADMIN_NAV_SLOTS[3],
-  ADMIN_NAV_SLOTS[4],
-  ADMIN_NAV_SLOTS[5],
+  ...ADMIN_NAV_SLOTS.slice(0, 8),
   {
     id: 'admin-equipe',
     label: 'Equipe',
@@ -215,9 +228,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     stageLabel: 'Equipe e Convites',
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
-  ADMIN_NAV_SLOTS[6],
-  ADMIN_NAV_SLOTS[7],
-  ADMIN_NAV_SLOTS[8],
+  ...ADMIN_NAV_SLOTS.slice(8),
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';

@@ -19,7 +19,9 @@ import { AdminAppointmentsManager } from '../admin/AdminAppointmentsManager';
 import { AdminCashFlowView } from '../admin/AdminCashFlowView';
 import { AdminCrmView } from '../admin/AdminCrmView';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
+import { AdminInventoryView } from '../admin/AdminInventoryView';
 import { AdminInvitesManager } from '../admin/AdminInvitesManager';
+import { AdminReportsView } from '../admin/AdminReportsView';
 import { AdminScheduleSettingsManager } from '../admin/AdminScheduleSettingsManager';
 import { AdminServicesManager } from '../admin/AdminServicesManager';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
@@ -155,6 +157,19 @@ export function CleanModuleCanvas({
 
     if (activeSlotId === 'admin-caixa') {
       return <AdminCashFlowView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-relatorios') {
+      return <AdminReportsView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-estoque') {
+      return (
+        <AdminInventoryView
+          sessionToken={adminSessionToken}
+          actorName={user.fullName}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-servicos') {
