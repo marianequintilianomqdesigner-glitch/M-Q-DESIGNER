@@ -30,13 +30,14 @@ import {
   createAdminPreRegisteredClient,
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
-  deleteAdminAppointment,
+  // exclusão lógica via RPC admin_soft_delete_appointment (arquiva em system_archives)
   fetchAdminAppointments,
   peekCachedAdminAppointments,
   updateAdminAppointment,
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
+import { softDeleteAppointment } from '../../services/archivesService';
 import {
   whatsappService,
   type WhatsappMessageResult,
@@ -585,11 +586,17 @@ export function AdminAppointmentsManager({
     setBusyRowId(item.id);
     setFeedback(null);
     try {
-      await deleteAdminAppointment(sessionToken, item.id);
+      const result = await softDeleteAppointment(
+        sessionToken,
+        item.id,
+        'Excluído pelo painel da agenda',
+      );
       setAppointments((prev) => prev.filter((row) => row.id !== item.id));
       setFeedback({
         type: 'success',
-        message: `Agendamento "${item.serviceName}" removido.`,
+        message: result.slotReleased
+          ? `Agendamento "${item.serviceName}" excluído, arquivado e vaga liberada.`
+          : `Agendamento "${item.serviceName}" excluído e arquivado.`,
       });
     } catch (err) {
       setFeedback({

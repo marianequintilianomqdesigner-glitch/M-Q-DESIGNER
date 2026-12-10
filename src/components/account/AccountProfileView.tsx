@@ -4,10 +4,12 @@ import {
   CalendarCheck,
   LogOut,
   ShieldCheck,
+  Trash2,
   User,
   Users,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
+import { deleteMyAccount } from '../../services/archivesService';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
 import {
@@ -40,6 +42,37 @@ export function AccountProfileView({
 }: AccountProfileViewProps) {
   const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(
+    null,
+  );
+
+  // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil.
+  const handleDeleteAccount = async () => {
+    setDeletingAccount(true);
+    setDeleteAccountError(null);
+    try {
+      const result = await deleteMyAccount(
+        user.id,
+        'Solicitação da própria cliente (LGPD)',
+      );
+      if (!result.ok) {
+        setDeleteAccountError(
+          result.message ?? 'Não foi possível excluir a conta agora.',
+        );
+        setDeletingAccount(false);
+        return;
+      }
+      setDeleteAccountOpen(false);
+      onSignOut();
+    } catch (err) {
+      setDeleteAccountError(
+        err instanceof Error ? err.message : 'Não foi possível excluir a conta.',
+      );
+      setDeletingAccount(false);
+    }
+  };
 
   const isStaff = isStaffRole(user.role);
   const isOwner = user.role === 'owner';
@@ -220,6 +253,61 @@ export function AccountProfileView({
                   <span>Termos LGPD</span>
                 </button>
               </div>
+
+              {!isStaff && (
+                <div className="mt-3 rounded-lg border border-red-400/35 bg-red-950/20 p-3">
+                  <p className="text-[11px] font-semibold text-red-200">
+                    Excluir minha conta (LGPD)
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
+                    Seus dados pessoais são apagados. O histórico de atendimentos
+                    fica guardado de forma anonimizada.
+                  </p>
+
+                  {deleteAccountError ? (
+                    <p className="mt-1.5 text-[11px] text-red-200">
+                      {deleteAccountError}
+                    </p>
+                  ) : null}
+
+                  {deleteAccountOpen ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        data-testid="confirm-delete-account-btn"
+                        disabled={deletingAccount}
+                        onClick={() => {
+                          void handleDeleteAccount();
+                        }}
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                        <span>
+                          {deletingAccount ? 'Excluindo...' : 'Confirmar exclusão'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingAccount}
+                        onClick={() => setDeleteAccountOpen(false)}
+                        className="inline-flex h-9 items-center justify-center rounded-lg border border-mq-border px-3 text-[11px] font-semibold text-mq-white disabled:opacity-50"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="open-delete-account-btn"
+                      onClick={() => setDeleteAccountOpen(true)}
+                      className="mt-2 inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-red-400/45 px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/50"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>Excluir conta</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

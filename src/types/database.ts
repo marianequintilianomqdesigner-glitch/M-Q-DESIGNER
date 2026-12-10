@@ -492,9 +492,16 @@ export interface Database {
         {
           id: string;
           recipient_role: string;
+          recipient_user_id: string | null;
           event_type: string;
+          category: string;
+          severity: string;
           title: string;
           message: string;
+          summary_short: string | null;
+          related_entity_type: string | null;
+          related_entity_id: string | null;
+          action_url: string | null;
           metadata: Json | null;
           is_read: boolean;
           push_dispatched_at: string | null;
@@ -503,13 +510,82 @@ export interface Database {
         {
           id?: string;
           recipient_role?: string;
+          recipient_user_id?: string | null;
           event_type: string;
+          category?: string;
+          severity?: string;
           title: string;
           message: string;
+          summary_short?: string | null;
+          related_entity_type?: string | null;
+          related_entity_id?: string | null;
+          action_url?: string | null;
           metadata?: Json | null;
           is_read?: boolean;
           push_dispatched_at?: string | null;
           created_at?: string;
+        }
+      >;
+      system_archives: TableSchema<
+        {
+          id: string;
+          archive_category:
+            | 'appointment_completed'
+            | 'appointment_cancelled'
+            | 'appointment_deleted'
+            | 'client_account_deleted'
+            | 'payment_record'
+            | 'system_record';
+          source_table: string;
+          source_record_id: string | null;
+          owner_user_id: string | null;
+          client_display_label: string;
+          is_anonymized: boolean;
+          title: string;
+          subtitle: string | null;
+          original_status: string | null;
+          archive_reason: string | null;
+          amount_snapshot: number | null;
+          reference_date: string | null;
+          payload: Json;
+          archived_by: string | null;
+          archived_at: string;
+        },
+        {
+          id?: string;
+          archive_category: string;
+          source_table: string;
+          source_record_id?: string | null;
+          owner_user_id?: string | null;
+          client_display_label: string;
+          is_anonymized?: boolean;
+          title: string;
+          subtitle?: string | null;
+          original_status?: string | null;
+          archive_reason?: string | null;
+          amount_snapshot?: number | null;
+          reference_date?: string | null;
+          payload?: Json;
+          archived_by?: string | null;
+          archived_at?: string;
+        }
+      >;
+      notification_user_states: TableSchema<
+        {
+          notification_id: string;
+          user_id: string;
+          is_read: boolean;
+          read_at: string | null;
+          cleared_from_popover: boolean;
+          cleared_from_popover_at: string | null;
+        },
+        {
+          notification_id: string;
+          user_id: string;
+          is_read?: boolean;
+          read_at?: string | null;
+          cleared_from_popover?: boolean;
+          cleared_from_popover_at?: string | null;
         }
       >;
       client_notes: TableSchema<
@@ -892,6 +968,112 @@ export interface Database {
           p_endpoint: string;
         };
         Returns: boolean;
+      };
+      list_system_archives: {
+        Args: {
+          p_category?: string;
+          p_search?: string | null;
+          p_date_from?: string | null;
+          p_date_to?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      admin_soft_delete_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      archive_and_erase_client_account: {
+        Args: {
+          p_client_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      get_my_notifications: {
+        Args: {
+          p_scope?: string;
+          p_filter?: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      clear_quick_notifications_panel: {
+        Args: Record<string, never>;
+        Returns: number;
+      };
+      mark_notification_read: {
+        Args: {
+          p_notification_id?: string | null;
+          p_mark_all?: boolean;
+        };
+        Returns: boolean;
+      };
+      get_notification_detail: {
+        Args: {
+          p_notification_id: string;
+        };
+        Returns: Json;
+      };
+      staff_list_system_archives: {
+        Args: {
+          p_actor: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_date_from?: string | null;
+          p_date_to?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      staff_get_my_notifications: {
+        Args: {
+          p_actor: string;
+          p_scope?: string;
+          p_filter?: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      staff_clear_quick_notifications_panel: {
+        Args: {
+          p_actor: string;
+        };
+        Returns: number;
+      };
+      staff_mark_notification_read: {
+        Args: {
+          p_actor: string;
+          p_notification_id?: string | null;
+          p_mark_all?: boolean;
+        };
+        Returns: boolean;
+      };
+      staff_get_notification_detail: {
+        Args: {
+          p_actor: string;
+          p_notification_id: string;
+        };
+        Returns: Json;
+      };
+      staff_admin_soft_delete_appointment: {
+        Args: {
+          p_actor: string;
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

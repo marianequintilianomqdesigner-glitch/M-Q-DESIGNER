@@ -13,15 +13,32 @@ import {
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import {
-  fetchAdminNotifications,
-  markAdminNotificationRead,
-  markAllAdminNotificationsRead,
-} from '../../services/appointmentsService';
+  clearNotificationsPanel,
+  loadNotifications as fetchNotifications,
+  markNotificationRead,
+  type NotificationActor,
+  type NotificationItem,
+} from '../../services/notificationsService';
 import {
   isStaffRole,
   type NotificationEventRecord,
 } from '../../utils/scheduling';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import { NotificationCenterPanel } from './NotificationCenterPanel';
+
+/** Converte o item da RPC para o modelo que a lista já usa. */
+function toEventRecord(item: NotificationItem): NotificationEventRecord {
+  return {
+    id: item.id,
+    recipientRole: item.recipientRole,
+    eventType: item.eventType,
+    title: item.title,
+    message: item.summaryShort ?? item.message,
+    metadata: item.metadata,
+    isRead: item.isRead,
+    createdAt: item.createdAt,
+  };
+}
 
 interface NotificationsButtonProps {
   readonly user?: AuthenticatedUserSummary | null;
@@ -118,6 +135,7 @@ export function NotificationsButton({
   const staff = isStaffRole(user?.role);
   const isAuthenticated = Boolean(user?.id);
   const [open, setOpen] = useState(false);
+  const [fullCenterOpen, setFullCenterOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationEventRecord[]>(
     [],
@@ -131,48 +149,37 @@ export function NotificationsButton({
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
+  const actor = useMemo<NotificationActor>(
+    () => ({ isStaff: staff, sessionToken: adminSessionToken }),
+    [staff, adminSessionToken],
+  );
+
+  // O sininho usa scope=popover: o que foi limpo não volta aqui,
+  // mas continua na tela completa (scope=full).
   const loadNotifications = useCallback(async () => {
     if (!isAuthenticated) return;
     setLoading(true);
     try {
-      if (staff) {
-        const list = await fetchAdminNotifications(adminSessionToken);
-        setNotifications(list);
-        return;
-      }
-
-      const client = getSupabaseClient();
-      if (!client || !user?.id) {
-        setNotifications([]);
-        return;
-      }
-
-      const { data } = await client
-        .from('notification_events')
-        .select('*')
-        .eq('recipient_role', 'client')
-        .order('created_at', { ascending: false })
-        .limit(25);
-
-      const filtered = (data ?? [])
-        .map((row) => mapRawNotificationEvent(row as Record<string, unknown>))
-        .filter((evt) => {
-          const metaClientId =
-            typeof evt.metadata?.client_id === 'string'
-              ? evt.metadata.client_id
-              : typeof evt.metadata?.recipient_user_id === 'string'
-                ? evt.metadata.recipient_user_id
-                : null;
-          return !metaClientId || metaClientId === user.id;
-        });
-
-      setNotifications(filtered);
+      const result = await fetchNotifications(actor, {
+        scope: 'popover',
+        limit: 25,
+      });
+      setNotifications(result.items.map(toEventRecord));
     } catch {
-      // Mantém lista atual caso falhe silenciosamente
+      // Mantém a lista atual se a rede falhar
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, staff, adminSessionToken, user?.id]);
+  }, [isAuthenticated, actor]);
+
+  const handleClearPanel = async () => {
+    try {
+      await clearNotificationsPanel(actor);
+    } catch {
+      // Silencioso: o painel continua igual
+    }
+    setNotifications([]);
+  };
 
   // Carga inicial + inscrição real em tempo real via Supabase Realtime (admin e cliente)
   useEffect(() => {
@@ -293,28 +300,12 @@ export function NotificationsButton({
     setNotifications((prev) =>
       prev.map((item) => (item.id === id ? { ...item, isRead: true } : item)),
     );
-    if (staff) {
-      await markAdminNotificationRead(adminSessionToken, id).catch(
-        () => undefined,
-      );
-      return;
-    }
-    const client = getSupabaseClient();
-    if (client) {
-      await client
-        .from('notification_events')
-        .update({ is_read: true })
-        .eq('id', id);
-    }
+    await markNotificationRead(actor, { id }).catch(() => undefined);
   };
 
   const handleMarkAllRead = async () => {
     setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
-    if (staff) {
-      await markAllAdminNotificationsRead(adminSessionToken).catch(
-        () => undefined,
-      );
-    }
+    await markNotificationRead(actor, { markAll: true }).catch(() => undefined);
   };
 
   const renderEventIcon = (eventType: string) => {
@@ -429,6 +420,20 @@ export function NotificationsButton({
                     <span>Lidas</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  data-testid="notifications-clear-btn"
+                  onClick={() => {
+                    void handleClearPanel();
+                  }}
+                  aria-label="Limpar notificações deste painel"
+                  title="Limpar este painel (continua na tela completa)"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-charcoal px-2 text-[10px] font-semibold text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-gold"
+                >
+                  <X size={13} aria-hidden="true" />
+                  <span>Limpar</span>
+                </button>
               </div>
             )}
           </div>
@@ -501,6 +506,19 @@ export function NotificationsButton({
             <div className="shrink-0 space-y-1.5 border-t border-mq-border bg-mq-black px-3 py-2">
               <button
                 type="button"
+                data-testid="open-notifications-full-screen-btn"
+                onClick={() => {
+                  setOpen(false);
+                  setFullCenterOpen(true);
+                }}
+                className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+              >
+                <Bell size={13} aria-hidden="true" />
+                <span>Ver todas as notificações</span>
+              </button>
+
+              <button
+                type="button"
                 data-testid="open-device-push-modal-btn"
                 onClick={() => {
                   setOpen(false);
@@ -528,6 +546,13 @@ export function NotificationsButton({
           )}
         </div>
       )}
+
+      <NotificationCenterPanel
+        open={fullCenterOpen}
+        actor={actor}
+        onClose={() => setFullCenterOpen(false)}
+        onOpenAgenda={onOpenAgenda}
+      />
 
       {deviceModalOpen && user && (
         <div

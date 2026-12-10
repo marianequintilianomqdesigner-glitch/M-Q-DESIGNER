@@ -287,20 +287,132 @@ export default async function handler(
     }
 
     if (resource === 'notifications') {
-      const { data: notifications, error: notifErr } = await supabaseAdmin
-        .from('notification_events')
-        .select(
-          'id, recipient_role, event_type, title, message, metadata, is_read, created_at',
-        )
-        .order('created_at', { ascending: false })
-        .limit(40);
+      // RPC get_my_notifications com as claims da administradora.
+      const scope = (readQueryParam(req, 'scope') || 'full').toLowerCase();
+      const filter = (readQueryParam(req, 'filter') || 'all').toLowerCase();
+      const category = (readQueryParam(req, 'category') || 'all').toLowerCase();
+      const search = readQueryParam(req, 'search').trim();
+      const limit = Number(readQueryParam(req, 'limit')) || 0;
+      const offset = Number(readQueryParam(req, 'offset')) || 0;
+
+      const { data: notifData, error: notifErr } = await supabaseAdmin.rpc(
+        'staff_get_my_notifications',
+        {
+          p_actor: auth.context.profile.id,
+          p_scope: scope === 'popover' ? 'popover' : 'full',
+          p_filter: filter,
+          p_category: category,
+          p_search: search || null,
+          p_limit: limit > 0 ? limit : scope === 'popover' ? 15 : 50,
+          p_offset: offset,
+        },
+      );
 
       if (notifErr) {
+        console.error(
+          '[admin/services] Erro em staff_get_my_notifications:',
+          notifErr.message,
+        );
         res.status(500).json({ error: 'Falha ao carregar alertas de notificação.' });
         return;
       }
 
-      res.status(200).json({ ok: true, notifications: notifications ?? [] });
+      const payload = toEnginePayload(notifData);
+      res.status(200).json({
+        ok: payload.ok !== false,
+        items: Array.isArray(payload.items) ? payload.items : [],
+        total: Number(payload.total ?? 0),
+        unreadCount: Number(payload.unread_count ?? 0),
+        unreadPopoverCount: Number(payload.unread_popover_count ?? 0),
+        totalUnreadCount: Number(payload.total_unread_count ?? 0),
+        scope: payload.scope ?? scope,
+        filter: payload.filter ?? filter,
+        category: payload.category ?? category,
+      });
+      return;
+    }
+
+    if (resource === 'notification-detail') {
+      const notificationId = readQueryParam(req, 'id').trim();
+      if (!isUuid(notificationId)) {
+        res.status(400).json({ error: 'Identificador de notificação inválido.' });
+        return;
+      }
+
+      const { data: detailData, error: detailErr } = await supabaseAdmin.rpc(
+        'staff_get_notification_detail',
+        {
+          p_actor: auth.context.profile.id,
+          p_notification_id: notificationId,
+        },
+      );
+
+      if (detailErr) {
+        console.error(
+          '[admin/services] Erro em staff_get_notification_detail:',
+          detailErr.message,
+        );
+        res.status(500).json({ error: 'Não foi possível abrir a notificação.' });
+        return;
+      }
+
+      const payload = toEnginePayload(detailData);
+      if (payload.ok === false) {
+        const code = typeof payload.code === 'string' ? payload.code : 'error';
+        res.status(code === 'not_found' ? 404 : 403).json({
+          ok: false,
+          code,
+          error:
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Notificação não encontrada.',
+        });
+        return;
+      }
+
+      res.status(200).json({ ...payload, ok: true });
+      return;
+    }
+
+    if (resource === 'archives') {
+      // RPC list_system_archives com as claims da administradora.
+      const category = (readQueryParam(req, 'category') || 'all').toLowerCase();
+      const search = readQueryParam(req, 'search').trim();
+      const dateFrom = readQueryParam(req, 'from').trim();
+      const dateTo = readQueryParam(req, 'to').trim();
+      const limit = Number(readQueryParam(req, 'limit')) || 50;
+      const offset = Number(readQueryParam(req, 'offset')) || 0;
+
+      const { data: archivesData, error: archivesErr } = await supabaseAdmin.rpc(
+        'staff_list_system_archives',
+        {
+          p_actor: auth.context.profile.id,
+          p_category: category,
+          p_search: search || null,
+          p_date_from: isValidIsoDate(dateFrom) ? dateFrom : null,
+          p_date_to: isValidIsoDate(dateTo) ? dateTo : null,
+          p_limit: limit,
+          p_offset: offset,
+        },
+      );
+
+      if (archivesErr) {
+        console.error(
+          '[admin/services] Erro em staff_list_system_archives:',
+          archivesErr.message,
+        );
+        res.status(500).json({ error: 'Falha ao carregar o arquivo do sistema.' });
+        return;
+      }
+
+      const payload = toEnginePayload(archivesData);
+      res.status(200).json({
+        ok: payload.ok !== false,
+        items: Array.isArray(payload.items) ? payload.items : [],
+        total: Number(payload.total ?? 0),
+        counters: payload.counters ?? {},
+        category: payload.category ?? category,
+      });
       return;
     }
 
@@ -380,9 +492,10 @@ export default async function handler(
         return;
       }
 
-      const normalizedAppointments = (appointmentsRes.data ?? []).map((row) =>
-        normalizeAppointmentDbRow(row as Record<string, unknown>),
-      );
+      // Registros com deleted_at já estão no arquivo: não voltam para a agenda.
+      const normalizedAppointments = (appointmentsRes.data ?? [])
+        .filter((row) => !(row as Record<string, unknown>).deleted_at)
+        .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
       const profiles = profilesRes.data ?? [];
       const normalizedPreClients = preRegRes.error
         ? []
@@ -1637,12 +1750,16 @@ export default async function handler(
         return;
       }
 
-      const { error: readErr } = await supabaseAdmin
-        .from('notification_events')
-        .update({ is_read: true })
-        .eq('id', notificationId);
+      const { data: readData, error: readErr } = await supabaseAdmin.rpc(
+        'staff_mark_notification_read',
+        {
+          p_actor: auth.context.profile.id,
+          p_notification_id: notificationId,
+          p_mark_all: false,
+        },
+      );
 
-      if (readErr) {
+      if (readErr || readData !== true) {
         res.status(500).json({ error: 'Falha ao marcar notificação como lida.' });
         return;
       }
@@ -1652,17 +1769,40 @@ export default async function handler(
     }
 
     if (action === 'mark-all-notifications-read') {
-      const { error: readAllErr } = await supabaseAdmin
-        .from('notification_events')
-        .update({ is_read: true })
-        .eq('is_read', false);
+      const { data: readAllData, error: readAllErr } = await supabaseAdmin.rpc(
+        'staff_mark_notification_read',
+        {
+          p_actor: auth.context.profile.id,
+          p_notification_id: null,
+          p_mark_all: true,
+        },
+      );
 
-      if (readAllErr) {
+      if (readAllErr || readAllData !== true) {
         res.status(500).json({ error: 'Falha ao atualizar notificações.' });
         return;
       }
 
       res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (action === 'clear-notifications-panel') {
+      // Só limpa o popup desta administradora. A tela completa mantém tudo.
+      const { data: clearedData, error: clearErr } = await supabaseAdmin.rpc(
+        'staff_clear_quick_notifications_panel',
+        { p_actor: auth.context.profile.id },
+      );
+
+      if (clearErr) {
+        res.status(500).json({ error: 'Falha ao limpar o painel de alertas.' });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        cleared: typeof clearedData === 'number' ? clearedData : 0,
+      });
       return;
     }
 
@@ -2184,25 +2324,78 @@ export default async function handler(
       return;
     }
 
-    const { error: delAppErr } = await supabaseAdmin
-      .from('appointments')
-      .delete()
-      .eq('id', appointmentId);
+    const reason =
+      typeof body.reason === 'string' && body.reason.trim().length > 0
+        ? body.reason.trim().slice(0, 300)
+        : null;
+
+    // RPC admin_soft_delete_appointment: arquiva em system_archives, marca
+    // deleted_at e libera a vaga futura. O histórico nunca é apagado.
+    const { data: deleteData, error: delAppErr } = await supabaseAdmin.rpc(
+      'staff_admin_soft_delete_appointment',
+      {
+        p_actor: auth.context.profile.id,
+        p_appointment_id: appointmentId,
+        p_reason: reason,
+      },
+    );
 
     if (delAppErr) {
+      console.error(
+        '[admin/services] Erro em staff_admin_soft_delete_appointment:',
+        delAppErr.message,
+      );
       res.status(500).json({ error: 'Falha ao excluir o agendamento.' });
+      return;
+    }
+
+    const payload = toEnginePayload(deleteData);
+    if (payload.ok === false) {
+      const code = typeof payload.code === 'string' ? payload.code : 'delete_failed';
+      const status =
+        code === 'not_found'
+          ? 404
+          : code === 'already_deleted'
+            ? 409
+            : code === 'forbidden'
+              ? 403
+              : 400;
+      res.status(status).json({
+        ok: false,
+        code,
+        error:
+          typeof payload.message === 'string' && payload.message.trim().length > 0
+            ? payload.message
+            : 'Não foi possível excluir o agendamento.',
+        deletedAt:
+          typeof payload.deleted_at === 'string' ? payload.deleted_at : null,
+      });
       return;
     }
 
     await supabaseAdmin.from('audit_logs').insert({
       user_id: auth.context.profile.id,
-      action: 'admin_appointment_deleted',
+      action: 'admin_appointment_soft_deleted',
       resource: 'appointments',
-      details: { appointment_id: appointmentId },
+      details: {
+        appointment_id: appointmentId,
+        archive_id:
+          typeof payload.archive_id === 'string' ? payload.archive_id : null,
+        slot_released: Boolean(payload.slot_released),
+        reason,
+      },
       ip_address: ipHash,
     });
 
-    res.status(200).json({ ok: true });
+    res.status(200).json({
+      ok: true,
+      code: payload.code ?? 'deleted',
+      archiveId:
+        typeof payload.archive_id === 'string' ? payload.archive_id : null,
+      slotReleased: Boolean(payload.slot_released),
+      deletedAt:
+        typeof payload.deleted_at === 'string' ? payload.deleted_at : null,
+    });
     return;
   }
 
