@@ -14,6 +14,7 @@ import {
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from './catalog.ts';
 import {
   CASH_TYPE_LABELS,
+  formatPaymentMethodLabel,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   PAYMENT_TYPE_LABELS,
@@ -522,9 +523,13 @@ export function buildCrmClientDossierPdfSpec(
         rightAlignedColumns: [4, 5],
         emptyMessage: 'Nenhum pagamento lançado para esta cliente.',
         rows: payments.map((p) => [
-          formatDateBR(toStudioIsoDate(p.paidAt)),
+          p.paidAt
+            ? formatDateBR(toStudioIsoDate(p.paidAt))
+            : p.dueDate
+              ? `Comb. ${formatDateBR(toStudioIsoDate(p.dueDate))}`
+              : '—',
           safeText(p.serviceName, 'Atendimento'),
-          PAYMENT_METHOD_LABELS[p.method] ?? p.method,
+          formatPaymentMethodLabel(p.method),
           PAYMENT_TYPE_LABELS[p.paymentType] ?? p.paymentType,
           formatPriceBRL(p.amountPaid),
           formatPriceBRL(p.amountPending),
@@ -596,7 +601,7 @@ export function buildCashFlowLedgerPdfSpec(
       nature: 'Receita',
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} — ${p.serviceName ?? 'Atendimento'}`,
-      methodLabel: PAYMENT_METHOD_LABELS[p.method],
+      methodLabel: formatPaymentMethodLabel(p.method),
       credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
       debit: 0,
       receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
@@ -1385,9 +1390,11 @@ export function buildClientLgpdPdfSpec(
         rightAlignedColumns: [3, 4],
         emptyMessage: 'Nenhum recibo pago registrado.',
         rows: payload.receipts.map((r) => [
-          formatDateBR(toStudioIsoDate(r.paidAt)),
+          r.paidAt ? formatDateBR(toStudioIsoDate(r.paidAt)) : '—',
           safeText(r.serviceName),
-          PAYMENT_METHOD_LABELS[r.method as keyof typeof PAYMENT_METHOD_LABELS] ?? r.method,
+          r.method
+            ? (PAYMENT_METHOD_LABELS[r.method as keyof typeof PAYMENT_METHOD_LABELS] ?? r.method)
+            : 'A definir',
           formatPriceBRL(r.amountPaid),
           formatPriceBRL(r.amountPending),
         ]),

@@ -76,9 +76,9 @@ export interface ClientPrivacyExportPayload {
   }[];
   readonly receipts: readonly {
     readonly id: string;
-    readonly paidAt: string;
+    readonly paidAt: string | null;
     readonly serviceName: string;
-    readonly method: string;
+    readonly method: string | null;
     readonly amountPaid: number;
     readonly amountPending: number;
   }[];
@@ -302,9 +302,9 @@ export function buildClientPrivacyCsv(
   pushRow(['Data Pagamento', 'Serviço', 'Forma', 'Valor Pago (R$)']);
   for (const rec of payload.receipts) {
     pushRow([
-      formatDateBR(toStudioIsoDate(rec.paidAt)),
+      rec.paidAt ? formatDateBR(toStudioIsoDate(rec.paidAt)) : '-',
       rec.serviceName,
-      rec.method,
+      rec.method ?? 'A definir',
       Number(rec.amountPaid || 0).toFixed(2).replace('.', ','),
     ]);
   }

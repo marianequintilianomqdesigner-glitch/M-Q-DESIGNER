@@ -1,6 +1,13 @@
+import {
+  ensureAuthenticatedSupabaseSession,
+  normalizePayload,
+  safeSupabaseRpc,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   buildAuthenticatedHeaders,
+  notifyIfAdminUnauthorized,
   resolveActiveBearerToken,
 } from '../utils/adminAuthHeaders';
 import type {
@@ -17,11 +24,14 @@ import {
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
+  type AdminPendenciesSummary,
+  type AdminPendencyItem,
   type CashTransactionRecord,
   type ClientNoteRecord,
   type CrmClientSummary,
   type DailyCashSummary,
   type PaymentRecord,
+  type UpcomingDeferredPaymentItem,
 } from '../utils/crmFinance';
 import {
   fetchWithCache,
@@ -108,16 +118,84 @@ export interface AdminCashFlowPayload {
 export interface ClientPaidReceipt {
   readonly id: string;
   readonly appointmentId: string | null;
-  readonly method: PaymentMethod;
+  readonly method: PaymentMethod | null;
   readonly paymentType: PaymentType;
   readonly status: 'paid';
   readonly amountPaid: number;
   readonly amountPending: number;
   readonly paidAt: string;
   readonly serviceName: string;
+  readonly serviceCategory?: string | null;
   readonly scheduledDate: string;
   readonly startTime: string;
   readonly bookingCode: string;
+}
+
+export interface ClientPendingPayment {
+  readonly id: string;
+  readonly appointmentId: string | null;
+  readonly method: PaymentMethod | null;
+  readonly paymentType: PaymentType;
+  readonly status: 'pending';
+  readonly amountPaid: number;
+  readonly amountPending: number;
+  readonly dueDate: string | null;
+  readonly notes: string;
+  readonly serviceName: string;
+  readonly serviceCategory?: string | null;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly bookingCode: string;
+}
+
+export interface ClientPaymentsOverview {
+  readonly receipts: ClientPaidReceipt[];
+  readonly pendingPayments: ClientPendingPayment[];
+}
+
+export interface PendencyResolutionResult {
+  readonly ok: boolean;
+  readonly appointmentId: string;
+  readonly status: 'completed' | 'no_show' | 'cancelled_by_admin';
+  readonly paymentStatus: 'paid' | 'partial' | 'deferred' | 'not_applicable';
+  readonly paymentId: string | null;
+  readonly receipt: Record<string, unknown> | null;
+  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
+  readonly contactChannel: 'whatsapp' | 'instagram';
+  readonly clientName: string;
+  readonly clientPhone: string | null;
+  readonly serviceName: string;
+  readonly serviceCategory: string | null;
+  readonly appointmentDate: string | null;
+  readonly startTime: string | null;
+  readonly amountPaid: number;
+  readonly amountPending: number;
+  readonly dueDate: string | null;
+  readonly studioWhatsapp: string | null;
+}
+
+export interface DeferredPaymentSettleResult {
+  readonly ok: boolean;
+  readonly action: 'pay' | 'reschedule_date';
+  readonly paymentId: string;
+  readonly appointmentId: string | null;
+  readonly status: PaymentStatus;
+  readonly paymentType: PaymentType;
+  readonly method: PaymentMethod | null;
+  readonly amountPaid: number;
+  readonly amountPending: number;
+  readonly dueDate: string | null;
+  readonly paidAt: string | null;
+  readonly receipt: Record<string, unknown> | null;
+  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
+  readonly contactChannel: 'whatsapp' | 'instagram';
+  readonly clientName: string;
+  readonly clientPhone: string | null;
+  readonly serviceName: string;
+  readonly serviceCategory: string | null;
+  readonly appointmentDate: string | null;
+  readonly startTime: string | null;
+  readonly studioWhatsapp: string | null;
 }
 
 export function invalidateFinanceCaches(): void {
@@ -151,6 +229,14 @@ export function peekCachedClientPaidReceipts():
   | ClientPaidReceipt[]
   | undefined {
   return peekCachedValue<ClientPaidReceipt[]>(CACHE_CLIENT_RECEIPTS);
+}
+
+export function peekCachedClientPaymentsOverview():
+  | ClientPaymentsOverview
+  | undefined {
+  return peekCachedValue<ClientPaymentsOverview>(
+    `${CACHE_CLIENT_RECEIPTS}:overview`,
+  );
 }
 
 async function buildAdminHeaders(
@@ -187,6 +273,7 @@ interface PreviewFinanceState {
   transactions: CashTransactionRecord[];
   notes: ClientNoteRecord[];
   notifications: NotificationEventRecord[];
+  snoozedPendencyUntilById: Record<string, string>;
 }
 
 const previewState: PreviewFinanceState = {
@@ -198,6 +285,7 @@ const previewState: PreviewFinanceState = {
   transactions: [],
   notes: [],
   notifications: [],
+  snoozedPendencyUntilById: {},
 };
 
 function offsetIsoDate(baseDate: Date, deltaDays: number): string {
@@ -756,9 +844,11 @@ interface RawApiAppointment {
   readonly pre_registered_client_id?: string | null;
   readonly client_name?: string;
   readonly client_phone?: string;
+  readonly client_contact_channel?: string | null;
   readonly is_pre_registered?: boolean;
   readonly service_id: string | null;
   readonly service_name: string;
+  readonly service_category?: string | null;
   readonly scheduled_date: string;
   readonly start_time: string;
   readonly end_time: string;
@@ -766,6 +856,8 @@ interface RawApiAppointment {
   readonly duration_minutes: number;
   readonly price: number;
   readonly status: AppointmentRecord['status'];
+  readonly payment_status?: AppointmentRecord['paymentStatus'];
+  readonly payment_due_date?: string | null;
   readonly booking_origin?: AppointmentRecord['bookingOrigin'];
   readonly rescheduled_from_id?: string | null;
   readonly booking_code?: string | null;
@@ -783,9 +875,16 @@ function mapRawAppointment(raw: RawApiAppointment): DashboardQueueItem {
     preRegisteredClientId: raw.pre_registered_client_id ?? null,
     clientName: raw.client_name ?? 'Cliente',
     clientPhone: raw.client_phone ?? '',
+    clientContactChannel:
+      raw.client_contact_channel === 'instagram'
+        ? 'instagram'
+        : raw.client_contact_channel === 'whatsapp'
+          ? 'whatsapp'
+          : null,
     isPreRegistered: Boolean(raw.is_pre_registered),
     serviceId: raw.service_id,
     serviceName: raw.service_name,
+    serviceCategory: raw.service_category ?? null,
     scheduledDate: raw.scheduled_date,
     startTime: String(raw.start_time ?? '').slice(0, 5),
     endTime: String(raw.end_time ?? '').slice(0, 5),
@@ -793,6 +892,8 @@ function mapRawAppointment(raw: RawApiAppointment): DashboardQueueItem {
     durationMinutes: Number(raw.duration_minutes) || 60,
     price: Number(raw.price) || 0,
     status: raw.status,
+    paymentStatus: raw.payment_status ?? undefined,
+    paymentDueDate: raw.payment_due_date ?? null,
     bookingOrigin: raw.booking_origin ?? 'standard',
     rescheduledFromId: raw.rescheduled_from_id ?? null,
     bookingCode: raw.booking_code ?? undefined,
@@ -852,6 +953,7 @@ export async function fetchAdminDashboard(
         cache: 'no-store',
         headers,
       });
+      notifyIfAdminUnauthorized(response);
       const data = await readApiJsonSafe<{
         ok?: boolean;
         todayDate?: string;
@@ -863,9 +965,11 @@ export async function fetchAdminDashboard(
       }>(response);
       if (!response.ok || !data.ok || !data.metrics) {
         throw new Error(
-          extractApiErrorMessage(
-            data,
-            'Não foi possível carregar o Dashboard Executivo.',
+          translateSupabaseError(
+            extractApiErrorMessage(
+              data,
+              'Não foi possível carregar o Dashboard Executivo.',
+            ),
           ),
         );
       }
@@ -903,6 +1007,7 @@ export async function fetchAdminCrm(
         credentials: 'same-origin',
         headers,
       });
+      notifyIfAdminUnauthorized(response);
       const data = await readApiJsonSafe<{
         ok?: boolean;
         clients?: CrmClientSummary[];
@@ -920,22 +1025,26 @@ export async function fetchAdminCrm(
       }>(response);
       if (!response.ok || !data.ok) {
         throw new Error(
-          extractApiErrorMessage(data, 'Falha ao carregar clientes do CRM.'),
+          translateSupabaseError(
+            extractApiErrorMessage(data, 'Falha ao carregar clientes do CRM.'),
+          ),
         );
       }
       return {
         clients: data.clients ?? [],
-        preRegisteredClients: (data.preRegisteredClients ?? []).map((p) => ({
-          id: p.id,
-          firstName: p.first_name,
-          phone: p.phone ?? null,
-          contactChannel:
-            p.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
-          notes: p.notes ?? '',
-          claimedUserId: p.claimed_user_id ?? null,
-          claimedAt: p.claimed_at ?? null,
-          createdAt: p.created_at,
-        })),
+        preRegisteredClients: (data.preRegisteredClients ?? [])
+          .filter((p) => !p.claimed_user_id)
+          .map((p) => ({
+            id: p.id,
+            firstName: p.first_name,
+            phone: p.phone ?? null,
+            contactChannel:
+              p.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+            notes: p.notes ?? '',
+            claimedUserId: p.claimed_user_id ?? null,
+            claimedAt: p.claimed_at ?? null,
+            createdAt: p.created_at,
+          })),
       };
     },
     { ttlMs: 20_000, forceRefresh: options?.force },
@@ -959,6 +1068,7 @@ export async function fetchAdminClientDetail(
       headers,
     },
   );
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{
     ok?: boolean;
     client?: AdminClientDetailPayload['client'];
@@ -969,7 +1079,9 @@ export async function fetchAdminClientDetail(
   }>(response);
   if (!response.ok || !data.ok || !data.client) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível carregar a ficha da cliente.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível carregar a ficha da cliente.'),
+      ),
     );
   }
   return {
@@ -1004,18 +1116,29 @@ export async function createAdminClientNote(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-note',
-      clientId: input.clientId,
-      noteText: input.noteText,
-      isPinned: Boolean(input.isPinned),
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-note',
+        clientId: input.clientId,
+        noteText: input.noteText,
+        isPinned: Boolean(input.isPinned),
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{
     ok?: boolean;
     note?: ClientNoteRecord;
@@ -1023,7 +1146,9 @@ export async function createAdminClientNote(
   }>(response);
   if (!response.ok || !data.ok || !data.note) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível salvar a anotação.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível salvar a anotação.'),
+      ),
     );
   }
   invalidateFinanceCaches();
@@ -1042,6 +1167,14 @@ export async function toggleAdminClientNotePin(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'PATCH',
@@ -1053,12 +1186,15 @@ export async function toggleAdminClientNotePin(
       isPinned,
     }),
   });
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível atualizar o destaque da nota.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível atualizar o destaque da nota.',
+        ),
       ),
     );
   }
@@ -1076,6 +1212,14 @@ export async function deleteAdminClientNote(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/finance?noteId=${encodeURIComponent(noteId)}`,
@@ -1085,10 +1229,13 @@ export async function deleteAdminClientNote(
       headers,
     },
   );
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir a anotação.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível excluir a anotação.'),
+      ),
     );
   }
   invalidateFinanceCaches();
@@ -1115,6 +1262,7 @@ export async function fetchAdminCashFlow(
           headers,
         },
       );
+      notifyIfAdminUnauthorized(response);
       const data = await readApiJsonSafe<{
         ok?: boolean;
         date?: string;
@@ -1126,7 +1274,9 @@ export async function fetchAdminCashFlow(
       }>(response);
       if (!response.ok || !data.ok || !data.dailySummary) {
         throw new Error(
-          extractApiErrorMessage(data, 'Falha ao carregar fluxo de caixa.'),
+          translateSupabaseError(
+            extractApiErrorMessage(data, 'Falha ao carregar fluxo de caixa.'),
+          ),
         );
       }
       return {
@@ -1145,13 +1295,15 @@ export async function createAdminPayment(
   input: {
     readonly appointmentId?: string | null;
     readonly clientId?: string | null;
+    readonly preClientId?: string | null;
     readonly clientName?: string;
     readonly serviceName?: string;
     readonly bookingCode?: string | null;
-    readonly method: PaymentMethod;
+    readonly method: PaymentMethod | null;
     readonly paymentType: PaymentType;
     readonly totalPrice: number;
     readonly amountPaid: number;
+    readonly dueDate?: string | null;
     readonly notes?: string;
   },
   sessionToken?: string | null,
@@ -1170,16 +1322,18 @@ export async function createAdminPayment(
       id: `pay-${Date.now()}`,
       appointmentId: input.appointmentId ?? null,
       clientId: input.clientId ?? null,
+      preClientId: input.preClientId ?? null,
       clientName: input.clientName ?? 'Cliente',
       serviceName: input.serviceName ?? 'Atendimento',
       bookingCode: input.bookingCode ?? null,
-      method: input.method,
+      method: input.paymentType === 'deferred' ? null : input.method,
       paymentType: input.paymentType,
       status: calc.status as PaymentStatus,
       amountPaid: calc.amountPaid,
       amountPending: calc.amountPending,
       notes: input.notes?.trim() ?? '',
-      paidAt: new Date().toISOString(),
+      paidAt: calc.amountPaid > 0 ? new Date().toISOString() : null,
+      dueDate: calc.amountPending > 0 ? input.dueDate ?? null : null,
     };
     st.payments = [created, ...st.payments];
 
@@ -1187,23 +1341,35 @@ export async function createAdminPayment(
       let matchedApt: AppointmentRecord | null = null;
       st.appointments = st.appointments.map((apt) => {
         if (apt.id !== input.appointmentId) return apt;
-        matchedApt = { ...apt, status: 'completed' };
+        matchedApt = {
+          ...apt,
+          status: 'completed',
+          paymentStatus:
+            input.paymentType === 'deferred'
+              ? 'deferred'
+              : calc.amountPending === 0
+                ? 'paid'
+                : 'partial',
+          paymentDueDate: calc.amountPending > 0 ? input.dueDate ?? null : null,
+        };
         return matchedApt;
       });
       const syncedFromAgenda = markPreviewAppointmentCompleted(input.appointmentId);
       const aptMeta = syncedFromAgenda ?? matchedApt;
 
-      recordPreviewCompletedAppointmentArchive({
-        appointmentId: input.appointmentId,
-        clientName: input.clientName ?? aptMeta?.clientName ?? 'Cliente',
-        serviceName: input.serviceName ?? aptMeta?.serviceName ?? 'Atendimento',
-        scheduledDate: aptMeta?.scheduledDate ?? null,
-        startTime: aptMeta?.startTime ?? null,
-        bookingCode: input.bookingCode ?? aptMeta?.bookingCode ?? null,
-        amountPaid: calc.amountPaid,
-        method: input.method,
-        notes: input.notes?.trim() ?? '',
-      });
+      if (calc.amountPaid > 0 && input.method) {
+        recordPreviewCompletedAppointmentArchive({
+          appointmentId: input.appointmentId,
+          clientName: input.clientName ?? aptMeta?.clientName ?? 'Cliente',
+          serviceName: input.serviceName ?? aptMeta?.serviceName ?? 'Atendimento',
+          scheduledDate: aptMeta?.scheduledDate ?? null,
+          startTime: aptMeta?.startTime ?? null,
+          bookingCode: input.bookingCode ?? aptMeta?.bookingCode ?? null,
+          amountPaid: calc.amountPaid,
+          method: input.method,
+          notes: input.notes?.trim() ?? '',
+        });
+      }
     }
 
     invalidateFinanceCaches();
@@ -1211,23 +1377,36 @@ export async function createAdminPayment(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-payment',
-      appointmentId: input.appointmentId ?? null,
-      clientId: input.clientId ?? null,
-      serviceName: input.serviceName ?? 'Atendimento',
-      method: input.method,
-      paymentType: input.paymentType,
-      totalPrice: input.totalPrice,
-      amountPaid: input.amountPaid,
-      notes: input.notes ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-payment',
+        appointmentId: input.appointmentId ?? null,
+        clientId: input.clientId ?? null,
+        preClientId: input.preClientId ?? null,
+        serviceName: input.serviceName ?? 'Atendimento',
+        method: input.paymentType === 'deferred' ? null : input.method,
+        paymentType: input.paymentType,
+        totalPrice: input.totalPrice,
+        amountPaid: input.amountPaid,
+        dueDate: input.dueDate ?? null,
+        notes: input.notes ?? '',
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{
     ok?: boolean;
     payment?: PaymentRecord;
@@ -1235,7 +1414,9 @@ export async function createAdminPayment(
   }>(response);
   if (!response.ok || !data.ok || !data.payment) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível registrar o pagamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível registrar o pagamento.'),
+      ),
     );
   }
   invalidateFinanceCaches();
@@ -1257,6 +1438,14 @@ export async function deleteAdminPayment(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/finance?paymentId=${encodeURIComponent(paymentId)}`,
@@ -1266,10 +1455,13 @@ export async function deleteAdminPayment(
       headers,
     },
   );
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o pagamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível excluir o pagamento.'),
+      ),
     );
   }
   invalidateFinanceCaches();
@@ -1302,20 +1494,31 @@ export async function createAdminCashTransaction(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-cash',
-      type: input.type,
-      category: input.category,
-      description: input.description,
-      amount: input.amount,
-      transactionDate: input.transactionDate,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-cash',
+        type: input.type,
+        category: input.category,
+        description: input.description,
+        amount: input.amount,
+        transactionDate: input.transactionDate,
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{
     ok?: boolean;
     transaction?: CashTransactionRecord;
@@ -1323,7 +1526,9 @@ export async function createAdminCashTransaction(
   }>(response);
   if (!response.ok || !data.ok || !data.transaction) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível registrar no caixa.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível registrar no caixa.'),
+      ),
     );
   }
   invalidateFinanceCaches();
@@ -1341,6 +1546,14 @@ export async function deleteAdminCashTransaction(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/finance?transactionId=${encodeURIComponent(transactionId)}`,
@@ -1350,13 +1563,864 @@ export async function deleteAdminCashTransaction(
       headers,
     },
   );
+  notifyIfAdminUnauthorized(response);
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(response);
   if (!response.ok || !data.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o lançamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível excluir o lançamento.'),
+      ),
     );
   }
   invalidateFinanceCaches();
+}
+
+// ---------- Monitor de Pendências e Pagamentos em Outra Data (Módulo 3) ----------
+
+function mapPendencyItem(raw: Record<string, unknown>): AdminPendencyItem {
+  return {
+    id: String(raw.id ?? ''),
+    pendencyType:
+      raw.pendency_type === 'deferred_payment_due' ||
+      raw.pendency_type === 'partial_payment_due'
+        ? raw.pendency_type
+        : 'service_closure',
+    title: String(raw.title ?? 'Pendência'),
+    description: String(raw.description ?? ''),
+    amountDue: Number(raw.amount_due) || 0,
+    dueDate: typeof raw.due_date === 'string' && raw.due_date ? raw.due_date : null,
+    snoozedUntil:
+      typeof raw.snoozed_until === 'string' && raw.snoozed_until
+        ? raw.snoozed_until
+        : null,
+    snoozeCount: Number(raw.snooze_count) || 0,
+    appointmentId:
+      typeof raw.appointment_id === 'string' && raw.appointment_id
+        ? raw.appointment_id
+        : null,
+    paymentId:
+      typeof raw.payment_id === 'string' && raw.payment_id ? raw.payment_id : null,
+    clientName: String(raw.client_name ?? 'Cliente'),
+    clientType:
+      raw.client_type === 'registered' || raw.client_type === 'pre_registered'
+        ? raw.client_type
+        : 'unknown',
+    contactChannel: raw.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    clientPhone:
+      typeof raw.client_phone === 'string' && raw.client_phone
+        ? raw.client_phone
+        : null,
+    serviceName: String(raw.service_name ?? 'Serviço'),
+    serviceCategory:
+      typeof raw.service_category === 'string' && raw.service_category
+        ? raw.service_category
+        : null,
+    appointmentDate:
+      typeof raw.appointment_date === 'string' && raw.appointment_date
+        ? raw.appointment_date
+        : null,
+    startTime:
+      typeof raw.start_time === 'string' && raw.start_time
+        ? String(raw.start_time).slice(0, 5)
+        : null,
+  };
+}
+
+function mapUpcomingDeferredItem(
+  raw: Record<string, unknown>,
+): UpcomingDeferredPaymentItem {
+  return {
+    paymentId: String(raw.payment_id ?? ''),
+    appointmentId:
+      typeof raw.appointment_id === 'string' && raw.appointment_id
+        ? raw.appointment_id
+        : null,
+    clientName: String(raw.client_name ?? 'Cliente'),
+    clientType:
+      raw.client_type === 'registered' || raw.client_type === 'pre_registered'
+        ? raw.client_type
+        : 'unknown',
+    contactChannel: raw.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    clientPhone:
+      typeof raw.client_phone === 'string' && raw.client_phone
+        ? raw.client_phone
+        : null,
+    serviceName: String(raw.service_name ?? 'Serviço'),
+    serviceCategory:
+      typeof raw.service_category === 'string' && raw.service_category
+        ? raw.service_category
+        : null,
+    amountPending: Number(raw.amount_pending) || 0,
+    dueDate: typeof raw.due_date === 'string' && raw.due_date ? raw.due_date : null,
+    paymentType:
+      raw.payment_type === 'partial' ||
+      raw.payment_type === 'deposit' ||
+      raw.payment_type === 'full'
+        ? raw.payment_type
+        : 'deferred',
+  };
+}
+
+function mapPendenciesPayload(raw: Record<string, unknown>): AdminPendenciesSummary {
+  const dueRaw = Array.isArray(raw.due_alerts)
+    ? (raw.due_alerts as Record<string, unknown>[])
+    : [];
+  const allRaw = Array.isArray(raw.all_open_pendencies)
+    ? (raw.all_open_pendencies as Record<string, unknown>[])
+    : [];
+  const upcomingRaw = Array.isArray(raw.upcoming_deferred_payments)
+    ? (raw.upcoming_deferred_payments as Record<string, unknown>[])
+    : [];
+  const totalsRaw =
+    raw.totals && typeof raw.totals === 'object'
+      ? (raw.totals as Record<string, unknown>)
+      : {};
+
+  const dueAlerts = dueRaw.map(mapPendencyItem);
+  const allOpenPendencies = allRaw.map(mapPendencyItem);
+  const upcomingDeferredPayments = upcomingRaw.map(mapUpcomingDeferredItem);
+
+  return {
+    timezone: String(raw.timezone ?? 'America/Manaus'),
+    generatedAt: String(raw.generated_at ?? new Date().toISOString()),
+    dueAlerts,
+    allOpenPendencies,
+    upcomingDeferredPayments,
+    totals: {
+      dueAlertsCount: Number(totalsRaw.due_alerts_count ?? dueAlerts.length) || 0,
+      totalOpenCount:
+        Number(totalsRaw.total_open_count ?? allOpenPendencies.length) || 0,
+      totalPendingAmount: roundMoney(Number(totalsRaw.total_pending_amount) || 0),
+    },
+  };
+}
+
+function buildPreviewPendencies(): AdminPendenciesSummary {
+  const st = ensurePreviewState();
+  const todayIso = getLocalIsoDate(new Date());
+  const nowIso = new Date().toISOString();
+
+  const allOpen: AdminPendencyItem[] = [];
+  const upcoming: UpcomingDeferredPaymentItem[] = [];
+
+  for (const apt of st.appointments) {
+    if (!['confirmed', 'in_progress', 'suspended'].includes(apt.status)) continue;
+    if (apt.scheduledDate >= todayIso) continue;
+    const pid = `pend-srv-${apt.id}`;
+    const snoozedUntil = st.snoozedPendencyUntilById[pid] ?? null;
+    allOpen.push({
+      id: pid,
+      pendencyType: 'service_closure',
+      title: `Fechar atendimento — ${apt.serviceName}`,
+      description: `${apt.clientName} • ${apt.scheduledDate}`,
+      amountDue: apt.price,
+      dueDate: apt.scheduledDate,
+      snoozedUntil,
+      snoozeCount: snoozedUntil ? 1 : 0,
+      appointmentId: apt.id,
+      paymentId: null,
+      clientName: apt.clientName ?? 'Cliente',
+      clientType: apt.isPreRegistered ? 'pre_registered' : 'registered',
+      contactChannel: 'whatsapp',
+      clientPhone: apt.clientPhone || null,
+      serviceName: apt.serviceName,
+      serviceCategory: apt.serviceCategory ?? null,
+      appointmentDate: apt.scheduledDate,
+      startTime: apt.startTime,
+    });
+  }
+
+  for (const pay of st.payments) {
+    if (pay.status !== 'pending' || pay.amountPending <= 0) continue;
+    if (pay.dueDate && pay.dueDate < todayIso) {
+      const pid = `pend-pay-${pay.id}`;
+      const snoozedUntil = st.snoozedPendencyUntilById[pid] ?? null;
+      allOpen.push({
+        id: pid,
+        pendencyType:
+          pay.paymentType === 'partial'
+            ? 'partial_payment_due'
+            : 'deferred_payment_due',
+        title:
+          pay.paymentType === 'partial'
+            ? 'Receber saldo restante'
+            : 'Receber pagamento em outra data',
+        description: `${pay.clientName ?? 'Cliente'} • venceu em ${pay.dueDate}`,
+        amountDue: pay.amountPending,
+        dueDate: pay.dueDate,
+        snoozedUntil,
+        snoozeCount: snoozedUntil ? 1 : 0,
+        appointmentId: pay.appointmentId,
+        paymentId: pay.id,
+        clientName: pay.clientName ?? 'Cliente',
+        clientType: pay.preClientId ? 'pre_registered' : 'registered',
+        contactChannel: pay.contactChannel ?? 'whatsapp',
+        clientPhone: pay.clientPhone ?? null,
+        serviceName: pay.serviceName ?? 'Serviço',
+        serviceCategory: pay.serviceCategory ?? null,
+        appointmentDate: null,
+        startTime: null,
+      });
+    } else {
+      upcoming.push({
+        paymentId: pay.id,
+        appointmentId: pay.appointmentId,
+        clientName: pay.clientName ?? 'Cliente',
+        clientType: pay.preClientId ? 'pre_registered' : 'registered',
+        contactChannel: pay.contactChannel ?? 'whatsapp',
+        clientPhone: pay.clientPhone ?? null,
+        serviceName: pay.serviceName ?? 'Serviço',
+        serviceCategory: pay.serviceCategory ?? null,
+        amountPending: pay.amountPending,
+        dueDate: pay.dueDate ?? null,
+        paymentType: pay.paymentType,
+      });
+    }
+  }
+
+  const dueAlerts = allOpen.filter(
+    (item) => !item.snoozedUntil || item.snoozedUntil <= nowIso,
+  );
+  const totalPendingAmount = roundMoney(
+    allOpen.reduce((acc, i) => acc + i.amountDue, 0) +
+      upcoming.reduce((acc, i) => acc + i.amountPending, 0),
+  );
+
+  return {
+    timezone: 'America/Manaus',
+    generatedAt: nowIso,
+    dueAlerts,
+    allOpenPendencies: allOpen,
+    upcomingDeferredPayments: upcoming,
+    totals: {
+      dueAlertsCount: dueAlerts.length,
+      totalOpenCount: allOpen.length,
+      totalPendingAmount,
+    },
+  };
+}
+
+export async function fetchAdminPendencies(
+  sessionToken?: string | null,
+): Promise<AdminPendenciesSummary> {
+  if (isPreviewMode(sessionToken)) {
+    return buildPreviewPendencies();
+  }
+
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
+  // Se houver JWT Supabase Auth ativo, tenta RPC direta; se falhar por perfil/2FA sem JWT, usa /api/admin/finance.
+  if (sessionCheck.accessToken) {
+    const rpc = await safeSupabaseRpc<Record<string, unknown>>(
+      'sync_and_get_admin_pendencies',
+      undefined,
+      {
+        requireSession: false,
+        requireAdminSession: true,
+        adminSessionToken: sessionToken,
+      },
+    );
+    if (rpc.ok && rpc.data) {
+      return mapPendenciesPayload(rpc.data);
+    }
+  }
+
+  const headers = await buildAdminHeaders(sessionToken);
+  const response = await fetch('/api/admin/finance?resource=pendencies', {
+    method: 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers,
+  });
+  notifyIfAdminUnauthorized(response);
+  const data = await readApiJsonSafe<Record<string, unknown>>(response);
+  if (!response.ok || data.ok !== true) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível verificar pendências do estúdio.'),
+      ),
+    );
+  }
+  return mapPendenciesPayload(data);
+}
+
+export async function snoozeAdminPendency(
+  pendencyId: string,
+  hours = 24,
+  sessionToken?: string | null,
+): Promise<{ ok: boolean; snoozedUntil: string }> {
+  if (isPreviewMode(sessionToken)) {
+    const st = ensurePreviewState();
+    const until = new Date(Date.now() + hours * 3600_000).toISOString();
+    st.snoozedPendencyUntilById[pendencyId] = until;
+    return { ok: true, snoozedUntil: until };
+  }
+
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
+  if (sessionCheck.accessToken) {
+    const rpc = await safeSupabaseRpc<Record<string, unknown>>(
+      'admin_snooze_pendency',
+      { p_pendency_id: pendencyId, p_hours: hours },
+      {
+        requireSession: false,
+        requireAdminSession: true,
+        adminSessionToken: sessionToken,
+      },
+    );
+    if (rpc.ok && rpc.data) {
+      return {
+        ok: true,
+        snoozedUntil: String(rpc.data.snoozed_until ?? ''),
+      };
+    }
+  }
+
+  const headers = await buildAdminHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/finance', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'snooze-pendency',
+      pendencyId,
+      hours,
+    }),
+  });
+  notifyIfAdminUnauthorized(response);
+  const data = await readApiJsonSafe<Record<string, unknown>>(response);
+  if (!response.ok || data.ok !== true) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível adiar a pendência.'),
+      ),
+    );
+  }
+  return {
+    ok: true,
+    snoozedUntil: String(data.snoozed_until ?? ''),
+  };
+}
+
+export async function resolveAdminServicePendency(
+  input: {
+    readonly appointmentId: string;
+    readonly finalStatus: 'completed' | 'no_show' | 'cancelled_by_admin';
+    readonly paymentMode: 'pay_now' | 'pay_later' | 'none';
+    readonly paymentMethod?: PaymentMethod | null;
+    readonly paymentType?: PaymentType;
+    readonly amountPaid?: number | null;
+    readonly dueDate?: string | null;
+    readonly notes?: string | null;
+  },
+  sessionToken?: string | null,
+): Promise<PendencyResolutionResult> {
+  if (isPreviewMode(sessionToken)) {
+    const st = ensurePreviewState();
+    const apt = st.appointments.find((a) => a.id === input.appointmentId);
+    if (!apt) {
+      throw new Error('Atendimento não encontrado.');
+    }
+    const nowIso = new Date().toISOString();
+    let paid = 0;
+    let pending = 0;
+    let paymentStatus: PendencyResolutionResult['paymentStatus'] = 'not_applicable';
+
+    if (input.finalStatus === 'completed') {
+      if (input.paymentMode === 'pay_now') {
+        paid =
+          input.amountPaid !== undefined && input.amountPaid !== null
+            ? roundMoney(input.amountPaid)
+            : apt.price;
+        pending = Math.max(0, roundMoney(apt.price - paid));
+        paymentStatus = pending === 0 ? 'paid' : 'partial';
+        st.payments = [
+          {
+            id: `pay-${Date.now()}`,
+            appointmentId: apt.id,
+            clientId: apt.clientId,
+            preClientId: apt.preRegisteredClientId,
+            clientName: apt.clientName,
+            serviceName: apt.serviceName,
+            serviceCategory: apt.serviceCategory ?? null,
+            bookingCode: apt.bookingCode ?? null,
+            method: input.paymentMethod ?? 'pix',
+            paymentType: pending === 0 ? 'full' : 'partial',
+            status: pending === 0 ? 'paid' : 'pending',
+            amountPaid: paid,
+            amountPending: pending,
+            notes: input.notes ?? '',
+            paidAt: paid > 0 ? nowIso : null,
+            dueDate: pending > 0 ? input.dueDate ?? null : null,
+          },
+          ...st.payments,
+        ];
+      } else if (input.paymentMode === 'pay_later') {
+        pending = apt.price;
+        paymentStatus = 'deferred';
+        st.payments = [
+          {
+            id: `pay-${Date.now()}`,
+            appointmentId: apt.id,
+            clientId: apt.clientId,
+            preClientId: apt.preRegisteredClientId,
+            clientName: apt.clientName,
+            serviceName: apt.serviceName,
+            serviceCategory: apt.serviceCategory ?? null,
+            bookingCode: apt.bookingCode ?? null,
+            method: null,
+            paymentType: 'deferred',
+            status: 'pending',
+            amountPaid: 0,
+            amountPending: pending,
+            notes: input.notes ?? '',
+            paidAt: null,
+            dueDate: input.dueDate ?? null,
+          },
+          ...st.payments,
+        ];
+      }
+    }
+
+    st.appointments = st.appointments.map((item) =>
+      item.id === apt.id
+        ? {
+            ...item,
+            status: input.finalStatus,
+            paymentStatus,
+            paymentDueDate: paymentStatus === 'deferred' ? input.dueDate ?? null : null,
+          }
+        : item,
+    );
+    invalidateFinanceCaches();
+    invalidateQueryCache('appointments:');
+    return {
+      ok: true,
+      appointmentId: apt.id,
+      status: input.finalStatus,
+      paymentStatus,
+      paymentId: st.payments[0]?.id ?? null,
+      receipt: null,
+      clientType: apt.isPreRegistered ? 'pre_registered' : 'registered',
+      contactChannel: 'whatsapp',
+      clientName: apt.clientName ?? 'Cliente',
+      clientPhone: apt.clientPhone || null,
+      serviceName: apt.serviceName,
+      serviceCategory: apt.serviceCategory ?? null,
+      appointmentDate: apt.scheduledDate,
+      startTime: apt.startTime,
+      amountPaid: paid,
+      amountPending: pending,
+      dueDate: input.dueDate ?? null,
+      studioWhatsapp: null,
+    };
+  }
+
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
+  let rawResult: Record<string, unknown> | null = null;
+  if (sessionCheck.accessToken) {
+    const rpc = await safeSupabaseRpc<Record<string, unknown>>(
+      'admin_resolve_service_pendency',
+      {
+        p_appointment_id: input.appointmentId,
+        p_final_status: input.finalStatus,
+        p_payment_mode: input.paymentMode,
+        p_payment_method: input.paymentMethod ?? null,
+        p_payment_type: input.paymentType ?? 'full',
+        p_amount_paid: input.amountPaid ?? null,
+        p_due_date: input.dueDate ?? null,
+        p_notes: input.notes ?? null,
+      },
+      {
+        requireSession: false,
+        requireAdminSession: true,
+        adminSessionToken: sessionToken,
+      },
+    );
+    if (rpc.ok && rpc.data) {
+      rawResult = rpc.data;
+    }
+  }
+
+  if (!rawResult) {
+    const headers = await buildAdminHeaders(sessionToken, true);
+    const response = await fetch('/api/admin/finance', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(
+        normalizePayload({
+          action: 'resolve-service-pendency',
+          appointmentId: input.appointmentId,
+          finalStatus: input.finalStatus,
+          paymentMode: input.paymentMode,
+          paymentMethod: input.paymentMethod ?? null,
+          paymentType: input.paymentType ?? 'full',
+          amountPaid: input.amountPaid ?? null,
+          dueDate: input.dueDate ?? null,
+          notes: input.notes ?? null,
+        }),
+      ),
+    });
+    notifyIfAdminUnauthorized(response);
+    const data = await readApiJsonSafe<Record<string, unknown>>(response);
+    if (!response.ok || data.ok !== true) {
+      throw new Error(
+        translateSupabaseError(
+          extractApiErrorMessage(data, 'Não foi possível encerrar o atendimento.'),
+        ),
+      );
+    }
+    rawResult = data;
+  }
+
+  invalidateFinanceCaches();
+  invalidateQueryCache('appointments:');
+
+  return {
+    ok: true,
+    appointmentId: String(rawResult.appointment_id ?? input.appointmentId),
+    status: (rawResult.status as PendencyResolutionResult['status']) ?? input.finalStatus,
+    paymentStatus:
+      (rawResult.payment_status as PendencyResolutionResult['paymentStatus']) ??
+      'not_applicable',
+    paymentId:
+      typeof rawResult.payment_id === 'string' ? rawResult.payment_id : null,
+    receipt:
+      rawResult.receipt && typeof rawResult.receipt === 'object'
+        ? (rawResult.receipt as Record<string, unknown>)
+        : null,
+    clientType:
+      rawResult.client_type === 'pre_registered'
+        ? 'pre_registered'
+        : rawResult.client_type === 'registered'
+          ? 'registered'
+          : 'unknown',
+    contactChannel:
+      rawResult.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    clientName: String(rawResult.client_name ?? 'Cliente'),
+    clientPhone:
+      typeof rawResult.client_phone === 'string' && rawResult.client_phone
+        ? rawResult.client_phone
+        : null,
+    serviceName: String(rawResult.service_name ?? 'Atendimento'),
+    serviceCategory:
+      typeof rawResult.service_category === 'string' && rawResult.service_category
+        ? rawResult.service_category
+        : null,
+    appointmentDate:
+      typeof rawResult.appointment_date === 'string'
+        ? rawResult.appointment_date
+        : null,
+    startTime:
+      typeof rawResult.start_time === 'string'
+        ? String(rawResult.start_time).slice(0, 5)
+        : null,
+    amountPaid: Number(rawResult.amount_paid) || 0,
+    amountPending: Number(rawResult.amount_pending) || 0,
+    dueDate:
+      typeof rawResult.due_date === 'string' && rawResult.due_date
+        ? rawResult.due_date
+        : null,
+    studioWhatsapp:
+      typeof rawResult.studio_whatsapp === 'string' && rawResult.studio_whatsapp
+        ? rawResult.studio_whatsapp
+        : null,
+  };
+}
+
+export async function settleAdminDeferredPayment(
+  input: {
+    readonly paymentId: string;
+    readonly action: 'pay' | 'reschedule_date';
+    readonly paymentMethod?: PaymentMethod | null;
+    readonly amountPaid?: number | null;
+    readonly newDueDate?: string | null;
+    readonly notes?: string | null;
+  },
+  sessionToken?: string | null,
+): Promise<DeferredPaymentSettleResult> {
+  if (isPreviewMode(sessionToken)) {
+    const st = ensurePreviewState();
+    const target = st.payments.find((p) => p.id === input.paymentId);
+    if (!target) throw new Error('Pagamento não encontrado.');
+
+    const nowIso = new Date().toISOString();
+    let updated: PaymentRecord = target;
+    if (input.action === 'pay') {
+      const paidNow = roundMoney(
+        input.amountPaid !== undefined && input.amountPaid !== null
+          ? input.amountPaid
+          : target.amountPending,
+      );
+      const remaining = Math.max(0, roundMoney(target.amountPending - paidNow));
+      updated = {
+        ...target,
+        amountPaid: roundMoney(target.amountPaid + paidNow),
+        amountPending: remaining,
+        status: remaining === 0 ? 'paid' : 'pending',
+        method: input.paymentMethod ?? 'pix',
+        paidAt: paidNow > 0 ? nowIso : target.paidAt,
+        dueDate: remaining === 0 ? target.dueDate : input.newDueDate ?? target.dueDate,
+      };
+    } else {
+      updated = {
+        ...target,
+        dueDate: input.newDueDate ?? target.dueDate,
+      };
+    }
+
+    st.payments = st.payments.map((p) => (p.id === updated.id ? updated : p));
+    invalidateFinanceCaches();
+    invalidateQueryCache('appointments:');
+    return {
+      ok: true,
+      action: input.action,
+      paymentId: updated.id,
+      appointmentId: updated.appointmentId,
+      status: updated.status,
+      paymentType: updated.paymentType,
+      method: updated.method,
+      amountPaid: updated.amountPaid,
+      amountPending: updated.amountPending,
+      dueDate: updated.dueDate ?? null,
+      paidAt: updated.paidAt,
+      receipt: null,
+      clientType: updated.preClientId ? 'pre_registered' : 'registered',
+      contactChannel: updated.contactChannel ?? 'whatsapp',
+      clientName: updated.clientName ?? 'Cliente',
+      clientPhone: updated.clientPhone ?? null,
+      serviceName: updated.serviceName ?? 'Serviço',
+      serviceCategory: updated.serviceCategory ?? null,
+      appointmentDate: null,
+      startTime: null,
+      studioWhatsapp: null,
+    };
+  }
+
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
+  let rawResult: Record<string, unknown> | null = null;
+  if (sessionCheck.accessToken) {
+    const rpc = await safeSupabaseRpc<Record<string, unknown>>(
+      'admin_settle_deferred_payment',
+      {
+        p_payment_id: input.paymentId,
+        p_action: input.action,
+        p_payment_method: input.paymentMethod ?? null,
+        p_amount_paid: input.amountPaid ?? null,
+        p_new_due_date: input.newDueDate ?? null,
+        p_notes: input.notes ?? null,
+      },
+      {
+        requireSession: false,
+        requireAdminSession: true,
+        adminSessionToken: sessionToken,
+      },
+    );
+    if (rpc.ok && rpc.data) {
+      rawResult = rpc.data;
+    }
+  }
+
+  if (!rawResult) {
+    const headers = await buildAdminHeaders(sessionToken, true);
+    const response = await fetch('/api/admin/finance', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(
+        normalizePayload({
+          action: 'settle-deferred-payment',
+          paymentId: input.paymentId,
+          settleAction: input.action,
+          paymentMethod: input.paymentMethod ?? null,
+          amountPaid: input.amountPaid ?? null,
+          newDueDate: input.newDueDate ?? null,
+          notes: input.notes ?? null,
+        }),
+      ),
+    });
+    notifyIfAdminUnauthorized(response);
+    const data = await readApiJsonSafe<Record<string, unknown>>(response);
+    if (!response.ok || data.ok !== true) {
+      throw new Error(
+        translateSupabaseError(
+          extractApiErrorMessage(data, 'Não foi possível liquidar o pagamento.'),
+        ),
+      );
+    }
+    rawResult = data;
+  }
+
+  invalidateFinanceCaches();
+  invalidateQueryCache('appointments:');
+
+  return {
+    ok: true,
+    action: input.action,
+    paymentId: String(rawResult.payment_id ?? input.paymentId),
+    appointmentId:
+      typeof rawResult.appointment_id === 'string' ? rawResult.appointment_id : null,
+    status: (rawResult.status as PaymentStatus) ?? 'pending',
+    paymentType: (rawResult.payment_type as PaymentType) ?? 'deferred',
+    method:
+      typeof rawResult.method === 'string'
+        ? (rawResult.method as PaymentMethod)
+        : null,
+    amountPaid: Number(rawResult.amount_paid) || 0,
+    amountPending: Number(rawResult.amount_pending) || 0,
+    dueDate:
+      typeof rawResult.due_date === 'string' && rawResult.due_date
+        ? rawResult.due_date
+        : null,
+    paidAt:
+      typeof rawResult.paid_at === 'string' && rawResult.paid_at
+        ? rawResult.paid_at
+        : null,
+    receipt:
+      rawResult.receipt && typeof rawResult.receipt === 'object'
+        ? (rawResult.receipt as Record<string, unknown>)
+        : null,
+    clientType:
+      rawResult.client_type === 'pre_registered'
+        ? 'pre_registered'
+        : rawResult.client_type === 'registered'
+          ? 'registered'
+          : 'unknown',
+    contactChannel:
+      rawResult.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    clientName: String(rawResult.client_name ?? 'Cliente'),
+    clientPhone:
+      typeof rawResult.client_phone === 'string' && rawResult.client_phone
+        ? rawResult.client_phone
+        : null,
+    serviceName: String(rawResult.service_name ?? 'Serviço'),
+    serviceCategory:
+      typeof rawResult.service_category === 'string' && rawResult.service_category
+        ? rawResult.service_category
+        : null,
+    appointmentDate:
+      typeof rawResult.appointment_date === 'string'
+        ? rawResult.appointment_date
+        : null,
+    startTime:
+      typeof rawResult.start_time === 'string'
+        ? String(rawResult.start_time).slice(0, 5)
+        : null,
+    studioWhatsapp:
+      typeof rawResult.studio_whatsapp === 'string' && rawResult.studio_whatsapp
+        ? rawResult.studio_whatsapp
+        : null,
+  };
+}
+
+/**
+ * Consulta recibos pagos e pagamentos em aberto/outra data da cliente autenticada.
+ * Jamais acessa `client_notes` ou `cash_transactions`.
+ */
+export async function fetchClientPaymentsOverview(options?: {
+  readonly force?: boolean;
+}): Promise<ClientPaymentsOverview> {
+  if (!getSupabaseClient()) {
+    const st = ensurePreviewState();
+    const aptMap = new Map(st.appointments.map((a) => [a.id, a]));
+    const mine = st.payments.filter((p) => p.clientId === 'preview-client-id');
+    return {
+      receipts: mine
+        .filter((p) => p.status === 'paid')
+        .map((p) => {
+          const apt = p.appointmentId ? aptMap.get(p.appointmentId) : undefined;
+          return {
+            id: p.id,
+            appointmentId: p.appointmentId,
+            method: p.method,
+            paymentType: p.paymentType,
+            status: 'paid' as const,
+            amountPaid: p.amountPaid,
+            amountPending: p.amountPending,
+            paidAt: p.paidAt ?? '',
+            serviceName: apt?.serviceName ?? p.serviceName ?? 'Atendimento',
+            serviceCategory: apt?.serviceCategory ?? p.serviceCategory ?? null,
+            scheduledDate: apt?.scheduledDate ?? '',
+            startTime: apt?.startTime ?? '',
+            bookingCode: apt?.bookingCode ?? p.bookingCode ?? '',
+          };
+        }),
+      pendingPayments: mine
+        .filter((p) => p.status === 'pending' && p.amountPending > 0)
+        .map((p) => {
+          const apt = p.appointmentId ? aptMap.get(p.appointmentId) : undefined;
+          return {
+            id: p.id,
+            appointmentId: p.appointmentId,
+            method: p.method,
+            paymentType: p.paymentType,
+            status: 'pending' as const,
+            amountPaid: p.amountPaid,
+            amountPending: p.amountPending,
+            dueDate: p.dueDate ?? null,
+            notes: p.notes ?? '',
+            serviceName: apt?.serviceName ?? p.serviceName ?? 'Atendimento',
+            serviceCategory: apt?.serviceCategory ?? p.serviceCategory ?? null,
+            scheduledDate: apt?.scheduledDate ?? '',
+            startTime: apt?.startTime ?? '',
+            bookingCode: apt?.bookingCode ?? p.bookingCode ?? '',
+          };
+        }),
+    };
+  }
+
+  return fetchWithCache(
+    `${CACHE_CLIENT_RECEIPTS}:overview`,
+    async () => {
+      const token = await getClientBearerToken();
+      if (!token) return { receipts: [], pendingPayments: [] };
+      const response = await fetch('/api/client/payments', {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) return { receipts: [], pendingPayments: [] };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        receipts?: ClientPaidReceipt[];
+        pendingPayments?: ClientPendingPayment[];
+      };
+      return {
+        receipts: data.receipts ?? [],
+        pendingPayments: data.pendingPayments ?? [],
+      };
+    },
+    { ttlMs: 30_000, forceRefresh: options?.force },
+  );
 }
 
 /**
@@ -1366,49 +2430,6 @@ export async function deleteAdminCashTransaction(
 export async function fetchClientPaidReceipts(options?: {
   readonly force?: boolean;
 }): Promise<ClientPaidReceipt[]> {
-  if (!getSupabaseClient()) {
-    const st = ensurePreviewState();
-    const aptMap = new Map(st.appointments.map((a) => [a.id, a]));
-    return st.payments
-      .filter((p) => p.clientId === 'preview-client-id' && p.status === 'paid')
-      .map((p) => {
-        const apt = p.appointmentId ? aptMap.get(p.appointmentId) : undefined;
-        return {
-          id: p.id,
-          appointmentId: p.appointmentId,
-          method: p.method,
-          paymentType: p.paymentType,
-          status: 'paid' as const,
-          amountPaid: p.amountPaid,
-          amountPending: p.amountPending,
-          paidAt: p.paidAt ?? '',
-          serviceName: apt?.serviceName ?? p.serviceName ?? 'Atendimento',
-          scheduledDate: apt?.scheduledDate ?? '',
-          startTime: apt?.startTime ?? '',
-          bookingCode: apt?.bookingCode ?? p.bookingCode ?? '',
-        };
-      });
-  }
-
-  return fetchWithCache(
-    CACHE_CLIENT_RECEIPTS,
-    async () => {
-      const token = await getClientBearerToken();
-      if (!token) return [];
-      const response = await fetch('/api/client/payments', {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) return [];
-      const data = (await response.json()) as {
-        ok?: boolean;
-        receipts?: ClientPaidReceipt[];
-      };
-      return data.receipts ?? [];
-    },
-    { ttlMs: 30_000, forceRefresh: options?.force },
-  );
+  const overview = await fetchClientPaymentsOverview(options);
+  return overview.receipts;
 }

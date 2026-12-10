@@ -37,7 +37,7 @@ export interface ReportPaymentInput {
   readonly appointmentId: string | null;
   readonly clientName: string;
   readonly serviceName: string;
-  readonly method: PaymentMethod;
+  readonly method: PaymentMethod | null;
   readonly paymentType: PaymentType;
   readonly status: PaymentStatus;
   readonly amountPaid: number;
@@ -324,10 +324,12 @@ export function aggregateConsolidatedReport(
         bucket.revenue = roundMoney(bucket.revenue + amountPaid);
       }
 
-      const mEntry = methodAgg.get(pay.method) ?? { count: 0, total: 0 };
-      mEntry.count += 1;
-      mEntry.total = roundMoney(mEntry.total + amountPaid);
-      methodAgg.set(pay.method, mEntry);
+      if (pay.method) {
+        const mEntry = methodAgg.get(pay.method) ?? { count: 0, total: 0 };
+        mEntry.count += 1;
+        mEntry.total = roundMoney(mEntry.total + amountPaid);
+        methodAgg.set(pay.method, mEntry);
+      }
     }
 
     if (pay.appointmentId) {
@@ -338,7 +340,9 @@ export function aggregateConsolidatedReport(
       };
       if (amountPaid > 0) {
         curr.paid = roundMoney(curr.paid + amountPaid);
-        curr.methods.add(pay.method);
+        if (pay.method) {
+          curr.methods.add(pay.method);
+        }
       }
       if (pay.status === 'pending') {
         curr.pending = roundMoney(curr.pending + amountPending);

@@ -24,6 +24,7 @@ export interface PaymentReceiptData {
   readonly clientPhone: string;
   readonly contactChannel: 'whatsapp' | 'instagram';
   readonly serviceName: string;
+  readonly serviceCategory?: string | null;
   readonly appointmentDate: string;
   readonly appointmentTime: string;
   readonly bookingCode: string;
@@ -49,10 +50,11 @@ export interface ReceiptFallbackInput {
   readonly clientPhone?: string | null;
   readonly contactChannel?: 'whatsapp' | 'instagram' | null;
   readonly serviceName?: string;
+  readonly serviceCategory?: string | null;
   readonly appointmentDate?: string | null;
   readonly appointmentTime?: string | null;
   readonly bookingCode?: string | null;
-  readonly paymentMethod?: PaymentMethod;
+  readonly paymentMethod?: PaymentMethod | null;
   readonly paymentType?: PaymentType;
   readonly paymentStatus?: PaymentStatus;
   readonly amountPaid?: number;
@@ -142,7 +144,14 @@ function asPaymentMethod(value: unknown, fallback: PaymentMethod): PaymentMethod
 }
 
 function asPaymentType(value: unknown, fallback: PaymentType): PaymentType {
-  if (value === 'full' || value === 'deposit' || value === 'partial') return value;
+  if (
+    value === 'full' ||
+    value === 'deposit' ||
+    value === 'partial' ||
+    value === 'deferred'
+  ) {
+    return value;
+  }
   return fallback;
 }
 
@@ -268,6 +277,10 @@ export function normalizeIssueReceiptPayload(
       typeof snapshot.service_name === 'string' && snapshot.service_name.trim()
         ? snapshot.service_name.trim()
         : (fallback.serviceName || 'Serviço do Estúdio'),
+    serviceCategory:
+      typeof snapshot.service_category === 'string' && snapshot.service_category.trim()
+        ? snapshot.service_category.trim()
+        : (fallback.serviceCategory ?? null),
     appointmentDate: rawDate,
     appointmentTime: rawTime,
     bookingCode:

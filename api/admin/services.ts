@@ -55,7 +55,7 @@ import {
   type AppointmentStatus,
 } from '../../src/utils/scheduling.ts';
 
-import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validators.ts';
+import { isValidPhone, stripDigits } from '../../src/utils/validators.ts';
 
 const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'pending',
@@ -277,16 +277,19 @@ async function handleAdminServices(
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
+          .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
 
+      const activePreClients = (preRegistered ?? [])
+        .map((row) => normalizePreRegisteredClientDbRow(row as Record<string, unknown>))
+        .filter((row) => row.status !== 'converted' && !row.claimed_user_id);
+
       res.status(200).json({
         ok: true,
         clients: profiles ?? [],
-        preRegisteredClients: (preRegistered ?? []).map((row) =>
-          normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
-        ),
+        preRegisteredClients: activePreClients,
       });
       return;
     }
@@ -607,6 +610,7 @@ async function handleAdminServices(
         preRegRes,
         renewalsRes,
         servicesRes,
+        categoriesRes,
         normalizedSettings,
         blocksRes,
       ] = await Promise.all([
@@ -619,6 +623,7 @@ async function handleAdminServices(
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
+          .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
           .limit(200),
         supabaseAdmin
@@ -629,10 +634,14 @@ async function handleAdminServices(
         supabaseAdmin
           .from('services')
           .select(
-            'id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
+            'id, category_id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
           )
           .order('name', { ascending: true })
           .limit(150),
+        supabaseAdmin
+          .from('service_categories')
+          .select('id, name')
+          .limit(50),
         getCachedNormalizedSettingsRow(supabaseAdmin),
         supabaseAdmin
           .from('blocked_times')
@@ -657,17 +666,31 @@ async function handleAdminServices(
         .filter((row) => !(row as Record<string, unknown>).deleted_at)
         .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
       const profiles = profilesRes.data ?? [];
-      const normalizedPreClients = preRegRes.error
-        ? []
-        : (preRegRes.data ?? []).map((row) =>
-            normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
-          );
+      const normalizedPreClients = (
+        preRegRes.error
+          ? []
+          : (preRegRes.data ?? []).map((row) =>
+              normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
+            )
+      ).filter((row) => row.status !== 'converted' && !row.claimed_user_id);
       const normalizedRenewals = renewalsRes.error
         ? []
         : (renewalsRes.data ?? []).map((row) =>
             normalizeRenewalDbRow(row as Record<string, unknown>),
           );
       const services = servicesRes.error ? [] : (servicesRes.data ?? []);
+      const categoryById = new Map(
+        (categoriesRes.error ? [] : (categoriesRes.data ?? [])).map((c) => [
+          c.id,
+          c.name,
+        ]),
+      );
+      const serviceCategoryById = new Map(
+        services.map((s) => [
+          s.id,
+          s.category_id ? (categoryById.get(s.category_id) ?? null) : null,
+        ]),
+      );
       const blocks = blocksRes.error ? [] : (blocksRes.data ?? []);
 
       // Sincronização leve em background (usa cache de assinatura de 60s)
@@ -689,6 +712,9 @@ async function handleAdminServices(
           : undefined;
         return {
           ...row,
+          service_category: row.service_id
+            ? (serviceCategoryById.get(row.service_id) ?? null)
+            : null,
           client_name: client?.full_name ?? preClient?.first_name ?? 'Cliente',
           client_phone: client?.phone ?? preClient?.phone ?? '',
           client_email: client?.email ?? '',
@@ -1386,7 +1412,7 @@ async function handleAdminServices(
           newPreChannel === 'whatsapp' &&
           typeof body.newPrePhone === 'string' &&
           body.newPrePhone.trim()
-            ? formatPhone(stripDigits(body.newPrePhone))
+            ? stripDigits(body.newPrePhone)
             : null;
 
         const channelAwareCall = await (

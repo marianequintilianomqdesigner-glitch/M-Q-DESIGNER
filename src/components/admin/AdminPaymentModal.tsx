@@ -2,12 +2,21 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Banknote,
+  CalendarClock,
   CreditCard,
+  ExternalLink,
+  Instagram,
+  MessageCircle,
   QrCode,
   ReceiptText,
   X,
 } from 'lucide-react';
 import { createAdminPayment } from '../../services/financeService';
+import {
+  buildDeferredPaymentThankYouMessage,
+  dispatchThankYouWithReceiptInstagram,
+  dispatchThankYouWithReceiptWhatsapp,
+} from '../../services/messageDispatchService';
 import { dispatchPushNotification } from '../../services/pushService';
 import type { PaymentMethod, PaymentType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
@@ -15,7 +24,7 @@ import {
   computePaymentAmounts,
   type PaymentRecord,
 } from '../../utils/crmFinance';
-import { formatDateBR, formatTimeShort } from '../../utils/scheduling';
+import { formatDateBR, formatTimeShort, getLocalIsoDate } from '../../utils/scheduling';
 import {
   parseLocalizedNumber,
   sanitizeDecimalInput,
@@ -27,9 +36,12 @@ import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 export interface PaymentModalTarget {
   readonly appointmentId?: string | null;
   readonly clientId?: string | null;
+  readonly preClientId?: string | null;
   readonly clientName: string;
   readonly clientPhone?: string;
+  readonly contactChannel?: 'whatsapp' | 'instagram' | null;
   readonly serviceName: string;
+  readonly serviceCategory?: string | null;
   readonly scheduledDate?: string;
   readonly startTime?: string;
   readonly bookingCode?: string | null;
@@ -61,8 +73,9 @@ const TYPE_OPTIONS: readonly {
   readonly hint: string;
 }[] = [
   { id: 'full', label: 'Total', hint: 'Quitação integral' },
-  { id: 'deposit', label: 'Sinal de Reserva', hint: 'Entrada + saldo no local' },
-  { id: 'partial', label: 'Restante no Local', hint: 'Pagamento parcial' },
+  { id: 'deposit', label: 'Sinal', hint: 'Entrada + saldo' },
+  { id: 'partial', label: 'Parcial', hint: 'Restante depois' },
+  { id: 'deferred', label: 'Outra Data', hint: 'Receber depois' },
 ];
 
 function parseMoneyInput(raw: string): number {
@@ -82,12 +95,15 @@ export function AdminPaymentModal({
   const [paymentType, setPaymentType] = useState<PaymentType>('full');
   const [totalInput, setTotalInput] = useState<string>('');
   const [paidInput, setPaidInput] = useState<string>('');
+  const [dueDate, setDueDate] = useState<string>(() => getLocalIsoDate());
   const [notes, setNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recordedPayment, setRecordedPayment] = useState<PaymentRecord | null>(
     null,
   );
+  const [deferredWaUrl, setDeferredWaUrl] = useState<string | null>(null);
+  const [deferredFeedback, setDeferredFeedback] = useState<string | null>(null);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
@@ -102,9 +118,12 @@ export function AdminPaymentModal({
     setPaymentType('full');
     setTotalInput(effectiveTotal > 0 ? effectiveTotal.toFixed(2) : '');
     setPaidInput(effectiveTotal > 0 ? effectiveTotal.toFixed(2) : '');
+    setDueDate(getLocalIsoDate());
     setNotes('');
     setErrorMsg(null);
     setRecordedPayment(null);
+    setDeferredWaUrl(null);
+    setDeferredFeedback(null);
   }, [open, target]);
 
   const totalNumeric = useMemo(() => parseMoneyInput(totalInput), [totalInput]);
@@ -115,7 +134,12 @@ export function AdminPaymentModal({
       computePaymentAmounts({
         totalPrice: totalNumeric,
         paymentType,
-        amountPaidInput: paymentType === 'full' ? totalNumeric : paidNumeric,
+        amountPaidInput:
+          paymentType === 'full'
+            ? totalNumeric
+            : paymentType === 'deferred'
+              ? 0
+              : paidNumeric,
       }),
     [totalNumeric, paymentType, paidNumeric],
   );
@@ -126,13 +150,16 @@ export function AdminPaymentModal({
       paymentId: recordedPayment.id,
       appointmentId: recordedPayment.appointmentId ?? target.appointmentId ?? null,
       clientId: recordedPayment.clientId ?? target.clientId ?? null,
+      preClientId: recordedPayment.preClientId ?? target.preClientId ?? null,
       clientName: target.clientName,
       clientPhone: target.clientPhone ?? '',
+      contactChannel: target.contactChannel ?? 'whatsapp',
       serviceName: target.serviceName,
+      serviceCategory: target.serviceCategory ?? null,
       appointmentDate: target.scheduledDate ?? null,
       appointmentTime: target.startTime ?? null,
       bookingCode: target.bookingCode ?? null,
-      paymentMethod: recordedPayment.method,
+      paymentMethod: recordedPayment.method ?? 'pix',
       paymentType: recordedPayment.paymentType,
       paymentStatus: recordedPayment.status,
       amountPaid: recordedPayment.amountPaid,
@@ -150,6 +177,8 @@ export function AdminPaymentModal({
     setErrorMsg(null);
     if (nextType === 'full') {
       setPaidInput(totalNumeric > 0 ? totalNumeric.toFixed(2) : '');
+    } else if (nextType === 'deferred') {
+      setPaidInput('0.00');
     } else if (nextType === 'deposit' && totalNumeric > 0) {
       const suggestedDeposit = Math.max(10, Math.round(totalNumeric * 0.3));
       setPaidInput(suggestedDeposit.toFixed(2));
@@ -168,28 +197,38 @@ export function AdminPaymentModal({
       return;
     }
 
+    if (paymentType === 'deferred' && !dueDate) {
+      setErrorMsg('Informe a data combinada para o pagamento.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const created = await createAdminPayment(
         {
           appointmentId: target.appointmentId ?? null,
           clientId: target.clientId ?? null,
+          preClientId: target.preClientId ?? null,
           clientName: target.clientName,
           serviceName: target.serviceName,
           bookingCode: target.bookingCode ?? null,
-          method,
+          method: paymentType === 'deferred' ? null : method,
           paymentType,
           totalPrice: totalNumeric,
           amountPaid: calculation.amountPaid,
+          dueDate: calculation.amountPending > 0 ? dueDate || null : null,
           notes,
         },
         sessionToken,
       );
       setRecordedPayment(created);
       onRecorded?.(created);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));
+      }
 
       const pushClientId = created.clientId ?? target.clientId ?? null;
-      if (pushClientId) {
+      if (pushClientId && created.amountPaid > 0) {
         void dispatchPushNotification(
           {
             event_type: 'payment_recorded',
@@ -213,6 +252,120 @@ export function AdminPaymentModal({
       setSubmitting(false);
     }
   };
+
+  if (recordedPayment && recordedPayment.paymentType === 'deferred') {
+    const deferredMessage = buildDeferredPaymentThankYouMessage({
+      clientName: target.clientName,
+      serviceName: target.serviceName,
+      serviceCategory: target.serviceCategory ?? null,
+      amountPending: recordedPayment.amountPending,
+      dueDateIso: recordedPayment.dueDate ?? dueDate,
+    });
+    const effectiveDueDate = recordedPayment.dueDate ?? dueDate;
+
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pagamento combinado em outra data"
+        className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+          isDesktop ? 'p-6' : 'p-3'
+        }`}
+      >
+        <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-3.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-amber-300">
+                Aguardando Pagamento (Data:{' '}
+                {effectiveDueDate ? formatDateBR(effectiveDueDate) : 'A definir'})
+              </p>
+              <h2 className="truncate text-sm font-semibold text-mq-white">
+                Pagamento combinado para outra data
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </header>
+
+          <div className="mq-scroll-isolated flex-1 space-y-3 p-4">
+            <div className="rounded-xl border border-mq-border bg-mq-black p-3">
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                Mensagem para a cliente (sem marcação de pago)
+              </p>
+              <p className="whitespace-pre-line text-xs leading-relaxed text-mq-white/95">
+                {deferredMessage}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void dispatchThankYouWithReceiptWhatsapp({
+                    message: deferredMessage,
+                    clientPhone: target.clientPhone,
+                  }).then((outcome) => {
+                    if (outcome.url) setDeferredWaUrl(outcome.url);
+                    setDeferredFeedback(outcome.feedback);
+                  });
+                }}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
+              >
+                <MessageCircle size={15} aria-hidden="true" />
+                <span>Enviar no WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void dispatchThankYouWithReceiptInstagram({
+                    message: deferredMessage,
+                  }).then((outcome) => {
+                    setDeferredFeedback(outcome.feedback);
+                  });
+                }}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+              >
+                <Instagram size={15} aria-hidden="true" />
+                <span>Enviar no Instagram</span>
+              </button>
+            </div>
+
+            {deferredWaUrl && (
+              <a
+                href={deferredWaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500 hover:text-mq-black"
+              >
+                <span>Abrir conversa no WhatsApp</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            )}
+
+            {deferredFeedback && (
+              <p className="rounded-lg border border-emerald-400/40 bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-200">
+                {deferredFeedback}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90"
+            >
+              Concluir
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (recordedPayment && receiptFallback) {
     return (
@@ -310,39 +463,51 @@ export function AdminPaymentModal({
                 )}
 
                 {/* Forma de pagamento */}
-                <div>
-                  <span className="block text-[11px] font-medium text-mq-muted">
-                    Forma de pagamento
-                  </span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2">
-                    {METHOD_OPTIONS.map(({ id, label, Icon }) => {
-                      const selected = method === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          data-testid={`payment-method-${id}`}
-                          onClick={() => setMethod(id)}
-                          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
-                            selected
-                              ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                              : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
-                          }`}
-                        >
-                          <Icon size={15} aria-hidden="true" />
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
+                {paymentType === 'deferred' ? (
+                  <div className="rounded-lg border border-amber-400/35 bg-amber-950/20 px-3.5 py-2.5 text-xs text-amber-200">
+                    <p className="flex items-center gap-1.5 font-semibold">
+                      <CalendarClock size={14} aria-hidden="true" />
+                      <span>Pagamento combinado para outra data</span>
+                    </p>
+                    <p className="mt-1 text-[11px] text-mq-muted">
+                      Nenhum valor entra no caixa hoje e o meio de pagamento será definido no dia do acerto.
+                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div>
+                    <span className="block text-[11px] font-medium text-mq-muted">
+                      Forma de pagamento
+                    </span>
+                    <div className="mt-1.5 grid grid-cols-3 gap-2">
+                      {METHOD_OPTIONS.map(({ id, label, Icon }) => {
+                        const selected = method === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            data-testid={`payment-method-${id}`}
+                            onClick={() => setMethod(id)}
+                            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
+                              selected
+                                ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                                : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/50'
+                            }`}
+                          >
+                            <Icon size={15} aria-hidden="true" />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Modalidade */}
                 <div>
                   <span className="block text-[11px] font-medium text-mq-muted">
                     Modalidade
                   </span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {TYPE_OPTIONS.map((opt) => {
                       const selected = paymentType === opt.id;
                       return (
@@ -370,7 +535,7 @@ export function AdminPaymentModal({
                 </div>
               </div>
 
-              {/* Coluna direita (desktop) / Bloco 2 (mobile): Valores + Saldo + Observação */}
+              {/* Coluna direita (desktop) / Bloco 2 (mobile): Valores + Saldo + Data combinada + Observação */}
               <div className={isDesktop ? 'col-span-6 space-y-3.5' : 'space-y-3.5'}>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
@@ -410,13 +575,41 @@ export function AdminPaymentModal({
                       type="text"
                       inputMode="decimal"
                       placeholder="0,00"
-                      disabled={paymentType === 'full'}
-                      value={paymentType === 'full' ? totalInput : paidInput}
+                      disabled={paymentType === 'full' || paymentType === 'deferred'}
+                      value={
+                        paymentType === 'full'
+                          ? totalInput
+                          : paymentType === 'deferred'
+                            ? '0.00'
+                            : paidInput
+                      }
                       onChange={(e) => setPaidInput(sanitizeDecimalInput(e.target.value))}
                       className="mt-1 h-11 w-full rounded-lg border border-mq-gold/55 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none disabled:opacity-75"
                     />
                   </div>
                 </div>
+
+                {calculation.amountPending > 0 && (
+                  <div>
+                    <label
+                      htmlFor="pay-due-date"
+                      className="block text-[11px] font-medium text-amber-200"
+                    >
+                      {paymentType === 'deferred'
+                        ? 'Data combinada para o pagamento'
+                        : 'Data prevista para o restante'}
+                    </label>
+                    <input
+                      id="pay-due-date"
+                      data-testid="payment-due-date-input"
+                      type="date"
+                      required={paymentType === 'deferred'}
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-lg border border-amber-400/45 bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 {/* Resumo ao vivo do saldo restante */}
                 <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-3">
@@ -477,7 +670,11 @@ export function AdminPaymentModal({
             >
               <ReceiptText size={15} aria-hidden="true" />
               <span>
-                {submitting ? 'Registrando...' : 'Confirmar e gerar recibo'}
+                {submitting
+                  ? 'Registrando...'
+                  : paymentType === 'deferred'
+                    ? 'Salvar data combinada'
+                    : 'Confirmar e gerar recibo'}
               </span>
             </button>
           </footer>

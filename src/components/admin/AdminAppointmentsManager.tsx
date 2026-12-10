@@ -35,6 +35,7 @@ import {
   decideAdminRenewalRequest,
   // exclusão lógica via RPC admin_soft_delete_appointment (arquiva em system_archives)
   fetchAdminAppointments,
+  fetchAdminPreRegisteredClients,
   peekCachedAdminAppointments,
   updateAdminAppointment,
   type AdminClientOption,
@@ -339,6 +340,16 @@ export function AdminAppointmentsManager({
   useEffect(() => {
     void loadData({ forceRefresh: true, silent: true });
   }, [clock.todayIso, loadData]);
+
+  useEffect(() => {
+    const onFinanceUpdated = () => {
+      void loadData({ forceRefresh: true, silent: true });
+    };
+    window.addEventListener('mq:finance-updated', onFinanceUpdated);
+    return () => {
+      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
+    };
+  }, [loadData]);
 
   const stats = useMemo(() => {
     const today = clock.todayIso;
@@ -713,6 +724,12 @@ export function AdminAppointmentsManager({
             phone:
               form.inlinePreChannel === 'whatsapp' ? form.inlinePrePhone : null,
           });
+          const refreshedPre = await fetchAdminPreRegisteredClients(
+            sessionToken,
+          ).catch(() => null);
+          if (refreshedPre) {
+            setPreRegisteredClients(refreshedPre);
+          }
           targetPreId = createdPre.id;
           targetFirstName = createdPre.firstName;
           targetPhone = createdPre.phone ?? '';
@@ -1279,6 +1296,16 @@ export function AdminAppointmentsManager({
                               <p className="truncate text-[10px] text-mq-muted">
                                 {apt.serviceName}
                               </p>
+                              {(apt.paymentStatus === 'deferred' ||
+                                (apt.paymentDueDate && apt.paymentStatus !== 'paid')) && (
+                                <p className="mt-1 truncate rounded border border-amber-400/45 bg-amber-950/35 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                                  Aguardando Pagamento (Data:{' '}
+                                  {apt.paymentDueDate
+                                    ? formatDateBR(apt.paymentDueDate)
+                                    : 'A definir'}
+                                  )
+                                </p>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -1357,6 +1384,12 @@ export function AdminAppointmentsManager({
                           <p className={`text-[10px] font-semibold ${statusTextColor(apt.status)}`}>
                             {APPOINTMENT_STATUS_LABELS[apt.status]}
                           </p>
+                          {(apt.paymentStatus === 'deferred' ||
+                            (apt.paymentDueDate && apt.paymentStatus !== 'paid')) && (
+                            <p className="mt-0.5 text-[9px] font-semibold text-amber-300">
+                              Aguardando Pgto ({apt.paymentDueDate ? formatDateBR(apt.paymentDueDate) : 'Outra data'})
+                            </p>
+                          )}
                         </div>
                       </button>
                     ))
@@ -1435,6 +1468,16 @@ export function AdminAppointmentsManager({
                                   {formatPriceBRL(apt.price)}
                                 </span>
                               </div>
+                              {(apt.paymentStatus === 'deferred' ||
+                                (apt.paymentDueDate && apt.paymentStatus !== 'paid')) && (
+                                <p className="mt-1 truncate rounded border border-amber-400/45 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                  Aguardando Pagamento (Data:{' '}
+                                  {apt.paymentDueDate
+                                    ? formatDateBR(apt.paymentDueDate)
+                                    : 'A definir'}
+                                  )
+                                </p>
+                              )}
                             </div>
                           ))
                         )}
@@ -1515,6 +1558,16 @@ export function AdminAppointmentsManager({
                             {formatPriceBRL(apt.price)}
                           </span>
                         </div>
+                        {(apt.paymentStatus === 'deferred' ||
+                          (apt.paymentDueDate && apt.paymentStatus !== 'paid')) && (
+                          <p className="mt-1 rounded border border-amber-400/45 bg-amber-950/35 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            Aguardando Pagamento (Data:{' '}
+                            {apt.paymentDueDate
+                              ? formatDateBR(apt.paymentDueDate)
+                              : 'A definir'}
+                            )
+                          </p>
+                        )}
                       </div>
                     ))
                   )}
@@ -1608,6 +1661,19 @@ export function AdminAppointmentsManager({
                             >
                               {APPOINTMENT_STATUS_LABELS[item.status]}
                             </span>
+                            {(item.paymentStatus === 'deferred' ||
+                              (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
+                              <p
+                                data-testid={`admin-deferred-badge-${item.id}`}
+                                className="mt-1 inline-block rounded border border-amber-400/45 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                              >
+                                Aguardando Pagamento (Data:{' '}
+                                {item.paymentDueDate
+                                  ? formatDateBR(item.paymentDueDate)
+                                  : 'A definir'}
+                                )
+                              </p>
+                            )}
                           </td>
 
                           <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
@@ -1671,9 +1737,14 @@ export function AdminAppointmentsManager({
                                   setPaymentModalTarget({
                                     appointmentId: item.id,
                                     clientId: item.clientId,
+                                    preClientId: item.preRegisteredClientId,
+                                    contactChannel:
+                                      item.clientContactChannel ??
+                                      (item.clientPhone ? 'whatsapp' : 'instagram'),
                                     clientName: item.clientName ?? 'Cliente',
                                     clientPhone: item.clientPhone,
                                     serviceName: item.serviceName,
+                                    serviceCategory: item.serviceCategory ?? null,
                                     scheduledDate: item.scheduledDate,
                                     startTime: item.startTime,
                                     bookingCode: item.bookingCode,
@@ -1782,6 +1853,20 @@ export function AdminAppointmentsManager({
                           </span>
                         </div>
 
+                        {(item.paymentStatus === 'deferred' ||
+                          (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
+                          <div
+                            data-testid={`admin-deferred-badge-${item.id}`}
+                            className="rounded-lg border border-amber-400/45 bg-amber-950/35 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
+                          >
+                            Aguardando Pagamento (Data:{' '}
+                            {item.paymentDueDate
+                              ? formatDateBR(item.paymentDueDate)
+                              : 'A definir'}
+                            )
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                           {item.status === 'pending' && (
                             <button
@@ -1824,9 +1909,14 @@ export function AdminAppointmentsManager({
                               setPaymentModalTarget({
                                 appointmentId: item.id,
                                 clientId: item.clientId,
+                                preClientId: item.preRegisteredClientId,
+                                contactChannel:
+                                  item.clientContactChannel ??
+                                  (item.clientPhone ? 'whatsapp' : 'instagram'),
                                 clientName: item.clientName ?? 'Cliente',
                                 clientPhone: item.clientPhone,
                                 serviceName: item.serviceName,
+                                serviceCategory: item.serviceCategory ?? null,
                                 scheduledDate: item.scheduledDate,
                                 startTime: item.startTime,
                                 bookingCode: item.bookingCode,

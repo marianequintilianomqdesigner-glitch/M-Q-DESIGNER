@@ -1,5 +1,9 @@
+import { translateSupabaseError } from '../lib/safeSupabaseCall';
 import { getSupabaseClient } from '../lib/supabase';
-import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
+import {
+  buildAuthenticatedHeaders,
+  notifyIfAdminUnauthorized,
+} from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
@@ -174,6 +178,8 @@ export async function fetchAdminReportsData(
         headers,
       });
 
+      notifyIfAdminUnauthorized(response);
+
       const payload = await readApiJsonSafe<{
         readonly ok?: boolean;
         readonly error?: unknown;
@@ -184,13 +190,15 @@ export async function fetchAdminReportsData(
       }>(response);
 
       if (!response.ok || !payload?.ok) {
-        if (import.meta.env.DEV && !client) {
+        if (import.meta.env.DEV && !client && response.status !== 401) {
           return buildPreviewReportsPayload();
         }
         throw new Error(
-          extractApiErrorMessage(
-            payload,
-            'Não foi possível carregar os dados consolidados de relatórios.',
+          translateSupabaseError(
+            extractApiErrorMessage(
+              payload,
+              'Não foi possível carregar os dados consolidados de relatórios.',
+            ),
           ),
         );
       }

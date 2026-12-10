@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import {
   createAdminClientNote,
@@ -119,17 +120,28 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
       else if (!crmPayload) setLoading(true);
       setErrorMsg(null);
       try {
-        const [next, preList] = await Promise.all([
+        const [crmResult, preResult] = await Promise.allSettled([
           fetchAdminCrm(sessionToken, { force }),
-          fetchAdminPreRegisteredClients(sessionToken).catch(() => []),
+          fetchAdminPreRegisteredClients(sessionToken),
         ]);
-        setCrmPayload(next);
-        setPreRegisteredClients(preList);
+        if (crmResult.status === 'rejected') {
+          throw crmResult.reason;
+        }
+        setCrmPayload(crmResult.value);
+        if (preResult.status === 'fulfilled') {
+          setPreRegisteredClients(preResult.value);
+        } else {
+          setPreRegisteredClients(crmResult.value.preRegisteredClients ?? []);
+          setErrorMsg(
+            translateSupabaseError(
+              preResult.reason,
+              'Não foi possível atualizar a lista de pré-cadastros.',
+            ),
+          );
+        }
       } catch (err) {
         setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar lista de clientes.',
+          translateSupabaseError(err, 'Falha ao carregar lista de clientes.'),
         );
       } finally {
         setLoading(false);
@@ -157,25 +169,44 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
       setDetail(data);
     } catch (err) {
       setDetailError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível carregar a ficha da cliente.',
+        translateSupabaseError(
+          err,
+          'Não foi possível carregar a ficha da cliente.',
+        ),
       );
     } finally {
       setDetailLoading(false);
     }
   };
 
-  const refreshSelectedDossier = async () => {
+  const refreshSelectedDossier = useCallback(async () => {
     if (!selectedClient) return;
     try {
       const data = await fetchAdminClientDetail(selectedClient.id, sessionToken);
       setDetail(data);
       void loadCrm(true);
-    } catch {
-      // silencioso
+    } catch (err) {
+      setDetailError(
+        translateSupabaseError(
+          err,
+          'Não foi possível atualizar os dados da cliente.',
+        ),
+      );
     }
-  };
+  }, [selectedClient, sessionToken, loadCrm]);
+
+  useEffect(() => {
+    const onFinanceUpdated = () => {
+      void loadCrm(true);
+      if (selectedClient) {
+        void refreshSelectedDossier();
+      }
+    };
+    window.addEventListener('mq:finance-updated', onFinanceUpdated);
+    return () => {
+      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
+    };
+  }, [loadCrm, selectedClient, refreshSelectedDossier]);
 
   const filteredClients = useMemo(() => {
     const base = crmPayload?.clients ?? [];
@@ -273,21 +304,27 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   };
 
   const handleTogglePin = async (noteId: string, currentPinned: boolean) => {
+    setDetailError(null);
     try {
       await toggleAdminClientNotePin(noteId, !currentPinned, sessionToken);
       await refreshSelectedDossier();
-    } catch {
-      // silencioso
+    } catch (err) {
+      setDetailError(
+        translateSupabaseError(err, 'Não foi possível fixar/desafixar a anotação.'),
+      );
     }
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    setDetailError(null);
     try {
       await deleteAdminClientNote(noteId, sessionToken);
       setConfirmDeleteNoteId(null);
       await refreshSelectedDossier();
-    } catch {
-      // silencioso
+    } catch (err) {
+      setDetailError(
+        translateSupabaseError(err, 'Não foi possível excluir a anotação.'),
+      );
     }
   };
 
@@ -796,52 +833,84 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                         Recibos de Pagamento ({detail?.payments.length ?? 0})
                       </p>
                       <div className="mq-scroll-isolated flex max-h-28 flex-col gap-1.5">
-                        {(detail?.payments ?? []).map((pay) => (
-                          <div
-                            key={pay.id}
-                            className="flex items-center justify-between gap-2 rounded border border-mq-border bg-mq-charcoal px-2.5 py-1.5 text-[11px]"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-mq-white">
-                                {pay.serviceName ?? 'Atendimento'}
-                              </p>
-                              <p className="font-mono text-[10px] text-mq-muted tabular-nums">
-                                {formatDateBR(toStudioIsoDate(pay.paidAt))} ·{' '}
-                                {formatPriceBRL(pay.amountPaid)}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReceiptTarget({
-                                  paymentId: pay.id,
-                                  fallback: {
-                                    paymentId: pay.id,
-                                    appointmentId: pay.appointmentId,
-                                    clientId: selectedClient.id,
-                                    clientName: selectedClient.fullName,
-                                    clientCpf: selectedClient.cpf,
-                                    clientPhone: selectedClient.phone,
-                                    serviceName: pay.serviceName ?? 'Atendimento',
-                                    bookingCode: pay.bookingCode ?? null,
-                                    paymentMethod: pay.method,
-                                    paymentType: pay.paymentType,
-                                    paymentStatus: pay.status,
-                                    amountPaid: pay.amountPaid,
-                                    amountPending: pay.amountPending,
-                                    totalServiceValue: pay.amountPaid + pay.amountPending,
-                                    notes: pay.notes,
-                                    paidAt: pay.paidAt,
-                                  },
-                                })
-                              }
-                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-mq-gold/55 bg-mq-black px-2 text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                        {(detail?.payments ?? []).map((pay) => {
+                          const isUnpaidDeferred =
+                            pay.amountPaid <= 0 &&
+                            (pay.paymentType === 'deferred' || pay.status === 'pending');
+                          const displayDate = pay.paidAt
+                            ? formatDateBR(toStudioIsoDate(pay.paidAt))
+                            : pay.dueDate
+                              ? `Data: ${formatDateBR(toStudioIsoDate(pay.dueDate))}`
+                              : 'Sem data';
+
+                          return (
+                            <div
+                              key={pay.id}
+                              className="flex items-center justify-between gap-2 rounded border border-mq-border bg-mq-charcoal px-2.5 py-1.5 text-[11px]"
                             >
-                              <ReceiptText size={11} aria-hidden="true" />
-                              <span>Recibo</span>
-                            </button>
-                          </div>
-                        ))}
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-mq-white">
+                                  {pay.serviceName ?? 'Atendimento'}
+                                </p>
+                                {isUnpaidDeferred ? (
+                                  <p className="mt-0.5 truncate font-mono text-[10px] text-amber-300 tabular-nums">
+                                    Aguardando Pagamento ({displayDate}) ·{' '}
+                                    {formatPriceBRL(pay.amountPending)}
+                                  </p>
+                                ) : (
+                                  <p className="font-mono text-[10px] text-mq-muted tabular-nums">
+                                    {displayDate} · {formatPriceBRL(pay.amountPaid)}
+                                  </p>
+                                )}
+                              </div>
+                              {isUnpaidDeferred ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    window.dispatchEvent(
+                                      new CustomEvent('mq:open-pendency-modal'),
+                                    )
+                                  }
+                                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-amber-400/55 bg-amber-950/40 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-900/50"
+                                >
+                                  <span>Pendência</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReceiptTarget({
+                                      paymentId: pay.id,
+                                      fallback: {
+                                        paymentId: pay.id,
+                                        appointmentId: pay.appointmentId,
+                                        clientId: selectedClient.id,
+                                        clientName: selectedClient.fullName,
+                                        clientCpf: selectedClient.cpf,
+                                        clientPhone: selectedClient.phone,
+                                        serviceName: pay.serviceName ?? 'Atendimento',
+                                        serviceCategory: pay.serviceCategory ?? null,
+                                        bookingCode: pay.bookingCode ?? null,
+                                        paymentMethod: pay.method ?? 'pix',
+                                        paymentType: pay.paymentType,
+                                        paymentStatus: pay.status,
+                                        amountPaid: pay.amountPaid,
+                                        amountPending: pay.amountPending,
+                                        totalServiceValue: pay.amountPaid + pay.amountPending,
+                                        notes: pay.notes,
+                                        paidAt: pay.paidAt ?? new Date().toISOString(),
+                                      },
+                                    })
+                                  }
+                                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-mq-gold/55 bg-mq-black px-2 text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                                >
+                                  <ReceiptText size={11} aria-hidden="true" />
+                                  <span>Recibo</span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

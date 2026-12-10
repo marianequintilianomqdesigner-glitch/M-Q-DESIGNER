@@ -3,6 +3,12 @@ import {
   bootstrapSupabaseClient,
   getSupabaseClient,
 } from '../lib/supabase';
+import {
+  ensureAuthenticatedSupabaseSession,
+  normalizePayload,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
+import { notifyIfAdminUnauthorized } from '../utils/adminAuthHeaders';
 import type { ServicePeriod } from '../utils/catalog';
 import {
   addMinutesToTime,
@@ -17,6 +23,7 @@ import {
   rangesOverlap,
   timeToMinutes,
   type AppointmentBookingOrigin,
+  type AppointmentPaymentStatus,
   type AppointmentRecord,
   type AppointmentRenewalRequestRecord,
   type AppointmentStatus,
@@ -30,7 +37,7 @@ import {
   type PreRegistrationContactChannel,
   type RenewalDecisionType,
 } from '../utils/scheduling';
-import { formatPhone } from '../utils/validators';
+import { stripDigits } from '../utils/validators';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
@@ -163,6 +170,7 @@ interface RawAppointmentRow {
   readonly client_contact_channel?: string | null;
   readonly service_id: string | null;
   readonly service_name: string;
+  readonly service_category?: string | null;
   readonly price: number | string;
   readonly duration_minutes: number;
   readonly scheduled_date: string;
@@ -176,6 +184,8 @@ interface RawAppointmentRow {
   readonly booking_origin?: AppointmentBookingOrigin | null;
   readonly rescheduled_from_id?: string | null;
   readonly suspended_at?: string | null;
+  readonly payment_status?: AppointmentPaymentStatus | null;
+  readonly payment_due_date?: string | null;
   readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
 }
@@ -315,6 +325,7 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
           : null,
     serviceId: row.service_id,
     serviceName: row.service_name,
+    serviceCategory: row.service_category ?? null,
     price: Number(row.price) || 0,
     durationMinutes: Number(row.duration_minutes) || 60,
     scheduledDate: row.scheduled_date,
@@ -328,6 +339,8 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     bookingOrigin: row.booking_origin ?? 'standard',
     rescheduledFromId: row.rescheduled_from_id ?? null,
     suspendedAt: row.suspended_at ?? null,
+    paymentStatus: row.payment_status ?? 'unpaid',
+    paymentDueDate: row.payment_due_date ?? null,
     renewalRequest: row.renewal_request
       ? mapRenewalRequest(row.renewal_request)
       : null,
@@ -977,16 +990,29 @@ export async function requestClientSuspendedRenewal(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   const headers = await buildAuthHeaders(null, true);
   const response = await fetch('/api/client/appointments', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'request-renewal',
-      appointmentId,
-      justification: justification?.trim() ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'request-renewal',
+        appointmentId,
+        justification: justification?.trim() ? justification.trim() : null,
+      }),
+    ),
   });
 
   const data = await readApiJsonSafe<{
@@ -997,9 +1023,11 @@ export async function requestClientSuspendedRenewal(
 
   if (!response.ok || !data?.ok) {
     throw new SchedulingApiError(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível enviar sua solicitação de renovação.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível enviar sua solicitação de renovação.',
+        ),
       ),
       'renewal_failed',
       response.status,
@@ -1104,17 +1132,30 @@ export async function createClientAppointment(input: {
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   const headers = await buildAuthHeaders(null, true);
   const response = await fetch('/api/client/appointments', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      serviceId: input.serviceId,
-      scheduledDate: input.scheduledDate,
-      startTime: input.startTime,
-      notes: input.notes ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        serviceId: input.serviceId,
+        scheduledDate: input.scheduledDate,
+        startTime: input.startTime,
+        notes: input.notes ?? '',
+      }),
+    ),
   });
 
   const data = await readApiJsonSafe<{
@@ -1126,7 +1167,9 @@ export async function createClientAppointment(input: {
 
   if (!response.ok || !data?.ok || !data.appointment) {
     throw new SchedulingApiError(
-      extractApiErrorMessage(data, 'Não foi possível concluir a reserva.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível concluir a reserva.'),
+      ),
       data?.code ?? 'unknown',
       response.status,
     );
@@ -1202,16 +1245,29 @@ export async function cancelClientAppointmentWithCheck(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   const headers = await buildAuthHeaders(null, true);
   const response = await fetch('/api/client/appointments', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'cancel',
-      appointmentId,
-      cancellationReason: cancellationReason ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'cancel',
+        appointmentId,
+        cancellationReason: cancellationReason ?? '',
+      }),
+    ),
   });
 
   const data = await readApiJsonSafe<{
@@ -1240,7 +1296,9 @@ export async function cancelClientAppointmentWithCheck(
 
   if (!response.ok || !data?.ok || !data.appointment) {
     throw new SchedulingApiError(
-      extractApiErrorMessage(data, 'Não foi possível cancelar a reserva.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível cancelar a reserva.'),
+      ),
       data?.code ?? 'unknown',
       response.status,
     );
@@ -1322,19 +1380,32 @@ export async function rescheduleClientAppointment(input: {
     return { appointment: created, previousAppointment: updatedPrevious };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   const headers = await buildAuthHeaders(null, true);
   const response = await fetch('/api/client/appointments', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'reschedule',
-      appointmentId: input.appointmentId,
-      serviceId: input.serviceId ?? undefined,
-      scheduledDate: input.scheduledDate,
-      startTime: input.startTime,
-      notes: input.notes ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'reschedule',
+        appointmentId: input.appointmentId,
+        serviceId: input.serviceId ?? undefined,
+        scheduledDate: input.scheduledDate,
+        startTime: input.startTime,
+        notes: input.notes ?? '',
+      }),
+    ),
   });
 
   const data = await readApiJsonSafe<{
@@ -1347,7 +1418,9 @@ export async function rescheduleClientAppointment(input: {
 
   if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
     throw new SchedulingApiError(
-      extractApiErrorMessage(data, 'Não foi possível concluir o reagendamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível concluir o reagendamento.'),
+      ),
       data?.code ?? 'unknown',
       response.status,
     );
@@ -1417,19 +1490,32 @@ export async function rebookMissedDeadlineQueue(input: {
     return { appointment: created, previousAppointment: updatedPrevious };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   const headers = await buildAuthHeaders(null, true);
   const response = await fetch('/api/client/appointments', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'rebook-queue',
-      appointmentId: input.previousAppointmentId,
-      serviceId: input.serviceId ?? undefined,
-      scheduledDate: input.scheduledDate,
-      startTime: input.startTime,
-      notes: input.notes ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'rebook-queue',
+        appointmentId: input.previousAppointmentId,
+        serviceId: input.serviceId ?? undefined,
+        scheduledDate: input.scheduledDate,
+        startTime: input.startTime,
+        notes: input.notes ?? '',
+      }),
+    ),
   });
 
   const data = await readApiJsonSafe<{
@@ -1442,9 +1528,11 @@ export async function rebookMissedDeadlineQueue(input: {
 
   if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
     throw new SchedulingApiError(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível concluir a nova marcação pela fila.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível concluir a nova marcação pela fila.',
+        ),
       ),
       data?.code ?? 'unknown',
       response.status,
@@ -1500,6 +1588,8 @@ export async function fetchAdminAppointments(
         headers,
       });
 
+      notifyIfAdminUnauthorized(response);
+
       const data = await readApiJsonSafe<{
         ok?: boolean;
         appointments?: RawAppointmentRow[];
@@ -1514,9 +1604,11 @@ export async function fetchAdminAppointments(
 
       if (!response.ok || !data?.ok) {
         throw new Error(
-          extractApiErrorMessage(
-            data,
-            'Falha ao carregar agendamentos administrativos.',
+          translateSupabaseError(
+            extractApiErrorMessage(
+              data,
+              'Falha ao carregar agendamentos administrativos.',
+            ),
           ),
         );
       }
@@ -1533,9 +1625,9 @@ export async function fetchAdminAppointments(
           phone: c.phone,
           role: c.role,
         })),
-        preRegisteredClients: (data.preRegisteredClients ?? []).map(
-          mapPreRegisteredClient,
-        ),
+        preRegisteredClients: (data.preRegisteredClients ?? [])
+          .map(mapPreRegisteredClient)
+          .filter((p) => !p.claimedUserId),
         renewalRequests: (data.renewalRequests ?? []).map(mapRenewalRequest),
         services: (data.services ?? []).map((s) => ({
           id: s.id,
@@ -1560,7 +1652,7 @@ export async function fetchAdminPreRegisteredClients(
 ): Promise<PreRegisteredClientRecord[]> {
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
-    return [...previewPreRegisteredClientsStore];
+    return previewPreRegisteredClientsStore.filter((p) => !p.claimedUserId);
   }
 
   const headers = await buildAuthHeaders(sessionToken);
@@ -1570,6 +1662,8 @@ export async function fetchAdminPreRegisteredClients(
     headers,
   });
 
+  notifyIfAdminUnauthorized(response);
+
   const data = await readApiJsonSafe<{
     ok?: boolean;
     preRegisteredClients?: RawPreRegisteredClientRow[];
@@ -1578,15 +1672,21 @@ export async function fetchAdminPreRegisteredClients(
 
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
+      ),
     );
   }
 
-  return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
+  return (data.preRegisteredClients ?? [])
+    .map(mapPreRegisteredClient)
+    .filter((p) => !p.claimedUserId);
 }
 
 /**
  * Módulo 3: Pré-cadastro rápido pelo Admin (WhatsApp ou Instagram).
+ * Sempre verifica sessão autenticada, envia apenas dígitos em WhatsApp ou `null` no Instagram,
+ * e valida resposta real do Supabase/RPC.
  */
 export async function createAdminPreRegisteredClient(
   sessionToken: string | null,
@@ -1599,17 +1699,19 @@ export async function createAdminPreRegisteredClient(
   const firstName = input.firstName.trim();
   const contactChannel: PreRegistrationContactChannel =
     input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
-  const formattedPhone =
+  const digitsOnly =
     contactChannel === 'whatsapp' && input.phone
-      ? formatPhone(input.phone)
-      : null;
+      ? stripDigits(input.phone)
+      : '';
+  const cleanPhone =
+    contactChannel === 'whatsapp' && digitsOnly.length > 0 ? digitsOnly : null;
 
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
     const created: PreRegisteredClientRecord = {
       id: `preview-pre-${Date.now()}`,
       firstName,
-      phone: formattedPhone,
+      phone: cleanPhone,
       contactChannel,
       claimedUserId: null,
       claimedAt: null,
@@ -1622,18 +1724,81 @@ export async function createAdminPreRegisteredClient(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente para salvar.',
+    );
+  }
+
+  // Quando há JWT Supabase Auth ativo no navegador, executa diretamente a RPC `admin_create_pre_registered_client`
+  // respeitando exatamente os parâmetros do banco: p_first_name, p_contact_channel, p_phone (dígitos ou null).
+  if (client && sessionCheck.accessToken) {
+    const rpcArgs = normalizePayload({
+      p_first_name: firstName,
+      p_contact_channel: contactChannel,
+      p_phone: cleanPhone,
+    });
+    const { data: rpcData, error: rpcErr } = await client.rpc(
+      'admin_create_pre_registered_client',
+      rpcArgs,
+    );
+    if (!rpcErr && rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)) {
+      const payload = rpcData as Record<string, unknown>;
+      if (payload.ok === false) {
+        throw new Error(
+          translateSupabaseError({
+            code: payload.code,
+            message: payload.message,
+          }),
+        );
+      }
+      const preId =
+        (typeof payload.id === 'string' && payload.id) ||
+        (typeof payload.pre_client_id === 'string' && payload.pre_client_id) ||
+        (typeof payload.pre_registered_client_id === 'string' &&
+          payload.pre_registered_client_id) ||
+        '';
+      if (preId) {
+        invalidateSchedulingCaches();
+        return mapPreRegisteredClient({
+          id: preId,
+          first_name: String(payload.first_name ?? firstName),
+          phone:
+            contactChannel === 'instagram'
+              ? null
+              : ((payload.phone as string | null | undefined) ?? cleanPhone),
+          contact_channel: String(payload.contact_channel ?? contactChannel),
+          claimed_user_id: null,
+          claimed_at: null,
+          created_at: new Date().toISOString(),
+        });
+      }
+    } else if (rpcErr && rpcErr.code !== '42501') {
+      throw new Error(translateSupabaseError(rpcErr));
+    }
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-pre-registered-client',
-      firstName,
-      contactChannel,
-      phone: formattedPhone,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-pre-registered-client',
+        firstName,
+        contactChannel,
+        phone: cleanPhone,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1643,9 +1808,11 @@ export async function createAdminPreRegisteredClient(
 
   if (!response.ok || !data?.ok || !data.preRegisteredClient) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível salvar o pré-cadastro rápido.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível salvar o pré-cadastro rápido.',
+        ),
       ),
     );
   }
@@ -1659,7 +1826,7 @@ export async function createAdminPreRegisteredClient(
  */
 export async function updateAdminPreRegisteredClient(
   sessionToken: string | null,
-    input: {
+  input: {
     readonly preRegisteredClientId: string;
     readonly firstName: string;
     readonly contactChannel: PreRegistrationContactChannel;
@@ -1668,10 +1835,12 @@ export async function updateAdminPreRegisteredClient(
 ): Promise<PreRegisteredClientRecord> {
   const contactChannel: PreRegistrationContactChannel =
     input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
-  const phone =
+  const digitsOnly =
     contactChannel === 'whatsapp' && input.phone
-      ? formatPhone(input.phone)
-      : null;
+      ? stripDigits(input.phone)
+      : '';
+  const phone =
+    contactChannel === 'whatsapp' && digitsOnly.length > 0 ? digitsOnly : null;
 
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
@@ -1681,7 +1850,7 @@ export async function updateAdminPreRegisteredClient(
 
       updated = {
         ...item,
-        firstName: input.firstName,
+        firstName: input.firstName.trim(),
         phone,
         contactChannel,
       };
@@ -1691,19 +1860,34 @@ export async function updateAdminPreRegisteredClient(
     return updated;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente para salvar.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'update-pre-registered-client',
-      preRegisteredClientId: input.preRegisteredClientId,
-      firstName: input.firstName,
-      contactChannel,
-      phone,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'update-pre-registered-client',
+        preRegisteredClientId: input.preRegisteredClientId,
+        firstName: input.firstName.trim(),
+        contactChannel,
+        phone,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1713,7 +1897,9 @@ export async function updateAdminPreRegisteredClient(
 
   if (!response.ok || !data?.ok || !data.preRegisteredClient) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível editar o pré-cadastro.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível editar o pré-cadastro.'),
+      ),
     );
   }
 
@@ -1736,6 +1922,17 @@ export async function deleteAdminPreRegisteredClient(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
@@ -1747,13 +1944,17 @@ export async function deleteAdminPreRegisteredClient(
     }),
   });
 
+  notifyIfAdminUnauthorized(response);
+
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
     response,
   );
 
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o pré-cadastro.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível excluir o pré-cadastro.'),
+      ),
     );
   }
 
@@ -1787,16 +1988,31 @@ export async function createAdminPreRegistrationToken(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/pre-registration/create-token', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      preRegisteredClientId: input.preRegisteredClientId,
-      appointmentId: input.appointmentId ?? null,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        preRegisteredClientId: input.preRegisteredClientId,
+        appointmentId: input.appointmentId ?? null,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1807,9 +2023,11 @@ export async function createAdminPreRegistrationToken(
 
   if (!response.ok || !data?.ok || !data.registrationLink) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+        ),
       ),
     );
   }
@@ -1890,20 +2108,35 @@ export async function decideAdminRenewalRequest(
     return { ok: true, newBookingCode };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'decide-renewal',
-      renewalRequestId: input.renewalRequestId,
-      decision: input.decision,
-      newDate: input.newDate ?? null,
-      newStartTime: input.newStartTime ?? null,
-      adminNote: input.adminNote?.trim() ?? null,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'decide-renewal',
+        renewalRequestId: input.renewalRequestId,
+        decision: input.decision,
+        newDate: input.newDate ?? null,
+        newStartTime: input.newStartTime ?? null,
+        adminNote: input.adminNote?.trim() ?? null,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1913,9 +2146,11 @@ export async function decideAdminRenewalRequest(
 
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível registrar a decisão de renovação.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível registrar a decisão de renovação.',
+        ),
       ),
     );
   }
@@ -1978,16 +2213,32 @@ export async function createAdminAppointment(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-appointment',
-      ...payload,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-appointment',
+        ...payload,
+        notes: payload.notes?.trim() ? payload.notes.trim() : null,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1997,7 +2248,9 @@ export async function createAdminAppointment(
 
   if (!response.ok || !data?.ok || !data.appointment) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível criar o agendamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível criar o agendamento.'),
+      ),
     );
   }
 
@@ -2061,17 +2314,32 @@ export async function updateAdminAppointment(
     return completedRecord;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'update-appointment',
-      id: appointmentId,
-      ...patch,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'update-appointment',
+        id: appointmentId,
+        ...patch,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -2081,7 +2349,9 @@ export async function updateAdminAppointment(
 
   if (!response.ok || !data?.ok || !data.appointment) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível atualizar o agendamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível atualizar o agendamento.'),
+      ),
     );
   }
 
@@ -2118,6 +2388,17 @@ export async function deleteAdminAppointment(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/services?appointmentId=${encodeURIComponent(appointmentId)}`,
@@ -2128,12 +2409,16 @@ export async function deleteAdminAppointment(
     },
   );
 
+  notifyIfAdminUnauthorized(response);
+
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
     response,
   );
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
+      ),
     );
   }
   invalidateSchedulingCaches();
@@ -2374,38 +2659,55 @@ export async function adminRescheduleAppointment(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   let rawResult: Record<string, unknown> | null = null;
 
   // Tenta RPC direta via Supabase Auth JWT quando sessão ativa existe
-  if (client) {
-    const { data: sessionData } = await client.auth.getSession();
-    if (sessionData.session?.access_token) {
-      const rpcRes = await (
-        client.rpc as unknown as (
-          fn: string,
-          args: Record<string, unknown>,
-        ) => Promise<{ data: unknown; error: { message?: string } | null }>
-      )('admin_reschedule_appointment', {
+  if (client && sessionCheck.accessToken) {
+    const rpcRes = await (
+      client.rpc as unknown as (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: { message?: string } | null }>
+    )(
+      'admin_reschedule_appointment',
+      normalizePayload({
         p_appointment_id: input.appointment.id,
         p_new_date: input.newDate,
         p_new_start_time: input.newStartTime,
         p_new_period: newPeriod,
         p_reason: input.reason?.trim() || null,
-      });
+      }),
+    );
 
-      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
-        const payload = rpcRes.data as Record<string, unknown>;
-        if (payload.ok === false) {
-          throw new SchedulingApiError(
-            typeof payload.message === 'string'
-              ? payload.message
-              : 'Não foi possível reagendar este atendimento.',
-            typeof payload.code === 'string' ? payload.code : 'reschedule_failed',
-            409,
-          );
-        }
-        rawResult = payload;
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const payload = rpcRes.data as Record<string, unknown>;
+      if (payload.ok === false) {
+        throw new SchedulingApiError(
+          translateSupabaseError({
+            code: payload.code,
+            message:
+              typeof payload.message === 'string'
+                ? payload.message
+                : 'Não foi possível reagendar este atendimento.',
+          }),
+          typeof payload.code === 'string' ? payload.code : 'reschedule_failed',
+          409,
+        );
       }
+      rawResult = payload;
     }
   }
 
@@ -2416,15 +2718,19 @@ export async function adminRescheduleAppointment(
       method: 'POST',
       credentials: 'same-origin',
       headers,
-      body: JSON.stringify({
-        action: 'reschedule-appointment',
-        appointmentId: input.appointment.id,
-        newDate: input.newDate,
-        newStartTime: input.newStartTime,
-        newPeriod,
-        reason: input.reason?.trim() || null,
-      }),
+      body: JSON.stringify(
+        normalizePayload({
+          action: 'reschedule-appointment',
+          appointmentId: input.appointment.id,
+          newDate: input.newDate,
+          newStartTime: input.newStartTime,
+          newPeriod,
+          reason: input.reason?.trim() || null,
+        }),
+      ),
     });
+
+    notifyIfAdminUnauthorized(response);
 
     const data = await readApiJsonSafe<{
       ok?: boolean;
@@ -2435,7 +2741,9 @@ export async function adminRescheduleAppointment(
 
     if (!response.ok || !data?.ok || !data.result) {
       throw new SchedulingApiError(
-        extractApiErrorMessage(data, 'Não foi possível reagendar o atendimento.'),
+        translateSupabaseError(
+          extractApiErrorMessage(data, 'Não foi possível reagendar o atendimento.'),
+        ),
         data?.code ?? 'reschedule_failed',
         response.status,
       );
@@ -2573,35 +2881,52 @@ export async function adminCancelAppointment(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new SchedulingApiError(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+      'unauthorized',
+      401,
+    );
+  }
+
   let rawResult: Record<string, unknown> | null = null;
 
-  if (client) {
-    const { data: sessionData } = await client.auth.getSession();
-    if (sessionData.session?.access_token) {
-      const rpcRes = await (
-        client.rpc as unknown as (
-          fn: string,
-          args: Record<string, unknown>,
-        ) => Promise<{ data: unknown; error: { message?: string } | null }>
-      )('admin_cancel_appointment', {
+  if (client && sessionCheck.accessToken) {
+    const rpcRes = await (
+      client.rpc as unknown as (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: { message?: string } | null }>
+    )(
+      'admin_cancel_appointment',
+      normalizePayload({
         p_appointment_id: input.appointment.id,
         p_cancel_type: input.cancelType,
         p_reason: input.reason?.trim() || null,
-      });
+      }),
+    );
 
-      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
-        const payload = rpcRes.data as Record<string, unknown>;
-        if (payload.ok === false) {
-          throw new SchedulingApiError(
-            typeof payload.message === 'string'
-              ? payload.message
-              : 'Não foi possível cancelar o agendamento.',
-            typeof payload.code === 'string' ? payload.code : 'cancel_failed',
-            400,
-          );
-        }
-        rawResult = payload;
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const payload = rpcRes.data as Record<string, unknown>;
+      if (payload.ok === false) {
+        throw new SchedulingApiError(
+          translateSupabaseError({
+            code: payload.code,
+            message:
+              typeof payload.message === 'string'
+                ? payload.message
+                : 'Não foi possível cancelar o agendamento.',
+          }),
+          typeof payload.code === 'string' ? payload.code : 'cancel_failed',
+          400,
+        );
       }
+      rawResult = payload;
     }
   }
 
@@ -2611,13 +2936,17 @@ export async function adminCancelAppointment(
       method: 'POST',
       credentials: 'same-origin',
       headers,
-      body: JSON.stringify({
-        action: 'cancel-appointment',
-        appointmentId: input.appointment.id,
-        cancelType: input.cancelType,
-        reason: input.reason?.trim() || null,
-      }),
+      body: JSON.stringify(
+        normalizePayload({
+          action: 'cancel-appointment',
+          appointmentId: input.appointment.id,
+          cancelType: input.cancelType,
+          reason: input.reason?.trim() || null,
+        }),
+      ),
     });
+
+    notifyIfAdminUnauthorized(response);
 
     const data = await readApiJsonSafe<{
       ok?: boolean;
@@ -2628,7 +2957,9 @@ export async function adminCancelAppointment(
 
     if (!response.ok || !data?.ok || !data.result) {
       throw new SchedulingApiError(
-        extractApiErrorMessage(data, 'Não foi possível cancelar o agendamento.'),
+        translateSupabaseError(
+          extractApiErrorMessage(data, 'Não foi possível cancelar o agendamento.'),
+        ),
         data?.code ?? 'cancel_failed',
         response.status,
       );
@@ -2710,16 +3041,31 @@ export async function createAdminBlock(
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-block',
-      ...draft,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-block',
+        ...draft,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -2729,9 +3075,11 @@ export async function createAdminBlock(
 
   if (!response.ok || !data?.ok || !data.block) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível criar o bloqueio de agenda.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível criar o bloqueio de agenda.',
+        ),
       ),
     );
   }
@@ -2750,6 +3098,17 @@ export async function deleteAdminBlock(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/services?blockId=${encodeURIComponent(blockId)}`,
@@ -2760,12 +3119,16 @@ export async function deleteAdminBlock(
     },
   );
 
+  notifyIfAdminUnauthorized(response);
+
   const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
     response,
   );
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível remover o bloqueio.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível remover o bloqueio.'),
+      ),
     );
   }
   invalidateSchedulingCaches();
@@ -2786,6 +3149,8 @@ export async function fetchAdminNotifications(
     headers,
   });
 
+  notifyIfAdminUnauthorized(response);
+
   const data = await readApiJsonSafe<{
     ok?: boolean;
     notifications?: RawNotificationRow[];
@@ -2794,7 +3159,9 @@ export async function fetchAdminNotifications(
 
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível carregar as notificações.'),
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível carregar as notificações.'),
+      ),
     );
   }
 
@@ -2813,8 +3180,19 @@ export async function markAdminNotificationRead(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
-  await fetch('/api/admin/services', {
+  const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
@@ -2823,6 +3201,22 @@ export async function markAdminNotificationRead(
       id,
     }),
   });
+
+  notifyIfAdminUnauthorized(response);
+
+  if (!response.ok) {
+    const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+      response,
+    );
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível marcar a notificação como lida.',
+        ),
+      ),
+    );
+  }
 }
 
 export async function markAllAdminNotificationsRead(
@@ -2837,8 +3231,19 @@ export async function markAllAdminNotificationsRead(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
-  await fetch('/api/admin/services', {
+  const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
@@ -2846,6 +3251,22 @@ export async function markAllAdminNotificationsRead(
       action: 'mark-all-notifications-read',
     }),
   });
+
+  notifyIfAdminUnauthorized(response);
+
+  if (!response.ok) {
+    const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+      response,
+    );
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível marcar todas as notificações como lidas.',
+        ),
+      ),
+    );
+  }
 }
 
 export async function fetchAdminBusinessSettings(
@@ -2868,6 +3289,8 @@ export async function fetchAdminBusinessSettings(
         headers,
       });
 
+      notifyIfAdminUnauthorized(response);
+
       const data = await readApiJsonSafe<{
         ok?: boolean;
         settings?: RawSettingsRow;
@@ -2876,9 +3299,11 @@ export async function fetchAdminBusinessSettings(
 
       if (!response.ok || !data?.ok) {
         throw new Error(
-          extractApiErrorMessage(
-            data,
-            'Não foi possível carregar os horários do estúdio.',
+          translateSupabaseError(
+            extractApiErrorMessage(
+              data,
+              'Não foi possível carregar os horários do estúdio.',
+            ),
           ),
         );
       }
@@ -2900,16 +3325,31 @@ export async function updateAdminBusinessSettings(
     return { ...previewSettingsStore };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ??
+        'Sua sessão administrativa expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'update-settings',
-      ...settings,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'update-settings',
+        ...settings,
+      }),
+    ),
   });
+
+  notifyIfAdminUnauthorized(response);
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -2919,9 +3359,11 @@ export async function updateAdminBusinessSettings(
 
   if (!response.ok || !data?.ok || !data.settings) {
     throw new Error(
-      extractApiErrorMessage(
-        data,
-        'Não foi possível salvar os horários do estúdio.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          data,
+          'Não foi possível salvar os horários do estúdio.',
+        ),
       ),
     );
   }

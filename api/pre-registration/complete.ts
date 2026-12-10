@@ -251,7 +251,11 @@ export default async function handler(
       ? (claimData as Record<string, unknown>)
       : {};
 
-  if (claimError || claimPayload.ok === false) {
+  if (
+    claimError ||
+    claimPayload.ok === false ||
+    claimPayload.pre_client_deleted !== true
+  ) {
     // Rollback seguro para impedir contas órfãs ou reutilização em corrida concorrente
     await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => undefined);
     const code = String(claimPayload.code ?? '');
@@ -266,10 +270,15 @@ export default async function handler(
       return;
     }
     res.status(409).json({
-      error: 'Não foi possível vincular seu pré-cadastro. Solicite um novo link ao estúdio.',
+      error:
+        'Não foi possível vincular e migrar seu pré-cadastro com segurança. Solicite um novo link ao estúdio.',
     });
     return;
   }
+
+  const migratedAppointments = Number(claimPayload.migrated_appointments ?? 0);
+  const migratedPayments = Number(claimPayload.migrated_payments ?? 0);
+  const migratedReceipts = Number(claimPayload.migrated_receipts ?? 0);
 
   // Registra aceite dos Termos LGPD
   let termsVersionId =
@@ -342,7 +351,10 @@ export default async function handler(
     details: {
       pre_registered_client_id: tokenRow.pre_registered_client_id,
       contact_channel: contactChannel,
-      migrated_appointments: Number(claimPayload.migrated_appointments ?? 0),
+      migrated_appointments: migratedAppointments,
+      migrated_payments: migratedPayments,
+      migrated_receipts: migratedReceipts,
+      pre_client_deleted: true,
       email_sent: emailSent,
     },
     ip_address: ipHash,
@@ -352,9 +364,12 @@ export default async function handler(
     ok: true,
     requiresEmailConfirmation: true,
     emailSent,
-    migratedAppointments: Number(claimPayload.migrated_appointments ?? 0),
+    preClientDeleted: true,
+    migratedAppointments,
+    migratedPayments,
+    migratedReceipts,
     message: emailSent
-      ? 'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.'
+      ? 'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos e pagamentos.'
       : 'Cadastro concluído! Caso não receba o e-mail de confirmação em alguns instantes, utilize a opção de reenviar na tela de login.',
   });
 }

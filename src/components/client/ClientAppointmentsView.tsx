@@ -794,6 +794,20 @@ export function ClientAppointmentsView({
                       </span>
                     </div>
 
+                    {(item.paymentStatus === 'deferred' ||
+                      (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
+                      <div
+                        data-testid={`client-deferred-payment-badge-${item.id}`}
+                        className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-1.5 text-[11px] font-semibold text-amber-200"
+                      >
+                        Aguardando Pagamento (Data:{' '}
+                        {item.paymentDueDate
+                          ? formatDateBR(item.paymentDueDate)
+                          : 'A combinar com o estúdio'}
+                        )
+                      </div>
+                    )}
+
                     {item.notes && (
                       <p className="text-xs leading-relaxed text-mq-muted">
                         Obs.: {item.notes}

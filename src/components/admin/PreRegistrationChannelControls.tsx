@@ -12,6 +12,7 @@ import {
 import {
   createAdminPreRegisteredClient,
   deleteAdminPreRegisteredClient,
+  fetchAdminPreRegisteredClients,
   updateAdminPreRegisteredClient,
 } from '../../services/appointmentsService';
 import type {
@@ -207,15 +208,15 @@ export function AdminPreRegistrationModal({
         contactChannel: channel,
         phone: channel === 'whatsapp' ? phone : null,
       });
-      const deduped = [
-        created,
-        ...preRegisteredClients.filter((item) => item.id !== created.id),
-      ];
+      const freshList = await fetchAdminPreRegisteredClients(sessionToken);
+      const nextList = freshList.some((item) => item.id === created.id)
+        ? freshList
+        : [created, ...freshList];
       const msg = `Pré-cadastro de ${created.firstName} (${created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}) salvo com sucesso.`;
       setFirstName('');
       setPhone('');
       setSuccessMsg(msg);
-      onChanged(deduped, msg);
+      onChanged(nextList, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -261,9 +262,10 @@ export function AdminPreRegistrationModal({
         phone: cleanPhone,
       });
       setEditingId(null);
-      const nextList = preRegisteredClients.map((item) =>
-        item.id === pre.id ? updated : item,
-      );
+      const freshList = await fetchAdminPreRegisteredClients(sessionToken);
+      const nextList = freshList.some((item) => item.id === updated.id)
+        ? freshList
+        : freshList.map((item) => (item.id === pre.id ? updated : item));
       const msg = 'Pré-cadastro atualizado com sucesso.';
       setSuccessMsg(msg);
       onChanged(nextList, msg);
@@ -286,9 +288,7 @@ export function AdminPreRegistrationModal({
       if (editingId === pre.id) {
         setEditingId(null);
       }
-      const nextList = preRegisteredClients.filter(
-        (item) => item.id !== pre.id,
-      );
+      const nextList = await fetchAdminPreRegisteredClients(sessionToken);
       const msg = 'Pré-cadastro excluído.';
       setSuccessMsg(msg);
       onChanged(nextList, msg);

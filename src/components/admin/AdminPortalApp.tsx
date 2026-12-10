@@ -14,6 +14,8 @@ import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from '../../layouts/MobileShell';
+import { useAdminPendencies, type DirectPendencyTarget } from '../../hooks/useAdminPendencies';
+import { ADMIN_SESSION_EXPIRED_EVENT } from '../../lib/safeSupabaseCall';
 import { supabase } from '../../lib/supabase';
 import { getSlotsForRole } from '../../routes/slots';
 import type { AppNavId } from '../../types/layout';
@@ -23,6 +25,7 @@ import {
   parseNotificationIdFromPath,
 } from '../../utils/archivesNotifications';
 import { isValidEmail, stripDigits } from '../../utils/validators';
+import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
 import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
@@ -325,6 +328,64 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       window.clearInterval(timer);
     };
   }, [authStep, secondsLeft]);
+
+  const pendencies = useAdminPendencies({
+    enabled: Boolean(adminUser) && subroute !== 'aceitar-convite',
+    sessionToken,
+    onDataChanged: () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+      }
+    },
+  });
+
+  // Escuta expiração de sessão administrativa para redirecionar limpamente ao login
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      const msg =
+        detail?.message ??
+        'Sua sessão administrativa expirou. Faça login novamente antes de salvar.';
+      void fetch('/api/admin/session', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      }).finally(() => {
+        setAdminUser(null);
+        setSessionToken(null);
+        setAuthStep('credentials');
+        setFeedback({ type: 'error', message: msg });
+      });
+    };
+    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, onExpired);
+    return () => {
+      window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, onExpired);
+    };
+  }, []);
+
+  // Permite abrir o modal de pendências (geral ou alvo direto) a partir do Livro Caixa/Dashboard
+  useEffect(() => {
+    if (typeof window === 'undefined' || !adminUser) return undefined;
+    const onOpenPendencyModal = (event: Event) => {
+      const detail = (event as CustomEvent<DirectPendencyTarget | null | undefined>)
+        .detail;
+      if (detail) {
+        pendencies.openDirectTarget(detail);
+      } else {
+        void pendencies.refreshPendencies({ force: true, openIfDue: false });
+        pendencies.openAlertsModal();
+      }
+    };
+    const onRefreshPendencies = () => {
+      void pendencies.refreshPendencies({ force: true, openIfDue: false });
+    };
+    window.addEventListener('mq:open-pendency-modal', onOpenPendencyModal);
+    window.addEventListener('mq:refresh-pendencies', onRefreshPendencies);
+    return () => {
+      window.removeEventListener('mq:open-pendency-modal', onOpenPendencyModal);
+      window.removeEventListener('mq:refresh-pendencies', onRefreshPendencies);
+    };
+  }, [adminUser, pendencies]);
 
   const navigateAdminSubroute = (next: AdminPortalSubroute) => {
     setSubroute(next);
@@ -636,9 +697,61 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       />
     );
 
+    const pendenciesOverlay = (
+      <>
+        <AdminPendenciesModal
+          open={pendencies.modalOpen}
+          summary={pendencies.summary}
+          directTarget={pendencies.directTarget}
+          sessionToken={sessionToken}
+          onClose={pendencies.closeModal}
+          onSnooze={pendencies.handleSnooze}
+          onResolveService={pendencies.handleResolveService}
+          onSettleDeferred={pendencies.handleSettleDeferred}
+        />
+
+        {pendencies.toastMessage && (
+          <div
+            role="status"
+            data-testid="admin-pendency-toast"
+            className="fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-mq-gold/65 bg-mq-black px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
+          >
+            <CheckCircle2
+              size={16}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+            <span>{pendencies.toastMessage}</span>
+          </div>
+        )}
+      </>
+    );
+
     if (deviceShell.shellMode === 'mobile') {
       return (
-        <MobileShell
+        <>
+          <MobileShell
+            slots={adminSlots}
+            activeSlotId={activeSlotId}
+            onSelectSlot={handleSelectAdminSlot}
+            onOpenNotificationDetail={handleOpenAdminNotificationDetail}
+            onOpenAuth={() => undefined}
+            onSignOut={() => {
+              void handleLogout();
+            }}
+            user={adminSummary}
+            adminSessionToken={sessionToken}
+          >
+            {workspace}
+          </MobileShell>
+          {pendenciesOverlay}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <DesktopShell
           slots={adminSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectAdminSlot}
@@ -651,25 +764,9 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           adminSessionToken={sessionToken}
         >
           {workspace}
-        </MobileShell>
-      );
-    }
-
-    return (
-      <DesktopShell
-        slots={adminSlots}
-        activeSlotId={activeSlotId}
-        onSelectSlot={handleSelectAdminSlot}
-        onOpenNotificationDetail={handleOpenAdminNotificationDetail}
-        onOpenAuth={() => undefined}
-        onSignOut={() => {
-          void handleLogout();
-        }}
-        user={adminSummary}
-        adminSessionToken={sessionToken}
-      >
-        {workspace}
-      </DesktopShell>
+        </DesktopShell>
+        {pendenciesOverlay}
+      </>
     );
   }
 

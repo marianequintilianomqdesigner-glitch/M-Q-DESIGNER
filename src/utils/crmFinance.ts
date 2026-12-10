@@ -24,7 +24,15 @@ export const PAYMENT_TYPE_LABELS: Record<PaymentType, string> = {
   full: 'Total',
   deposit: 'Sinal de Reserva',
   partial: 'Parcial / Restante no Local',
+  deferred: 'Pagamento em outra data',
 };
+
+export function formatPaymentMethodLabel(
+  method: PaymentMethod | null | undefined,
+): string {
+  if (!method) return 'A definir';
+  return PAYMENT_METHOD_LABELS[method] ?? 'A definir';
+}
 
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   paid: 'Pago',
@@ -79,10 +87,14 @@ export interface PaymentRecord {
   readonly id: string;
   readonly appointmentId: string | null;
   readonly clientId: string | null;
+  readonly preClientId?: string | null;
   readonly clientName?: string;
+  readonly clientPhone?: string | null;
+  readonly contactChannel?: 'whatsapp' | 'instagram' | null;
   readonly serviceName?: string;
+  readonly serviceCategory?: string | null;
   readonly bookingCode?: string | null;
-  readonly method: PaymentMethod;
+  readonly method: PaymentMethod | null;
   readonly paymentType: PaymentType;
   readonly status: PaymentStatus;
   readonly amountPaid: number;
@@ -91,6 +103,59 @@ export interface PaymentRecord {
   /** Nulo enquanto nenhum dinheiro entrou (pagamento em outra data). */
   readonly paidAt: string | null;
   readonly dueDate?: string | null;
+}
+
+export type AdminPendencyType =
+  | 'service_closure'
+  | 'deferred_payment_due'
+  | 'partial_payment_due';
+
+export interface AdminPendencyItem {
+  readonly id: string;
+  readonly pendencyType: AdminPendencyType;
+  readonly title: string;
+  readonly description: string;
+  readonly amountDue: number;
+  readonly dueDate: string | null;
+  readonly snoozedUntil: string | null;
+  readonly snoozeCount: number;
+  readonly appointmentId: string | null;
+  readonly paymentId: string | null;
+  readonly clientName: string;
+  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
+  readonly contactChannel: 'whatsapp' | 'instagram';
+  readonly clientPhone: string | null;
+  readonly serviceName: string;
+  readonly serviceCategory: string | null;
+  readonly appointmentDate: string | null;
+  readonly startTime: string | null;
+}
+
+export interface UpcomingDeferredPaymentItem {
+  readonly paymentId: string;
+  readonly appointmentId: string | null;
+  readonly clientName: string;
+  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
+  readonly contactChannel: 'whatsapp' | 'instagram';
+  readonly clientPhone: string | null;
+  readonly serviceName: string;
+  readonly serviceCategory?: string | null;
+  readonly amountPending: number;
+  readonly dueDate: string | null;
+  readonly paymentType: PaymentType;
+}
+
+export interface AdminPendenciesSummary {
+  readonly timezone: string;
+  readonly generatedAt: string;
+  readonly dueAlerts: readonly AdminPendencyItem[];
+  readonly allOpenPendencies: readonly AdminPendencyItem[];
+  readonly upcomingDeferredPayments: readonly UpcomingDeferredPaymentItem[];
+  readonly totals: {
+    readonly dueAlertsCount: number;
+    readonly totalOpenCount: number;
+    readonly totalPendingAmount: number;
+  };
 }
 
 export interface CashTransactionRecord {
@@ -168,6 +233,15 @@ export function computePaymentAmounts(input: {
       amountPaid: paid,
       amountPending: 0,
       status: 'paid',
+    };
+  }
+
+  if (input.paymentType === 'deferred') {
+    return {
+      ok: true,
+      amountPaid: 0,
+      amountPending: safeTotal,
+      status: 'pending',
     };
   }
 
@@ -525,7 +599,7 @@ export function buildDigitalPaymentReceiptText(
   }
 
   lines.push(
-    `• *Forma:* ${PAYMENT_METHOD_LABELS[params.method]}`,
+    `• *Forma:* ${formatPaymentMethodLabel(params.method)}`,
     `• *Modalidade:* ${PAYMENT_TYPE_LABELS[params.paymentType]}`,
     `• *Valor pago:* ${formatPriceBRL(params.amountPaid)}`,
   );
@@ -578,7 +652,7 @@ export function buildCrmWhatsappTemplates(params: {
     readonly serviceName?: string;
     readonly amountPaid: number;
     readonly amountPending: number;
-    readonly method: PaymentMethod;
+    readonly method: PaymentMethod | null;
     readonly paymentType: PaymentType;
   } | null;
   readonly portalUrl?: string;
@@ -609,7 +683,7 @@ export function buildCrmWhatsappTemplates(params: {
         `Olá, ${firstName}! Confirmamos o recebimento do seu pagamento no estúdio *Mariane Quintiliano — Nail Designer*:`,
         '',
         `• *Serviço:* ${params.lastPayment.serviceName || 'Atendimento no estúdio'}`,
-        `• *Forma:* ${PAYMENT_METHOD_LABELS[params.lastPayment.method]} (${PAYMENT_TYPE_LABELS[params.lastPayment.paymentType]})`,
+        `• *Forma:* ${formatPaymentMethodLabel(params.lastPayment.method)} (${PAYMENT_TYPE_LABELS[params.lastPayment.paymentType]})`,
         `• *Valor pago:* ${formatPriceBRL(params.lastPayment.amountPaid)}`,
         params.lastPayment.amountPending > 0
           ? `• *Saldo restante:* ${formatPriceBRL(params.lastPayment.amountPending)}`
@@ -769,7 +843,7 @@ export function buildAccountingLedgerCsv(
       nature: 'Receita',
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} - ${p.serviceName ?? 'Atendimento'}`,
-      methodLabel: PAYMENT_METHOD_LABELS[p.method],
+      methodLabel: formatPaymentMethodLabel(p.method),
       credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
       debit: 0,
       receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
