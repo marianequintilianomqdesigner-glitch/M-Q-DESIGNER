@@ -586,7 +586,7 @@ async function handleAdminServices(
           .select('*')
           .order('scheduled_date', { ascending: false })
           .order('start_time', { ascending: false })
-          .limit(250);
+          .limit(1000);
         if (!primary.error) return primary;
 
         const byAppointmentDate = await supabaseAdmin
@@ -594,14 +594,14 @@ async function handleAdminServices(
           .select('*')
           .order('appointment_date', { ascending: false })
           .order('start_time', { ascending: false })
-          .limit(250);
+          .limit(1000);
         if (!byAppointmentDate.error) return byAppointmentDate;
 
         return supabaseAdmin
           .from('appointments')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(250);
+          .limit(1000);
       };
 
       const [

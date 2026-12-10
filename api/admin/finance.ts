@@ -23,9 +23,12 @@ import type {
   PaymentType,
 } from '../../src/types/database.ts';
 import {
+  computeConsolidatedCashSummary,
   computeDailyCashSummary,
+  computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
+  filterNonMirroredCashTransactions,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -86,9 +89,9 @@ async function fetchAppointmentsResilient(
     .limit(limit);
 
   if (!res1.error) {
-    return (res1.data ?? []).map((row) =>
-      normalizeAppointmentDbRow(row as Record<string, unknown>),
-    );
+    return (res1.data ?? [])
+      .filter((row) => !(row as Record<string, unknown>).deleted_at)
+      .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
   }
 
   let q2 = supabaseAdmin.from('appointments').select('*');
@@ -100,15 +103,16 @@ async function fetchAppointmentsResilient(
     .limit(limit);
 
   if (!res2.error) {
-    return (res2.data ?? []).map((row) =>
-      normalizeAppointmentDbRow(row as Record<string, unknown>),
-    );
+    return (res2.data ?? [])
+      .filter((row) => !(row as Record<string, unknown>).deleted_at)
+      .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
   }
 
   let q3 = supabaseAdmin.from('appointments').select('*');
   if (options.clientId) q3 = q3.eq('client_id', options.clientId);
   const res3 = await q3.limit(limit);
   return (res3.data ?? [])
+    .filter((row) => !(row as Record<string, unknown>).deleted_at)
     .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>))
     .filter((row) => !options.dateIso || row.scheduled_date === options.dateIso)
     .sort((a, b) => {
@@ -1156,9 +1160,9 @@ async function handleAdminFinance(
           .select(
             'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
           )
-          // Pagamentos recebidos na semana + pagamentos em outra data ainda abertos
+          // Pagamentos recebidos na semana + pagamentos pendentes ou quitados sem paid_at
           .or(
-            `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending)`,
+            `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending),and(paid_at.is.null,status.eq.paid)`,
           )
           .order('paid_at', { ascending: false, nullsFirst: false })
           .limit(300),
@@ -1300,8 +1304,12 @@ async function handleAdminFinance(
       for (const pay of payments) {
         if (pay.status === 'refunded') continue;
 
-        // Receita: só dinheiro que realmente entrou (paid_at preenchido).
-        const payIso = pay.paidAt ? toIsoDateOnly(pay.paidAt) : '';
+        // Receita: dinheiro recebido (paid_at ou fallback seguro se quitado com due_date).
+        const payIso = pay.paidAt
+          ? toIsoDateOnly(pay.paidAt)
+          : pay.status === 'paid' && pay.dueDate
+            ? toIsoDateOnly(pay.dueDate)
+            : '';
         if (payIso && pay.amountPaid > 0) {
           const isToday = payIso === todayIso;
           const inWeek = payIso >= weekRange.startIso && payIso <= weekRange.endIso;
@@ -1326,17 +1334,46 @@ async function handleAdminFinance(
         }
       }
 
+      const rawCashForDedup = (cashRes.data ?? []).map((tx) => ({
+        id: tx.id,
+        type: tx.type as CashTransactionType,
+        category: tx.category,
+        description: tx.description,
+        amount: Number(tx.amount) || 0,
+        transactionDate: tx.transaction_date,
+      }));
+      const dedupedCash = filterNonMirroredCashTransactions(
+        rawCashForDedup,
+        payments.map((p) => {
+          const linked = p.appointmentId
+            ? normalizedAppointments.find((a) => a.id === p.appointmentId)
+            : undefined;
+          const cli = p.clientId ? profileMap.get(p.clientId) : undefined;
+          const pre = linked?.pre_registered_client_id
+            ? preClientMap.get(linked.pre_registered_client_id)
+            : undefined;
+          return {
+            id: p.id,
+            status: p.status,
+            amountPaid: p.amountPaid,
+            paidAt: p.paidAt,
+            clientName: cli?.full_name ?? pre?.first_name ?? 'Cliente',
+            serviceName: linked?.service_name ?? 'Atendimento',
+          };
+        }),
+      );
+
       let todayCashIncome = 0;
       let todayCashExpense = 0;
       let weekCashIncome = 0;
       let weekCashExpense = 0;
 
-      for (const tx of cashRes.data ?? []) {
+      for (const tx of dedupedCash) {
         const amount = Number(tx.amount) || 0;
-        const isToday = tx.transaction_date === todayIso;
+        const isToday = tx.transactionDate === todayIso;
         const inWeek =
-          tx.transaction_date >= weekRange.startIso &&
-          tx.transaction_date <= weekRange.endIso;
+          tx.transactionDate >= weekRange.startIso &&
+          tx.transactionDate <= weekRange.endIso;
         if (tx.type === 'income') {
           if (inWeek) weekCashIncome += amount;
           if (isToday) todayCashIncome += amount;
@@ -1631,25 +1668,36 @@ async function handleAdminFinance(
             )
             .order('transaction_date', { ascending: false })
             .order('created_at', { ascending: false })
-            .limit(200),
+            .limit(1000),
           supabaseAdmin
             .from('payments')
             .select(
               'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
             .order('paid_at', { ascending: false, nullsFirst: false })
-            .limit(200),
-          fetchAppointmentsResilient(supabaseAdmin, { limit: 150 }),
+            .limit(1000),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 1000 }),
           supabaseAdmin
             .from('profiles')
             .select('*')
-            .limit(500),
+            .limit(1000),
           supabaseAdmin
             .from('pre_registered_clients')
             .select('*')
-            .limit(150),
+            .limit(500),
           fetchServiceCategoryMap(supabaseAdmin),
         ]);
+
+      if (cashRes.error || paymentsRes.error) {
+        console.error(
+          '[api/admin/finance] Falha ao consultar fluxo de caixa:',
+          cashRes.error ?? paymentsRes.error,
+        );
+        res.status(500).json({
+          error: 'Não foi possível sincronizar os lançamentos do Livro Caixa.',
+        });
+        return;
+      }
 
       const profileMap = new Map(
         ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
@@ -1728,11 +1776,18 @@ async function handleAdminFinance(
         payments,
         targetDate,
       );
+      const overallSummary = computeConsolidatedCashSummary(
+        transactions,
+        payments,
+      );
+      const forecastSummary = computeForecastRevenueSummary(appointments);
 
       res.status(200).json({
         ok: true,
         date: targetDate,
         dailySummary,
+        overallSummary,
+        forecastSummary,
         transactions,
         payments,
         appointments,
@@ -2886,15 +2941,33 @@ async function handleAdminFinance(
         return;
       }
 
+      const { data: existingPay, error: fetchPayErr } = await supabaseAdmin
+        .from('payments')
+        .select('id, paid_at')
+        .eq('id', paymentId)
+        .maybeSingle();
+
+      if (fetchPayErr || !existingPay) {
+        res.status(404).json({ error: 'Pagamento não encontrado.' });
+        return;
+      }
+
       const patch: {
         status?: PaymentStatus;
         amount_paid?: number;
         amount_pending?: number;
+        paid_at?: string;
       } = {};
       if (status) patch.status = status;
       if (amountPaid !== undefined && amountPaid >= 0) patch.amount_paid = amountPaid;
       if (amountPending !== undefined && amountPending >= 0) {
         patch.amount_pending = amountPending;
+      }
+      if (
+        !existingPay.paid_at &&
+        (status === 'paid' || (amountPaid !== undefined && amountPaid > 0))
+      ) {
+        patch.paid_at = new Date().toISOString();
       }
 
       const { data: updated, error } = await supabaseAdmin
@@ -2902,7 +2975,7 @@ async function handleAdminFinance(
         .update(patch)
         .eq('id', paymentId)
         .select(
-          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
         )
         .maybeSingle();
 
@@ -2977,6 +3050,12 @@ async function handleAdminFinance(
       res.status(400).json({ error: 'Identificador de pagamento inválido.' });
       return;
     }
+    const { data: existingPayment } = await supabaseAdmin
+      .from('payments')
+      .select('id, appointment_id, amount_paid, paid_at')
+      .eq('id', paymentId)
+      .maybeSingle();
+
     const { error } = await supabaseAdmin
       .from('payments')
       .delete()
@@ -2985,6 +3064,70 @@ async function handleAdminFinance(
       res.status(500).json({ error: 'Não foi possível excluir o pagamento.' });
       return;
     }
+
+    if (existingPayment) {
+      const paidIso = existingPayment.paid_at
+        ? toStudioIsoDate(existingPayment.paid_at)
+        : '';
+      const amtPaid = roundMoney(Number(existingPayment.amount_paid) || 0);
+      if (paidIso && amtPaid > 0) {
+        const { data: mirrored } = await supabaseAdmin
+          .from('cash_transactions')
+          .select('id')
+          .eq('type', 'income')
+          .eq('category', 'Atendimento')
+          .eq('transaction_date', paidIso)
+          .eq('amount', amtPaid)
+          .limit(1)
+          .maybeSingle();
+        if (mirrored?.id) {
+          await supabaseAdmin
+            .from('cash_transactions')
+            .delete()
+            .eq('id', mirrored.id);
+        }
+      }
+
+      if (existingPayment.appointment_id) {
+        const { data: remainingPayments } = await supabaseAdmin
+          .from('payments')
+          .select('status, amount_paid, amount_pending, due_date')
+          .eq('appointment_id', existingPayment.appointment_id)
+          .neq('status', 'refunded');
+
+        const rest = remainingPayments ?? [];
+        let nextPaymentStatus: string = 'unpaid';
+        let nextDueDate: string | null = null;
+        if (rest.length > 0) {
+          const totalPaidRest = rest.reduce(
+            (sum, p) => sum + (Number(p.amount_paid) || 0),
+            0,
+          );
+          const totalPendingRest = rest.reduce(
+            (sum, p) => sum + (Number(p.amount_pending) || 0),
+            0,
+          );
+          nextDueDate =
+            rest.find((p) => typeof p.due_date === 'string' && p.due_date)
+              ?.due_date ?? null;
+          nextPaymentStatus =
+            totalPendingRest <= 0 && totalPaidRest > 0
+              ? 'paid'
+              : totalPaidRest > 0
+                ? 'partial'
+                : 'deferred';
+        }
+        await supabaseAdmin
+          .from('appointments')
+          .update({
+            payment_status: nextPaymentStatus,
+            payment_due_date: nextDueDate,
+            updated_at: new Date().toISOString(),
+          } as never)
+          .eq('id', existingPayment.appointment_id);
+      }
+    }
+
     await supabaseAdmin.from('audit_logs').insert({
       user_id: actorId,
       action: 'payment_deleted',

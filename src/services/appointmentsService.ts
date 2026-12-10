@@ -87,8 +87,11 @@ export function peekCachedClientAppointments(): ClientAppointmentsPayload | unde
 function invalidateSchedulingCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
-  invalidateQueryCache('finance:crm');
-  invalidateQueryCache('finance:dashboard');
+  invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
 }
 
 function isLocalPreviewOnly(
@@ -580,6 +583,11 @@ let previewSettingsStore: BusinessSettingsData = {
 syncLiveWhatsappConfig(previewSettingsStore);
 
 let previewAppointmentsStore: AppointmentRecord[] = buildInitialPreviewAppointments();
+
+export function getPreviewAppointmentsSnapshot(): AppointmentRecord[] {
+  return [...previewAppointmentsStore];
+}
+
 let previewPreRegisteredClientsStore: PreRegisteredClientRecord[] = [
   {
     id: 'preview-pre-1',
@@ -1129,6 +1137,7 @@ export async function createClientAppointment(input: {
       'Novo agendamento confirmado',
       `${created.serviceName} em ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
     );
+    invalidateSchedulingCaches();
     return created;
   }
 
@@ -1239,6 +1248,7 @@ export async function cancelClientAppointmentWithCheck(
       'Cancelamento no prazo',
       `${cancelled.serviceName} em ${cancelled.scheduledDate} às ${cancelled.startTime} foi liberado.`,
     );
+    invalidateSchedulingCaches();
     return {
       outcome: 'cancelled_in_time',
       appointment: cancelled,
@@ -1377,6 +1387,7 @@ export async function rescheduleClientAppointment(input: {
       'Reagendamento no prazo',
       `${created.serviceName} reagendado para ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
     );
+    invalidateSchedulingCaches();
     return { appointment: created, previousAppointment: updatedPrevious };
   }
 
@@ -1487,6 +1498,7 @@ export async function rebookMissedDeadlineQueue(input: {
       'Nova reserva pela fila',
       `${created.serviceName} remarcado pela fila para ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
     );
+    invalidateSchedulingCaches();
     return { appointment: created, previousAppointment: updatedPrevious };
   }
 
@@ -2105,6 +2117,7 @@ export async function decideAdminRenewalRequest(
         : r,
     );
 
+    invalidateSchedulingCaches();
     return { ok: true, newBookingCode };
   }
 
@@ -2210,6 +2223,7 @@ export async function createAdminAppointment(
       rescheduledFromId: null,
     };
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    invalidateSchedulingCaches();
     return created;
   }
 
@@ -2385,6 +2399,7 @@ export async function deleteAdminAppointment(
     previewAppointmentsStore = previewAppointmentsStore.filter(
       (item) => item.id !== appointmentId,
     );
+    invalidateSchedulingCaches();
     return;
   }
 
@@ -2633,6 +2648,7 @@ export async function adminRescheduleAppointment(
       target.clientContactChannel ??
       (target.clientPhone ? 'whatsapp' : 'instagram');
 
+    invalidateSchedulingCaches();
     return {
       oldAppointmentId: target.id,
       oldDate: target.scheduledDate,
@@ -2864,6 +2880,7 @@ export async function adminCancelAppointment(
       target.clientContactChannel ??
       (target.clientPhone ? 'whatsapp' : 'instagram');
 
+    invalidateSchedulingCaches();
     return {
       appointmentId: target.id,
       bookingCode: target.bookingCode ?? '',

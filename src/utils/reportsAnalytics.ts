@@ -4,7 +4,11 @@ import type {
   PaymentStatus,
   PaymentType,
 } from '../types/database.ts';
-import { PAYMENT_METHOD_LABELS, roundMoney } from './crmFinance.ts';
+import {
+  filterNonMirroredCashTransactions,
+  PAYMENT_METHOD_LABELS,
+  roundMoney,
+} from './crmFinance.ts';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
@@ -351,9 +355,14 @@ export function aggregateConsolidatedReport(
     }
   }
 
+  const dedupedCash = filterNonMirroredCashTransactions(
+    filteredCash,
+    filteredPayments,
+  );
+
   let totalCashIncome = 0;
   let totalExpense = 0;
-  for (const tx of filteredCash) {
+  for (const tx of dedupedCash) {
     const txDay = toIsoDay(tx.transactionDate);
     const amt = Math.max(0, Number(tx.amount) || 0);
     const bucket = findBucketForDate(txDay);

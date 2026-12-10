@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
@@ -32,8 +33,11 @@ import { formatPriceBRL } from '../../utils/catalog';
 import {
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
+  computeConsolidatedCashSummary,
   computeDailyCashSummary,
+  computeForecastRevenueSummary,
   computePaymentMethodBreakdown,
+  filterNonMirroredCashTransactions,
   formatPaymentMethodLabel,
   PAYMENT_TYPE_LABELS,
   type AdminPendenciesSummary,
@@ -59,6 +63,7 @@ interface AdminCashFlowViewProps {
 }
 
 type CashTab = 'statement' | 'payments' | 'manual' | 'pendencies';
+type CashScope = 'all' | 'day';
 
 interface StatementRow {
   readonly id: string;
@@ -81,11 +86,13 @@ export function AdminCashFlowView({
   const clock = useStudioClock(30_000);
   const manualDatePickedRef = useRef(false);
   const [selectedDate, setSelectedDate] = useState<string>(() => clock.todayIso);
+  const [cashScope, setCashScope] = useState<CashScope>('all');
   const cached = peekCachedAdminCashFlow(selectedDate);
 
   const [payload, setPayload] = useState<AdminCashFlowPayload | null>(
     () => cached ?? null,
   );
+  const hasPayloadRef = useRef<boolean>(Boolean(cached));
   const [loading, setLoading] = useState<boolean>(!cached);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -137,13 +144,14 @@ export function AdminCashFlowView({
   const loadCash = useCallback(
     async (dateIso: string, force = false) => {
       if (force) setRefreshing(true);
-      else if (!payload) setLoading(true);
+      else if (!hasPayloadRef.current) setLoading(true);
       setErrorMsg(null);
       try {
         const [next, pendNext] = await Promise.all([
           fetchAdminCashFlow(dateIso, sessionToken, { force }),
           fetchAdminPendencies(sessionToken).catch(() => null),
         ]);
+        hasPayloadRef.current = true;
         setPayload(next);
         if (pendNext) {
           setPendenciesSummary(pendNext);
@@ -159,13 +167,12 @@ export function AdminCashFlowView({
         setRefreshing(false);
       }
     },
-    [sessionToken, payload],
+    [sessionToken],
   );
 
   useEffect(() => {
     void loadCash(selectedDate, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate, sessionToken]);
+  }, [loadCash, selectedDate]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -178,15 +185,30 @@ export function AdminCashFlowView({
     };
   }, [loadCash, selectedDate]);
 
+  const dedupedTransactions = useMemo(
+    () =>
+      filterNonMirroredCashTransactions(
+        payload?.transactions ?? [],
+        payload?.payments ?? [],
+      ),
+    [payload?.transactions, payload?.payments],
+  );
+
   const statementRows = useMemo<StatementRow[]>(() => {
     const rows: StatementRow[] = [];
 
     if (activeTab === 'statement' || activeTab === 'payments') {
       for (const p of payload?.payments ?? []) {
-        const paidDate = p.paidAt ? toStudioIsoDate(p.paidAt) : '';
+        if (p.status === 'refunded') continue;
+        const paidDate = p.paidAt
+          ? toStudioIsoDate(p.paidAt)
+          : p.status === 'paid' && p.dueDate
+            ? toStudioIsoDate(p.dueDate)
+            : '';
         const dueDateIso = p.dueDate ? toStudioIsoDate(p.dueDate) : '';
         if (activeTab === 'statement') {
-          if (!paidDate || p.amountPaid <= 0 || paidDate !== selectedDate) continue;
+          if (p.amountPaid <= 0) continue;
+          if (cashScope === 'day' && paidDate !== selectedDate) continue;
         }
         const effectiveDate = paidDate || dueDateIso || selectedDate;
         const isDeferredPending = p.status === 'pending' && p.amountPaid <= 0;
@@ -208,8 +230,9 @@ export function AdminCashFlowView({
     }
 
     if (activeTab === 'statement' || activeTab === 'manual') {
-      for (const tx of payload?.transactions ?? []) {
-        if (activeTab === 'statement' && tx.transactionDate !== selectedDate) {
+      for (const tx of dedupedTransactions) {
+        const txDate = toStudioIsoDate(tx.transactionDate);
+        if (activeTab === 'statement' && cashScope === 'day' && txDate !== selectedDate) {
           continue;
         }
         rows.push({
@@ -220,7 +243,7 @@ export function AdminCashFlowView({
           subtitle: `${formatDateBR(tx.transactionDate)} · ${tx.category}`,
           amount: tx.amount,
           pending: 0,
-          dateIso: tx.transactionDate,
+          dateIso: txDate || tx.transactionDate,
           rawCash: tx,
         });
       }
@@ -236,7 +259,7 @@ export function AdminCashFlowView({
       : rows;
 
     return filtered.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
-  }, [payload, activeTab, selectedDate, searchQuery]);
+  }, [payload?.payments, dedupedTransactions, activeTab, cashScope, selectedDate, searchQuery]);
 
   const pendenciesCount =
     (pendenciesSummary?.allOpenPendencies.length ?? 0) +
@@ -265,36 +288,69 @@ export function AdminCashFlowView({
     );
   }, [pendenciesSummary?.upcomingDeferredPayments, searchQuery]);
 
+  const dailySummary = useMemo(
+    () =>
+      payload?.dailySummary ??
+      computeDailyCashSummary(
+        payload?.transactions ?? [],
+        payload?.payments ?? [],
+        selectedDate,
+      ),
+    [payload, selectedDate],
+  );
+
+  const overallSummary = useMemo(
+    () =>
+      payload?.overallSummary ??
+      computeConsolidatedCashSummary(
+        payload?.transactions ?? [],
+        payload?.payments ?? [],
+      ),
+    [payload],
+  );
+
+  const forecastSummary = useMemo(
+    () =>
+      payload?.forecastSummary ??
+      computeForecastRevenueSummary(payload?.appointments ?? []),
+    [payload],
+  );
+
   const paymentBreakdown = useMemo(
     () =>
-      computePaymentMethodBreakdown(payload?.payments ?? [], selectedDate),
-    [payload?.payments, selectedDate],
+      cashScope === 'all'
+        ? computePaymentMethodBreakdown(payload?.payments ?? [])
+        : computePaymentMethodBreakdown(payload?.payments ?? [], selectedDate),
+    [payload?.payments, cashScope, selectedDate],
   );
 
   const settledPaymentsCount = useMemo(
     () =>
-      (payload?.payments ?? []).filter(
-        (p) =>
-          p.amountPaid > 0 &&
-          Boolean(p.paidAt) &&
-          toStudioIsoDate(p.paidAt) === selectedDate,
-      ).length,
-    [payload?.payments, selectedDate],
+      (payload?.payments ?? []).filter((p) => {
+        if (p.status === 'refunded' || p.amountPaid <= 0) return false;
+        if (cashScope === 'all') return true;
+        const payDate = p.paidAt
+          ? toStudioIsoDate(p.paidAt)
+          : p.status === 'paid' && p.dueDate
+            ? toStudioIsoDate(p.dueDate)
+            : '';
+        return payDate === selectedDate;
+      }).length,
+    [payload?.payments, cashScope, selectedDate],
   );
 
   const handleExportAccountingPdf = () => {
     const paymentsList = payload?.payments ?? [];
     const transactionsList = payload?.transactions ?? [];
-    const summary =
-      payload?.dailySummary ??
-      computeDailyCashSummary(transactionsList, paymentsList, selectedDate);
     const spec = buildCashFlowLedgerPdfSpec({
       selectedDate,
-      dailySummary: summary,
+      dailySummary,
+      overallSummary,
+      forecastSummary,
       paymentBreakdown,
       payments: paymentsList,
       transactions: transactionsList,
-      scope: activeTab === 'statement' ? 'day' : 'all',
+      scope: cashScope,
     });
     const result = downloadStudioPdf(spec);
     setPdfNotice(`Livro Caixa emitido em PDF (${result.filename}).`);
@@ -368,14 +424,21 @@ export function AdminCashFlowView({
     }
   };
 
-  const summary = payload?.dailySummary;
+  const activeIncome =
+    cashScope === 'all' ? overallSummary.totalIncome : dailySummary.totalIncome;
+  const activeExpense =
+    cashScope === 'all' ? overallSummary.totalExpense : dailySummary.totalExpense;
+  const activeBalance =
+    cashScope === 'all' ? overallSummary.balance : dailySummary.balance;
+  const activePending =
+    cashScope === 'all' ? overallSummary.pendingTotal : dailySummary.pendingTotal;
 
   return (
     <div
       data-testid="admin-cashflow-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Cabeçalho fixo com Data + Botões de Ação Contábil */}
+      {/* Cabeçalho fixo com Escopo / Data + Botões de Ação Contábil */}
       <header className="flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="min-w-0">
@@ -383,7 +446,9 @@ export function AdminCashFlowView({
               Livro Caixa e Pagamentos
             </h1>
             <p className="truncate text-[11px] text-mq-muted">
-              Escrituração contábil diária, conciliação por meio de pagamento e saldo líquido.
+              {cashScope === 'all'
+                ? 'Sincronização integral de recebimentos, receitas manuais, saídas e saldo em caixa.'
+                : `Movimentação contábil de ${formatDateBR(selectedDate)}, conciliação e saldo líquido.`}
             </p>
           </div>
 
@@ -416,6 +481,32 @@ export function AdminCashFlowView({
 
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
           <div className="flex min-w-0 items-center gap-1">
+            <div className="inline-flex shrink-0 rounded-lg border border-mq-border bg-mq-charcoal p-0.5">
+              <button
+                type="button"
+                data-testid="cash-scope-all-btn"
+                onClick={() => setCashScope('all')}
+                className={`h-8 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  cashScope === 'all'
+                    ? 'bg-mq-gold text-mq-black'
+                    : 'text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                Geral
+              </button>
+              <button
+                type="button"
+                data-testid="cash-scope-day-btn"
+                onClick={() => setCashScope('day')}
+                className={`h-8 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  cashScope === 'day'
+                    ? 'bg-mq-gold text-mq-black'
+                    : 'text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                Por Dia
+              </button>
+            </div>
             <input
               type="date"
               aria-label="Data do livro caixa"
@@ -424,6 +515,7 @@ export function AdminCashFlowView({
                 if (e.target.value) {
                   manualDatePickedRef.current = e.target.value !== clock.todayIso;
                   setSelectedDate(e.target.value);
+                  setCashScope('day');
                 }
               }}
               className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
@@ -434,6 +526,7 @@ export function AdminCashFlowView({
                 onClick={() => {
                   manualDatePickedRef.current = false;
                   setSelectedDate(clock.todayIso);
+                  setCashScope('day');
                 }}
                 className="h-9 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap"
               >
@@ -457,22 +550,37 @@ export function AdminCashFlowView({
             type="button"
             data-testid="cash-record-payment-btn"
             onClick={() => {
-              const firstApt = payload?.appointments[0];
+              const appointments = payload?.appointments ?? [];
+              const preferredApt =
+                appointments.find(
+                  (a) =>
+                    (a.status === 'confirmed' ||
+                      a.status === 'pending' ||
+                      a.status === 'completed') &&
+                    a.paymentStatus !== 'paid',
+                ) ??
+                appointments.find(
+                  (a) =>
+                    a.status === 'confirmed' ||
+                    a.status === 'pending' ||
+                    a.status === 'completed',
+                ) ??
+                appointments[0];
               setPaymentTarget(
-                firstApt
+                preferredApt
                   ? {
-                      appointmentId: firstApt.id,
-                      clientId: firstApt.clientId,
-                      preClientId: firstApt.preRegisteredClientId,
-                      clientName: firstApt.clientName ?? 'Cliente',
-                      clientPhone: firstApt.clientPhone,
-                      contactChannel: firstApt.clientContactChannel ?? 'whatsapp',
-                      serviceName: firstApt.serviceName,
-                      serviceCategory: firstApt.serviceCategory ?? null,
-                      scheduledDate: firstApt.scheduledDate,
-                      startTime: firstApt.startTime,
-                      bookingCode: firstApt.bookingCode,
-                      totalPrice: firstApt.price,
+                      appointmentId: preferredApt.id,
+                      clientId: preferredApt.clientId,
+                      preClientId: preferredApt.preRegisteredClientId,
+                      clientName: preferredApt.clientName ?? 'Cliente',
+                      clientPhone: preferredApt.clientPhone,
+                      contactChannel: preferredApt.clientContactChannel ?? 'whatsapp',
+                      serviceName: preferredApt.serviceName,
+                      serviceCategory: preferredApt.serviceCategory ?? null,
+                      scheduledDate: preferredApt.scheduledDate,
+                      startTime: preferredApt.startTime,
+                      bookingCode: preferredApt.bookingCode,
+                      totalPrice: preferredApt.price,
                     }
                   : {
                       clientName: 'Atendimento Avulso',
@@ -525,48 +633,63 @@ export function AdminCashFlowView({
         </div>
       )}
 
-      {/* Cards de Escrituração Contábil do Dia */}
+      {/* Cards de Escrituração Contábil (Entradas, Saídas, Saldo e A Receber) */}
       <section
-        aria-label="Resumo contábil diário do livro caixa"
+        aria-label="Resumo contábil do livro caixa"
         className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
       >
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Receitas do Dia</span>
+            <span>{cashScope === 'all' ? 'Entradas Totais' : 'Receitas do Dia'}</span>
             <ArrowUpCircle size={14} className="text-emerald-400" />
           </div>
           <p
             data-testid="cash-summary-income"
             className="mt-1 font-mono text-base font-semibold text-emerald-400 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(summary?.totalIncome ?? 0)}
+            {loading ? '—' : formatPriceBRL(activeIncome)}
           </p>
+          {cashScope === 'all' && !loading && (
+            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
+              Hoje: {formatPriceBRL(dailySummary.totalIncome)}
+            </p>
+          )}
         </article>
 
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Despesas do Dia</span>
+            <span>{cashScope === 'all' ? 'Saídas Totais' : 'Despesas do Dia'}</span>
             <ArrowDownCircle size={14} className="text-red-300" />
           </div>
           <p
             data-testid="cash-summary-expense"
             className="mt-1 font-mono text-base font-semibold text-red-300 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(summary?.totalExpense ?? 0)}
+            {loading ? '—' : formatPriceBRL(activeExpense)}
           </p>
+          {cashScope === 'all' && !loading && (
+            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
+              Hoje: {formatPriceBRL(dailySummary.totalExpense)}
+            </p>
+          )}
         </article>
 
         <article className="rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-gold">
-            <span>Saldo Contábil</span>
+            <span>{cashScope === 'all' ? 'Saldo em Caixa' : 'Saldo do Dia'}</span>
             <Wallet size={14} className="text-mq-gold" />
           </div>
           <p
             data-testid="cash-summary-balance"
             className="mt-1 font-mono text-base font-semibold text-mq-gold tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(summary?.balance ?? 0)}
+            {loading ? '—' : formatPriceBRL(activeBalance)}
           </p>
+          {cashScope === 'all' && !loading && (
+            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
+              Hoje: {formatPriceBRL(dailySummary.balance)}
+            </p>
+          )}
         </article>
 
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
@@ -578,9 +701,60 @@ export function AdminCashFlowView({
             data-testid="cash-summary-pending"
             className="mt-1 font-mono text-base font-semibold text-amber-300 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(summary?.pendingTotal ?? 0)}
+            {loading ? '—' : formatPriceBRL(activePending)}
           </p>
+          {cashScope === 'all' && !loading && (
+            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
+              Valores pendentes em aberto
+            </p>
+          )}
         </article>
+      </section>
+
+      {/* Espaço Reservado: Receita Prevista da Agenda (NÃO integrada ao saldo do caixa) */}
+      <section
+        aria-label="Receita prevista da agenda"
+        data-testid="cash-forecast-revenue-card"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-black px-3.5 py-2"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
+            <TrendingUp size={15} aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h2 className="text-xs font-semibold text-mq-white">
+                Receita prevista
+              </h2>
+              <span className="text-[10px] text-mq-muted">
+                Previsão da agenda · não somada ao saldo do caixa
+              </span>
+            </div>
+            <p
+              data-testid="cash-forecast-last-date"
+              className="mt-0.5 truncate text-[11px] text-mq-muted tabular-nums"
+            >
+              {forecastSummary.lastAppointmentDate ? (
+                <>
+                  Até{' '}
+                  <strong className="font-mono text-mq-white">
+                    {formatDateBR(forecastSummary.lastAppointmentDate)}
+                  </strong>{' '}
+                  · {forecastSummary.appointmentsCount} agendamento(s) ativo(s)
+                </>
+              ) : (
+                'Nenhum agendamento ativo previsto na agenda'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <p
+          data-testid="cash-forecast-revenue"
+          className="shrink-0 font-mono text-base font-semibold text-mq-gold tabular-nums lg:text-lg"
+        >
+          {loading ? '—' : formatPriceBRL(forecastSummary.forecastRevenue)}
+        </p>
       </section>
 
       {/* Conciliação Contábil por Meio de Pagamento */}
@@ -591,7 +765,9 @@ export function AdminCashFlowView({
       >
         <div className="flex items-center gap-1.5 font-semibold text-mq-gold">
           <Landmark size={13} className="shrink-0" aria-hidden="true" />
-          <span>Conciliação ({formatDateBR(selectedDate)}):</span>
+          <span>
+            Conciliação ({cashScope === 'all' ? 'Caixa Completo' : formatDateBR(selectedDate)}):
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-mq-white">
           <span>
@@ -617,7 +793,10 @@ export function AdminCashFlowView({
         <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 sm:grid-cols-4">
           {(
             [
-              { id: 'statement', label: 'Livro Diário' },
+              {
+                id: 'statement',
+                label: cashScope === 'all' ? 'Extrato Geral' : 'Livro Diário',
+              },
               { id: 'payments', label: 'Recebimentos' },
               { id: 'manual', label: 'Lançamentos' },
               { id: 'pendencies', label: 'Pendências e A Receber' },

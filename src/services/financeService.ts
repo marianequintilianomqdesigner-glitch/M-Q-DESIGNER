@@ -18,9 +18,12 @@ import type {
 } from '../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
+  computeConsolidatedCashSummary,
   computeDailyCashSummary,
+  computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
+  filterNonMirroredCashTransactions,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -28,8 +31,10 @@ import {
   type AdminPendencyItem,
   type CashTransactionRecord,
   type ClientNoteRecord,
+  type ConsolidatedCashSummary,
   type CrmClientSummary,
   type DailyCashSummary,
+  type ForecastRevenueSummary,
   type PaymentRecord,
   type UpcomingDeferredPaymentItem,
 } from '../utils/crmFinance';
@@ -46,7 +51,10 @@ import {
   type NotificationEventRecord,
   type PreRegisteredClientRecord,
 } from '../utils/scheduling';
-import { markPreviewAppointmentCompleted } from './appointmentsService';
+import {
+  getPreviewAppointmentsSnapshot,
+  markPreviewAppointmentCompleted,
+} from './appointmentsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 
 const CACHE_DASHBOARD = 'finance:dashboard';
@@ -110,6 +118,8 @@ export interface AdminClientDetailPayload {
 export interface AdminCashFlowPayload {
   readonly date: string;
   readonly dailySummary: DailyCashSummary;
+  readonly overallSummary: ConsolidatedCashSummary;
+  readonly forecastSummary: ForecastRevenueSummary;
   readonly transactions: CashTransactionRecord[];
   readonly payments: PaymentRecord[];
   readonly appointments: AppointmentRecord[];
@@ -200,6 +210,10 @@ export interface DeferredPaymentSettleResult {
 
 export function invalidateFinanceCaches(): void {
   invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
 }
 
 export function peekCachedAdminDashboard(): AdminDashboardPayload | undefined {
@@ -703,12 +717,17 @@ function buildPreviewDashboard(): AdminDashboardPayload {
     }
   }
 
+  const dedupedPreviewTx = filterNonMirroredCashTransactions(
+    st.transactions,
+    st.payments,
+  );
+
   let todayCashIn = 0;
   let todayCashOut = 0;
   let weekCashIn = 0;
   let weekCashOut = 0;
 
-  for (const tx of st.transactions) {
+  for (const tx of dedupedPreviewTx) {
     const inWeek =
       tx.transactionDate >= weekRange.startIso &&
       tx.transactionDate <= weekRange.endIso;
@@ -823,6 +842,15 @@ function buildPreviewClientDetail(clientId: string): AdminClientDetailPayload {
 
 function buildPreviewCashFlow(dateIso: string): AdminCashFlowPayload {
   const st = ensurePreviewState();
+  const mergedAppointmentsById = new Map<string, AppointmentRecord>();
+  for (const apt of st.appointments) {
+    mergedAppointmentsById.set(apt.id, apt);
+  }
+  for (const apt of getPreviewAppointmentsSnapshot()) {
+    mergedAppointmentsById.set(apt.id, apt);
+  }
+  const mergedAppointments = Array.from(mergedAppointmentsById.values());
+
   return {
     date: dateIso,
     dailySummary: computeDailyCashSummary(
@@ -830,9 +858,14 @@ function buildPreviewCashFlow(dateIso: string): AdminCashFlowPayload {
       st.payments,
       dateIso,
     ),
+    overallSummary: computeConsolidatedCashSummary(
+      st.transactions,
+      st.payments,
+    ),
+    forecastSummary: computeForecastRevenueSummary(mergedAppointments),
     transactions: [...st.transactions],
     payments: [...st.payments],
-    appointments: [...st.appointments],
+    appointments: mergedAppointments,
   };
 }
 
@@ -1267,6 +1300,8 @@ export async function fetchAdminCashFlow(
         ok?: boolean;
         date?: string;
         dailySummary?: DailyCashSummary;
+        overallSummary?: ConsolidatedCashSummary;
+        forecastSummary?: ForecastRevenueSummary;
         transactions?: CashTransactionRecord[];
         payments?: PaymentRecord[];
         appointments?: RawApiAppointment[];
@@ -1279,12 +1314,20 @@ export async function fetchAdminCashFlow(
           ),
         );
       }
+      const transactions = data.transactions ?? [];
+      const payments = data.payments ?? [];
+      const appointments = (data.appointments ?? []).map(mapRawAppointment);
       return {
         date: data.date ?? dateIso,
         dailySummary: data.dailySummary,
-        transactions: data.transactions ?? [],
-        payments: data.payments ?? [],
-        appointments: (data.appointments ?? []).map(mapRawAppointment),
+        overallSummary:
+          data.overallSummary ??
+          computeConsolidatedCashSummary(transactions, payments),
+        forecastSummary:
+          data.forecastSummary ?? computeForecastRevenueSummary(appointments),
+        transactions,
+        payments,
+        appointments,
       };
     },
     { ttlMs: 15_000, forceRefresh: options?.force },

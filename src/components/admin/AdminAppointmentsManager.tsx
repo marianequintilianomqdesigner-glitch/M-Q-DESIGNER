@@ -52,6 +52,7 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { computeForecastRevenueSummary } from '../../utils/crmFinance';
 import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -356,7 +357,6 @@ export function AdminAppointmentsManager({
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
-    let activeRevenue = 0;
 
     for (const item of appointments) {
       if (item.status === 'pending') pendingCount += 1;
@@ -367,12 +367,17 @@ export function AdminAppointmentsManager({
       ) {
         todayCount += 1;
       }
-      if (['pending', 'confirmed', 'completed'].includes(item.status)) {
-        activeRevenue += item.price;
-      }
     }
 
-    return { pendingCount, confirmedCount, todayCount, activeRevenue };
+    const forecast = computeForecastRevenueSummary(appointments);
+
+    return {
+      pendingCount,
+      confirmedCount,
+      todayCount,
+      activeRevenue: forecast.forecastRevenue,
+      lastAppointmentDate: forecast.lastAppointmentDate,
+    };
   }, [appointments, clock.todayIso]);
 
   const activeAgendaCount = useMemo(
@@ -877,9 +882,18 @@ export function AdminAppointmentsManager({
                 Hoje: <strong className="text-mq-white">{stats.todayCount}</strong> · Pend:{' '}
                 <strong className="text-mq-white">{stats.pendingCount}</strong> · Conf:{' '}
                 <strong className="text-mq-white">{stats.confirmedCount}</strong> ·{' '}
-                <strong className="text-mq-gold">
+                <strong
+                  data-testid="agenda-forecast-revenue"
+                  className="text-mq-gold"
+                >
                   {formatPriceBRL(stats.activeRevenue)}
                 </strong>
+                {stats.lastAppointmentDate && (
+                  <span className="text-mq-muted">
+                    {' '}
+                    · até {formatDateBR(stats.lastAppointmentDate)}
+                  </span>
+                )}
               </p>
             </div>
           </div>
