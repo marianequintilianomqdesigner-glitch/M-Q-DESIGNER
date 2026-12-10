@@ -250,10 +250,13 @@ async function handleAdminFinance(
         supabaseAdmin
           .from('payments')
           .select(
-            'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+            'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
           )
-          .gte('paid_at', `${weekRange.startIso}T00:00:00.000Z`)
-          .order('paid_at', { ascending: false })
+          // Pagamentos recebidos na semana + pagamentos em outra data ainda abertos
+          .or(
+            `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending)`,
+          )
+          .order('paid_at', { ascending: false, nullsFirst: false })
           .limit(300),
         supabaseAdmin
           .from('cash_transactions')
@@ -326,7 +329,8 @@ async function handleAdminFinance(
         amountPaid: Number(p.amount_paid) || 0,
         amountPending: Number(p.amount_pending) || 0,
         notes: p.notes ?? '',
-        paidAt: p.paid_at,
+        paidAt: p.paid_at ?? null,
+        dueDate: p.due_date ?? null,
       }));
 
       const paymentByAppointment = new Map<
@@ -339,10 +343,13 @@ async function handleAdminFinance(
           paid: 0,
           pending: 0,
         };
-        if (pay.status === 'paid') {
+        // Caixa: considera dinheiro recebido, não o status do pagamento.
+        if (pay.amountPaid > 0) {
           curr.paid = roundMoney(curr.paid + pay.amountPaid);
         }
-        curr.pending = roundMoney(curr.pending + pay.amountPending);
+        if (pay.status === 'pending') {
+          curr.pending = roundMoney(curr.pending + pay.amountPending);
+        }
         paymentByAppointment.set(pay.appointmentId, curr);
       }
 
@@ -387,20 +394,30 @@ async function handleAdminFinance(
       let weekPending = 0;
 
       for (const pay of payments) {
-        const payIso = toIsoDateOnly(pay.paidAt);
-        const isToday = payIso === todayIso;
-        const inWeek = payIso >= weekRange.startIso && payIso <= weekRange.endIso;
-        if (pay.status === 'paid') {
+        if (pay.status === 'refunded') continue;
+
+        // Receita: só dinheiro que realmente entrou (paid_at preenchido).
+        const payIso = pay.paidAt ? toIsoDateOnly(pay.paidAt) : '';
+        if (payIso && pay.amountPaid > 0) {
+          const isToday = payIso === todayIso;
+          const inWeek = payIso >= weekRange.startIso && payIso <= weekRange.endIso;
           if (inWeek) weekPaymentsRevenue += pay.amountPaid;
           if (isToday) {
             todayRevenue += pay.amountPaid;
             todayPaymentsCount += 1;
           }
         }
-        if (pay.status === 'paid' || pay.status === 'pending') {
-          if (inWeek) weekPending += pay.amountPending;
-          if (isToday) {
-            todayPending += pay.amountPending;
+
+        // Pendência: valor combinado, pela data de vencimento. Nunca por paid_at.
+        if (pay.status === 'pending' && pay.amountPending > 0) {
+          const dueIso = pay.dueDate ? toIsoDateOnly(pay.dueDate) : '';
+          if (dueIso === todayIso) todayPending += pay.amountPending;
+          if (
+            dueIso &&
+            dueIso >= weekRange.startIso &&
+            dueIso <= weekRange.endIso
+          ) {
+            weekPending += pay.amountPending;
           }
         }
       }
@@ -712,9 +729,9 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('payments')
             .select(
-              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
-            .order('paid_at', { ascending: false })
+            .order('paid_at', { ascending: false, nullsFirst: false })
             .limit(200),
           fetchAppointmentsResilient(supabaseAdmin, { limit: 150 }),
           supabaseAdmin
@@ -787,7 +804,8 @@ async function handleAdminFinance(
           amountPaid: Number(p.amount_paid) || 0,
           amountPending: Number(p.amount_pending) || 0,
           notes: p.notes ?? '',
-          paidAt: p.paid_at,
+          paidAt: p.paid_at ?? null,
+          dueDate: p.due_date ?? null,
         };
       });
 
@@ -816,9 +834,9 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('payments')
             .select(
-              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
-            .order('paid_at', { ascending: false })
+            .order('paid_at', { ascending: false, nullsFirst: false })
             .limit(1500),
           supabaseAdmin
             .from('cash_transactions')
@@ -880,7 +898,8 @@ async function handleAdminFinance(
           status: p.status as PaymentStatus,
           amountPaid: Number(p.amount_paid) || 0,
           amountPending: Number(p.amount_pending) || 0,
-          paidAt: p.paid_at,
+          paidAt: p.paid_at ?? null,
+          dueDate: p.due_date ?? null,
         };
       });
 

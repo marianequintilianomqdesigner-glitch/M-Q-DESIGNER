@@ -208,7 +208,10 @@ export function AdminCashFlowView({
   const settledPaymentsCount = useMemo(
     () =>
       (payload?.payments ?? []).filter(
-        (p) => p.status === 'paid' && toStudioIsoDate(p.paidAt) === selectedDate,
+        (p) =>
+          p.amountPaid > 0 &&
+          Boolean(p.paidAt) &&
+          toStudioIsoDate(p.paidAt) === selectedDate,
       ).length,
     [payload?.payments, selectedDate],
   );

@@ -617,7 +617,8 @@ export interface Database {
           amount_paid: number;
           amount_pending: number;
           notes: string | null;
-          paid_at: string;
+          paid_at: string | null;
+          due_date: string | null;
         },
         {
           id?: string;
@@ -629,7 +630,8 @@ export interface Database {
           amount_paid: number;
           amount_pending?: number;
           notes?: string | null;
-          paid_at?: string;
+          paid_at?: string | null;
+          due_date?: string | null;
         }
       >;
       cash_transactions: TableSchema<

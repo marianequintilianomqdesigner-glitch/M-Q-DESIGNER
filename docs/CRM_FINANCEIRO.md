@@ -140,8 +140,8 @@ Retorno (`jsonb`):
 
 Regras:
 
-- `total_revenue`: soma de `amount_paid` com `status='paid'` no período de `paid_at`.
-- `total_pending`: soma de `amount_pending` com `status='pending'`.
+- `total_revenue`: soma de `amount_paid` no período de `paid_at`. `paid_at` nulo significa que nada entrou (pagamento em outra data).
+- `total_pending`: soma de `amount_pending` com `status='pending'`, no período de `due_date` (data combinada).
 - `completed_appointments`: atendimentos cujo fim já passou.
 - `cash_balance`: `income − expense` em `transaction_date`.
 

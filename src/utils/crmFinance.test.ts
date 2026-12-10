@@ -145,7 +145,7 @@ test('computeDailyCashSummary aggregates payments, manual incomes, expenses and 
       clientId: 'cli-1',
       method: 'pix',
       paymentType: 'partial',
-      status: 'paid',
+      status: 'pending',
       amountPaid: 80,
       amountPending: 100,
       notes: '',

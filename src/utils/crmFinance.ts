@@ -88,7 +88,9 @@ export interface PaymentRecord {
   readonly amountPaid: number;
   readonly amountPending: number;
   readonly notes: string;
-  readonly paidAt: string;
+  /** Nulo enquanto nenhum dinheiro entrou (pagamento em outra data). */
+  readonly paidAt: string | null;
+  readonly dueDate?: string | null;
 }
 
 export interface CashTransactionRecord {
@@ -369,12 +371,19 @@ export function computeDailyCashSummary(
   let pendingTotal = 0;
 
   for (const pay of payments) {
-    const payDateIso = toStudioIsoDate(pay.paidAt);
-    if (payDateIso !== targetDateIso) continue;
-    if (pay.status === 'paid') {
-      paymentsIncome += Number(pay.amountPaid) || 0;
+    if (pay.status === 'refunded') continue;
+
+    // Dinheiro que entrou: só conta quando existe paid_at e valor recebido.
+    // Um sinal/parcial entra no caixa na data em que foi recebido.
+    if (pay.paidAt && pay.amountPaid > 0) {
+      const payDateIso = toStudioIsoDate(pay.paidAt);
+      if (payDateIso === targetDateIso) {
+        paymentsIncome += Number(pay.amountPaid) || 0;
+      }
     }
-    if (pay.status === 'paid' || pay.status === 'pending') {
+
+    // A receber: valor combinado, sem data de recebimento.
+    if (pay.status === 'pending') {
       pendingTotal += Number(pay.amountPending) || 0;
     }
   }
@@ -746,19 +755,24 @@ export function buildAccountingLedgerCsv(
 
   for (const p of payments) {
     if (p.status === 'refunded') continue;
-    const dateIso = toStudioIsoDate(p.paidAt);
+    // Sem paid_at não entrou dinheiro: usa a data combinada (due_date).
+    const dateIso = p.paidAt
+      ? toStudioIsoDate(p.paidAt)
+      : p.dueDate
+        ? toStudioIsoDate(p.dueDate)
+        : '';
     if (filterDateIso && dateIso !== filterDateIso) continue;
     entries.push({
       dateIso,
-      sortKey: p.paidAt,
+      sortKey: p.paidAt ?? `${dateIso}T00:00:00.000Z`,
       protocol: p.bookingCode ? `#${p.bookingCode}` : `PG-${p.id.slice(0, 8).toUpperCase()}`,
       nature: 'Receita',
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} - ${p.serviceName ?? 'Atendimento'}`,
       methodLabel: PAYMENT_METHOD_LABELS[p.method],
-      credit: p.status === 'paid' ? roundMoney(p.amountPaid) : 0,
+      credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
       debit: 0,
-      receivable: roundMoney(p.amountPending),
+      receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
     });
   }
 

@@ -581,11 +581,15 @@ export function buildCashFlowLedgerPdfSpec(
 
   for (const p of params.payments) {
     if (p.status === 'refunded') continue;
-    const dateIso = toStudioIsoDate(p.paidAt);
+    const dateIso = p.paidAt
+      ? toStudioIsoDate(p.paidAt)
+      : p.dueDate
+        ? toStudioIsoDate(p.dueDate)
+        : '';
     if (filterDate && dateIso !== filterDate) continue;
     entries.push({
       dateIso,
-      sortKey: p.paidAt,
+      sortKey: p.paidAt ?? `${dateIso}T00:00:00.000Z`,
       protocol: p.bookingCode
         ? `#${p.bookingCode}`
         : `PG-${p.id.slice(0, 8).toUpperCase()}`,
@@ -593,9 +597,9 @@ export function buildCashFlowLedgerPdfSpec(
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} — ${p.serviceName ?? 'Atendimento'}`,
       methodLabel: PAYMENT_METHOD_LABELS[p.method],
-      credit: p.status === 'paid' ? roundMoney(p.amountPaid) : 0,
+      credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
       debit: 0,
-      receivable: roundMoney(p.amountPending),
+      receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
     });
   }
 

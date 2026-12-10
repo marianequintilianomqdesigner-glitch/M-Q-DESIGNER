@@ -562,8 +562,10 @@ function buildPreviewDashboard(): AdminDashboardPayload {
   for (const p of st.payments) {
     if (!p.appointmentId || p.status === 'refunded') continue;
     const curr = payByApt.get(p.appointmentId) ?? { paid: 0, pending: 0 };
-    if (p.status === 'paid') curr.paid = roundMoney(curr.paid + p.amountPaid);
-    curr.pending = roundMoney(curr.pending + p.amountPending);
+    if (p.amountPaid > 0) curr.paid = roundMoney(curr.paid + p.amountPaid);
+    if (p.status === 'pending') {
+      curr.pending = roundMoney(curr.pending + p.amountPending);
+    }
     payByApt.set(p.appointmentId, curr);
   }
 
@@ -594,18 +596,22 @@ function buildPreviewDashboard(): AdminDashboardPayload {
   let weekPending = 0;
 
   for (const p of st.payments) {
-    const pIso = toStudioIsoDate(p.paidAt);
+    if (p.status === 'refunded') continue;
+    const pIso = p.paidAt ? toStudioIsoDate(p.paidAt) : '';
     const inWeek = pIso >= weekRange.startIso && pIso <= weekRange.endIso;
-    if (p.status === 'paid') {
+    if (pIso && p.amountPaid > 0) {
       if (inWeek) weekPayRev += p.amountPaid;
       if (pIso === todayIso) {
         todayPayRev += p.amountPaid;
         todayPayCount += 1;
       }
     }
-    if (p.status === 'paid' || p.status === 'pending') {
-      if (inWeek) weekPending += p.amountPending;
-      if (pIso === todayIso) todayPending += p.amountPending;
+    if (p.status === 'pending') {
+      const dueIso = p.dueDate ? toStudioIsoDate(p.dueDate) : '';
+      if (dueIso && dueIso >= weekRange.startIso && dueIso <= weekRange.endIso) {
+        weekPending += p.amountPending;
+      }
+      if (dueIso && dueIso === todayIso) todayPending += p.amountPending;
     }
   }
 
@@ -673,12 +679,12 @@ function buildPreviewCrm(): AdminCrmPayload {
     const notesCount = st.notes.filter((n) => n.clientId === c.id).length;
     const totalSpent = roundMoney(
       pays
-        .filter((p) => p.status === 'paid')
+        .filter((p) => p.status !== 'refunded')
         .reduce((acc, p) => acc + p.amountPaid, 0),
     );
     const totalPending = roundMoney(
       pays
-        .filter((p) => p.status === 'paid' || p.status === 'pending')
+        .filter((p) => p.status === 'pending')
         .reduce((acc, p) => acc + p.amountPending, 0),
     );
     const completedDates = apts
@@ -717,7 +723,7 @@ function buildPreviewClientDetail(clientId: string): AdminClientDetailPayload {
       .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate)),
     payments: st.payments
       .filter((p) => p.clientId === client.id)
-      .sort((a, b) => b.paidAt.localeCompare(a.paidAt)),
+      .sort((a, b) => (b.paidAt ?? '').localeCompare(a.paidAt ?? '')),
     notes: st.notes
       .filter((n) => n.clientId === client.id)
       .sort((a, b) => {
@@ -1375,7 +1381,7 @@ export async function fetchClientPaidReceipts(options?: {
           status: 'paid' as const,
           amountPaid: p.amountPaid,
           amountPending: p.amountPending,
-          paidAt: p.paidAt,
+          paidAt: p.paidAt ?? '',
           serviceName: apt?.serviceName ?? p.serviceName ?? 'Atendimento',
           scheduledDate: apt?.scheduledDate ?? '',
           startTime: apt?.startTime ?? '',

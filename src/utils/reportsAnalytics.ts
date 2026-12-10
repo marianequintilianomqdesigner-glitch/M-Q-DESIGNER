@@ -42,7 +42,9 @@ export interface ReportPaymentInput {
   readonly status: PaymentStatus;
   readonly amountPaid: number;
   readonly amountPending: number;
-  readonly paidAt: string;
+  /** Nulo quando o dinheiro ainda não entrou (pagamento em outra data). */
+  readonly paidAt: string | null;
+  readonly dueDate?: string | null;
 }
 
 export interface ReportCashInput {
@@ -274,9 +276,16 @@ export function aggregateConsolidatedReport(
       return cmp !== 0 ? cmp : b.startTime.localeCompare(a.startTime);
     });
 
-  const filteredPayments = input.payments.filter((pay) =>
-    inRange(toIsoDay(pay.paidAt)),
-  );
+  // Recebido usa paid_at. A receber usa due_date. Nunca mistura os dois.
+  const filteredPayments = input.payments.filter((pay) => {
+    if (pay.status === 'refunded') return false;
+    const refDay = pay.paidAt
+      ? toIsoDay(pay.paidAt)
+      : pay.dueDate
+        ? toIsoDay(pay.dueDate)
+        : '';
+    return refDay ? inRange(refDay) : false;
+  });
 
   const filteredCash = input.cashTransactions.filter((tx) =>
     inRange(toIsoDay(tx.transactionDate)),
@@ -303,11 +312,12 @@ export function aggregateConsolidatedReport(
 
   for (const pay of filteredPayments) {
     if (pay.status === 'refunded') continue;
-    const paidDay = toIsoDay(pay.paidAt);
+    const paidDay = pay.paidAt ? toIsoDay(pay.paidAt) : '';
     const amountPaid = Math.max(0, Number(pay.amountPaid) || 0);
     const amountPending = Math.max(0, Number(pay.amountPending) || 0);
 
-    if (pay.status === 'paid' && amountPaid > 0) {
+    // Receita só com data de recebimento. Sinal e parcial entram no caixa.
+    if (paidDay && amountPaid > 0) {
       totalPaymentsRevenue = roundMoney(totalPaymentsRevenue + amountPaid);
       const bucket = findBucketForDate(paidDay);
       if (bucket) {
@@ -326,11 +336,11 @@ export function aggregateConsolidatedReport(
         pending: 0,
         methods: new Set<PaymentMethod>(),
       };
-      if (pay.status === 'paid') {
+      if (amountPaid > 0) {
         curr.paid = roundMoney(curr.paid + amountPaid);
         curr.methods.add(pay.method);
       }
-      if (pay.status === 'paid' || pay.status === 'pending') {
+      if (pay.status === 'pending') {
         curr.pending = roundMoney(curr.pending + amountPending);
       }
       paymentsByApt.set(pay.appointmentId, curr);

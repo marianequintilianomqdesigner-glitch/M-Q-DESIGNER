@@ -258,7 +258,7 @@ describe('Motor de Especificação PDF Profissional (Todos os Compartimentos)', 
             status: samplePayment.status,
             amountPaid: samplePayment.amountPaid,
             amountPending: samplePayment.amountPending,
-            paidAt: samplePayment.paidAt,
+            paidAt: samplePayment.paidAt ?? '',
           },
         ],
         cashTransactions: [

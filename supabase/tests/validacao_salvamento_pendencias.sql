@@ -142,6 +142,13 @@ select public.admin_resolve_service_pendency(
   current_date + 3, 'Teste de pagamento em outra data'
 ) as fechamento;
 
+-- Pagamento em outra data não pode ter data de recebimento
+select
+  (select paid_at from public.payments where appointment_id =
+    (select id from public.appointments where booking_code = 'MQ-TEST-PEND')) as paid_at_em_outra_data,
+  (select count(*) from public.cash_transactions
+    where created_at > now() - interval '1 minute') as lancamentos_de_caixa;
+
 -- Liquida com pix
 select public.admin_settle_deferred_payment(
   (select id from public.payments where appointment_id =
@@ -158,6 +165,8 @@ select
     (select id from public.appointments where booking_code = 'MQ-TEST-PEND')) as pagamento_status,
   (select count(*) from public.payment_receipts where payment_id =
     (select id from public.payments where appointment_id =
-      (select id from public.appointments where booking_code = 'MQ-TEST-PEND'))) as recibos;
+      (select id from public.appointments where booking_code = 'MQ-TEST-PEND'))) as recibos,
+  (select paid_at is not null from public.payments where appointment_id =
+    (select id from public.appointments where booking_code = 'MQ-TEST-PEND')) as paid_at_apos_liquidar;
 
 rollback;
