@@ -1621,10 +1621,11 @@ export function AdminAppointmentsManager({
                                     onClick={() => {
                                       void handleDelete(item);
                                     }}
-                                    aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
-                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                                    aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
+                                    title="Excluir da agenda e preservar em Arquivos"
+                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
                                   >
-                                    Excluir
+                                    Excluir e Arquivar
                                   </button>
                                   <button
                                     type="button"
@@ -1640,7 +1641,8 @@ export function AdminAppointmentsManager({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => setConfirmDeleteId(item.id)}
-                                  aria-label={`Excluir reserva ${item.serviceName}`}
+                                  title="Excluir e Arquivar"
+                                  aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
                                   className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
                                 >
                                   <Trash2 size={12} aria-hidden="true" />
@@ -1771,10 +1773,11 @@ export function AdminAppointmentsManager({
                                 onClick={() => {
                                   void handleDelete(item);
                                 }}
-                                aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
-                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                                aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
+                                title="Excluir da agenda e preservar em Arquivos"
+                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
                               >
-                                Excluir
+                                Excluir e Arquivar
                               </button>
                               <button
                                 type="button"
@@ -1790,7 +1793,8 @@ export function AdminAppointmentsManager({
                               type="button"
                               disabled={isBusy}
                               onClick={() => setConfirmDeleteId(item.id)}
-                              aria-label={`Excluir reserva ${item.serviceName}`}
+                              title="Excluir e Arquivar"
+                              aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
                             >
                               <Trash2 size={13} aria-hidden="true" />

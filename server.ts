@@ -13,6 +13,7 @@ import preRegCreateTokenHandler from './api/pre-registration/create-token.ts';
 import preRegValidateHandler from './api/pre-registration/validate.ts';
 import preRegCompleteHandler from './api/pre-registration/complete.ts';
 import pushDispatchHandler from './api/push/dispatch.ts';
+import accountDeleteHandler from './api/account/delete.ts';
 import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -67,6 +68,9 @@ async function startServer() {
   });
   app.all('/api/push/dispatch', async (req, res) => {
     await pushDispatchHandler(req, res);
+  });
+  app.all('/api/account/delete', async (req, res) => {
+    await accountDeleteHandler(req, res);
   });
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html

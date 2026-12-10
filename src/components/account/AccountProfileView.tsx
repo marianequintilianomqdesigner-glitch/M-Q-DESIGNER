@@ -43,19 +43,22 @@ export function AccountProfileView({
   const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteConfirmedCheck, setDeleteConfirmedCheck] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(
     null,
   );
 
-  // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil.
+  // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil + Supabase Auth.
   const handleDeleteAccount = async () => {
     setDeletingAccount(true);
     setDeleteAccountError(null);
     try {
       const result = await deleteMyAccount(
         user.id,
-        'Solicitação da própria cliente (LGPD)',
+        deleteReason.trim() || 'Solicitação da própria cliente (LGPD)',
       );
       if (!result.ok) {
         setDeleteAccountError(
@@ -255,63 +258,179 @@ export function AccountProfileView({
               </div>
 
               {!isStaff && (
-                <div className="mt-3 rounded-lg border border-red-400/35 bg-red-950/20 p-3">
-                  <p className="text-[11px] font-semibold text-red-200">
-                    Excluir minha conta (LGPD)
-                  </p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-                    Seus dados pessoais são apagados. O histórico de atendimentos
-                    fica guardado de forma anonimizada.
-                  </p>
-
-                  {deleteAccountError ? (
-                    <p className="mt-1.5 text-[11px] text-red-200">
-                      {deleteAccountError}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/35 bg-red-950/20 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-red-200">
+                      Privacidade e Exclusão de Conta (LGPD)
                     </p>
-                  ) : null}
-
-                  {deleteAccountOpen ? (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        data-testid="confirm-delete-account-btn"
-                        disabled={deletingAccount}
-                        onClick={() => {
-                          void handleDeleteAccount();
-                        }}
-                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-red-500 px-3 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                        <span>
-                          {deletingAccount ? 'Excluindo...' : 'Confirmar exclusão'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={deletingAccount}
-                        onClick={() => setDeleteAccountOpen(false)}
-                        className="inline-flex h-9 items-center justify-center rounded-lg border border-mq-border px-3 text-[11px] font-semibold text-mq-white disabled:opacity-50"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="open-delete-account-btn"
-                      onClick={() => setDeleteAccountOpen(true)}
-                      className="mt-2 inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-red-400/45 px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/50"
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                      <span>Excluir conta</span>
-                    </button>
-                  )}
+                    <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
+                      Apague definitivamente seus dados pessoais preservando o
+                      histórico anonimizado.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="open-delete-account-btn"
+                    onClick={() => {
+                      setDeleteAccountError(null);
+                      setDeleteStep(1);
+                      setDeleteConfirmedCheck(false);
+                      setDeleteReason('');
+                      setDeleteAccountOpen(true);
+                    }}
+                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/50 bg-mq-black px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/60"
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>Excluir minha conta e apagar meus dados</span>
+                  </button>
                 </div>
               )}
             </div>
           )}
         </div>
       </div>
+
+      {/* Modal de confirmação em 2 etapas para exclusão definitiva LGPD */}
+      {deleteAccountOpen && !isStaff && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-xs"
+          onClick={() => {
+            if (!deletingAccount) setDeleteAccountOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lgpd-delete-modal-title"
+            data-testid="lgpd-delete-account-modal"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-red-400/45 bg-mq-charcoal text-mq-white shadow-2xl"
+          >
+            <div className="border-b border-mq-border bg-mq-black px-5 py-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-red-300">
+                Etapa {deleteStep} de 2 · Conformidade LGPD
+              </p>
+              <h2
+                id="lgpd-delete-modal-title"
+                className="mt-1 font-display text-lg font-semibold text-mq-white"
+              >
+                Excluir minha conta e apagar meus dados
+              </h2>
+            </div>
+
+            <div className="space-y-3 px-5 py-4 text-xs leading-relaxed">
+              {deleteAccountError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-400/50 bg-red-950/50 px-3 py-2 text-red-200"
+                >
+                  {deleteAccountError}
+                </div>
+              )}
+
+              {deleteStep === 1 ? (
+                <>
+                  <p className="text-mq-white/90">
+                    Ao confirmar a exclusão definitiva, todos os seus dados
+                    pessoais identificáveis (nome, e-mail, CPF, telefone e
+                    credenciais de acesso) serão apagados de forma irreversível.
+                  </p>
+                  <p className="rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-2 text-mq-white/90">
+                    Para fins fiscais e operacionais previstos na LGPD, o
+                    estúdio manterá apenas um registro anônimo dos atendimentos
+                    realizados, sem qualquer vínculo com sua identidade.
+                  </p>
+                  <div>
+                    <label
+                      htmlFor="lgpd-delete-reason"
+                      className="block text-[11px] font-medium text-mq-muted"
+                    >
+                      Motivo da solicitação (opcional)
+                    </label>
+                    <input
+                      id="lgpd-delete-reason"
+                      type="text"
+                      maxLength={180}
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="Ex.: Não utilizo mais o aplicativo"
+                      className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-mq-white/90">
+                    Esta ação não pode ser desfeita. Sua sessão será encerrada
+                    imediatamente e será necessário criar uma nova conta caso
+                    deseje agendar novamente no futuro.
+                  </p>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
+                    <input
+                      type="checkbox"
+                      data-testid="lgpd-delete-confirm-checkbox"
+                      checked={deleteConfirmedCheck}
+                      onChange={(e) =>
+                        setDeleteConfirmedCheck(e.target.checked)
+                      }
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
+                    />
+                    <span className="text-xs text-mq-white">
+                      Confirmo que desejo excluir definitivamente minha conta e
+                      apagar todos os meus dados pessoais.
+                    </span>
+                  </label>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-5 py-3">
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => {
+                  if (deleteStep === 2) {
+                    setDeleteStep(1);
+                  } else {
+                    setDeleteAccountOpen(false);
+                  }
+                }}
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-white disabled:opacity-50"
+              >
+                {deleteStep === 2 ? 'Voltar' : 'Cancelar'}
+              </button>
+
+              {deleteStep === 1 ? (
+                <button
+                  type="button"
+                  data-testid="lgpd-delete-next-step-btn"
+                  onClick={() => setDeleteStep(2)}
+                  className="inline-flex h-9 items-center justify-center rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                >
+                  Continuar para confirmação
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="confirm-delete-account-btn"
+                  disabled={deletingAccount || !deleteConfirmedCheck}
+                  onClick={() => {
+                    void handleDeleteAccount();
+                  }}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>
+                    {deletingAccount
+                      ? 'Excluindo...'
+                      : 'Confirmar exclusão definitiva'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <TermsModal
         isOpen={termsModalOpen}

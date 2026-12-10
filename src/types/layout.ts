@@ -22,6 +22,8 @@ export type AppNavId =
   | 'servicos'
   | 'agendar'
   | 'reservas'
+  | 'notificacoes'
+  | 'arquivos'
   | 'perfil'
   | 'admin-dashboard'
   | 'admin-agenda'
@@ -42,6 +44,8 @@ export type NavIconKey =
   | 'wallet'
   | 'scissors'
   | 'sliders'
+  | 'bell'
+  | 'archive'
   | 'users'
   | 'user'
   | 'shield';

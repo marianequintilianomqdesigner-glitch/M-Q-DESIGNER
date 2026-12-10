@@ -84,6 +84,24 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Consulte seus agendamentos, horários, status e preços.',
   },
   {
+    id: 'notificacoes',
+    label: 'Notificações',
+    path: '#notificacoes',
+    icon: 'bell',
+    showInMobileBottomBar: false,
+    stageLabel: 'Notificações',
+    summary: 'Histórico completo de avisos, confirmações e recibos.',
+  },
+  {
+    id: 'arquivos',
+    label: 'Arquivos',
+    path: '#arquivos',
+    icon: 'archive',
+    showInMobileBottomBar: false,
+    stageLabel: 'Meus Arquivos',
+    summary: 'Histórico arquivado de atendimentos concluídos e cancelados.',
+  },
+  {
     id: 'perfil',
     label: 'Conta',
     path: '#perfil',
@@ -153,6 +171,24 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Configure turnos, intervalos e regras de cancelamento.',
   },
   {
+    id: 'notificacoes',
+    label: 'Notificações',
+    path: '#notificacoes',
+    icon: 'bell',
+    showInMobileBottomBar: false,
+    stageLabel: 'Notificações',
+    summary: 'Central completa de eventos da agenda, pagamentos e alertas.',
+  },
+  {
+    id: 'arquivos',
+    label: 'Arquivos',
+    path: '#arquivos',
+    icon: 'archive',
+    showInMobileBottomBar: false,
+    stageLabel: 'Arquivos do Sistema',
+    summary: 'Histórico permanente, exclusões e dossiês anonimizados LGPD.',
+  },
+  {
     id: 'perfil',
     label: 'Conta',
     path: '#perfil',
@@ -180,6 +216,8 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
   ADMIN_NAV_SLOTS[6],
+  ADMIN_NAV_SLOTS[7],
+  ADMIN_NAV_SLOTS[8],
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
@@ -209,5 +247,7 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
   const direct = slots.find((slot) => slot.path === normalized);
   if (direct) return direct.id;
   if (normalized === '#conta') return 'perfil';
+  if (normalized === '#admin-notificacoes') return 'notificacoes';
+  if (normalized === '#admin-arquivos') return 'arquivos';
   return getDefaultSlotForRole(role);
 }

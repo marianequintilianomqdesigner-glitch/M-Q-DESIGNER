@@ -1,5 +1,6 @@
-import { bootstrapSupabaseClient } from '../lib/supabase';
+import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { matchesNotificationCategoryOption } from '../utils/archivesNotifications';
 
 /**
  * Camada única das RPCs de notificação do contrato:
@@ -77,6 +78,29 @@ export const EMPTY_NOTIFICATION_LIST: NotificationListResult = {
   totalUnreadCount: 0,
 };
 
+// Barramento leve para sincronizar badge da Sidebar, Topbar e telas em tempo real
+type NotificationsSyncListener = () => void;
+const syncListeners = new Set<NotificationsSyncListener>();
+
+export function subscribeNotificationsSync(
+  listener: NotificationsSyncListener,
+): () => void {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+export function emitNotificationsSync(): void {
+  for (const listener of syncListeners) {
+    try {
+      listener();
+    } catch {
+      // ignora erro isolado de ouvinte
+    }
+  }
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -93,25 +117,42 @@ function toNotificationItem(raw: unknown): NotificationItem {
   return {
     id: String(row.id ?? ''),
     recipientRole:
-      typeof row.recipient_role === 'string' ? row.recipient_role : 'client',
-    recipientUserId: toStringOrNull(row.recipient_user_id),
-    eventType: typeof row.event_type === 'string' ? row.event_type : 'event',
+      typeof row.recipient_role === 'string'
+        ? row.recipient_role
+        : typeof row.recipientRole === 'string'
+          ? row.recipientRole
+          : 'client',
+    recipientUserId: toStringOrNull(row.recipient_user_id ?? row.recipientUserId),
+    eventType:
+      typeof row.event_type === 'string'
+        ? row.event_type
+        : typeof row.eventType === 'string'
+          ? row.eventType
+          : 'general',
     category: typeof row.category === 'string' ? row.category : 'general',
     severity: typeof row.severity === 'string' ? row.severity : 'info',
     title: typeof row.title === 'string' ? row.title : 'Atualização',
     message: typeof row.message === 'string' ? row.message : '',
-    summaryShort: toStringOrNull(row.summary_short),
-    relatedEntityType: toStringOrNull(row.related_entity_type),
-    relatedEntityId: toStringOrNull(row.related_entity_id),
-    actionUrl: toStringOrNull(row.action_url),
+    summaryShort: toStringOrNull(row.summary_short ?? row.summaryShort),
+    relatedEntityType: toStringOrNull(
+      row.related_entity_type ?? row.relatedEntityType,
+    ),
+    relatedEntityId: toStringOrNull(
+      row.related_entity_id ?? row.relatedEntityId,
+    ),
+    actionUrl: toStringOrNull(row.action_url ?? row.actionUrl),
     metadata: Object.keys(metadata).length > 0 ? metadata : null,
-    isRead: Boolean(row.is_read),
-    readAt: toStringOrNull(row.read_at),
-    clearedFromPopover: Boolean(row.cleared_from_popover),
+    isRead: Boolean(row.is_read ?? row.isRead),
+    readAt: toStringOrNull(row.read_at ?? row.readAt),
+    clearedFromPopover: Boolean(
+      row.cleared_from_popover ?? row.clearedFromPopover,
+    ),
     createdAt:
       typeof row.created_at === 'string'
         ? row.created_at
-        : new Date().toISOString(),
+        : typeof row.createdAt === 'string'
+          ? row.createdAt
+          : new Date().toISOString(),
   };
 }
 
@@ -123,25 +164,41 @@ export function mapNotificationList(payload: unknown): NotificationListResult {
   const asNumber = (value: unknown, fallback: number): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 
+  const unreadFallback = items.filter((i) => !i.isRead).length;
+  const unreadPopoverFallback = items.filter(
+    (i) => !i.isRead && !i.clearedFromPopover,
+  ).length;
+
+  const unreadCount = asNumber(
+    data.unreadCount ?? data.unread_count,
+    unreadFallback,
+  );
+  const unreadPopoverCount = asNumber(
+    data.unreadPopoverCount ?? data.unread_popover_count,
+    unreadPopoverFallback,
+  );
+  const totalUnreadCount = asNumber(
+    data.totalUnreadCount ?? data.total_unread_count,
+    unreadCount,
+  );
+
   return {
     ok: data.ok === true,
     items,
     total: asNumber(data.total, items.length),
-    unreadCount: asNumber(data.unread_count, items.filter((i) => !i.isRead).length),
-    unreadPopoverCount: asNumber(
-      data.unread_popover_count,
-      items.filter((i) => !i.isRead && !i.clearedFromPopover).length,
-    ),
-    totalUnreadCount: asNumber(data.total_unread_count, 0),
+    unreadCount,
+    unreadPopoverCount,
+    totalUnreadCount,
   };
 }
 
 export function mapNotificationDetail(payload: unknown): NotificationDetailResult {
   const data = asRecord(payload);
-  const related = asRecord(data.related_data);
+  const related = asRecord(data.related_data ?? data.relatedData);
   const notification = data.notification
     ? toNotificationItem(data.notification)
     : undefined;
+  const rawActions = data.available_actions ?? data.availableActions;
 
   return {
     ok: data.ok === true,
@@ -149,11 +206,443 @@ export function mapNotificationDetail(payload: unknown): NotificationDetailResul
     message: typeof data.message === 'string' ? data.message : undefined,
     notification,
     relatedData: Object.keys(related).length > 0 ? related : undefined,
-    availableActions: Array.isArray(data.available_actions)
-      ? data.available_actions.filter(
-          (item): item is string => typeof item === 'string',
-        )
+    availableActions: Array.isArray(rawActions)
+      ? rawActions.filter((item): item is string => typeof item === 'string')
       : undefined,
+  };
+}
+
+// ============================================================================
+// Store determinístico para preview local (quando Supabase não está configurado)
+// ============================================================================
+
+interface PreviewNotificationEntry {
+  item: NotificationItem;
+  relatedData: Record<string, unknown>;
+  availableActions: string[];
+}
+
+const PREVIEW_STAFF_NOTIFICATIONS: PreviewNotificationEntry[] = [
+  {
+    item: {
+      id: 'notif-admin-1',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'new_booking',
+      category: 'bookings',
+      severity: 'success',
+      title: 'Novo agendamento confirmado',
+      message:
+        'Larissa Mendonça reservou Manutenção de Fibra e Nail Art para 12/12/2026 às 19:00 (#MQ-8419).',
+      summaryShort: 'Larissa Mendonça · 12/12 às 19:00 · R$ 165,00',
+      relatedEntityType: 'appointment',
+      relatedEntityId: 'apt-8419',
+      actionUrl: '/gestao-mq-privado/notificacoes/notif-admin-1',
+      metadata: {
+        booking_code: 'MQ-8419',
+        client_name: 'Larissa Mendonça',
+        service_name: 'Manutenção de Fibra e Nail Art',
+        scheduled_date: '2026-12-12',
+        start_time: '19:00',
+        end_time: '20:30',
+        period: 'night',
+        price: 165,
+        status: 'confirmed',
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+    },
+    relatedData: {
+      appointment: {
+        booking_code: 'MQ-8419',
+        service_name: 'Manutenção de Fibra e Nail Art',
+        scheduled_date: '2026-12-12',
+        start_time: '19:00',
+        end_time: '20:30',
+        period: 'night',
+        price: 165,
+        status: 'confirmed',
+      },
+      client: {
+        full_name: 'Larissa Mendonça',
+        phone: '(92) 99123-4455',
+      },
+      late_tolerance_minutes: 15,
+    },
+    availableActions: ['open_appointment', 'contact_whatsapp'],
+  },
+  {
+    item: {
+      id: 'notif-admin-2',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'payment_recorded',
+      category: 'payments',
+      severity: 'success',
+      title: 'Pagamento registrado e recibo emitido',
+      message:
+        'Beatriz Oliveira enviou sinal de R$ 50,00 via Pix para Blindagem em Gel (saldo pendente R$ 100,00).',
+      summaryShort: 'Pix R$ 50,00 · Beatriz Oliveira · Recibo #REC-002',
+      relatedEntityType: 'payment',
+      relatedEntityId: 'pay-002',
+      actionUrl: '/gestao-mq-privado/notificacoes/notif-admin-2',
+      metadata: {
+        client_name: 'Beatriz Oliveira',
+        service_name: 'Blindagem em Gel',
+        method: 'pix',
+        payment_type: 'deposit',
+        amount_paid: 50,
+        amount_pending: 100,
+        receipt_code: 'REC-20261209-002',
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 48 * 60_000).toISOString(),
+    },
+    relatedData: {
+      payment: {
+        method: 'pix',
+        payment_type: 'deposit',
+        amount_paid: 50,
+        amount_pending: 100,
+        status: 'paid',
+      },
+      receipt: {
+        receipt_code: 'REC-20261209-002',
+      },
+      appointment: {
+        booking_code: 'MQ-261209-BO02',
+        service_name: 'Blindagem em Gel',
+        scheduled_date: '2026-12-09',
+        start_time: '14:00',
+        client_name: 'Beatriz Oliveira',
+      },
+      service_name: 'Blindagem em Gel',
+    },
+    availableActions: ['open_payment', 'open_receipt', 'open_appointment'],
+  },
+  {
+    item: {
+      id: 'notif-admin-3',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'rescheduled_booking',
+      category: 'reschedules',
+      severity: 'info',
+      title: 'Reagendamento confirmado no prazo',
+      message:
+        'Camila Ferreira alterou o atendimento de Manutenção de Blindagem Premium de 09/12 às 15:00 para 12/12 às 10:00.',
+      summaryShort: '09/12 15:00 → 12/12 10:00 · Camila Ferreira',
+      relatedEntityType: 'appointment',
+      relatedEntityId: 'apt-resched-3',
+      actionUrl: '/gestao-mq-privado/notificacoes/notif-admin-3',
+      metadata: {
+        client_name: 'Camila Ferreira',
+        service_name: 'Manutenção de Blindagem Premium',
+        old_date: '2026-12-09',
+        old_start_time: '15:00',
+        new_date: '2026-12-12',
+        new_start_time: '10:00',
+        new_booking_code: 'MQ-261212-CF03',
+        channel: 'whatsapp',
+      },
+      isRead: true,
+      readAt: new Date(Date.now() - 95 * 60_000).toISOString(),
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 120 * 60_000).toISOString(),
+    },
+    relatedData: {
+      appointment: {
+        booking_code: 'MQ-261212-CF03',
+        service_name: 'Manutenção de Blindagem Premium',
+        scheduled_date: '2026-12-12',
+        start_time: '10:00',
+        end_time: '11:30',
+        status: 'confirmed',
+      },
+      client: {
+        full_name: 'Camila Ferreira',
+        phone: '(92) 99111-2222',
+      },
+    },
+    availableActions: ['open_appointment', 'contact_whatsapp'],
+  },
+  {
+    item: {
+      id: 'notif-admin-4',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'renewal_requested',
+      category: 'renewals',
+      severity: 'warning',
+      title: 'Solicitação de renovação após atraso',
+      message:
+        'Juliana Castro solicitou avaliação para remarcar o atendimento suspenso por atraso acima de 15 minutos.',
+      summaryShort: 'Aguardando decisão da proprietária · Juliana Castro',
+      relatedEntityType: 'renewal_request',
+      relatedEntityId: 'ren-004',
+      actionUrl: '/gestao-mq-privado/notificacoes/notif-admin-4',
+      metadata: {
+        client_name: 'Juliana Castro',
+        service_name: 'Alongamento em Gel Moldado',
+        scheduled_date: '2026-12-09',
+        start_time: '11:00',
+        late_tolerance_minutes: 15,
+        justification: 'Fiquei presa no trânsito na ponte, consigo chegar em 20 minutos.',
+        status: 'pending',
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 180 * 60_000).toISOString(),
+    },
+    relatedData: {
+      renewal_request: {
+        justification:
+          'Fiquei presa no trânsito na ponte, consigo chegar em 20 minutos.',
+        status: 'pending',
+        admin_note: '',
+      },
+      appointment: {
+        booking_code: 'MQ-261209-JC04',
+        service_name: 'Alongamento em Gel Moldado',
+        scheduled_date: '2026-12-09',
+        start_time: '11:00',
+        status: 'suspended',
+      },
+      late_tolerance_minutes: 15,
+    },
+    availableActions: ['open_renewal_queue', 'open_appointment'],
+  },
+  {
+    item: {
+      id: 'notif-admin-5',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'account_deleted_archived',
+      category: 'archives',
+      severity: 'info',
+      title: 'Conta de cliente excluída e anonimizada (LGPD)',
+      message:
+        'A titular solicitou a exclusão definitiva dos dados pessoais. O histórico de 3 atendimentos foi preservado de forma anônima em Arquivos.',
+      summaryShort: 'Cliente Excluído #A9F21C · Dossiê LGPD disponível',
+      relatedEntityType: 'archive',
+      relatedEntityId: 'arc-lgpd-04',
+      actionUrl: '/gestao-mq-privado/notificacoes/notif-admin-5',
+      metadata: {
+        anonymized_label: 'Cliente Excluído #A9F21C',
+        total_appointments: 3,
+        total_financial: 495,
+        archive_reason: 'Solicitação do próprio cliente (LGPD)',
+      },
+      isRead: true,
+      readAt: new Date(Date.now() - 24 * 60 * 60_000).toISOString(),
+      clearedFromPopover: true,
+      createdAt: new Date(Date.now() - 30 * 60 * 60_000).toISOString(),
+    },
+    relatedData: {
+      archive: {
+        id: 'arc-lgpd-04',
+        archive_category: 'client_account_deleted',
+        client_display_label: 'Cliente Excluído #A9F21C',
+        archive_reason: 'Solicitação do próprio cliente (LGPD)',
+        amount_snapshot: 495,
+      },
+    },
+    availableActions: ['open_archive'],
+  },
+];
+
+const PREVIEW_CLIENT_NOTIFICATIONS: PreviewNotificationEntry[] = [
+  {
+    item: {
+      id: 'notif-client-1',
+      recipientRole: 'client',
+      recipientUserId: 'preview-client-id',
+      eventType: 'new_booking',
+      category: 'bookings',
+      severity: 'success',
+      title: 'Seu agendamento está confirmado',
+      message:
+        'Manutenção de Blindagem Premium confirmada para 12/12/2026 às 10:00 no estúdio Mariane Quintiliano.',
+      summaryShort: '12/12 às 10:00 · Manutenção de Blindagem Premium',
+      relatedEntityType: 'appointment',
+      relatedEntityId: 'apt-client-1',
+      actionUrl: '/notificacoes/notif-client-1',
+      metadata: {
+        booking_code: 'MQ-261212-CF03',
+        service_name: 'Manutenção de Blindagem Premium',
+        scheduled_date: '2026-12-12',
+        start_time: '10:00',
+        end_time: '11:30',
+        period: 'morning',
+        price: 160,
+        status: 'confirmed',
+        late_tolerance_minutes: 15,
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 25 * 60_000).toISOString(),
+    },
+    relatedData: {
+      appointment: {
+        booking_code: 'MQ-261212-CF03',
+        service_name: 'Manutenção de Blindagem Premium',
+        scheduled_date: '2026-12-12',
+        start_time: '10:00',
+        end_time: '11:30',
+        period: 'morning',
+        price: 160,
+        status: 'confirmed',
+      },
+      late_tolerance_minutes: 15,
+    },
+    availableActions: ['open_appointment'],
+  },
+  {
+    item: {
+      id: 'notif-client-2',
+      recipientRole: 'client',
+      recipientUserId: 'preview-client-id',
+      eventType: 'receipt_issued',
+      category: 'payments',
+      severity: 'success',
+      title: 'Recibo digital disponível',
+      message:
+        'Seu pagamento integral de R$ 220,00 via Pix para Alongamento em Fibra de Vidro foi confirmado e o recibo já pode ser baixado.',
+      summaryShort: 'Pix R$ 220,00 · Recibo #REC-20261209-001',
+      relatedEntityType: 'receipt',
+      relatedEntityId: 'rec-001',
+      actionUrl: '/notificacoes/notif-client-2',
+      metadata: {
+        service_name: 'Alongamento em Fibra de Vidro',
+        method: 'pix',
+        payment_type: 'full',
+        amount_paid: 220,
+        amount_pending: 0,
+        receipt_code: 'REC-20261209-001',
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
+    },
+    relatedData: {
+      payment: {
+        method: 'pix',
+        payment_type: 'full',
+        amount_paid: 220,
+        amount_pending: 0,
+      },
+      receipt: {
+        receipt_code: 'REC-20261209-001',
+      },
+      appointment: {
+        booking_code: 'MQ-261209-CF01',
+        service_name: 'Alongamento em Fibra de Vidro',
+        scheduled_date: '2026-12-09',
+        start_time: '09:30',
+        client_name: 'Camila Ferreira',
+      },
+      service_name: 'Alongamento em Fibra de Vidro',
+    },
+    availableActions: ['open_receipt', 'open_appointment'],
+  },
+  {
+    item: {
+      id: 'notif-client-3',
+      recipientRole: 'client',
+      recipientUserId: 'preview-client-id',
+      eventType: 'cancelled_in_time',
+      category: 'cancellations',
+      severity: 'warning',
+      title: 'Cancelamento no prazo registrado',
+      message:
+        'Seu agendamento de Blindagem Natural em Gel (06/12 às 16:00) foi cancelado dentro do prazo e salvo em Meus Arquivos.',
+      summaryShort: '06/12 às 16:00 · Arquivado em Meus Arquivos',
+      relatedEntityType: 'appointment',
+      relatedEntityId: 'apt-preview-2',
+      actionUrl: '/notificacoes/notif-client-3',
+      metadata: {
+        booking_code: 'MQ-261206-CF09',
+        service_name: 'Blindagem Natural em Gel',
+        scheduled_date: '2026-12-06',
+        start_time: '16:00',
+        cancelled_by: 'Cliente',
+        cancellation_reason: 'Imprevisto familiar informado com 28h de antecedência',
+        slot_released: true,
+      },
+      isRead: true,
+      readAt: new Date(Date.now() - 26 * 60 * 60_000).toISOString(),
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 36 * 60 * 60_000).toISOString(),
+    },
+    relatedData: {
+      appointment: {
+        booking_code: 'MQ-261206-CF09',
+        service_name: 'Blindagem Natural em Gel',
+        scheduled_date: '2026-12-06',
+        start_time: '16:00',
+        status: 'cancelled_in_time',
+        cancellation_reason: 'Imprevisto familiar informado com 28h de antecedência',
+      },
+      archive: {
+        id: 'arc-cancelled-02',
+      },
+    },
+    availableActions: ['open_archive'],
+  },
+];
+
+function getPreviewPool(isStaff: boolean): PreviewNotificationEntry[] {
+  return isStaff ? PREVIEW_STAFF_NOTIFICATIONS : PREVIEW_CLIENT_NOTIFICATIONS;
+}
+
+function queryPreviewNotifications(
+  actor: NotificationActor,
+  query: NotificationQuery,
+): NotificationListResult {
+  const pool = getPreviewPool(actor.isStaff);
+  const scope = query.scope ?? 'full';
+  const filter = query.filter ?? 'all';
+  const category = query.category ?? 'all';
+  const searchLower = (query.search ?? '').trim().toLowerCase();
+
+  const totalUnreadCount = pool.filter((e) => !e.item.isRead).length;
+  const unreadPopoverCount = pool.filter(
+    (e) => !e.item.isRead && !e.item.clearedFromPopover,
+  ).length;
+
+  const filtered = pool
+    .map((e) => e.item)
+    .filter((item) => {
+      if (scope === 'popover' && item.clearedFromPopover) return false;
+      if (filter === 'unread' && item.isRead) return false;
+      if (filter === 'read' && !item.isRead) return false;
+      if (
+        category !== 'all' &&
+        !matchesNotificationCategoryOption(item, category, actor.isStaff)
+      ) {
+        return false;
+      }
+      if (searchLower) {
+        const hay = `${item.title} ${item.message} ${item.summaryShort ?? ''}`.toLowerCase();
+        if (!hay.includes(searchLower)) return false;
+      }
+      return true;
+    });
+
+  return {
+    ok: true,
+    items: filtered,
+    total: filtered.length,
+    unreadCount: filtered.filter((i) => !i.isRead).length,
+    unreadPopoverCount,
+    totalUnreadCount,
   };
 }
 
@@ -174,17 +663,30 @@ export async function loadNotifications(
   actor: NotificationActor,
   query: NotificationQuery = {},
 ): Promise<NotificationListResult> {
+  if (!getSupabaseClient() && import.meta.env.DEV) {
+    return queryPreviewNotifications(actor, query);
+  }
+
   const scope = query.scope ?? 'full';
   const filter = query.filter ?? 'all';
   const category = query.category ?? 'all';
+  // Quando o filtro de categoria agrupa múltiplos tipos no frontend (ex: 'changes'),
+  // busca 'all' no servidor e filtra com precisão sem perder registros.
+  const serverCategory =
+    category === 'all' ||
+    ['bookings', 'cancellations', 'reschedules', 'payments', 'inventory', 'archives'].includes(
+      category,
+    )
+      ? category
+      : 'all';
 
   if (actor.isStaff) {
     const params = new URLSearchParams({
       resource: 'notifications',
       scope,
       filter,
-      category,
-      limit: String(query.limit ?? (scope === 'popover' ? 15 : 50)),
+      category: serverCategory,
+      limit: String(query.limit ?? (scope === 'popover' ? 15 : 80)),
       offset: String(query.offset ?? 0),
     });
     if (query.search) params.set('search', query.search);
@@ -200,18 +702,29 @@ export async function loadNotifications(
         extractApiErrorMessage(data, 'Não foi possível carregar as notificações.'),
       );
     }
-    return mapNotificationList(data);
+    const mapped = mapNotificationList(data);
+    if (category !== 'all' && serverCategory === 'all') {
+      const items = mapped.items.filter((item) =>
+        matchesNotificationCategoryOption(item, category, true),
+      );
+      return { ...mapped, items, total: items.length };
+    }
+    return mapped;
   }
 
   const client = await bootstrapSupabaseClient();
-  if (!client) return EMPTY_NOTIFICATION_LIST;
+  if (!client) {
+    return import.meta.env.DEV
+      ? queryPreviewNotifications(actor, query)
+      : EMPTY_NOTIFICATION_LIST;
+  }
 
   const { data, error } = await client.rpc('get_my_notifications', {
     p_scope: scope,
     p_filter: filter,
-    p_category: category,
+    p_category: serverCategory,
     p_search: query.search ?? null,
-    p_limit: query.limit ?? (scope === 'popover' ? 15 : 50),
+    p_limit: query.limit ?? (scope === 'popover' ? 15 : 80),
     p_offset: query.offset ?? 0,
   });
 
@@ -219,7 +732,14 @@ export async function loadNotifications(
     throw new Error(error.message || 'Não foi possível carregar as notificações.');
   }
 
-  return mapNotificationList(data);
+  const mapped = mapNotificationList(data);
+  if (category !== 'all' && serverCategory === 'all') {
+    const items = mapped.items.filter((item) =>
+      matchesNotificationCategoryOption(item, category, false),
+    );
+    return { ...mapped, items, total: items.length };
+  }
+  return mapped;
 }
 
 /**
@@ -229,6 +749,19 @@ export async function loadNotifications(
 export async function clearNotificationsPanel(
   actor: NotificationActor,
 ): Promise<number> {
+  if (!getSupabaseClient() && import.meta.env.DEV) {
+    const pool = getPreviewPool(actor.isStaff);
+    let cleared = 0;
+    for (const entry of pool) {
+      if (!entry.item.clearedFromPopover) {
+        entry.item = { ...entry.item, clearedFromPopover: true };
+        cleared += 1;
+      }
+    }
+    emitNotificationsSync();
+    return cleared;
+  }
+
   if (actor.isStaff) {
     const response = await fetch('/api/admin/services', {
       method: 'PATCH',
@@ -244,6 +777,7 @@ export async function clearNotificationsPanel(
         extractApiErrorMessage(data, 'Não foi possível limpar o painel.'),
       );
     }
+    emitNotificationsSync();
     return typeof data?.cleared === 'number' ? data.cleared : 0;
   }
 
@@ -254,6 +788,7 @@ export async function clearNotificationsPanel(
   if (error) {
     throw new Error(error.message || 'Não foi possível limpar o painel.');
   }
+  emitNotificationsSync();
   return typeof data === 'number' ? data : 0;
 }
 
@@ -263,6 +798,22 @@ export async function markNotificationRead(
   options: { readonly id?: string | null; readonly markAll?: boolean } = {},
 ): Promise<boolean> {
   const markAll = options.markAll === true;
+
+  if (!getSupabaseClient() && import.meta.env.DEV) {
+    const pool = getPreviewPool(actor.isStaff);
+    const nowIso = new Date().toISOString();
+    for (const entry of pool) {
+      if (markAll || entry.item.id === options.id) {
+        entry.item = {
+          ...entry.item,
+          isRead: true,
+          readAt: entry.item.readAt ?? nowIso,
+        };
+      }
+    }
+    emitNotificationsSync();
+    return true;
+  }
 
   if (actor.isStaff) {
     const response = await fetch('/api/admin/services', {
@@ -283,6 +834,7 @@ export async function markNotificationRead(
         extractApiErrorMessage(data, 'Não foi possível marcar como lida.'),
       );
     }
+    emitNotificationsSync();
     return true;
   }
 
@@ -297,6 +849,7 @@ export async function markNotificationRead(
   if (error) {
     throw new Error(error.message || 'Não foi possível marcar como lida.');
   }
+  emitNotificationsSync();
   return data === true;
 }
 
@@ -305,6 +858,32 @@ export async function loadNotificationDetail(
   actor: NotificationActor,
   notificationId: string,
 ): Promise<NotificationDetailResult> {
+  if (!getSupabaseClient() && import.meta.env.DEV) {
+    const pool = getPreviewPool(actor.isStaff);
+    const entry = pool.find((item) => item.item.id === notificationId);
+    if (!entry) {
+      return {
+        ok: false,
+        code: 'not_found',
+        message: 'Notificação não encontrada.',
+      };
+    }
+    if (!entry.item.isRead) {
+      entry.item = {
+        ...entry.item,
+        isRead: true,
+        readAt: new Date().toISOString(),
+      };
+      emitNotificationsSync();
+    }
+    return {
+      ok: true,
+      notification: entry.item,
+      relatedData: entry.relatedData,
+      availableActions: entry.availableActions,
+    };
+  }
+
   if (actor.isStaff) {
     const params = new URLSearchParams({
       resource: 'notification-detail',
@@ -321,6 +900,7 @@ export async function loadNotificationDetail(
         extractApiErrorMessage(data, 'Não foi possível abrir o detalhe.'),
       );
     }
+    emitNotificationsSync();
     return mapNotificationDetail(data);
   }
 
@@ -336,5 +916,6 @@ export async function loadNotificationDetail(
   if (error) {
     throw new Error(error.message || 'Não foi possível abrir o detalhe.');
   }
+  emitNotificationsSync();
   return mapNotificationDetail(data);
 }

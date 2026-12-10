@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Bell,
   BellRing,
   CalendarCheck,
   CalendarClock,
-  CheckCheck,
+  CheckCircle2,
+  Eraser,
+  ExternalLink,
+  ReceiptText,
   Volume2,
   VolumeX,
   X,
@@ -14,19 +18,23 @@ import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import {
   clearNotificationsPanel,
+  emitNotificationsSync,
   loadNotifications as fetchNotifications,
   markNotificationRead,
+  subscribeNotificationsSync,
   type NotificationActor,
   type NotificationItem,
 } from '../../services/notificationsService';
+import {
+  formatNotificationRelativeTime,
+} from '../../utils/archivesNotifications';
 import {
   isStaffRole,
   type NotificationEventRecord,
 } from '../../utils/scheduling';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
-import { NotificationCenterPanel } from './NotificationCenterPanel';
 
-/** Converte o item da RPC para o modelo que a lista já usa. */
+/** Converte o item da RPC para o modelo compacto do popover rápido. */
 function toEventRecord(item: NotificationItem): NotificationEventRecord {
   return {
     id: item.id,
@@ -44,6 +52,8 @@ interface NotificationsButtonProps {
   readonly user?: AuthenticatedUserSummary | null;
   readonly adminSessionToken?: string | null;
   readonly onOpenAgenda?: () => void;
+  readonly onOpenNotificationsFull?: () => void;
+  readonly onOpenNotificationDetail?: (notificationId: string) => void;
 }
 
 const SOUND_PREF_KEY = 'mq_admin_notif_sound';
@@ -92,18 +102,6 @@ function playSubtleChime(): void {
   }
 }
 
-function formatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return '';
-  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
-  if (diffMin < 1) return 'Agora';
-  if (diffMin < 60) return `Há ${diffMin} min`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `Há ${diffHours}h`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `Há ${diffDays}d`;
-}
-
 function mapRawNotificationEvent(
   raw: Record<string, unknown>,
 ): NotificationEventRecord {
@@ -131,16 +129,20 @@ export function NotificationsButton({
   user = null,
   adminSessionToken = null,
   onOpenAgenda,
+  onOpenNotificationsFull,
+  onOpenNotificationDetail,
 }: NotificationsButtonProps) {
   const staff = isStaffRole(user?.role);
   const isAuthenticated = Boolean(user?.id);
   const [open, setOpen] = useState(false);
-  const [fullCenterOpen, setFullCenterOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationEventRecord[]>(
     [],
   );
+  const [totalUnread, setTotalUnread] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [panelClearedNotice, setPanelClearedNotice] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(readSoundPreference);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -154,17 +156,21 @@ export function NotificationsButton({
     [staff, adminSessionToken],
   );
 
-  // O sininho usa scope=popover: o que foi limpo não volta aqui,
-  // mas continua na tela completa (scope=full).
-  const loadNotifications = useCallback(async () => {
+  // O sininho usa scope=popover: o que foi limpo sai do painel rápido,
+  // mas permanece 100% visível na tela Notificações (scope=full).
+  const loadPopoverNotifications = useCallback(async () => {
     if (!isAuthenticated) return;
     setLoading(true);
     try {
       const result = await fetchNotifications(actor, {
         scope: 'popover',
-        limit: 25,
+        limit: 15,
       });
       setNotifications(result.items.map(toEventRecord));
+      setTotalUnread(result.unreadPopoverCount);
+      if (result.items.length > 0) {
+        setPanelClearedNotice(false);
+      }
     } catch {
       // Mantém a lista atual se a rede falhar
     } finally {
@@ -173,23 +179,36 @@ export function NotificationsButton({
   }, [isAuthenticated, actor]);
 
   const handleClearPanel = async () => {
+    if (clearing) return;
+    setClearing(true);
     try {
       await clearNotificationsPanel(actor);
+      setNotifications([]);
+      setTotalUnread(0);
+      setPanelClearedNotice(true);
     } catch {
-      // Silencioso: o painel continua igual
+      // Mantém estado atual em caso de erro de rede
+    } finally {
+      setClearing(false);
     }
-    setNotifications([]);
   };
 
-  // Carga inicial + inscrição real em tempo real via Supabase Realtime (admin e cliente)
+  // Carga inicial + sincronização local + inscrição em tempo real (Supabase Realtime)
   useEffect(() => {
     if (!isAuthenticated) {
       setNotifications([]);
+      setTotalUnread(0);
       return;
     }
 
     let active = true;
-    void loadNotifications();
+    void loadPopoverNotifications();
+
+    const unsubscribeSync = subscribeNotificationsSync(() => {
+      if (active) {
+        void loadPopoverNotifications();
+      }
+    });
 
     let cleanupChannel: (() => void) | null = null;
 
@@ -225,13 +244,15 @@ export function NotificationsButton({
               }
             }
 
-            // Idempotência obrigatória: ignora se o mesmo evento já estiver na lista
+            setPanelClearedNotice(false);
             setNotifications((prev) => {
               if (prev.some((item) => item.id === incoming.id)) {
                 return prev;
               }
-              return [incoming, ...prev].slice(0, 40);
+              return [incoming, ...prev].slice(0, 20);
             });
+            setTotalUnread((prev) => prev + (incoming.isRead ? 0 : 1));
+            emitNotificationsSync();
 
             if (soundEnabledRef.current) {
               playSubtleChime();
@@ -249,9 +270,10 @@ export function NotificationsButton({
 
     return () => {
       active = false;
+      unsubscribeSync();
       cleanupChannel?.();
     };
-  }, [isAuthenticated, staff, user?.id, loadNotifications]);
+  }, [isAuthenticated, staff, user?.id, loadPopoverNotifications]);
 
   useEffect(() => {
     if (!open) return;
@@ -279,10 +301,10 @@ export function NotificationsButton({
     };
   }, [open]);
 
-  const unreadCount = useMemo(
-    () => notifications.filter((item) => !item.isRead).length,
-    [notifications],
-  );
+  const badgeCount = useMemo(() => {
+    const localUnread = notifications.filter((item) => !item.isRead).length;
+    return Math.max(localUnread, totalUnread);
+  }, [notifications, totalUnread]);
 
   const handleToggleSound = () => {
     setSoundEnabled((prev) => {
@@ -296,16 +318,26 @@ export function NotificationsButton({
     });
   };
 
-  const handleMarkRead = async (id: string) => {
-    setNotifications((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, isRead: true } : item)),
-    );
-    await markNotificationRead(actor, { id }).catch(() => undefined);
+  const handleSelectItem = (item: NotificationEventRecord) => {
+    setOpen(false);
+    if (onOpenNotificationDetail) {
+      onOpenNotificationDetail(item.id);
+      return;
+    }
+    if (!item.isRead) {
+      setNotifications((prev) =>
+        prev.map((row) =>
+          row.id === item.id ? { ...row, isRead: true } : row,
+        ),
+      );
+      void markNotificationRead(actor, { id: item.id }).catch(() => undefined);
+    }
+    onOpenAgenda?.();
   };
 
-  const handleMarkAllRead = async () => {
-    setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
-    await markNotificationRead(actor, { markAll: true }).catch(() => undefined);
+  const handleGoToFullPage = () => {
+    setOpen(false);
+    onOpenNotificationsFull?.();
   };
 
   const renderEventIcon = (eventType: string) => {
@@ -323,6 +355,24 @@ export function NotificationsButton({
         <CalendarClock
           size={14}
           className="mt-0.5 shrink-0 text-sky-300"
+          aria-hidden="true"
+        />
+      );
+    }
+    if (eventType.includes('payment') || eventType.includes('receipt')) {
+      return (
+        <ReceiptText
+          size={14}
+          className="mt-0.5 shrink-0 text-mq-gold"
+          aria-hidden="true"
+        />
+      );
+    }
+    if (eventType.includes('archive') || eventType.includes('deleted')) {
+      return (
+        <Archive
+          size={14}
+          className="mt-0.5 shrink-0 text-mq-gold"
           aria-hidden="true"
         />
       );
@@ -345,24 +395,24 @@ export function NotificationsButton({
           const next = !open;
           setOpen(next);
           if (next && isAuthenticated) {
-            void loadNotifications();
+            void loadPopoverNotifications();
           }
         }}
         aria-label={
-          unreadCount > 0
-            ? `Notificações (${unreadCount} não lidas)`
+          badgeCount > 0
+            ? `Notificações (${badgeCount} não lidas)`
             : 'Notificações'
         }
         aria-expanded={open}
         className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
       >
         <Bell size={18} aria-hidden="true" />
-        {isAuthenticated && unreadCount > 0 && (
+        {isAuthenticated && badgeCount > 0 && (
           <span
             data-testid="notifications-unread-badge"
             className="absolute -top-1 -right-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-mq-gold px-1 font-mono text-[10px] font-bold text-mq-black tabular-nums"
           >
-            {unreadCount > 9 ? '9+' : unreadCount}
+            {badgeCount > 9 ? '9+' : badgeCount}
           </span>
         )}
       </button>
@@ -370,109 +420,135 @@ export function NotificationsButton({
       {open && (
         <div
           role="dialog"
-          aria-label="Central de notificações"
+          aria-label="Painel rápido de notificações"
           data-testid="notifications-popover"
-          className="absolute right-0 top-[52px] z-50 flex max-h-[72dvh] w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal shadow-2xl"
+          className="fixed inset-x-3 top-[64px] z-50 flex max-h-[76dvh] flex-col overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal shadow-2xl sm:absolute sm:inset-x-auto sm:top-[52px] sm:right-0 sm:w-[370px]"
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-3.5 py-2.5">
-            <div>
-              <p className="font-display text-sm font-semibold text-mq-white">
-                Central de Notificações
-              </p>
-              {isAuthenticated && (
-                <p className="text-[10px] text-mq-muted">
-                  Alertas da agenda em tempo real
+          {/* Cabeçalho com "Limpar notificações" e "Ver todas" */}
+          <div className="shrink-0 border-b border-mq-border bg-mq-black px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-display text-sm font-semibold text-mq-white">
+                  Notificações
                 </p>
+                {isAuthenticated && (
+                  <p className="text-[10px] text-mq-muted">
+                    Painel rápido em tempo real
+                  </p>
+                )}
+              </div>
+
+              {isAuthenticated && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleSound}
+                    aria-label={
+                      soundEnabled
+                        ? 'Silenciar alerta sonoro'
+                        : 'Ativar alerta sonoro'
+                    }
+                    title={
+                      soundEnabled
+                        ? 'Som de alerta ativado'
+                        : 'Som de alerta silenciado'
+                    }
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+                  >
+                    {soundEnabled ? (
+                      <Volume2 size={14} aria-hidden="true" />
+                    ) : (
+                      <VolumeX size={14} aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {onOpenNotificationsFull && (
+                    <button
+                      type="button"
+                      data-testid="popover-view-all-btn"
+                      onClick={handleGoToFullPage}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                    >
+                      <span>Ver todas</span>
+                      <ExternalLink size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
-            {isAuthenticated && (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleToggleSound}
-                  aria-label={
-                    soundEnabled ? 'Silenciar alerta sonoro' : 'Ativar alerta sonoro'
-                  }
-                  title={
-                    soundEnabled ? 'Som de alerta ativado' : 'Som de alerta silenciado'
-                  }
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
-                >
-                  {soundEnabled ? (
-                    <Volume2 size={14} aria-hidden="true" />
-                  ) : (
-                    <VolumeX size={14} aria-hidden="true" />
-                  )}
-                </button>
-
-                {unreadCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleMarkAllRead();
-                    }}
-                    aria-label="Marcar todas como lidas"
-                    title="Marcar todas como lidas"
-                    className="flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-charcoal px-2 text-[10px] font-semibold text-mq-gold transition-colors hover:border-mq-gold"
-                  >
-                    <CheckCheck size={13} aria-hidden="true" />
-                    <span>Lidas</span>
-                  </button>
-                )}
-
+            {isAuthenticated && notifications.length > 0 && (
+              <div className="mt-2 flex items-center justify-end border-t border-mq-border/60 pt-2">
                 <button
                   type="button"
                   data-testid="notifications-clear-btn"
-                  onClick={() => {
-                    void handleClearPanel();
-                  }}
-                  aria-label="Limpar notificações deste painel"
-                  title="Limpar este painel (continua na tela completa)"
-                  className="flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-charcoal px-2 text-[10px] font-semibold text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-gold"
+                  disabled={clearing}
+                  onClick={() => void handleClearPanel()}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-[11px] font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
                 >
-                  <X size={13} aria-hidden="true" />
-                  <span>Limpar</span>
+                  <Eraser size={12} aria-hidden="true" />
+                  <span>
+                    {clearing ? 'Limpando...' : 'Limpar notificações'}
+                  </span>
                 </button>
               </div>
             )}
           </div>
 
-          <div className="mq-scroll-isolated min-h-0 flex-1 p-2.5">
+          {/* Lista com rolagem isolada */}
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto p-2.5">
             {!isAuthenticated ? (
               <p className="py-6 text-center text-xs leading-relaxed text-mq-muted">
-                Entre na sua conta para acompanhar alertas em tempo real e ativar
-                notificações neste dispositivo.
+                Entre na sua conta para acompanhar alertas em tempo real e
+                ativar notificações neste dispositivo.
               </p>
             ) : loading && notifications.length === 0 ? (
               <p className="py-6 text-center text-xs text-mq-muted">
                 Carregando alertas...
               </p>
             ) : notifications.length === 0 ? (
-              <p className="py-6 text-center text-xs leading-relaxed text-mq-muted">
-                {staff
-                  ? 'Nenhuma notificação da agenda no momento.'
-                  : 'Nenhuma atualização pendente. Ative os alertas abaixo para receber avisos neste dispositivo.'}
-              </p>
+              <div
+                data-testid="notifications-popover-empty"
+                className="flex flex-col items-center justify-center px-3 py-6 text-center"
+              >
+                <CheckCircle2
+                  size={24}
+                  className="text-mq-gold"
+                  aria-hidden="true"
+                />
+                <p className="mt-2 text-xs font-semibold text-mq-white">
+                  {panelClearedNotice
+                    ? 'Painel rápido limpo!'
+                    : 'Tudo em dia por aqui'}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
+                  {panelClearedNotice
+                    ? 'Todas as suas notificações continuam disponíveis na tela Notificações.'
+                    : 'Nenhuma notificação pendente no painel rápido. Todo o histórico completo continua salvo na tela Notificações.'}
+                </p>
+                {onOpenNotificationsFull && (
+                  <button
+                    type="button"
+                    onClick={handleGoToFullPage}
+                    className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                  >
+                    <Bell size={12} aria-hidden="true" />
+                    <span>Abrir tela Notificações</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <ul className="space-y-2">
                 {notifications.map((item) => (
                   <li key={item.id}>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!item.isRead) {
-                          void handleMarkRead(item.id);
-                        }
-                        if (onOpenAgenda) {
-                          setOpen(false);
-                          onOpenAgenda();
-                        }
-                      }}
+                      data-testid="popover-notification-item"
+                      onClick={() => handleSelectItem(item)}
                       className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
                         item.isRead
-                          ? 'border-mq-border bg-mq-black/55 opacity-75 hover:opacity-100'
-                          : 'border-mq-gold/45 bg-mq-black hover:border-mq-gold'
+                          ? 'border-mq-border bg-mq-black/55 opacity-80 hover:border-mq-gold/50 hover:opacity-100'
+                          : 'border-mq-gold/50 bg-mq-black hover:border-mq-gold'
                       }`}
                     >
                       {renderEventIcon(item.eventType)}
@@ -481,8 +557,8 @@ export function NotificationsButton({
                           <p className="truncate text-xs font-semibold text-mq-white">
                             {item.title}
                           </p>
-                          <span className="shrink-0 font-mono text-[10px] text-mq-muted">
-                            {formatRelativeTime(item.createdAt)}
+                          <span className="shrink-0 font-mono text-[10px] text-mq-muted tabular-nums">
+                            {formatNotificationRelativeTime(item.createdAt)}
                           </span>
                         </div>
                         <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
@@ -504,18 +580,17 @@ export function NotificationsButton({
 
           {isAuthenticated && (
             <div className="shrink-0 space-y-1.5 border-t border-mq-border bg-mq-black px-3 py-2">
-              <button
-                type="button"
-                data-testid="open-notifications-full-screen-btn"
-                onClick={() => {
-                  setOpen(false);
-                  setFullCenterOpen(true);
-                }}
-                className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
-              >
-                <Bell size={13} aria-hidden="true" />
-                <span>Ver todas as notificações</span>
-              </button>
+              {onOpenNotificationsFull && notifications.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="open-notifications-full-screen-btn"
+                  onClick={handleGoToFullPage}
+                  className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                >
+                  <Bell size={13} aria-hidden="true" />
+                  <span>Ver todas as notificações</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -529,30 +604,10 @@ export function NotificationsButton({
                 <BellRing size={13} aria-hidden="true" />
                 <span>Notificações deste dispositivo</span>
               </button>
-
-              {staff && onOpenAgenda && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onOpenAgenda();
-                  }}
-                  className="flex min-h-[34px] w-full items-center justify-center rounded-lg border border-mq-gold/50 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                >
-                  Abrir gestão da agenda
-                </button>
-              )}
             </div>
           )}
         </div>
       )}
-
-      <NotificationCenterPanel
-        open={fullCenterOpen}
-        actor={actor}
-        onClose={() => setFullCenterOpen(false)}
-        onOpenAgenda={onOpenAgenda}
-      />
 
       {deviceModalOpen && user && (
         <div
@@ -568,7 +623,7 @@ export function NotificationsButton({
               data-testid="close-device-push-modal-btn"
               onClick={() => setDeviceModalOpen(false)}
               aria-label="Fechar configurações de notificações"
-              className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-white"
+              className="absolute top-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-white"
             >
               <X size={15} aria-hidden="true" />
             </button>
