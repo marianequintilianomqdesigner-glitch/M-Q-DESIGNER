@@ -40,6 +40,7 @@ import {
 } from '../utils/queryCache';
 import { syncLiveWhatsappConfig } from './whatsappService';
 import { dispatchPushNotification } from './pushService';
+import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 
 const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
 const CACHE_ADMIN_SETTINGS = 'settings:admin';
@@ -2013,7 +2014,21 @@ export async function updateAdminAppointment(
       return updated;
     });
     if (!updated) throw new Error('Agendamento não encontrado.');
-    return updated;
+    const completedRecord: AppointmentRecord = updated;
+    if (patch.status === 'completed') {
+      recordPreviewCompletedAppointmentArchive({
+        appointmentId: completedRecord.id,
+        clientName: completedRecord.clientName ?? 'Cliente',
+        serviceName: completedRecord.serviceName,
+        scheduledDate: completedRecord.scheduledDate,
+        startTime: completedRecord.startTime,
+        bookingCode: completedRecord.bookingCode ?? null,
+        amountPaid: completedRecord.price,
+        notes: completedRecord.notes,
+      });
+    }
+    invalidateSchedulingCaches();
+    return completedRecord;
   }
 
   const headers = await buildAuthHeaders(sessionToken, true);
@@ -2042,6 +2057,23 @@ export async function updateAdminAppointment(
 
   invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
+}
+
+/**
+ * Em modo preview local, marca o agendamento como concluído quando o pagamento
+ * é registrado, removendo-o da agenda ativa e atualizando os caches.
+ */
+export function markPreviewAppointmentCompleted(
+  appointmentId: string,
+): AppointmentRecord | null {
+  let matched: AppointmentRecord | null = null;
+  previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+    if (item.id !== appointmentId) return item;
+    matched = { ...item, status: 'completed' };
+    return matched;
+  });
+  invalidateSchedulingCaches();
+  return matched;
 }
 
 export async function deleteAdminAppointment(

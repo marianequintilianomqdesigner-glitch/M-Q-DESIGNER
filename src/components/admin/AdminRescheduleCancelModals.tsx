@@ -245,7 +245,7 @@ export function AdminRescheduleModal({
       aria-modal="true"
       aria-label="Reagendar atendimento"
       data-testid="admin-reschedule-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
@@ -401,7 +401,7 @@ export function AdminRescheduleModal({
                           turno ou outra data.
                         </p>
                       ) : (
-                        <div className="grid max-h-52 grid-cols-3 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-4">
+                        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                           {visibleSlots.map((slot) => {
                             const isSelected =
                               selectedSlot?.startTime === slot.startTime;
@@ -590,7 +590,7 @@ export function AdminRescheduleModal({
                       )}
                     </button>
                   </div>
-                  <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
+                  <pre className="mq-scroll-isolated max-h-36 whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
                     {currentPrepared.message}
                   </pre>
                 </div>
@@ -737,7 +737,7 @@ export function AdminCancelModal({
       aria-modal="true"
       aria-label="Cancelar agendamento"
       data-testid="admin-cancel-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();

@@ -343,7 +343,7 @@ export function ClientDashboardView({
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
               {historyList.length === 0 ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Seus atendimentos anteriores aparecerão aqui.
@@ -396,7 +396,7 @@ export function ClientDashboardView({
               </span>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
               {receipts.length === 0 ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Seus comprovantes de pagamento confirmados aparecerão aqui.

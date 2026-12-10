@@ -346,7 +346,7 @@ export function AdminDashboardView({
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando fila do dia...
@@ -473,7 +473,7 @@ export function AdminDashboardView({
               )}
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando alertas...

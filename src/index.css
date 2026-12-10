@@ -69,9 +69,14 @@
 
 .mq-scroll-isolated {
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: #3a3a38 transparent;
+  scrollbar-color: rgba(212, 175, 85, 0.35) transparent;
+  will-change: scroll-position;
+  transform: translateZ(0);
 }
 
 .mq-scroll-isolated::-webkit-scrollbar {
@@ -83,8 +88,12 @@
 }
 
 .mq-scroll-isolated::-webkit-scrollbar-thumb {
-  background-color: #3a3a38;
+  background-color: rgba(212, 175, 85, 0.35);
   border-radius: 9999px;
+}
+
+.mq-scroll-isolated::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(212, 175, 85, 0.6);
 }
 
 .mq-print-receipt-root {

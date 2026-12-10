@@ -564,7 +564,7 @@ export function AdminInvitesManager({
             </button>
           </header>
 
-          <div className="min-h-0 flex-1 divide-y divide-mq-border overflow-y-auto px-4">
+          <div className="mq-scroll-isolated min-h-0 flex-1 divide-y divide-mq-border px-4">
             {loadingList && invitations.length === 0 ? (
               <div className="flex h-full min-h-[140px] items-center justify-center">
                 <p className="text-sm text-mq-muted">Carregando convites...</p>

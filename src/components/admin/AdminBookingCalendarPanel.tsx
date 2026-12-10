@@ -250,7 +250,7 @@ export function AdminBookingCalendarPanel({
 
         <div
           data-testid="selected-date-appointments-list"
-          className="mt-2 max-h-44 flex-1 space-y-1.5 overflow-y-auto pr-0.5"
+          className="mt-2 space-y-1.5"
         >
           {selectedDayAppointments.length === 0 ? (
             <div className="flex h-full min-h-24 flex-col items-center justify-center rounded-lg border border-dashed border-mq-border/80 bg-mq-charcoal/40 px-3 py-4 text-center">

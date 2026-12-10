@@ -410,7 +410,7 @@ export function AdminServicesManager({
 
       {/* Área principal com rolagem interna isolada — tabela desktop e cards mobile */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mq-scroll-isolated min-h-0 flex-1">
           {loading ? (
             <div className="flex h-full items-center justify-center">
               <p className="text-sm text-mq-muted">

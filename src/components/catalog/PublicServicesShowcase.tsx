@@ -134,7 +134,7 @@ export function PublicServicesShowcase({
       {/* Área central responsiva com scroll interno isolado (viewport 100dvh fixa) */}
       <div
         data-testid="services-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-6 lg:py-4"
+        className="mq-scroll-isolated min-h-0 flex-1 px-3 py-3 lg:px-6 lg:py-4"
       >
         <div className="mx-auto w-full max-w-6xl">
           {loading ? (

@@ -34,6 +34,10 @@ import {
   type PaymentRecord,
 } from '../../utils/crmFinance';
 import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+} from '../../utils/numericInput';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
@@ -224,7 +228,7 @@ export function AdminCashFlowView({
   const handleSaveCash = async (event: FormEvent) => {
     event.preventDefault();
     setCashFormError(null);
-    const parsedAmount = Number(cashAmount.replace(',', '.'));
+    const parsedAmount = parseLocalizedNumber(cashAmount);
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setCashFormError('Informe um valor maior que zero.');
       return;
@@ -543,7 +547,7 @@ export function AdminCashFlowView({
         aria-label="Movimentações do livro caixa"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-2.5">
           {loading ? (
             <div className="flex h-full min-h-[140px] items-center justify-center text-xs text-mq-muted">
               Calculando escrituração do caixa...
@@ -684,7 +688,7 @@ export function AdminCashFlowView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="cash-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
           onClick={(e) => {
             if (e.target === e.currentTarget) setCashModalOpen(false);
           }}
@@ -816,14 +820,15 @@ export function AdminCashFlowView({
                 <input
                   id="cash-amount"
                   data-testid="cash-amount-input"
-                  type="number"
-                  step="0.01"
-                  min="0.01"
+                  type="text"
+                  inputMode="decimal"
                   required
                   value={cashAmount}
-                  onChange={(e) => setCashAmount(e.target.value)}
+                  onChange={(e) =>
+                    setCashAmount(sanitizeDecimalInput(e.target.value))
+                  }
                   placeholder="0,00"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
               </div>
 

@@ -441,6 +441,64 @@ function queryPreviewArchives(
   };
 }
 
+/**
+ * Em modo preview local, registra automaticamente o atendimento concluído
+ * no histórico de Arquivados (sem duplicar registros já arquivados).
+ */
+export function recordPreviewCompletedAppointmentArchive(input: {
+  readonly appointmentId: string;
+  readonly clientName: string;
+  readonly serviceName: string;
+  readonly scheduledDate?: string | null;
+  readonly startTime?: string | null;
+  readonly bookingCode?: string | null;
+  readonly amountPaid: number;
+  readonly method?: string;
+  readonly notes?: string;
+}): void {
+  const alreadyExists = PREVIEW_ARCHIVES.some(
+    (item) =>
+      item.category === 'appointment_completed' &&
+      item.sourceRecordId === input.appointmentId,
+  );
+  if (alreadyExists) return;
+
+  const nowIso = new Date().toISOString();
+  const datePart = input.scheduledDate ?? nowIso.slice(0, 10);
+  const dateBr = /^\d{4}-\d{2}-\d{2}$/.test(datePart)
+    ? `${datePart.slice(8, 10)}/${datePart.slice(5, 7)}/${datePart.slice(0, 4)}`
+    : datePart;
+  const timePart = input.startTime ? ` às ${input.startTime.slice(0, 5)}` : '';
+  const codePart = input.bookingCode ? `${input.bookingCode} · ` : '';
+
+  PREVIEW_ARCHIVES.unshift({
+    id: `arc-completed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    category: 'appointment_completed',
+    sourceTable: 'appointments',
+    sourceRecordId: input.appointmentId,
+    clientLabel: input.clientName || 'Cliente',
+    isAnonymized: false,
+    title: input.serviceName || 'Atendimento concluído',
+    subtitle: `${codePart}${dateBr}${timePart}`,
+    originalStatus: 'completed',
+    archiveReason: 'Pagamento registrado e recibo emitido — arquivado automaticamente',
+    amount: input.amountPaid,
+    referenceDate: nowIso,
+    archivedAt: nowIso,
+    payload: {
+      booking_code: input.bookingCode ?? null,
+      service_name: input.serviceName,
+      client_name: input.clientName,
+      scheduled_date: datePart,
+      start_time: input.startTime ?? null,
+      price: input.amountPaid,
+      status: 'completed',
+      payment_method: input.method ?? 'pix',
+      notes: input.notes ?? '',
+    },
+  });
+}
+
 async function staffHeaders(
   sessionToken: string | null,
   json: boolean,

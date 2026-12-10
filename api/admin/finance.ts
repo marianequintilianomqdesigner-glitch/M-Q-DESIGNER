@@ -138,6 +138,55 @@ function safeProfileString(row: Record<string, unknown>, key: string): string {
 }
 
 /**
+ * Ao lançar pagamento e/ou emitir recibo oficial, conclui automaticamente o
+ * agendamento vinculado (`status = 'completed'`), acionando o gatilho de
+ * arquivamento em `system_archives` e retirando o atendimento da agenda ativa.
+ */
+async function completeAppointmentOnPaymentOrReceipt(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  appointmentId: string,
+  actorId: string,
+  ipHash: string,
+  context: { readonly source: 'payment' | 'receipt'; readonly paymentId: string },
+): Promise<boolean> {
+  const { data: existing } = await supabaseAdmin
+    .from('appointments')
+    .select('id, status')
+    .eq('id', appointmentId)
+    .maybeSingle();
+
+  if (!existing) return false;
+  if (existing.status === 'completed') return true;
+
+  const { error: updateErr } = await supabaseAdmin
+    .from('appointments')
+    .update({ status: 'completed' })
+    .eq('id', appointmentId);
+
+  if (updateErr) {
+    console.error(
+      '[admin/finance] Falha ao concluir agendamento após pagamento/recibo:',
+      updateErr.message,
+    );
+    return false;
+  }
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: actorId,
+    action: 'appointment_completed_by_payment',
+    resource: 'appointments',
+    details: {
+      appointment_id: appointmentId,
+      payment_id: context.paymentId,
+      source: context.source,
+    },
+    ip_address: ipHash,
+  });
+
+  return true;
+}
+
+/**
  * Endpoint consolidado de Dashboard Executivo, CRM de Clientes (com notas privadas),
  * Pagamentos e Caixa Manual (Etapa 4/5).
  *
@@ -905,6 +954,17 @@ async function handleAdminFinance(
         return;
       }
 
+      let appointmentCompleted = false;
+      if (appointmentId) {
+        appointmentCompleted = await completeAppointmentOnPaymentOrReceipt(
+          supabaseAdmin,
+          appointmentId,
+          actorId,
+          ipHash,
+          { source: 'payment', paymentId: created.id },
+        );
+      }
+
       await supabaseAdmin.from('audit_logs').insert({
         user_id: actorId,
         action: 'payment_recorded',
@@ -916,12 +976,15 @@ async function handleAdminFinance(
           payment_type: paymentType,
           amount_paid: calc.amountPaid,
           amount_pending: calc.amountPending,
+          appointment_completed: appointmentCompleted,
         },
         ip_address: ipHash,
       });
 
       res.status(201).json({
         ok: true,
+        appointmentCompleted,
+        completedAppointmentId: appointmentCompleted ? appointmentId : null,
         payment: {
           id: created.id,
           appointmentId: created.appointment_id,
@@ -1060,7 +1123,32 @@ async function handleAdminFinance(
         return;
       }
 
-      res.status(200).json({ ok: true, receipt: payload });
+      let completedAppointmentId: string | null = null;
+      const { data: payRow } = await supabaseAdmin
+        .from('payments')
+        .select('appointment_id')
+        .eq('id', paymentId)
+        .maybeSingle();
+
+      if (payRow?.appointment_id) {
+        const done = await completeAppointmentOnPaymentOrReceipt(
+          supabaseAdmin,
+          payRow.appointment_id,
+          actorId,
+          ipHash,
+          { source: 'receipt', paymentId },
+        );
+        if (done) {
+          completedAppointmentId = payRow.appointment_id;
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        receipt: payload,
+        appointmentCompleted: Boolean(completedAppointmentId),
+        completedAppointmentId,
+      });
       return;
     }
 

@@ -266,7 +266,9 @@ export function ClientAppointmentsView({
         missedDeadlineCount += 1;
         upcomingCount += 1;
       } else if (
-        (item.status === 'pending' || item.status === 'confirmed') &&
+        (item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
         item.scheduledDate >= todayIso
       ) {
         upcomingCount += 1;
@@ -290,7 +292,9 @@ export function ClientAppointmentsView({
       const isActiveUpcoming =
         item.status === 'suspended' ||
         item.status === 'missed_deadline' ||
-        ((item.status === 'pending' || item.status === 'confirmed') &&
+        ((item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
           item.scheduledDate >= todayIso);
       if (filterTab === 'proximas') return isActiveUpcoming;
       if (filterTab === 'historico') return !isActiveUpcoming;
@@ -679,7 +683,7 @@ export function ClientAppointmentsView({
 
       {/* Lista de agendamentos com rolagem interna isolada */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
+        <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
           {loading ? (
             <div className="flex h-full min-h-[160px] items-center justify-center">
               <p className="text-center text-sm text-mq-muted">
@@ -968,22 +972,59 @@ export function ClientAppointmentsView({
                   {isMissedDeadline && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/35 pt-3">
                       <span className="text-[11px] font-medium text-amber-200">
-                        Prazo encerrado · Nova marcação disponível pela fila
+                        Prazo encerrado · Solicitação de novo agendamento liberada
                       </span>
-                      <button
-                        type="button"
-                        data-testid={`queue-rebook-btn-${item.id}`}
-                        onClick={() =>
-                          openSlotPicker({
-                            kind: 'queue',
-                            appointment: item,
-                          })
-                        }
-                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
-                      >
-                        <CalendarClock size={14} aria-hidden="true" />
-                        <span>Escolher nova data na fila</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Novo agendamento</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`queue-rebook-btn-${item.id}`}
+                          onClick={() =>
+                            openSlotPicker({
+                              kind: 'queue',
+                              appointment: item,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarClock size={14} aria-hidden="true" />
+                          <span>Escolher nova data na fila</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(item.status === 'cancelled' ||
+                    item.status === 'cancelled_in_time' ||
+                    item.status === 'cancelled_by_admin' ||
+                    item.status === 'cancelled_after_suspension' ||
+                    item.status === 'no_show' ||
+                    item.status === 'rescheduled') && (
+                    <div
+                      data-testid={`client-status-actions-${item.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border pt-3"
+                    >
+                      <span className="text-[11px] text-mq-muted">
+                        Status atualizado pelo estúdio · Nova marcação liberada
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid={`request-new-booking-btn-${item.id}`}
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Solicitar Novo Agendamento</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </article>

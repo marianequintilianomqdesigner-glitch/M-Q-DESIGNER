@@ -36,6 +36,7 @@ import {
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
   filterSlotsByBlocks,
+  fitsWithinShiftSpans,
   generateAvailableSlots,
   getManausIsoDate,
   getManausMinutesNow,
@@ -698,19 +699,9 @@ async function handleSyncOverdue(
     return;
   }
 
-  const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc(
-    'sync_overdue_appointments',
-  );
-  if (rpcError) {
-    res.status(200).json({ ok: true, suspendedCount: 0 });
-    return;
-  }
-
-  const payload = toEnginePayload(rpcData);
-  const suspendedCount = Number(
-    payload.suspended_count ?? payload.updated_count ?? payload.count ?? 0,
-  );
-  res.status(200).json({ ok: true, suspendedCount });
+  // Status de agendamentos são controlados manualmente pela administradora;
+  // nunca altera status automaticamente em segundo plano.
+  res.status(200).json({ ok: true, suspendedCount: 0, manualOnly: true });
 }
 
 /**
@@ -1020,13 +1011,17 @@ async function handleClientAppointments(
 
     let result = bookingError ? { ok: false, code: 'rpc_error' } : toEnginePayload(bookingResult);
 
-    // Resiliência autoritativa em America/Manaus + intervalo 0 min:
-    // Se a RPC legada do banco ainda usar America/Sao_Paulo ou buffer fixo em slotIntervalMinutes = 0,
-    // validamos estritamente turnos, bloqueios e sobreposição real de horários ativos.
+    // Resiliência autoritativa em America/Manaus + intervalo 0 min + turnos contínuos:
+    // Se a RPC legada do banco ainda usar America/Sao_Paulo, buffer fixo ou rejeitar
+    // agendamentos que atravessam dois turnos contínuos (ex.: Manhã 12:50 -> Tarde 12:50),
+    // validamos estritamente turnos contínuos, bloqueios e sobreposição real de horários ativos.
     if (
       !hasSuspended &&
       result.ok !== true &&
-      (result.code === 'slot_taken' || result.code === 'past_time')
+      (result.code === 'slot_taken' ||
+        result.code === 'past_time' ||
+        result.code === 'outside_availability' ||
+        result.code === 'period_not_allowed')
     ) {
       const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
         await Promise.all([
@@ -1056,19 +1051,7 @@ async function handleClientAppointments(
           scheduledDate < getManausIsoDate() ||
           (scheduledDate === getManausIsoDate() && startMin < getManausMinutesNow());
         const allowed = normalizeAllowedPeriods(svcRow.allowed_periods);
-        const shifts: readonly { period: 'morning' | 'afternoon' | 'night'; s: string | null; e: string | null }[] = [
-          { period: 'morning', s: settings.morningStart, e: settings.morningEnd },
-          { period: 'afternoon', s: settings.afternoonStart, e: settings.afternoonEnd },
-          { period: 'night', s: settings.nightStart, e: settings.nightEnd },
-        ];
-        const matchingShift = shifts.find(
-          (sh) =>
-            allowed.includes(sh.period) &&
-            sh.s &&
-            sh.e &&
-            startMin >= timeToMinutes(sh.s) &&
-            endMin <= timeToMinutes(sh.e),
-        );
+        const shiftMatch = fitsWithinShiftSpans(settings, startMin, endMin, allowed);
         const effectiveBuffer =
           settings.slotIntervalMinutes === 0 ? 0 : Math.max(0, Number(svcRow.buffer_minutes ?? 0));
         const hasRealOverlap = (aptRows ?? []).some((row) => {
@@ -1088,14 +1071,21 @@ async function handleClientAppointments(
           reason: b.reason ?? '',
         }));
         const slotAfterBlocks = filterSlotsByBlocks(
-          matchingShift
-            ? [{ startTime, endTime: endTimeCalc, period: matchingShift.period }]
+          shiftMatch.fits
+            ? [
+                {
+                  startTime,
+                  endTime: endTimeCalc,
+                  period: shiftMatch.startPeriod,
+                  spannedPeriods: shiftMatch.spannedPeriods,
+                },
+              ]
             : [],
           scheduledDate,
           mappedBlocks,
         );
 
-        if (!isPastManaus && matchingShift && !hasRealOverlap && slotAfterBlocks.length === 1) {
+        if (!isPastManaus && shiftMatch.fits && !hasRealOverlap && slotAfterBlocks.length === 1) {
           const fallbackCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${Math.random()
             .toString(36)
             .slice(2, 10)
@@ -1114,7 +1104,7 @@ async function handleClientAppointments(
                 appointment_date: scheduledDate,
                 start_time: startTime,
                 end_time: endTimeCalc,
-                period: matchingShift.period ?? derivePeriodFromTime(startTime),
+                period: shiftMatch.startPeriod ?? derivePeriodFromTime(startTime),
                 status: 'confirmed',
                 booking_origin: 'standard',
                 booking_code: fallbackCode,

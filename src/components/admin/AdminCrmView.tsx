@@ -425,7 +425,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
         aria-label="Lista de clientes"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+        <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
           {loading ? (
             <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
               Carregando clientes do estúdio...
@@ -559,7 +559,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="crm-dossier-title"
-          className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-black/80"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedClient(null);
           }}
@@ -718,7 +718,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
                         Recibos de Pagamento ({detail?.payments.length ?? 0})
                       </p>
-                      <div className="flex max-h-28 flex-col gap-1.5 overflow-y-auto">
+                      <div className="mq-scroll-isolated flex max-h-28 flex-col gap-1.5">
                         {(detail?.payments ?? []).map((pay) => (
                           <div
                             key={pay.id}
@@ -770,7 +770,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   )}
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                    <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
                       {detailAppointments.length === 0 ? (
                         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
                           <CalendarClock size={20} />
@@ -854,7 +854,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </form>
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                    <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
                       {detailNotes.length === 0 ? (
                         <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                           Nenhuma anotação privada registrada para esta cliente.

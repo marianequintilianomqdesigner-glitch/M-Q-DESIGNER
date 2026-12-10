@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMinutesToTime,
+  buildMergedShiftSpans,
   buildWeekDates,
   canClientCancelAppointment,
   computeDurationFromTimes,
@@ -10,9 +11,11 @@ import {
   filterSlotsByBlocks,
   findAppointmentsImpactedByBlock,
   findAppointmentTimeConflicts,
+  fitsWithinShiftSpans,
   formatDateBR,
   formatRoleLabel,
   generateAvailableSlots,
+  getContiguousShiftLinks,
   getManausDateParts,
   getManausIsoDate,
   getManausMinutesNow,
@@ -401,3 +404,96 @@ test('computeDurationFromTimes e findAppointmentTimeConflicts suportam múltiplo
   });
   assert.equal(selfEdit.length, 0);
 });
+
+test('turnos contínuos (ex.: Manhã até 12:50 e Tarde a partir de 12:50, ou Tarde→Noite) permitem agendamentos entre turnos', () => {
+  const settings = {
+    ...DEFAULT_BUSINESS_SETTINGS,
+    slotIntervalMinutes: 30,
+    morningStart: '08:00',
+    morningEnd: '12:50',
+    afternoonStart: '12:50',
+    afternoonEnd: '18:00',
+    nightStart: '18:00',
+    nightEnd: '22:00',
+  };
+
+  // Validação aceita exatamente 12:50 → 12:50 e 18:00 → 18:00
+  const validated = validateBusinessSettingsInput(settings);
+  assert.equal(validated.ok, true);
+
+  // Detecta vínculos contínuos
+  const links = getContiguousShiftLinks(settings);
+  assert.equal(links.morningToAfternoon, true);
+  assert.equal(links.afternoonToNight, true);
+
+  // Mescla em uma única faixa contínua de 08:00 até 22:00 quando todos os turnos são permitidos
+  const spans = buildMergedShiftSpans(settings, ['morning', 'afternoon', 'night']);
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0].startMin, 8 * 60);
+  assert.equal(spans[0].endMin, 22 * 60);
+
+  // Agendamento de 10:00 às 14:00 (240 min) atravessando Manhã + Tarde
+  const fitMorningAfternoon = fitsWithinShiftSpans(
+    settings,
+    10 * 60,
+    14 * 60,
+    ['morning', 'afternoon'],
+  );
+  assert.equal(fitMorningAfternoon.fits, true);
+  assert.equal(fitMorningAfternoon.startPeriod, 'morning');
+  assert.deepEqual(fitMorningAfternoon.spannedPeriods, ['morning', 'afternoon']);
+
+  // Agendamento de 16:00 às 20:00 (240 min) atravessando Tarde + Noite
+  const fitAfternoonNight = fitsWithinShiftSpans(
+    settings,
+    16 * 60,
+    20 * 60,
+    ['afternoon', 'night'],
+  );
+  assert.equal(fitAfternoonNight.fits, true);
+  assert.equal(fitAfternoonNight.startPeriod, 'afternoon');
+  assert.deepEqual(fitAfternoonNight.spannedPeriods, ['afternoon', 'night']);
+
+  // generateAvailableSlots deve gerar 10:00-14:00 e 16:00-20:00
+  const slots = generateAvailableSlots({
+    settings,
+    durationMinutes: 240,
+    bufferMinutes: 0,
+    allowedPeriods: ['morning', 'afternoon', 'night'],
+    occupied: [],
+  });
+  const slot10 = slots.find((s) => s.startTime === '10:00' && s.endTime === '14:00');
+  assert.ok(slot10, 'Deve gerar vaga 10:00–14:00 cruzando Manhã e Tarde');
+  assert.equal(slot10.period, 'morning');
+  assert.deepEqual(slot10.spannedPeriods, ['morning', 'afternoon']);
+
+  const slot16 = slots.find((s) => s.startTime === '16:00' && s.endTime === '20:00');
+  assert.ok(slot16, 'Deve gerar vaga 16:00–20:00 cruzando Tarde e Noite');
+  assert.equal(slot16.period, 'afternoon');
+  assert.deepEqual(slot16.spannedPeriods, ['afternoon', 'night']);
+
+  // Se o turno da tarde estiver bloqueado, 10:00–14:00 deve ser removido por filterSlotsByBlocks
+  const afterBlock = filterSlotsByBlocks(slots, '2026-12-20', [
+    {
+      id: 'blk-afternoon',
+      blockType: 'period',
+      startDate: '2026-12-20',
+      endDate: '2026-12-20',
+      periodName: 'afternoon',
+      startTime: null,
+      endTime: null,
+      reason: 'Curso à tarde',
+    },
+  ]);
+  assert.equal(
+    afterBlock.some((s) => s.startTime === '10:00' && s.endTime === '14:00'),
+    false,
+    'Vaga 10:00–14:00 não pode passar quando o turno da tarde está bloqueado',
+  );
+  // Mas 08:00–12:00 (100% na manhã) continua disponível
+  assert.equal(
+    afterBlock.some((s) => s.startTime === '08:00' && s.endTime === '12:00'),
+    true,
+  );
+});
+

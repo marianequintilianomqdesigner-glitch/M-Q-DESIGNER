@@ -16,6 +16,10 @@ import {
   type PaymentRecord,
 } from '../../utils/crmFinance';
 import { formatDateBR, formatTimeShort } from '../../utils/scheduling';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+} from '../../utils/numericInput';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 export interface PaymentModalTarget {
@@ -60,9 +64,7 @@ const TYPE_OPTIONS: readonly {
 ];
 
 function parseMoneyInput(raw: string): number {
-  const cleaned = raw.replace(/[^\d.,]/g, '').replace(',', '.');
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return parseLocalizedNumber(raw, 0);
 }
 
 export function AdminPaymentModal({
@@ -225,7 +227,7 @@ export function AdminPaymentModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -267,7 +269,7 @@ export function AdminPaymentModal({
             onSubmit={(event) => {
               void handleSubmit(event);
             }}
-            className="flex flex-1 flex-col gap-3 overflow-y-auto p-4"
+            className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 p-4"
           >
             {target.scheduledDate && (
               <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-2 text-xs">
@@ -362,14 +364,15 @@ export function AdminPaymentModal({
                 </label>
                 <input
                   id="pay-total-value"
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0,00"
                   value={totalInput}
                   onChange={(e) => {
-                    setTotalInput(e.target.value);
+                    const sanitized = sanitizeDecimalInput(e.target.value);
+                    setTotalInput(sanitized);
                     if (paymentType === 'full') {
-                      setPaidInput(e.target.value);
+                      setPaidInput(sanitized);
                     }
                   }}
                   className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
@@ -386,12 +389,12 @@ export function AdminPaymentModal({
                 <input
                   id="pay-paid-value"
                   data-testid="payment-amount-paid-input"
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0,00"
                   disabled={paymentType === 'full'}
                   value={paymentType === 'full' ? totalInput : paidInput}
-                  onChange={(e) => setPaidInput(e.target.value)}
+                  onChange={(e) => setPaidInput(sanitizeDecimalInput(e.target.value))}
                   className="mt-1 h-11 w-full rounded-lg border border-mq-gold/55 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none disabled:opacity-75"
                 />
               </div>

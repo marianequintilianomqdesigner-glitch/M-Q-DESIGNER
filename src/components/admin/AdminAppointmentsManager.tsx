@@ -68,6 +68,11 @@ import {
   type PreRegisteredClientRecord,
   type PreRegistrationContactChannel,
 } from '../../utils/scheduling';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from '../../utils/numericInput';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
 import { AdminBookingCalendarPanel } from './AdminBookingCalendarPanel';
@@ -345,10 +350,17 @@ export function AdminAppointmentsManager({
     return { pendingCount, confirmedCount, todayCount, activeRevenue };
   }, [appointments]);
 
+  const activeAgendaCount = useMemo(
+    () => appointments.filter((item) => item.status !== 'completed').length,
+    [appointments],
+  );
+
   const filteredAppointments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return appointments.filter((item) => {
-      if (statusFilter !== 'todos' && item.status !== statusFilter) {
+      if (statusFilter === 'todos') {
+        if (item.status === 'completed') return false;
+      } else if (item.status !== statusFilter) {
         return false;
       }
       if (viewMode !== 'week' && dateFilter && item.scheduledDate !== dateFilter) {
@@ -568,7 +580,10 @@ export function AdminAppointmentsManager({
       );
       setFeedback({
         type: 'success',
-        message: `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
+        message:
+          nextStatus === 'completed'
+            ? `Atendimento de ${item.clientName ?? 'cliente'} concluído e movido para Relatórios e Arquivados.`
+            : `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
       });
     } catch (err) {
       setFeedback({
@@ -616,8 +631,10 @@ export function AdminAppointmentsManager({
     setFormError(null);
     setSaving(true);
 
-    const parsedPrice = Number(form.price.replace(',', '.'));
-    const parsedDuration = Math.round(Number(form.durationMinutes));
+    const parsedPrice = parseLocalizedNumber(form.price);
+    const parsedDuration = Math.round(
+      parseLocalizedNumber(form.durationMinutes),
+    );
 
     try {
       if (editingAppointment) {
@@ -929,7 +946,7 @@ export function AdminAppointmentsManager({
               onChange={(event) => setStatusFilter(event.target.value)}
               className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 text-[11px] font-medium text-mq-white focus:border-mq-gold focus:outline-none lg:w-44 lg:px-2.5 lg:text-xs"
             >
-              <option value="todos">Todos ({appointments.length})</option>
+              <option value="todos">Ativos ({activeAgendaCount})</option>
               {APPOINTMENT_STATUS_ORDER.map((status) => (
                 <option key={status} value={status}>
                   {APPOINTMENT_STATUS_LABELS[status]}
@@ -1027,7 +1044,7 @@ export function AdminAppointmentsManager({
               </span>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
+            <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
               {renewalRequests.length === 0 ? (
                 <div className="flex h-full min-h-[140px] items-center justify-center">
                   <p className="text-center text-xs text-mq-muted">
@@ -1181,7 +1198,7 @@ export function AdminAppointmentsManager({
                           <p className="text-[11px] text-mq-muted/70">Livre</p>
                         </div>
                       ) : (
-                        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+                        <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
                           {dayItems.map((apt) => (
                             <button
                               key={apt.id}
@@ -1243,7 +1260,7 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3">
                   {selectedWeekDayAppointments.length === 0 ? (
                     <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
@@ -1315,7 +1332,7 @@ export function AdminAppointmentsManager({
                         </span>
                       </div>
 
-                      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+                      <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-2.5">
                         {shiftItems.length === 0 ? (
                           <div className="flex h-full min-h-[120px] items-center justify-center">
                             <p className="text-center text-xs text-mq-muted/75">
@@ -1395,7 +1412,7 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3">
                   {appointmentsByShift[activeShiftMobile].length === 0 ? (
                     <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
@@ -1451,7 +1468,7 @@ export function AdminAppointmentsManager({
             </p>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-x-auto">
               {isDesktop ? (
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
@@ -1818,7 +1835,7 @@ export function AdminAppointmentsManager({
           aria-label={
             editingAppointment ? 'Editar agendamento' : 'Novo agendamento'
           }
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-6"
           onClick={(event) => {
             if (event.target === event.currentTarget && !saving) {
               setModalOpen(false);
@@ -2162,15 +2179,18 @@ export function AdminAppointmentsManager({
                   </label>
                   <input
                     id="adm-apt-price"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
+                    placeholder="0,00"
                     value={form.price}
                     onChange={(event) =>
-                      setForm((prev) => ({ ...prev, price: event.target.value }))
+                      setForm((prev) => ({
+                        ...prev,
+                        price: sanitizeDecimalInput(event.target.value),
+                      }))
                     }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
                 </div>
 
@@ -2183,13 +2203,13 @@ export function AdminAppointmentsManager({
                   </label>
                   <input
                     id="adm-apt-duration"
-                    type="number"
-                    min="15"
-                    max="720"
+                    type="text"
+                    inputMode="numeric"
                     required
+                    placeholder="60"
                     value={form.durationMinutes}
                     onChange={(event) => {
-                      const val = event.target.value;
+                      const val = sanitizeIntegerInput(event.target.value);
                       const mins = Number(val);
                       setForm((prev) => ({
                         ...prev,
@@ -2200,7 +2220,7 @@ export function AdminAppointmentsManager({
                             : prev.endTime,
                       }));
                     }}
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
                 </div>
 
@@ -2537,7 +2557,7 @@ export function AdminAppointmentsManager({
           role="dialog"
           aria-modal="true"
           aria-label="Reagendar com atraso"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
           onClick={(event) => {
             if (event.target === event.currentTarget && !renewalBusy) {
               setRescheduleRenewalTarget(null);
@@ -2669,6 +2689,23 @@ export function AdminAppointmentsManager({
         target={paymentModalTarget}
         sessionToken={sessionToken}
         onClose={() => setPaymentModalTarget(null)}
+        onRecorded={(payment) => {
+          const completedId =
+            payment.appointmentId ?? paymentModalTarget?.appointmentId ?? null;
+          if (completedId) {
+            setAppointments((prev) =>
+              prev.map((row) =>
+                row.id === completedId ? { ...row, status: 'completed' } : row,
+              ),
+            );
+          }
+          setFeedback({
+            type: 'success',
+            message:
+              'Pagamento registrado e recibo emitido! Atendimento concluído e movido automaticamente para Relatórios e Arquivados.',
+          });
+          void loadData({ forceRefresh: true, silent: true });
+        }}
       />
     </div>
   );

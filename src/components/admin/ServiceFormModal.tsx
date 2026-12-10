@@ -11,6 +11,11 @@ import {
   type ServicePeriod,
 } from '../../utils/catalog';
 import type { PreparedMediaPayload } from '../../utils/imageCompression';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from '../../utils/numericInput';
 import { SmartMediaUploader, type QueuedMediaItem } from './SmartMediaUploader';
 
 interface ServiceFormModalProps {
@@ -137,9 +142,9 @@ export function ServiceFormModal({
     event.preventDefault();
     setErrorMessage(null);
 
-    const parsedPrice = Number(priceText.trim().replace(',', '.'));
-    const parsedDuration = Number(durationText.trim());
-    const parsedBuffer = Number(bufferText.trim());
+    const parsedPrice = parseLocalizedNumber(priceText);
+    const parsedDuration = Math.round(parseLocalizedNumber(durationText));
+    const parsedBuffer = Math.round(parseLocalizedNumber(bufferText));
 
     const draft: ServiceDraftInput = {
       name: name.trim(),
@@ -173,7 +178,7 @@ export function ServiceFormModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="service-form-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget && !saving) {
           onClose();
@@ -301,7 +306,9 @@ export function ServiceFormModal({
                   inputMode="decimal"
                   required
                   value={priceText}
-                  onChange={(event) => setPriceText(event.target.value)}
+                  onChange={(event) =>
+                    setPriceText(sanitizeDecimalInput(event.target.value))
+                  }
                   placeholder="150,00"
                   className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
@@ -316,14 +323,15 @@ export function ServiceFormModal({
                 </label>
                 <input
                   id="admin-svc-duration"
-                  type="number"
-                  min={5}
-                  max={720}
-                  step={5}
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={durationText}
-                  onChange={(event) => setDurationText(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
+                  onChange={(event) =>
+                    setDurationText(sanitizeIntegerInput(event.target.value))
+                  }
+                  placeholder="60"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
               </div>
 
@@ -336,14 +344,15 @@ export function ServiceFormModal({
                 </label>
                 <input
                   id="admin-svc-buffer"
-                  type="number"
-                  min={0}
-                  max={180}
-                  step={5}
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={bufferText}
-                  onChange={(event) => setBufferText(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
+                  onChange={(event) =>
+                    setBufferText(sanitizeIntegerInput(event.target.value))
+                  }
+                  placeholder="0"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
               </div>
             </div>

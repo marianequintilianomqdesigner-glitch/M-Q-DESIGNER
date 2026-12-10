@@ -29,6 +29,8 @@ import {
   type NotificationEventRecord,
   type PreRegisteredClientRecord,
 } from '../utils/scheduling';
+import { markPreviewAppointmentCompleted } from './appointmentsService';
+import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 
 const CACHE_DASHBOARD = 'finance:dashboard';
 const CACHE_CRM = 'finance:crm';
@@ -1162,7 +1164,32 @@ export async function createAdminPayment(
       paidAt: new Date().toISOString(),
     };
     st.payments = [created, ...st.payments];
+
+    if (input.appointmentId) {
+      let matchedApt: AppointmentRecord | null = null;
+      st.appointments = st.appointments.map((apt) => {
+        if (apt.id !== input.appointmentId) return apt;
+        matchedApt = { ...apt, status: 'completed' };
+        return matchedApt;
+      });
+      const syncedFromAgenda = markPreviewAppointmentCompleted(input.appointmentId);
+      const aptMeta = syncedFromAgenda ?? matchedApt;
+
+      recordPreviewCompletedAppointmentArchive({
+        appointmentId: input.appointmentId,
+        clientName: input.clientName ?? aptMeta?.clientName ?? 'Cliente',
+        serviceName: input.serviceName ?? aptMeta?.serviceName ?? 'Atendimento',
+        scheduledDate: aptMeta?.scheduledDate ?? null,
+        startTime: aptMeta?.startTime ?? null,
+        bookingCode: input.bookingCode ?? aptMeta?.bookingCode ?? null,
+        amountPaid: calc.amountPaid,
+        method: input.method,
+        notes: input.notes?.trim() ?? '',
+      });
+    }
+
     invalidateFinanceCaches();
+    invalidateQueryCache('appointments:');
     return created;
   }
 
@@ -1194,6 +1221,7 @@ export async function createAdminPayment(
     );
   }
   invalidateFinanceCaches();
+  invalidateQueryCache('appointments:');
   return {
     ...data.payment,
     clientName: input.clientName ?? data.payment.clientName ?? 'Cliente',

@@ -42,6 +42,7 @@ import type { Database } from '../../src/types/database.ts';
 import {
   addMinutesToTime,
   derivePeriodFromTime,
+  fitsWithinShiftSpans,
   getManausIsoDate,
   getManausMinutesNow,
   isValidIsoDate,
@@ -684,6 +685,12 @@ export default async function handler(
     }
 
     if (action === 'sync-overdue') {
+      // Status de agendamentos são controlados manualmente pela administradora;
+      // nunca realiza suspensões automáticas em segundo plano.
+      if (body.manual !== true) {
+        res.status(200).json({ ok: true, suspendedCount: 0, manualOnly: true });
+        return;
+      }
       const { data: syncData, error: syncErr } = await supabaseAdmin.rpc(
         'sync_overdue_appointments',
       );
@@ -1176,10 +1183,17 @@ export default async function handler(
             .gte('end_date', scheduledDate),
         ]);
 
-        const period = derivePeriodFromTime(startTime);
+        const shiftMatch = fitsWithinShiftSpans(settingsData, startMin, endMin);
+        const period = shiftMatch.startPeriod;
         const isBlocked = (blockRows ?? []).some((b) => {
           if (b.block_type === 'full_day') return true;
-          if (b.block_type === 'period' && b.period_name === period) return true;
+          if (
+            b.block_type === 'period' &&
+            b.period_name &&
+            shiftMatch.spannedPeriods.includes(b.period_name)
+          ) {
+            return true;
+          }
           if (b.block_type === 'custom_slot' && b.start_time && b.end_time) {
             const bStart = timeToMinutes(String(b.start_time).slice(0, 5));
             const bEnd = timeToMinutes(String(b.end_time).slice(0, 5));
@@ -1195,17 +1209,7 @@ export default async function handler(
           return rangesOverlap(startMin, endMin, aStart, aEnd);
         });
 
-        const fitsAnyShift = [
-          { s: settingsData.morningStart, e: settingsData.morningEnd },
-          { s: settingsData.afternoonStart, e: settingsData.afternoonEnd },
-          { s: settingsData.nightStart, e: settingsData.nightEnd },
-        ].some(
-          (sh) =>
-            sh.s &&
-            sh.e &&
-            startMin >= timeToMinutes(sh.s) &&
-            endMin <= timeToMinutes(sh.e),
-        );
+        const fitsAnyShift = shiftMatch.fits;
 
         if (!isPastManaus && !isBlocked && !hasExactOverlap && fitsAnyShift) {
           const bookingCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${crypto

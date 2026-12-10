@@ -229,7 +229,7 @@ export function PaymentReceiptModal({
         aria-modal="true"
         aria-label="Recibo oficial de pagamento"
         data-testid="payment-receipt-modal"
-        className="mq-no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-xs sm:p-5"
+        className="mq-no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-5"
         onClick={(event) => {
           if (event.target === event.currentTarget) onClose();
         }}
@@ -263,7 +263,7 @@ export function PaymentReceiptModal({
           </header>
 
           {/* Corpo 100dvh-safe com prévia nítida + painel de ações */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 sm:grid-cols-[1fr_220px] sm:overflow-hidden sm:p-4">
+          <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 gap-3 p-3.5 sm:grid-cols-[1fr_220px] sm:overflow-hidden sm:p-4">
             {/* Prévia real da imagem PNG 1080x1520 */}
             <div className="flex min-h-[260px] items-center justify-center overflow-hidden rounded-xl border border-mq-border bg-mq-black p-2.5">
               {loading ? (

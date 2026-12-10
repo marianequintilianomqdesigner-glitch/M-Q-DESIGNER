@@ -32,6 +32,7 @@ import {
   type ServicePeriod,
 } from '../../utils/catalog';
 import {
+  buildMergedShiftSpans,
   buildUpcomingDates,
   DEFAULT_BUSINESS_SETTINGS,
   formatDateBR,
@@ -226,9 +227,17 @@ export function ClientBookingView({
       return 'Este turno está fechado nas configurações de atendimento do estúdio. Escolha outro turno acima.';
     }
 
-    const startMin = timeToMinutes(shiftBounds.start);
-    const endMin = timeToMinutes(shiftBounds.end);
-    const windowMinutes = startMin >= 0 && endMin > startMin ? endMin - startMin : 0;
+    const mergedSpans = buildMergedShiftSpans(settings, activeService.allowedPeriods);
+    const matchingSpan = mergedSpans.find((span) =>
+      span.segments.some((seg) => seg.period === activePeriod),
+    );
+    const windowMinutes = matchingSpan
+      ? matchingSpan.endMin - matchingSpan.startMin
+      : (() => {
+          const startMin = timeToMinutes(shiftBounds.start);
+          const endMin = timeToMinutes(shiftBounds.end);
+          return startMin >= 0 && endMin > startMin ? endMin - startMin : 0;
+        })();
 
     if (windowMinutes > 0 && activeService.durationMinutes > windowMinutes) {
       return `Este serviço dura ${formatDuration(activeService.durationMinutes)} e ultrapassa a janela configurada deste turno (${shiftBounds.start} às ${shiftBounds.end}).`;
@@ -480,7 +489,7 @@ export function ClientBookingView({
                 Ou troque de procedimento
               </p>
 
-              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              <div className="mq-scroll-isolated min-h-0 flex-1 pr-0.5">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {services.map((svc) => {
                     const isSelected = svc.id === selectedServiceId;
@@ -656,7 +665,7 @@ export function ClientBookingView({
           </div>
 
           {/* Grade responsiva de horários livres com scroll interno isolado */}
-          <div className="mt-2.5 min-h-0 flex-1 overflow-y-auto pr-0.5">
+          <div className="mq-scroll-isolated mt-2.5 min-h-0 flex-1 pr-0.5">
             {availabilityLoading ? (
               <div className="flex h-full min-h-[120px] items-center justify-center">
                 <p className="text-center text-xs text-mq-muted">
