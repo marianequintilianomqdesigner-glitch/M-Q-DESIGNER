@@ -196,7 +196,34 @@ function extractStoragePathFromPublicUrl(
  * Mantém a operação dentro do limite de 12 funções serverless do plano Hobby gratuito.
  * Restrito estritamente às roles 'owner' e 'admin' autenticadas via 2FA.
  */
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? '');
+  const msg = String(error.message ?? '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('does not exist')
+  );
+}
+
 export default async function handler(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  try {
+    await handleAdminServices(req, res);
+  } catch (err) {
+    console.error('[admin/services] Erro interno não tratado:', err);
+    applyApiSecurityHeaders(res, { noIndex: true });
+    res.status(500).json({
+      error: 'Não foi possível concluir a operação administrativa no servidor.',
+    });
+  }
+}
+
+async function handleAdminServices(
   req: ApiRequest,
   res: ApiResponse,
 ): Promise<void> {
@@ -310,6 +337,85 @@ export default async function handler(
       );
 
       if (notifErr) {
+        if (isMissingRpcError(notifErr)) {
+          const safeLimit = limit > 0 ? limit : scope === 'popover' ? 15 : 50;
+          const { data: evRows, error: evErr } = await supabaseAdmin
+            .from('notification_events')
+            .select('*')
+            .in('recipient_role', ['owner', 'admin'])
+            .order('created_at', { ascending: false })
+            .limit(Math.min(200, Math.max(safeLimit, 50)));
+
+          if (!evErr) {
+            const { data: stateRows } = await supabaseAdmin
+              .from('notification_user_states' as never)
+              .select('notification_id, is_read, read_at, cleared_from_popover')
+              .eq('user_id', auth.context.profile.id)
+              .limit(500);
+
+            const stateMap = new Map(
+              ((stateRows ?? []) as Array<Record<string, unknown>>).map((s) => [
+                String(s.notification_id ?? ''),
+                s,
+              ]),
+            );
+
+            const merged: Array<
+              Record<string, unknown> & {
+                readonly is_read: boolean;
+                readonly read_at: unknown;
+                readonly cleared_from_popover: boolean;
+              }
+            > = ((evRows ?? []) as Array<Record<string, unknown>>).map((ev) => {
+              const st = stateMap.get(String(ev.id ?? ''));
+              return {
+                ...ev,
+                is_read: st ? Boolean(st.is_read) : Boolean(ev.is_read),
+                read_at: st?.read_at ?? ev.read_at ?? null,
+                cleared_from_popover: st
+                  ? Boolean(st.cleared_from_popover)
+                  : false,
+              };
+            });
+
+            const totalUnreadCount = merged.filter((i) => !i.is_read).length;
+            const unreadPopoverCount = merged.filter(
+              (i) => !i.is_read && !i.cleared_from_popover,
+            ).length;
+
+            const filtered = merged.filter((item) => {
+              if (scope === 'popover' && item.cleared_from_popover) return false;
+              if (filter === 'unread' && item.is_read) return false;
+              if (filter === 'read' && !item.is_read) return false;
+              if (
+                category !== 'all' &&
+                String(item.category ?? '').toLowerCase() !== category
+              ) {
+                return false;
+              }
+              if (search) {
+                const hay = `${String(item.title ?? '')} ${String(item.message ?? '')}`.toLowerCase();
+                if (!hay.includes(search.toLowerCase())) return false;
+              }
+              return true;
+            });
+
+            const sliced = filtered.slice(offset, offset + safeLimit);
+            res.status(200).json({
+              ok: true,
+              items: sliced,
+              total: filtered.length,
+              unreadCount: filtered.filter((i) => !i.is_read).length,
+              unreadPopoverCount,
+              totalUnreadCount,
+              scope,
+              filter,
+              category,
+            });
+            return;
+          }
+        }
+
         console.error(
           '[admin/services] Erro em staff_get_my_notifications:',
           notifErr.message,
@@ -398,6 +504,64 @@ export default async function handler(
       );
 
       if (archivesErr) {
+        if (isMissingRpcError(archivesErr)) {
+          let arcQuery = supabaseAdmin
+            .from('system_archives' as never)
+            .select('*')
+            .order('archived_at', { ascending: false })
+            .limit(Math.min(250, Math.max(limit, 80)));
+
+          if (isValidIsoDate(dateFrom)) {
+            arcQuery = arcQuery.gte('archived_at', `${dateFrom}T00:00:00.000Z`);
+          }
+          if (isValidIsoDate(dateTo)) {
+            arcQuery = arcQuery.lte('archived_at', `${dateTo}T23:59:59.999Z`);
+          }
+
+          const { data: rawArc, error: rawArcErr } = await arcQuery;
+          if (!rawArcErr) {
+            const allRows = (rawArc ?? []) as Array<Record<string, unknown>>;
+            const searchLower = search.toLowerCase();
+            const searchMatched = searchLower
+              ? allRows.filter((row) =>
+                  `${String(row.title ?? '')} ${String(row.subtitle ?? '')} ${String(row.client_display_label ?? '')} ${String(row.archive_reason ?? '')}`
+                    .toLowerCase()
+                    .includes(searchLower),
+                )
+              : allRows;
+
+            const counters = {
+              completed: searchMatched.filter(
+                (r) => r.archive_category === 'appointment_completed',
+              ).length,
+              cancelled: searchMatched.filter(
+                (r) => r.archive_category === 'appointment_cancelled',
+              ).length,
+              deleted: searchMatched.filter(
+                (r) => r.archive_category === 'appointment_deleted',
+              ).length,
+              client_deleted: searchMatched.filter(
+                (r) => r.archive_category === 'client_account_deleted',
+              ).length,
+              total: searchMatched.length,
+            };
+
+            const catFiltered =
+              category === 'all'
+                ? searchMatched
+                : searchMatched.filter((r) => r.archive_category === category);
+
+            res.status(200).json({
+              ok: true,
+              items: catFiltered.slice(offset, offset + limit),
+              total: catFiltered.length,
+              counters,
+              category,
+            });
+            return;
+          }
+        }
+
         console.error(
           '[admin/services] Erro em staff_list_system_archives:',
           archivesErr.message,

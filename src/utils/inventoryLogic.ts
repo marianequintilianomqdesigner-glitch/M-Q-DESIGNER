@@ -1,4 +1,4 @@
-import { roundMoney } from './crmFinance';
+import { roundMoney } from './crmFinance.ts';
 
 export type StockStatus = 'critical' | 'low' | 'ok';
 

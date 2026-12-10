@@ -111,7 +111,7 @@ export function buildAdminSessionCookie(
     `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Strict',
+    'SameSite=Lax',
     `Max-Age=${maxAgeSeconds}`,
   ];
   if (isHttps) {

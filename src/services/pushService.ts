@@ -1,5 +1,6 @@
 import { appEnv } from '../config/env';
 import { getSupabaseClient } from '../lib/supabase';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 
 export type PushNotificationCategory =
   | 'general'
@@ -73,24 +74,6 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
   }
 }
 
-async function resolveAuthHeader(
-  sessionToken?: string | null,
-): Promise<string | null> {
-  if (sessionToken) {
-    return `Bearer ${sessionToken}`;
-  }
-  const client = getSupabaseClient();
-  if (!client) return null;
-  try {
-    const { data } = await client.auth.getSession();
-    return data.session?.access_token
-      ? `Bearer ${data.session.access_token}`
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Dispara notificação Web Push VAPID real via `/api/push/dispatch`.
  * Em modo preview local sem Supabase, retorna resultado simulado sem erro.
@@ -100,7 +83,7 @@ export async function dispatchPushNotification(
   sessionToken?: string | null,
 ): Promise<DispatchPushResponse> {
   const client = getSupabaseClient();
-  if (!client && !sessionToken) {
+  if (import.meta.env.DEV && !client && !sessionToken) {
     return {
       ok: true,
       configured: false,
@@ -110,14 +93,7 @@ export async function dispatchPushNotification(
   }
 
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    };
-    const authHeader = await resolveAuthHeader(sessionToken);
-    if (authHeader) {
-      headers.Authorization = authHeader;
-    }
+    const headers = await buildAuthenticatedHeaders(sessionToken, true);
 
     const response = await fetch('/api/push/dispatch', {
       method: 'POST',

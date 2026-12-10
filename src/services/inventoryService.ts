@@ -1,4 +1,5 @@
 import { getSupabaseClient } from '../lib/supabase';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   applyStockAdjustment,
@@ -190,69 +191,55 @@ async function buildAdminHeaders(
   sessionToken?: string | null,
   json = false,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (json) headers['Content-Type'] = 'application/json';
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-    return headers;
-  }
-  const client = getSupabaseClient();
-  if (client) {
-    const { data } = await client.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, json);
+}
+
+function isDevPreviewInventory(sessionToken?: string | null): boolean {
+  return Boolean(import.meta.env.DEV) && !getSupabaseClient() && !sessionToken;
 }
 
 export async function fetchInventory(
   sessionToken?: string | null,
 ): Promise<InventoryPayload> {
-  const client = getSupabaseClient();
-  if (!client && !sessionToken) {
+  if (isDevPreviewInventory(sessionToken)) {
     const local = loadLocalInventory();
     return { ...local, isLocalFallback: true };
   }
 
-  try {
-    const headers = await buildAdminHeaders(sessionToken);
-    const response = await fetch('/api/admin/finance?resource=inventory', {
-      method: 'GET',
-      headers,
-    });
-    const payload = await readApiJsonSafe<{
-      readonly ok?: boolean;
-      readonly tableReady?: boolean;
-      readonly items?: InventoryItemRecord[];
-      readonly movements?: InventoryMovementRecord[];
-      readonly error?: unknown;
-    }>(response);
+  const headers = await buildAdminHeaders(sessionToken);
+  const response = await fetch('/api/admin/finance?resource=inventory', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
+  const payload = await readApiJsonSafe<{
+    readonly ok?: boolean;
+    readonly tableReady?: boolean;
+    readonly items?: InventoryItemRecord[];
+    readonly movements?: InventoryMovementRecord[];
+    readonly error?: unknown;
+  }>(response);
 
-    if (response.ok && payload?.ok && payload.tableReady !== false) {
-      return {
-        items: payload.items ?? [],
-        movements: payload.movements ?? [],
-        isLocalFallback: false,
-      };
-    }
+  if (response.ok && payload?.ok && payload.tableReady !== false) {
+    return {
+      items: payload.items ?? [],
+      movements: payload.movements ?? [],
+      isLocalFallback: false,
+    };
+  }
 
-    // Se a tabela ainda não foi criada no Supabase, oferece persistência local segura
-    if (payload?.tableReady === false || !client) {
-      const local = loadLocalInventory();
-      return { ...local, isLocalFallback: true };
-    }
-
-    throw new Error(
-      extractApiErrorMessage(
-        payload,
-        'Não foi possível carregar o controle de estoque.',
-      ),
-    );
-  } catch {
+  // Se a tabela ainda não foi provisionada no Supabase, oferece persistência local segura
+  if (payload?.tableReady === false) {
     const local = loadLocalInventory();
     return { ...local, isLocalFallback: true };
   }
+
+  throw new Error(
+    extractApiErrorMessage(
+      payload,
+      'Não foi possível carregar o controle de estoque.',
+    ),
+  );
 }
 
 export async function adjustInventoryItem(
@@ -269,7 +256,7 @@ export async function adjustInventoryItem(
   readonly item: InventoryItemRecord;
   readonly movement: InventoryMovementRecord | null;
 }> {
-  if (input.isLocalFallback || (!getSupabaseClient() && !sessionToken)) {
+  if (input.isLocalFallback || isDevPreviewInventory(sessionToken)) {
     const current = loadLocalInventory();
     const target =
       current.items.find((i) => i.id === input.item.id) ?? input.item;
@@ -297,6 +284,7 @@ export async function adjustInventoryItem(
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
+    credentials: 'same-origin',
     headers,
     body: JSON.stringify({
       action: 'adjust-inventory',
@@ -346,7 +334,7 @@ export async function createInventoryItem(
   readonly item: InventoryItemRecord;
   readonly movement: InventoryMovementRecord | null;
 }> {
-  if (input.isLocalFallback || (!getSupabaseClient() && !sessionToken)) {
+  if (input.isLocalFallback || isDevPreviewInventory(sessionToken)) {
     const current = loadLocalInventory();
     const nowIso = new Date().toISOString();
     const item: InventoryItemRecord = {
@@ -386,6 +374,7 @@ export async function createInventoryItem(
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
+    credentials: 'same-origin',
     headers,
     body: JSON.stringify({
       action: 'create-inventory-item',
@@ -426,7 +415,7 @@ export async function deleteInventoryItem(
   isLocalFallback: boolean,
   sessionToken?: string | null,
 ): Promise<void> {
-  if (isLocalFallback || (!getSupabaseClient() && !sessionToken)) {
+  if (isLocalFallback || isDevPreviewInventory(sessionToken)) {
     const current = loadLocalInventory();
     saveLocalInventory({
       items: current.items.filter((i) => i.id !== itemId),
@@ -440,6 +429,7 @@ export async function deleteInventoryItem(
     `/api/admin/finance?inventoryItemId=${encodeURIComponent(itemId)}`,
     {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers,
     },
   );

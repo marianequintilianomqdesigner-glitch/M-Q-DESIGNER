@@ -202,6 +202,21 @@ export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
 ): Promise<void> {
+  try {
+    await handleClientAction(req, res);
+  } catch (err) {
+    console.error('[api/client] Erro interno não tratado:', err);
+    applyApiSecurityHeaders(res);
+    res.status(500).json({
+      error: 'Não foi possível concluir a solicitação no servidor. Tente novamente.',
+    });
+  }
+}
+
+async function handleClientAction(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
   applyApiSecurityHeaders(res);
 
   const action = resolveAction(req);

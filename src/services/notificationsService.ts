@@ -1,4 +1,5 @@
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { matchesNotificationCategoryOption } from '../utils/archivesNotifications';
 
@@ -650,12 +651,7 @@ async function staffHeaders(
   sessionToken: string | null,
   json: boolean,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (json) headers['Content-Type'] = 'application/json';
-  if (sessionToken && sessionToken.trim().length > 0) {
-    headers.Authorization = `Bearer ${sessionToken.trim()}`;
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, json);
 }
 
 /** Lista as notificações de quem está logado (popover ou tela completa). */

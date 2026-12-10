@@ -1,4 +1,4 @@
-import type { ServicePeriod } from './catalog';
+import type { ServicePeriod } from './catalog.ts';
 
 export type AppointmentStatus =
   | 'pending'

@@ -1,4 +1,5 @@
 import { getSupabaseClient } from '../lib/supabase';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
@@ -32,19 +33,7 @@ export function peekCachedReportsData(): ReportsRawPayload | undefined {
 async function buildAdminHeaders(
   sessionToken?: string | null,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-    return headers;
-  }
-  const client = getSupabaseClient();
-  if (client) {
-    const { data } = await client.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, false);
 }
 
 function isoDaysAgo(baseIso: string, daysAgo: number): string {
@@ -174,13 +163,14 @@ export async function fetchAdminReportsData(
     CACHE_REPORTS,
     async () => {
       const client = getSupabaseClient();
-      if (!client && !sessionToken) {
+      if (import.meta.env.DEV && !client && !sessionToken) {
         return buildPreviewReportsPayload();
       }
 
       const headers = await buildAdminHeaders(sessionToken);
       const response = await fetch('/api/admin/finance?resource=reports', {
         method: 'GET',
+        credentials: 'same-origin',
         headers,
       });
 
@@ -194,7 +184,7 @@ export async function fetchAdminReportsData(
       }>(response);
 
       if (!response.ok || !payload?.ok) {
-        if (!client) {
+        if (import.meta.env.DEV && !client) {
           return buildPreviewReportsPayload();
         }
         throw new Error(

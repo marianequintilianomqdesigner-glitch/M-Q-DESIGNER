@@ -1,3 +1,4 @@
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import type { BusinessSettingsData, WhatsappMode } from '../utils/scheduling';
 import {
   buildAdminCancelInstagram,
@@ -72,13 +73,7 @@ const cloudApiAdapter: WhatsappAdapter = {
   mode: 'cloud_api',
   async dispatch(prepared, options) {
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      };
-      if (options?.authToken) {
-        headers.Authorization = `Bearer ${options.authToken}`;
-      }
+      const headers = await buildAuthenticatedHeaders(options?.authToken, true);
       const response = await fetch('/api/whatsapp/dispatch', {
         method: 'POST',
         credentials: 'same-origin',

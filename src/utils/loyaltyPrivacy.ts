@@ -1,5 +1,5 @@
-import { escapeCsvCell } from './reportsAnalytics';
-import { formatDateBR, type AppointmentStatus } from './scheduling';
+import { escapeCsvCell } from './reportsAnalytics.ts';
+import { formatDateBR, type AppointmentStatus } from './scheduling.ts';
 
 export const LOYALTY_STAMPS_PER_REWARD = 5;
 

@@ -3,6 +3,7 @@ import {
   bootstrapSupabaseClient,
   getSupabaseClient,
 } from '../lib/supabase';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { formatPriceBRL } from '../utils/catalog';
 import { readApiJsonSafe } from '../utils/apiError';
 import {
@@ -86,16 +87,10 @@ export async function issueOfficialPaymentReceipt(
     }
   }
 
-  // 2. Fallback para sessão administrativa via cookie HttpOnly (`/api/admin/finance`)
-  if (!isPreviewId && options.audience !== 'client' && (client || options.sessionToken)) {
+  // 2. Fallback para sessão administrativa via Bearer JWT ou cookie HttpOnly (`/api/admin/finance`)
+  if (!isPreviewId && options.audience !== 'client' && (client || options.sessionToken || !import.meta.env.DEV)) {
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      };
-      if (options.sessionToken) {
-        headers.Authorization = `Bearer ${options.sessionToken}`;
-      }
+      const headers = await buildAuthenticatedHeaders(options.sessionToken, true);
       const response = await fetch('/api/admin/finance', {
         method: 'POST',
         credentials: 'same-origin',

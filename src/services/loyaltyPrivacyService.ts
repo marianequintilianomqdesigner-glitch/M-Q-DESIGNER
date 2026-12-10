@@ -1,5 +1,6 @@
 import { getSupabaseClient } from '../lib/supabase';
 import type { AuthenticatedUserSummary } from '../layouts/MobileShell';
+import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   computeLoyaltyProgress,
@@ -57,41 +58,20 @@ function savePreviewReviews(reviews: readonly ClientReviewRecord[]): void {
 }
 
 async function getClientBearerHeaders(json = false): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (json) headers['Content-Type'] = 'application/json';
-  const client = getSupabaseClient();
-  if (client) {
-    const { data } = await client.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(null, json);
 }
 
 async function getAdminBearerHeaders(
   sessionToken?: string | null,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-    return headers;
-  }
-  const client = getSupabaseClient();
-  if (client) {
-    const { data } = await client.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, false);
 }
 
 export async function fetchClientLoyaltyAndReviews(
   knownAppointments?: readonly AppointmentRecord[],
 ): Promise<ClientLoyaltyPayload> {
   const client = getSupabaseClient();
-  if (!client) {
+  if (import.meta.env.DEV && !client) {
     const apts =
       knownAppointments ?? (await fetchClientAppointments()).appointments;
     const reviews = loadPreviewReviews();
@@ -130,6 +110,7 @@ export async function fetchClientLoyaltyAndReviews(
   const headers = await getClientBearerHeaders();
   const response = await fetch('/api/client/loyalty', {
     method: 'GET',
+    credentials: 'same-origin',
     headers,
   });
   const payload = await readApiJsonSafe<{
@@ -162,7 +143,7 @@ export async function submitClientAppointmentReview(input: {
   readonly testimonial: string;
 }): Promise<ClientReviewRecord> {
   const client = getSupabaseClient();
-  if (!client) {
+  if (import.meta.env.DEV && !client) {
     const existing = loadPreviewReviews().filter(
       (r) => r.appointmentId !== input.appointmentId,
     );
@@ -182,6 +163,7 @@ export async function submitClientAppointmentReview(input: {
   const headers = await getClientBearerHeaders(true);
   const response = await fetch('/api/client/loyalty', {
     method: 'POST',
+    credentials: 'same-origin',
     headers,
     body: JSON.stringify({
       appointmentId: input.appointmentId,
@@ -212,7 +194,7 @@ export async function fetchClientPrivacyData(
   activeTerms: { readonly version: string; readonly title: string },
 ): Promise<ClientPrivacyExportPayload> {
   const client = getSupabaseClient();
-  if (!client) {
+  if (import.meta.env.DEV && !client) {
     const [aptRes, receipts] = await Promise.all([
       fetchClientAppointments(),
       fetchClientPaidReceipts(),
@@ -271,6 +253,7 @@ export async function fetchClientPrivacyData(
   const headers = await getClientBearerHeaders();
   const response = await fetch('/api/client/privacy-export', {
     method: 'GET',
+    credentials: 'same-origin',
     headers,
   });
   const payload = await readApiJsonSafe<{
@@ -302,7 +285,7 @@ export async function fetchOwnerOperationalBackup(
   }
 
   const client = getSupabaseClient();
-  if (!client && !sessionToken) {
+  if (import.meta.env.DEV && !client && !sessionToken) {
     const [reports, inventory] = await Promise.all([
       fetchAdminReportsData(null),
       fetchInventory(null),
@@ -337,6 +320,7 @@ export async function fetchOwnerOperationalBackup(
   const headers = await getAdminBearerHeaders(sessionToken);
   const response = await fetch('/api/admin/finance?resource=backup', {
     method: 'GET',
+    credentials: 'same-origin',
     headers,
   });
   const payload = await readApiJsonSafe<{

@@ -3,14 +3,14 @@ import type {
   PaymentMethod,
   PaymentStatus,
   PaymentType,
-} from '../types/database';
-import { PAYMENT_METHOD_LABELS, roundMoney } from './crmFinance';
+} from '../types/database.ts';
+import { PAYMENT_METHOD_LABELS, roundMoney } from './crmFinance.ts';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   getLocalIsoDate,
   type AppointmentStatus,
-} from './scheduling';
+} from './scheduling.ts';
 
 export type ReportPeriod = 'monthly' | 'quarterly' | 'annual';
 

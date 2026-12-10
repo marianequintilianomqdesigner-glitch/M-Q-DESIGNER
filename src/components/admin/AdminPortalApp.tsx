@@ -360,6 +360,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     try {
       const response = await fetch('/api/admin/send-login-code', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, password }),
       });

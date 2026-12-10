@@ -1,4 +1,8 @@
 import { getSupabaseClient } from '../lib/supabase';
+import {
+  buildAuthenticatedHeaders,
+  resolveActiveBearerToken,
+} from '../utils/adminAuthHeaders';
 import type {
   CashTransactionType,
   PaymentMethod,
@@ -143,33 +147,15 @@ async function buildAdminHeaders(
   sessionToken?: string | null,
   json = false,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (json) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-    return headers;
-  }
-  const client = getSupabaseClient();
-  if (client) {
-    const { data } = await client.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, json);
 }
 
 async function getClientBearerToken(): Promise<string | null> {
-  const client = getSupabaseClient();
-  if (!client) return null;
-  const { data } = await client.auth.getSession();
-  return data.session?.access_token ?? null;
+  return resolveActiveBearerToken(null);
 }
 
 function isPreviewMode(sessionToken?: string | null): boolean {
-  return !getSupabaseClient() && !sessionToken;
+  return Boolean(import.meta.env.DEV) && !getSupabaseClient() && !sessionToken;
 }
 
 // ---------- Estado em memória para Preview Local (sem credenciais Supabase) ----------
