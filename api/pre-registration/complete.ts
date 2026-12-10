@@ -161,6 +161,20 @@ export default async function handler(
     return;
   }
 
+  const { data: preClient } = await supabaseAdmin
+    .from('pre_registered_clients')
+    .select('id, contact_channel, claimed_user_id')
+    .eq('id', tokenRow.pre_registered_client_id)
+    .maybeSingle();
+
+  if (!preClient || preClient.claimed_user_id) {
+    res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
+    return;
+  }
+
+  const contactChannel =
+    preClient.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
+
   const formattedCpf = formatCpf(cpfDigits);
   const formattedPhone = formatPhone(phoneDigits);
 
@@ -339,6 +353,7 @@ export default async function handler(
     resource: 'pre_registered_clients',
     details: {
       pre_registered_client_id: tokenRow.pre_registered_client_id,
+      contact_channel: contactChannel,
       migrated_appointments: Number(claimPayload.migrated_appointments ?? 0),
       email_sent: emailSent,
     },

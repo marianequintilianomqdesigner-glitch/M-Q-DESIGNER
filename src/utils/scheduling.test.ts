@@ -4,15 +4,23 @@ import {
   addMinutesToTime,
   buildWeekDates,
   canClientCancelAppointment,
+  computeDurationFromTimes,
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
   filterSlotsByBlocks,
   findAppointmentsImpactedByBlock,
+  findAppointmentTimeConflicts,
   formatDateBR,
   formatRoleLabel,
   generateAvailableSlots,
+  getManausDateParts,
+  getManausIsoDate,
+  getManausMinutesNow,
+  isOccupyingAppointmentStatus,
   isStaffRole,
   isValidIsoDate,
+  manausDateTimeToUtcMs,
+  STUDIO_TIMEZONE,
   validateBlockedTimeDraft,
   validateBusinessSettingsInput,
   type AppointmentRecord,
@@ -248,4 +256,148 @@ test('findAppointmentsImpactedByBlock alerta sem modificar nem remover reservas 
     filteredSlots.map((s) => s.startTime),
     ['14:00'],
   );
+});
+
+test('fuso oficial America/Manaus (UTC-4) converte data e hora com precisão sem antecipar em 1h', () => {
+  assert.equal(STUDIO_TIMEZONE, 'America/Manaus');
+  // 2026-12-10T01:30:00Z = 09/12/2026 21:30 em Manaus (UTC-4), enquanto em São Paulo (UTC-3) seria 22:30
+  const utcInstant = new Date('2026-12-10T01:30:00.000Z');
+  const parts = getManausDateParts(utcInstant);
+  assert.equal(parts.year, 2026);
+  assert.equal(parts.month, 12);
+  assert.equal(parts.day, 9);
+  assert.equal(parts.hour, 21);
+  assert.equal(parts.minute, 30);
+  assert.equal(getManausIsoDate(utcInstant), '2026-12-09');
+  assert.equal(getManausMinutesNow(utcInstant), 21 * 60 + 30);
+
+  // 09/12/2026 21:30 Manaus -> 2026-12-10T01:30:00.000Z
+  assert.equal(
+    manausDateTimeToUtcMs('2026-12-09', '21:30'),
+    Date.parse('2026-12-10T01:30:00.000Z'),
+  );
+});
+
+test('slotIntervalMinutes aceita 0 min (sem intervalo) e permite encaixe imediato após o término anterior', () => {
+  const validZero = validateBusinessSettingsInput({
+    slotIntervalMinutes: 0,
+    morningStart: '09:00',
+    morningEnd: '12:00',
+    afternoonStart: null,
+    afternoonEnd: null,
+    nightStart: null,
+    nightEnd: null,
+  });
+  assert.equal(validZero.ok, true);
+  if (validZero.ok) {
+    assert.equal(validZero.data.slotIntervalMinutes, 0);
+  }
+
+  const invalidNegative = validateBusinessSettingsInput({
+    slotIntervalMinutes: -5,
+    morningStart: '09:00',
+    morningEnd: '12:00',
+  });
+  assert.equal(invalidNegative.ok, false);
+
+  // Com atendimento de 09:00 às 10:20 e intervalo 0, o próximo serviço pode iniciar exatamente às 10:20
+  const slots = generateAvailableSlots({
+    settings: {
+      ...DEFAULT_BUSINESS_SETTINGS,
+      slotIntervalMinutes: 0,
+      morningStart: '09:00',
+      morningEnd: '12:00',
+      afternoonStart: null,
+      afternoonEnd: null,
+      nightStart: null,
+      nightEnd: null,
+    },
+    durationMinutes: 60,
+    bufferMinutes: 15, // deve ser zerado quando slotIntervalMinutes === 0
+    allowedPeriods: ['morning'],
+    occupied: [{ startTime: '09:00', endTime: '10:20' }],
+  });
+
+  const starts = slots.map((slot) => slot.startTime);
+  assert.equal(starts.includes('10:20'), true, 'Deve permitir encaixe imediato às 10:20 sem buffer');
+  assert.equal(starts.includes('10:15'), false, '10:15 ainda sobrepõe 09:00-10:20');
+  assert.equal(starts.includes('10:30'), true);
+});
+
+test('computeDurationFromTimes e findAppointmentTimeConflicts suportam múltiplos agendamentos da mesma cliente no mesmo dia', () => {
+  assert.equal(computeDurationFromTimes('09:00', '10:45'), 105);
+  assert.equal(computeDurationFromTimes('10:00', '10:00'), null);
+  assert.equal(computeDurationFromTimes('11:00', '10:00'), null);
+
+  assert.equal(isOccupyingAppointmentStatus('pending'), true);
+  assert.equal(isOccupyingAppointmentStatus('confirmed'), true);
+  assert.equal(isOccupyingAppointmentStatus('in_progress'), true);
+  assert.equal(isOccupyingAppointmentStatus('completed'), false);
+  assert.equal(isOccupyingAppointmentStatus('cancelled_in_time'), false);
+  assert.equal(isOccupyingAppointmentStatus('suspended'), false);
+  assert.equal(isOccupyingAppointmentStatus('no_show'), false);
+
+  const sameDayAppointments: AppointmentRecord[] = [
+    {
+      id: 'apt-a',
+      clientId: 'client-same',
+      serviceId: 'svc-1',
+      serviceName: 'Alongamento',
+      price: 180,
+      durationMinutes: 90,
+      scheduledDate: '2026-12-20',
+      startTime: '09:00',
+      endTime: '10:30',
+      status: 'confirmed',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+    {
+      id: 'apt-done',
+      clientId: 'client-same',
+      serviceId: 'svc-1',
+      serviceName: 'Concluído',
+      price: 100,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-20',
+      startTime: '10:30',
+      endTime: '11:30',
+      status: 'completed',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+  ];
+
+  // Mesmo cliente, mesmo dia, encaixe exato às 10:30 (término de 09:00-10:30) -> sem conflito
+  const backToBackConflicts = findAppointmentTimeConflicts({
+    appointments: sameDayAppointments,
+    scheduledDate: '2026-12-20',
+    startTime: '10:30',
+    endTime: '11:30',
+  });
+  assert.equal(backToBackConflicts.length, 0);
+
+  // Sobreposição parcial (10:15-11:15) -> conflita com apt-a
+  const overlapping = findAppointmentTimeConflicts({
+    appointments: sameDayAppointments,
+    scheduledDate: '2026-12-20',
+    startTime: '10:15',
+    endTime: '11:15',
+  });
+  assert.deepEqual(
+    overlapping.map((item) => item.id),
+    ['apt-a'],
+  );
+
+  // Editar o próprio apt-a ignorando seu próprio ID -> sem conflito
+  const selfEdit = findAppointmentTimeConflicts({
+    appointments: sameDayAppointments,
+    scheduledDate: '2026-12-20',
+    startTime: '09:15',
+    endTime: '10:45',
+    excludeAppointmentId: 'apt-a',
+  });
+  assert.equal(selfEdit.length, 0);
 });

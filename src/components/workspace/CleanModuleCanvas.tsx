@@ -250,6 +250,7 @@ export function CleanModuleCanvas({
       user={user}
       terms={terms}
       termsLoading={termsLoading}
+      adminSessionToken={adminSessionToken}
       onSignOut={onSignOut}
       onOpenReservations={
         !staff ? () => onNavigateSlot('reservas') : undefined

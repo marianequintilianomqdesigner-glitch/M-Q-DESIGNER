@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
+  Instagram,
   MessageCircle,
   X,
 } from 'lucide-react';
@@ -20,9 +21,9 @@ interface WhatsappConfirmationCardProps {
 }
 
 /**
- * Painel limpo e luxuoso de conclusão para os 4 fluxos do WhatsApp Business gratuito (`wa.me`).
- * Usa âncora nativa `<a href="https://wa.me/..." target="_blank" rel="noopener noreferrer">`
- * (nunca `window.open`), garantindo compatibilidade com mobile, desktop e iFrames.
+ * Painel limpo e luxuoso de conclusão para os fluxos de confirmação via WhatsApp Business (`wa.me`)
+ * e Instagram Direct (cópia automática + abertura segura de instagram.com/direct/inbox/).
+ * Usa âncora nativa `<a target="_blank" rel="noopener noreferrer">` (nunca `window.open`).
  */
 export function WhatsappConfirmationCard({
   result,
@@ -33,17 +34,43 @@ export function WhatsappConfirmationCard({
   onSecondaryAction,
   compact = false,
 }: WhatsappConfirmationCardProps) {
+  const isInstagram = result.channel === 'instagram';
   const [copied, setCopied] = useState(false);
+  const [autoCopied, setAutoCopied] = useState(false);
 
-  const handleCopy = async () => {
+  const handleCopy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(result.message);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2200);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(result.message);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2600);
+      }
     } catch {
       setCopied(false);
     }
-  };
+  }, [result.message]);
+
+  useEffect(() => {
+    if (!isInstagram) return;
+    let active = true;
+    const autoCopy = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(result.message);
+          if (active) {
+            setAutoCopied(true);
+            setCopied(true);
+          }
+        }
+      } catch {
+        // Alguns navegadores exigem clique explícito para clipboard; botão manual cobre 100%.
+      }
+    };
+    void autoCopy();
+    return () => {
+      active = false;
+    };
+  }, [isInstagram, result.message]);
 
   return (
     <div
@@ -52,9 +79,13 @@ export function WhatsappConfirmationCard({
         compact ? 'p-4' : 'p-5 sm:p-6'
       }`}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-3 pr-8">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-black text-mq-gold">
-          <CheckCircle2 size={20} aria-hidden="true" />
+          {isInstagram ? (
+            <Instagram size={19} aria-hidden="true" />
+          ) : (
+            <CheckCircle2 size={20} aria-hidden="true" />
+          )}
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="font-display text-lg font-semibold text-mq-white sm:text-xl">
@@ -73,21 +104,24 @@ export function WhatsappConfirmationCard({
 
       {/* Prévia da mensagem formatada com rolagem interna isolada */}
       <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-        <div className="flex items-center justify-between border-b border-mq-border px-3 py-2">
-          <span className="text-[11px] font-semibold text-mq-muted">
-            Mensagem pronta para o WhatsApp do Estúdio
+        <div className="flex items-center justify-between gap-2 border-b border-mq-border px-3 py-2">
+          <span className="truncate text-[11px] font-semibold text-mq-muted">
+            {isInstagram
+              ? 'Mensagem pronta para o Direct do Instagram'
+              : 'Mensagem pronta para o WhatsApp'}
           </span>
           <button
             type="button"
+            data-testid="confirmation-copy-btn"
             onClick={() => {
               void handleCopy();
             }}
-            className="inline-flex items-center gap-1 rounded border border-mq-border px-2 py-1 text-[11px] font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-mq-border px-2 py-1 text-[11px] font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
           >
             {copied ? (
               <>
-                <Check size={12} aria-hidden="true" />
-                <span>Copiada</span>
+                <Check size={12} className="text-mq-gold" aria-hidden="true" />
+                <span className="text-mq-gold">Copiada</span>
               </>
             ) : (
               <>
@@ -97,10 +131,25 @@ export function WhatsappConfirmationCard({
             )}
           </button>
         </div>
-        <pre className="mq-scroll-isolated max-h-40 whitespace-pre-wrap break-words px-3 py-2.5 font-sans text-xs leading-relaxed text-mq-white/90">
+        <pre
+          data-testid="confirmation-message-preview"
+          className="mq-scroll-isolated max-h-60 whitespace-pre-wrap break-words px-3 py-2.5 font-sans text-xs leading-relaxed text-mq-white/90"
+        >
           {result.message}
         </pre>
       </div>
+
+      {isInstagram && autoCopied && (
+        <p
+          data-testid="instagram-autocopied-notice"
+          className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-mq-gold"
+        >
+          <Check size={12} aria-hidden="true" />
+          <span>
+            Texto copiado automaticamente — basta abrir o Direct e colar na conversa.
+          </span>
+        </p>
+      )}
 
       <div className="mt-4 flex flex-col gap-2.5">
         {result.url ? (
@@ -108,10 +157,27 @@ export function WhatsappConfirmationCard({
             href={result.url}
             target="_blank"
             rel="noopener noreferrer"
-            data-testid="whatsapp-action-link"
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#25D366] px-4 text-center text-xs font-bold text-[#111111] transition-opacity hover:opacity-90"
+            data-testid={
+              isInstagram
+                ? 'instagram-direct-action-link'
+                : 'whatsapp-action-link'
+            }
+            onClick={() => {
+              if (isInstagram) {
+                void handleCopy();
+              }
+            }}
+            className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg px-4 text-center text-xs font-bold transition-opacity hover:opacity-90 ${
+              isInstagram
+                ? 'bg-mq-gold text-mq-black'
+                : 'bg-[#25D366] text-[#111111]'
+            }`}
           >
-            <MessageCircle size={17} className="shrink-0" aria-hidden="true" />
+            {isInstagram ? (
+              <Instagram size={17} className="shrink-0" aria-hidden="true" />
+            ) : (
+              <MessageCircle size={17} className="shrink-0" aria-hidden="true" />
+            )}
             <span>{result.buttonLabel}</span>
             <ExternalLink size={14} className="shrink-0" aria-hidden="true" />
           </a>

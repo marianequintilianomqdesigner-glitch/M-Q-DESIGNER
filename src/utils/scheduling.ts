@@ -3,10 +3,12 @@ import type { ServicePeriod } from './catalog';
 export type AppointmentStatus =
   | 'pending'
   | 'confirmed'
+  | 'in_progress'
   | 'completed'
   | 'suspended'
   | 'cancelled_after_suspension'
   | 'cancelled'
+  | 'cancelled_by_admin'
   | 'cancelled_in_time'
   | 'rescheduled'
   | 'missed_deadline'
@@ -37,6 +39,10 @@ export type AppointmentBookingOrigin =
   | 'missed_deadline_queue'
   | 'admin_manual'
   | 'admin_pre_registered'
+  | 'admin_for_registered'
+  | 'admin_for_preregistered'
+  | 'late_reschedule_by_admin'
+  | 'admin_rescheduled_preregistered'
   | 'renewal_rescheduled';
 
 export type BlockedTimeType = 'full_day' | 'period' | 'custom_slot';
@@ -90,6 +96,7 @@ export interface AppointmentRecord {
   readonly clientName?: string;
   readonly clientPhone?: string;
   readonly clientEmail?: string;
+  readonly clientContactChannel?: PreRegistrationContactChannel | null;
   readonly serviceId: string | null;
   readonly serviceName: string;
   readonly price: number;
@@ -105,6 +112,8 @@ export interface AppointmentRecord {
   readonly bookingOrigin?: AppointmentBookingOrigin;
   readonly rescheduledFromId?: string | null;
   readonly suspendedAt?: string | null;
+  readonly cancelledAt?: string | null;
+  readonly slotReleased?: boolean;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }
@@ -163,10 +172,12 @@ export const LATE_TOLERANCE_PRESETS = [5, 10, 15, 20, 30] as const;
 export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
   pending: 'Pendente',
   confirmed: 'Confirmado',
+  in_progress: 'Em atendimento',
   completed: 'Concluído',
   suspended: 'Suspenso por atraso',
   cancelled_after_suspension: 'Cancelado após suspensão',
   cancelled: 'Cancelado',
+  cancelled_by_admin: 'Cancelado pelo estúdio',
   cancelled_in_time: 'Cancelado no prazo',
   rescheduled: 'Reagendado',
   missed_deadline: 'Prazo perdido',
@@ -175,10 +186,14 @@ export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
 
 export const BOOKING_ORIGIN_LABELS: Record<AppointmentBookingOrigin, string> = {
   standard: 'Reserva padrão',
-  rescheduled: 'Reagendado no prazo',
+  rescheduled: 'Reagendado',
   missed_deadline_queue: 'Fila de prazo perdido',
   admin_manual: 'Agendado pelo estúdio',
   admin_pre_registered: 'Pré-cadastro manual',
+  admin_for_registered: 'Agendado pelo estúdio',
+  admin_for_preregistered: 'Pré-cadastro manual',
+  late_reschedule_by_admin: 'Reagendado com atraso',
+  admin_rescheduled_preregistered: 'Reagendado (pré-cadastro)',
   renewal_rescheduled: 'Renovado com atraso',
 };
 
@@ -189,16 +204,18 @@ export const BLOCK_TYPE_LABELS: Record<BlockedTimeType, string> = {
 };
 
 export const APPOINTMENT_STATUS_ORDER: readonly AppointmentStatus[] = [
-  'pending',
   'confirmed',
+  'in_progress',
   'suspended',
   'completed',
-  'cancelled_in_time',
-  'cancelled_after_suspension',
   'rescheduled',
+  'cancelled_in_time',
+  'cancelled_by_admin',
+  'cancelled_after_suspension',
   'missed_deadline',
-  'cancelled',
   'no_show',
+  'pending',
+  'cancelled',
 ] as const;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -253,11 +270,89 @@ export function formatDateBR(isoDate: string): string {
   return `${day}/${month}/${year}`;
 }
 
+export const STUDIO_TIMEZONE = 'America/Manaus';
+
+export interface ManausDateParts {
+  readonly year: number;
+  readonly month: number; // 1-12
+  readonly day: number; // 1-31
+  readonly hour: number; // 0-23
+  readonly minute: number; // 0-59
+  readonly second: number; // 0-59
+}
+
+/**
+ * Extrai data e hora oficiais do fuso horário do Amazonas (America/Manaus, UTC-4),
+ * garantindo consistência entre navegador do cliente, painel admin e servidor Vercel.
+ */
+export function getManausDateParts(date: Date = new Date()): ManausDateParts {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: STUDIO_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+
+    const read = (type: string): number =>
+      Number(parts.find((p) => p.type === type)?.value ?? 0);
+
+    const rawHour = read('hour');
+    return {
+      year: read('year'),
+      month: read('month'),
+      day: read('day'),
+      hour: rawHour === 24 ? 0 : rawHour,
+      minute: read('minute'),
+      second: read('second'),
+    };
+  } catch {
+    // Fallback determinístico UTC-4 caso Intl não suporte timeZone
+    const shifted = new Date(date.getTime() - 4 * 60 * 60 * 1000);
+    return {
+      year: shifted.getUTCFullYear(),
+      month: shifted.getUTCMonth() + 1,
+      day: shifted.getUTCDate(),
+      hour: shifted.getUTCHours(),
+      minute: shifted.getUTCMinutes(),
+      second: shifted.getUTCSeconds(),
+    };
+  }
+}
+
+export function getManausIsoDate(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+export function getManausMinutesNow(date: Date = new Date()): number {
+  const p = getManausDateParts(date);
+  return p.hour * 60 + p.minute;
+}
+
+export function getManausWallClockDate(date: Date = new Date()): Date {
+  const p = getManausDateParts(date);
+  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+}
+
+/**
+ * Converte data/hora civil do Amazonas (YYYY-MM-DD + HH:MM) para timestamp UTC (ms).
+ * O Amazonas (America/Manaus) utiliza UTC-4 fixo durante o ano inteiro.
+ */
+export function manausDateTimeToUtcMs(isoDate: string, timeHHMM: string): number | null {
+  const hhmm = normalizeTimeHHMM(timeHHMM);
+  if (!isValidIsoDate(isoDate) || !hhmm) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const [h, min] = hhmm.split(':').map(Number);
+  return Date.UTC(y, m - 1, d, h + 4, min, 0, 0);
+}
+
 export function getLocalIsoDate(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getManausIsoDate(date);
 }
 
 export function buildUpcomingDates(
@@ -267,17 +362,79 @@ export function buildUpcomingDates(
   const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
   const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
   const list: { iso: string; weekday: string; dayLabel: string }[] = [];
+  const base = getManausDateParts(fromDate);
 
   for (let i = 0; i < daysCount; i += 1) {
-    const dt = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate() + i);
+    const dt = new Date(Date.UTC(base.year, base.month - 1, base.day + i, 12, 0, 0));
+    const iso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
     list.push({
-      iso: getLocalIsoDate(dt),
-      weekday: i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : weekdays[dt.getDay()],
-      dayLabel: `${String(dt.getDate()).padStart(2, '0')} ${months[dt.getMonth()]}`,
+      iso,
+      weekday: i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : weekdays[dt.getUTCDay()],
+      dayLabel: `${String(dt.getUTCDate()).padStart(2, '0')} ${months[dt.getUTCMonth()]}`,
     });
   }
 
   return list;
+}
+
+/**
+ * Calcula automaticamente a duração em minutos a partir do horário de início e término.
+ * Retorna `null` quando os horários são inválidos ou o término não é posterior ao início.
+ */
+export function computeDurationFromTimes(
+  startTime: string,
+  endTime: string,
+): number | null {
+  const start = timeToMinutes(startTime);
+  const end = timeToMinutes(endTime);
+  if (start < 0 || end < 0 || end <= start) return null;
+  return end - start;
+}
+
+/**
+ * Status que efetivamente ocupam a agenda no estúdio.
+ * Cancelados, reagendados, suspensos e concluídos não bloqueiam novos encaixes.
+ */
+export const ACTIVE_OCCUPYING_STATUSES: readonly AppointmentStatus[] = [
+  'pending',
+  'confirmed',
+  'in_progress',
+];
+
+export function isOccupyingAppointmentStatus(status: AppointmentStatus): boolean {
+  return (
+    status === 'pending' || status === 'confirmed' || status === 'in_progress'
+  );
+}
+
+/**
+ * Retorna os agendamentos ativos que colidem com a janela `[startTime, endTime)`
+ * na mesma data. Permite múltiplos atendimentos para a mesma cliente no mesmo dia
+ * sempre que os intervalos não se sobrepuserem.
+ */
+export function findAppointmentTimeConflicts(params: {
+  readonly appointments: readonly AppointmentRecord[];
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly endTime: string;
+  readonly excludeAppointmentId?: string | null;
+}): AppointmentRecord[] {
+  if (!isValidIsoDate(params.scheduledDate)) return [];
+  const start = timeToMinutes(params.startTime);
+  const end = timeToMinutes(params.endTime);
+  if (start < 0 || end <= start) return [];
+
+  return params.appointments.filter((item) => {
+    if (item.scheduledDate !== params.scheduledDate) return false;
+    if (params.excludeAppointmentId && item.id === params.excludeAppointmentId) {
+      return false;
+    }
+    if (!isOccupyingAppointmentStatus(item.status)) return false;
+    const itemStart = timeToMinutes(item.startTime);
+    const itemEnd = timeToMinutes(item.endTime);
+    if (itemStart < 0 || itemEnd <= itemStart) return false;
+    return rangesOverlap(start, end, itemStart, itemEnd);
+  });
 }
 
 export function rangesOverlap(
@@ -292,6 +449,11 @@ export function rangesOverlap(
 /**
  * Gera horários livres respeitando turnos configurados em business_settings,
  * períodos permitidos do serviço, duração + intervalo (buffer) e horários já ocupados.
+ *
+ * Quando `slotIntervalMinutes === 0`, o estúdio opera em modo encaixe imediato
+ * (zero intervalo obrigatório entre atendimentos): o buffer efetivo é zerado e
+ * os horários candidatos incluem tanto a grade regular de 15 min quanto o minuto
+ * exato de término de cada atendimento já marcado dentro do turno.
  */
 export function generateAvailableSlots(params: {
   readonly settings: BusinessSettingsData;
@@ -301,9 +463,13 @@ export function generateAvailableSlots(params: {
   readonly occupied: readonly OccupiedSlotWindow[];
   readonly minStartMinutes?: number;
 }): AvailableTimeSlot[] {
-  const step = Math.max(15, Math.min(120, Math.round(params.settings.slotIntervalMinutes || 30)));
+  const rawInterval = Number(params.settings.slotIntervalMinutes);
+  const isZeroGap = Number.isFinite(rawInterval) && Math.round(rawInterval) === 0;
+  const step = isZeroGap
+    ? 15
+    : Math.max(15, Math.min(120, Math.round(Number.isFinite(rawInterval) ? rawInterval : 30)));
   const duration = Math.max(15, Math.round(params.durationMinutes));
-  const buffer = Math.max(0, Math.round(params.bufferMinutes ?? 0));
+  const buffer = isZeroGap ? 0 : Math.max(0, Math.round(params.bufferMinutes ?? 0));
   const allowed = new Set<ServicePeriod>(
     params.allowedPeriods.length > 0
       ? params.allowedPeriods
@@ -336,12 +502,29 @@ export function generateAvailableSlots(params: {
     const winEnd = win.end ? timeToMinutes(win.end) : -1;
     if (winStart < 0 || winEnd <= winStart) continue;
 
+    // Monta lista ordenada de horários candidatos no turno
+    const candidateStarts = new Set<number>();
     for (let cursor = winStart; cursor + duration <= winEnd; cursor += step) {
+      candidateStarts.add(cursor);
+    }
+    if (isZeroGap) {
+      for (const occ of occupiedRanges) {
+        if (occ.end >= winStart && occ.end + duration <= winEnd) {
+          candidateStarts.add(occ.end);
+        }
+      }
+    }
+
+    const sortedCandidates = Array.from(candidateStarts).sort((a, b) => a - b);
+
+    for (const cursor of sortedCandidates) {
       if (params.minStartMinutes !== undefined && cursor < params.minStartMinutes) {
         continue;
       }
 
       const endMin = cursor + duration;
+      if (endMin > winEnd) continue;
+
       const blockedEnd = endMin + buffer;
       const hasConflict = occupiedRanges.some((occ) =>
         rangesOverlap(cursor, blockedEnd, occ.start, occ.end),
@@ -364,7 +547,8 @@ export function generateAvailableSlots(params: {
 }
 
 /**
- * Verifica se a cliente ainda pode cancelar a reserva dentro da política de antecedência.
+ * Verifica se a cliente ainda pode cancelar a reserva dentro da política de antecedência
+ * considerando o horário oficial do Amazonas (America/Manaus, UTC-4).
  */
 export function canClientCancelAppointment(
   appointment: Pick<AppointmentRecord, 'scheduledDate' | 'startTime' | 'status'>,
@@ -378,15 +562,15 @@ export function canClientCancelAppointment(
     };
   }
 
-  const hhmm = normalizeTimeHHMM(appointment.startTime);
-  if (!isValidIsoDate(appointment.scheduledDate) || !hhmm) {
+  const scheduledUtcMs = manausDateTimeToUtcMs(
+    appointment.scheduledDate,
+    appointment.startTime,
+  );
+  if (scheduledUtcMs === null) {
     return { allowed: false, reason: 'Data ou horário inválido.' };
   }
 
-  const [y, m, d] = appointment.scheduledDate.split('-').map(Number);
-  const [h, min] = hhmm.split(':').map(Number);
-  const scheduledAt = new Date(y, m - 1, d, h, min, 0, 0);
-  const diffHours = (scheduledAt.getTime() - now.getTime()) / (1000 * 60 * 60);
+  const diffHours = (scheduledUtcMs - now.getTime()) / (1000 * 60 * 60);
 
   if (diffHours < cancellationLimitHours) {
     return {
@@ -455,12 +639,12 @@ export function validateBusinessSettingsInput(raw: Record<string, unknown>):
   const slotIntervalMinutes = Math.round(Number(raw.slotIntervalMinutes ?? 30));
   if (
     !Number.isFinite(slotIntervalMinutes) ||
-    slotIntervalMinutes < 15 ||
+    slotIntervalMinutes < 0 ||
     slotIntervalMinutes > 120
   ) {
     return {
       ok: false,
-      error: 'O intervalo entre horários deve estar entre 15 e 120 minutos.',
+      error: 'O intervalo entre horários deve estar entre 0 e 120 minutos.',
     };
   }
 
@@ -550,19 +734,21 @@ export function buildWeekDates(
 ): readonly { readonly iso: string; readonly weekday: string; readonly shortDate: string }[] {
   const safeIso = isValidIsoDate(anchorIsoDate) ? anchorIsoDate : getLocalIsoDate();
   const [y, m, d] = safeIso.split('-').map(Number);
-  const anchor = new Date(y, m - 1, d);
-  const dayOfWeek = anchor.getDay(); // 0=Dom..6=Sáb
+  const anchor = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayOfWeek = anchor.getUTCDay(); // 0=Dom..6=Sáb
   const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-  const monday = new Date(y, m - 1, d + diffToMonday);
   const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
   const week: { iso: string; weekday: string; shortDate: string }[] = [];
   for (let i = 0; i < 7; i += 1) {
-    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    const dt = new Date(Date.UTC(y, m - 1, d + diffToMonday + i, 12, 0, 0));
+    const yy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
     week.push({
-      iso: getLocalIsoDate(dt),
-      weekday: weekdays[dt.getDay()],
-      shortDate: `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`,
+      iso: `${yy}-${mm}-${dd}`,
+      weekday: weekdays[dt.getUTCDay()],
+      shortDate: `${dd}/${mm}`,
     });
   }
   return week;

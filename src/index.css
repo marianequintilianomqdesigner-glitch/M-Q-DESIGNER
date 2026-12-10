@@ -86,3 +86,47 @@
   background-color: #3a3a38;
   border-radius: 9999px;
 }
+
+.mq-print-receipt-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A5 portrait;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1c1c1c !important;
+  }
+
+  #root,
+  .mq-no-print {
+    display: none !important;
+  }
+
+  .mq-print-receipt-root {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 100vh;
+    background: #ffffff;
+  }
+
+  .mq-print-receipt-img {
+    display: block;
+    max-width: 100%;
+    max-height: 95vh;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+}
+

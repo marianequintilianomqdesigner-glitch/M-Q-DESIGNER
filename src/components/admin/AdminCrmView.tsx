@@ -7,14 +7,17 @@ import {
   Phone,
   Pin,
   PinOff,
+  ReceiptText,
   RefreshCw,
   Search,
   Send,
   Trash2,
   UserCheck,
+  UserPlus,
   UserX,
   X,
 } from 'lucide-react';
+import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import {
   createAdminClientNote,
   deleteAdminClientNote,
@@ -38,7 +41,14 @@ import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
+  type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
+import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
+import {
+  AdminPreRegistrationModal,
+  ContactChannelBadge,
+} from './PreRegistrationChannelControls';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -56,11 +66,16 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Busca preditiva fixa + filtro de status
+  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros)
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>(
-    'all',
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'active' | 'inactive' | 'prereg'
+  >('all');
+  const [preRegisteredClients, setPreRegisteredClients] = useState<
+    PreRegisteredClientRecord[]
+  >([]);
+  const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
+  const [crmNotice, setCrmNotice] = useState<string | null>(null);
 
   // Ficha Individual da Cliente (Drawer / Modal em 4 abas)
   const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
@@ -70,6 +85,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [receiptTarget, setReceiptTarget] = useState<{
+    readonly paymentId: string;
+    readonly fallback: ReceiptFallbackInput;
+  } | null>(null);
 
   // Formulário de Anotações Privadas (restrito à equipe)
   const [newNoteText, setNewNoteText] = useState<string>('');
@@ -85,8 +104,12 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
       else if (!crmPayload) setLoading(true);
       setErrorMsg(null);
       try {
-        const next = await fetchAdminCrm(sessionToken, { force });
+        const [next, preList] = await Promise.all([
+          fetchAdminCrm(sessionToken, { force }),
+          fetchAdminPreRegisteredClients(sessionToken).catch(() => []),
+        ]);
         setCrmPayload(next);
+        setPreRegisteredClients(preList);
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -142,9 +165,24 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const filteredClients = useMemo(() => {
     const base = crmPayload?.clients ?? [];
     const byQuery = filterClientsPredictive(base, searchQuery);
-    if (statusFilter === 'all') return byQuery;
+    if (statusFilter === 'all' || statusFilter === 'prereg') return byQuery;
     return byQuery.filter((c) => c.activityStatus === statusFilter);
   }, [crmPayload?.clients, searchQuery, statusFilter]);
+
+  const pendingPreRegistered = useMemo(
+    () => preRegisteredClients.filter((p) => !p.claimedUserId),
+    [preRegisteredClients],
+  );
+
+  const filteredPreRegistered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return pendingPreRegistered;
+    return pendingPreRegistered.filter((p) => {
+      const hay =
+        `${p.firstName} ${p.phone ?? ''} ${p.contactChannel}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [pendingPreRegistered, searchQuery]);
 
   const activeCount = useMemo(
     () =>
@@ -257,22 +295,34 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              void loadCrm(true);
-            }}
-            disabled={refreshing}
-            aria-label="Atualizar CRM"
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
-          >
-            <RefreshCw
-              size={14}
-              className={refreshing ? 'animate-spin text-mq-gold' : ''}
-              aria-hidden="true"
-            />
-            <span className="hidden sm:inline">Atualizar</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="crm-open-prereg-btn"
+              onClick={() => setPreRegModalOpen(true)}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+            >
+              <UserPlus size={14} aria-hidden="true" />
+              <span>Pré-cadastro</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void loadCrm(true);
+              }}
+              disabled={refreshing}
+              aria-label="Atualizar CRM"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+            >
+              <RefreshCw
+                size={14}
+                className={refreshing ? 'animate-spin text-mq-gold' : ''}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Atualizar</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -289,16 +339,16 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               onChange={(e) => {
                 setSearchQuery(e.target.value);
               }}
-              placeholder="Buscar por nome, CPF ou telefone..."
+              placeholder="Buscar por nome, CPF, telefone ou canal..."
               className="h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/70 focus:border-mq-gold focus:outline-none"
             />
           </div>
 
-          <div className="grid shrink-0 grid-cols-3 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+          <div className="grid shrink-0 grid-cols-4 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'all'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -309,7 +359,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             <button
               type="button"
               onClick={() => setStatusFilter('active')}
-              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'active'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -320,7 +370,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             <button
               type="button"
               onClick={() => setStatusFilter('inactive')}
-              className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'inactive'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -328,9 +378,38 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             >
               Inativas ({inactiveCount})
             </button>
+            <button
+              type="button"
+              data-testid="crm-filter-prereg-btn"
+              onClick={() => setStatusFilter('prereg')}
+              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'prereg'
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Pré-cad. ({pendingPreRegistered.length})
+            </button>
           </div>
         </div>
       </header>
+
+      {crmNotice && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
+        >
+          <span className="truncate">{crmNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCrmNotice(null)}
+            aria-label="Fechar aviso"
+            className="shrink-0 text-mq-muted hover:text-mq-white"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div
@@ -351,6 +430,52 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
               Carregando clientes do estúdio...
             </div>
+          ) : statusFilter === 'prereg' ? (
+            filteredPreRegistered.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                <UserPlus size={20} className="text-mq-muted" aria-hidden="true" />
+                <p className="text-xs text-mq-muted">
+                  Nenhum pré-cadastro aguardando ativação.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPreRegModalOpen(true)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black"
+                >
+                  <UserPlus size={13} aria-hidden="true" />
+                  <span>Novo pré-cadastro</span>
+                </button>
+              </div>
+            ) : (
+              filteredPreRegistered.map((pre) => (
+                <div
+                  key={pre.id}
+                  data-testid={`crm-prereg-row-${pre.id}`}
+                  className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-xs font-semibold text-mq-white sm:text-sm">
+                        {pre.firstName}
+                      </p>
+                      <ContactChannelBadge channel={pre.contactChannel} />
+                    </div>
+                    <p className="mt-1 truncate font-mono text-[11px] text-mq-muted">
+                      {pre.contactChannel === 'instagram'
+                        ? 'Telefone será informado ao concluir cadastro pelo link único'
+                        : pre.phone ?? 'Sem telefone'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreRegModalOpen(true)}
+                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                  >
+                    Gerenciar
+                  </button>
+                </div>
+              ))
+            )
           ) : filteredClients.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
               <Search size={20} className="text-mq-muted" aria-hidden="true" />
@@ -586,40 +711,98 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </div>
                 </div>
               ) : dossierTab === 'historico' ? (
-                /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E CANCELAMENTOS */
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-                    {detailAppointments.length === 0 ? (
-                      <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
-                        <CalendarClock size={20} />
-                        <span>Nenhum atendimento registrado ainda.</span>
+                /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E RECIBOS PAGOS */
+                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+                  {(detail?.payments ?? []).length > 0 && (
+                    <div className="shrink-0 rounded-lg border border-mq-gold/35 bg-mq-black p-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                        Recibos de Pagamento ({detail?.payments.length ?? 0})
+                      </p>
+                      <div className="flex max-h-28 flex-col gap-1.5 overflow-y-auto">
+                        {(detail?.payments ?? []).map((pay) => (
+                          <div
+                            key={pay.id}
+                            className="flex items-center justify-between gap-2 rounded border border-mq-border bg-mq-charcoal px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-mq-white">
+                                {pay.serviceName ?? 'Atendimento'}
+                              </p>
+                              <p className="font-mono text-[10px] text-mq-muted tabular-nums">
+                                {formatDateBR(pay.paidAt.slice(0, 10))} ·{' '}
+                                {formatPriceBRL(pay.amountPaid)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptTarget({
+                                  paymentId: pay.id,
+                                  fallback: {
+                                    paymentId: pay.id,
+                                    appointmentId: pay.appointmentId,
+                                    clientId: selectedClient.id,
+                                    clientName: selectedClient.fullName,
+                                    clientCpf: selectedClient.cpf,
+                                    clientPhone: selectedClient.phone,
+                                    serviceName: pay.serviceName ?? 'Atendimento',
+                                    bookingCode: pay.bookingCode ?? null,
+                                    paymentMethod: pay.method,
+                                    paymentType: pay.paymentType,
+                                    paymentStatus: pay.status,
+                                    amountPaid: pay.amountPaid,
+                                    amountPending: pay.amountPending,
+                                    totalServiceValue: pay.amountPaid + pay.amountPending,
+                                    notes: pay.notes,
+                                    paidAt: pay.paidAt,
+                                  },
+                                })
+                              }
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-mq-gold/55 bg-mq-black px-2 text-[10px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              <ReceiptText size={11} aria-hidden="true" />
+                              <span>Recibo</span>
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                    ) : (
-                      detailAppointments.map((apt) => (
-                        <div
-                          key={apt.id}
-                          className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="truncate text-xs font-semibold text-mq-white">
-                              {apt.serviceName}
-                            </p>
-                            <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                              {formatPriceBRL(apt.price)}
-                            </span>
-                          </div>
-                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
-                            <span>
-                              {formatDateBR(apt.scheduledDate)} às{' '}
-                              {formatTimeShort(apt.startTime)}
-                            </span>
-                            <span className="font-medium text-mq-white/90">
-                              {APPOINTMENT_STATUS_LABELS[apt.status]}
-                            </span>
-                          </div>
+                    </div>
+                  )}
+
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                      {detailAppointments.length === 0 ? (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+                          <CalendarClock size={20} />
+                          <span>Nenhum atendimento registrado ainda.</span>
                         </div>
-                      ))
-                    )}
+                      ) : (
+                        detailAppointments.map((apt) => (
+                          <div
+                            key={apt.id}
+                            className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-xs font-semibold text-mq-white">
+                                {apt.serviceName}
+                              </p>
+                              <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                                {formatPriceBRL(apt.price)}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
+                              <span>
+                                {formatDateBR(apt.scheduledDate)} às{' '}
+                                {formatTimeShort(apt.startTime)}
+                              </span>
+                              <span className="font-medium text-mq-white/90">
+                                {APPOINTMENT_STATUS_LABELS[apt.status]}
+                              </span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : dossierTab === 'anotacoes' ? (
@@ -830,6 +1013,27 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           </aside>
         </div>
       )}
+      <AdminPreRegistrationModal
+        open={preRegModalOpen}
+        sessionToken={sessionToken}
+        preRegisteredClients={preRegisteredClients}
+        onClose={() => setPreRegModalOpen(false)}
+        onChanged={(nextList, feedbackMessage) => {
+          setPreRegisteredClients(nextList);
+          if (feedbackMessage) {
+            setCrmNotice(feedbackMessage);
+          }
+        }}
+      />
+
+      <PaymentReceiptModal
+        open={Boolean(receiptTarget)}
+        paymentId={receiptTarget?.paymentId ?? null}
+        fallback={receiptTarget?.fallback ?? null}
+        sessionToken={sessionToken}
+        audience="admin"
+        onClose={() => setReceiptTarget(null)}
+      />
     </div>
   );
 }

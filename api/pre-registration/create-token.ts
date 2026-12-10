@@ -16,7 +16,9 @@ import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 
 interface CreateTokenBody {
   preRegisteredClientId?: string;
+  pre_client_id?: string;
   appointmentId?: string | null;
+  appointment_id?: string | null;
   expiresHours?: number;
 }
 
@@ -73,19 +75,25 @@ export default async function handler(
     return;
   }
 
-  const preRegisteredClientId =
-    typeof body.preRegisteredClientId === 'string'
+  const rawPreClientId =
+    typeof body.preRegisteredClientId === 'string' && body.preRegisteredClientId.trim()
       ? body.preRegisteredClientId.trim()
-      : '';
+      : typeof body.pre_client_id === 'string'
+        ? body.pre_client_id.trim()
+        : '';
+  const preRegisteredClientId = rawPreClientId;
   if (!UUID_PATTERN.test(preRegisteredClientId)) {
     res.status(400).json({ error: 'Identificador de cliente pré-cadastrado inválido.' });
     return;
   }
 
-  const appointmentId =
-    typeof body.appointmentId === 'string' && UUID_PATTERN.test(body.appointmentId.trim())
+  const rawAppointmentId =
+    typeof body.appointmentId === 'string' && body.appointmentId.trim()
       ? body.appointmentId.trim()
-      : null;
+      : typeof body.appointment_id === 'string'
+        ? body.appointment_id.trim()
+        : '';
+  const appointmentId = UUID_PATTERN.test(rawAppointmentId) ? rawAppointmentId : null;
 
   const expiresHours = Math.max(
     1,
@@ -100,7 +108,7 @@ export default async function handler(
 
   const { data: preClient, error: preErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, claimed_user_id')
+    .select('id, first_name, phone, contact_channel, claimed_user_id')
     .eq('id', preRegisteredClientId)
     .maybeSingle();
 
@@ -115,6 +123,9 @@ export default async function handler(
     });
     return;
   }
+
+  const contactChannel =
+    preClient.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
 
   // Revoga tokens ativos anteriores deste pré-cadastro para manter link único ativo
   await supabaseAdmin
@@ -159,6 +170,7 @@ export default async function handler(
     details: {
       pre_registered_client_id: preRegisteredClientId,
       appointment_id: appointmentId,
+      contact_channel: contactChannel,
       expires_at: expiresAt,
     },
     ip_address: hashClientIp(extractRequestIp(req.headers ?? {})),
@@ -169,6 +181,8 @@ export default async function handler(
     registrationLink,
     expiresAt,
     firstName: preClient.first_name,
-    phone: preClient.phone,
+    phone: preClient.phone ?? null,
+    contactChannel,
+    contact_channel: contactChannel,
   });
 }

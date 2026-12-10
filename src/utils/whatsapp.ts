@@ -1,6 +1,29 @@
 import { formatPriceBRL, SERVICE_PERIOD_LABELS, type ServicePeriod } from './catalog.ts';
 import { derivePeriodFromTime, formatDateBR, formatTimeShort } from './scheduling.ts';
 
+export const INSTAGRAM_DIRECT_URL = 'https://www.instagram.com/direct/inbox/';
+
+/**
+ * Resolve o melhor destino para abrir o Direct do Instagram sem custo:
+ * - Android: Intent nativa com fallback automático para a web do Instagram.
+ * - iOS (iPhone/iPad): Deep link `instagram://direct-inbox`.
+ * - Desktop / outros: `https://www.instagram.com/direct/inbox/`.
+ */
+export function resolveInstagramDirectHref(userAgent?: string): string {
+  const ua = (
+    userAgent ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  ).toLowerCase();
+
+  if (ua.includes('android')) {
+    return 'intent://direct-inbox#Intent;package=com.instagram.android;scheme=instagram;S.browser_fallback_url=https%3A%2F%2Fwww.instagram.com%2Fdirect%2Finbox%2F;end';
+  }
+  if (/iphone|ipad|ipod/.test(ua)) {
+    return 'instagram://direct-inbox';
+  }
+  return INSTAGRAM_DIRECT_URL;
+}
+
 export type WhatsappFlowType =
   | 'new_booking'
   | 'cancel_in_time'
@@ -10,10 +33,16 @@ export type WhatsappFlowType =
   | 'admin_renewal_rescheduled'
   | 'admin_renewal_require_new'
   | 'admin_booking_pre_registered'
-  | 'admin_booking_registered';
+  | 'admin_booking_pre_registered_instagram'
+  | 'admin_booking_registered'
+  | 'admin_reschedule_whatsapp'
+  | 'admin_reschedule_instagram'
+  | 'admin_cancel_whatsapp'
+  | 'admin_cancel_instagram';
 
 export interface WhatsappMessageResult {
   readonly flow: WhatsappFlowType;
+  readonly channel?: 'whatsapp' | 'instagram';
   readonly title: string;
   readonly subtitle: string;
   readonly buttonLabel: string;
@@ -593,6 +622,7 @@ export function buildAdminRegisteredBookingWhatsapp(
 
   return {
     flow: 'admin_booking_registered',
+    channel: 'whatsapp',
     title: 'Agendamento registrado na agenda',
     subtitle:
       'A reserva já aparece na conta da cliente. Envie a confirmação completa com a regra de atrasos pelo WhatsApp.',
@@ -600,5 +630,298 @@ export function buildAdminRegisteredBookingWhatsapp(
     message,
     url: buildWhatsappUrl(params.clientPhone, message),
     phoneDigits,
+  };
+}
+
+export interface PreRegisteredInstagramMessageParams {
+  readonly firstName: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly period?: ServicePeriod;
+  readonly startTime: string;
+  readonly price: number;
+  readonly bookingCode?: string;
+  readonly lateToleranceMinutes: number;
+  readonly registrationLink: string;
+}
+
+/**
+ * Fluxo 10 — Mensagem pronta para Instagram Direct (Cliente Pré-cadastrado via Instagram).
+ * Texto limpo sem asteriscos de markdown, otimizado para cópia automática e colagem no Direct.
+ */
+export function buildPreRegisteredInstagramMessage(
+  params: PreRegisteredInstagramMessageParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.firstName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.period, params.startTime);
+  const startLabel = formatTimeShort(params.startTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+  const safePrice = Number.isFinite(params.price) ? Math.max(0, params.price) : 0;
+  const formattedNumericPrice = safePrice.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const shortCode = cleanBookingCode(params.bookingCode).replace(/^#/, '');
+
+  const lines = [
+    `Olá, ${firstName}! ✨ Seu agendamento no estúdio Mariane Quintiliano — Nail Designer foi confirmado:`,
+    '',
+    `• Serviço: ${params.serviceName}`,
+    `• Data: ${formatDateBR(params.scheduledDate)}`,
+    `• Período / Horário: ${periodLabel} às ${startLabel}`,
+    `• Valor previsto: R$ ${formattedNumericPrice}`,
+    `• Código da reserva: #${shortCode}`,
+    '',
+    `⚠️ Regra de atraso tolerado: aguardamos até ${tolerance} minutos de tolerância. Após esse prazo, o sistema suspende o agendamento automaticamente.`,
+    '',
+    '🔗 Conclua seu cadastro no portal para acompanhar seu agendamento e acessar todas as funções do sistema:',
+    params.registrationLink,
+    '',
+    '(Este link é pessoal, de uso único e fica indisponível automaticamente após a conclusão do cadastro.)',
+  ];
+
+  const message = lines.join('\n');
+
+  return {
+    flow: 'admin_booking_pre_registered_instagram',
+    channel: 'instagram',
+    title: 'Agendamento e mensagem para Instagram prontos',
+    subtitle:
+      'O horário foi reservado e o link pessoal de cadastro foi incluído na mensagem abaixo. Copie e cole diretamente no Direct da cliente.',
+    buttonLabel: 'Copiar mensagem e abrir Direct do Instagram',
+    message,
+    url: resolveInstagramDirectHref(),
+    phoneDigits: '',
+  };
+}
+
+export interface AdminRescheduleNotificationParams {
+  readonly clientName: string;
+  readonly clientPhone?: string | null;
+  readonly serviceName: string;
+  readonly oldDate: string;
+  readonly oldStartTime: string;
+  readonly newDate: string;
+  readonly newPeriod?: ServicePeriod;
+  readonly newStartTime: string;
+  readonly newEndTime?: string;
+  readonly price: number;
+  readonly newBookingCode?: string;
+  readonly lateToleranceMinutes: number;
+  readonly registrationLink?: string | null;
+  readonly reason?: string | null;
+  readonly userAgent?: string;
+}
+
+/**
+ * Fluxo 11 — Reagendamento feito pelo Admin (WhatsApp)
+ * Inclui horário anterior, novo horário completo, serviço, valor, tolerância e novo link único (quando pré-cadastro).
+ */
+export function buildAdminRescheduleWhatsapp(
+  params: AdminRescheduleNotificationParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.newPeriod, params.newStartTime);
+  const timeRange = params.newEndTime
+    ? `${formatTimeShort(params.newStartTime)} às ${formatTimeShort(params.newEndTime)}`
+    : formatTimeShort(params.newStartTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+
+  const lines = [
+    `Olá, ${firstName}! Seu atendimento no estúdio *Mariane Quintiliano — Nail Designer* foi *reagendado*:`,
+    '',
+    `• *Horário anterior (liberado):* ${formatDateBR(params.oldDate)} às ${formatTimeShort(params.oldStartTime)}`,
+    `• *Novo horário confirmado:* ${formatDateBR(params.newDate)} · ${periodLabel} · ${timeRange}`,
+    `• *Serviço:* ${params.serviceName}`,
+    `• *Valor:* ${formatPriceBRL(params.price)}`,
+    `• *Novo código:* #${cleanBookingCode(params.newBookingCode).replace(/^#/, '')}`,
+  ];
+
+  if (params.reason?.trim()) {
+    lines.push(`• *Observação:* ${params.reason.trim()}`);
+  }
+
+  lines.push(
+    '',
+    `⏰ *Tolerância de atraso:* até *${tolerance} minutos*. Após esse prazo o horário entra em suspensão automática.`,
+  );
+
+  if (params.registrationLink?.trim()) {
+    lines.push(
+      '',
+      '🔗 Como seu horário foi atualizado, geramos um *novo link individual e único* para concluir seu cadastro (o link anterior foi cancelado):',
+      params.registrationLink.trim(),
+    );
+  } else {
+    lines.push('', 'Seu novo horário já está atualizado em *Minhas Reservas* no aplicativo.');
+  }
+
+  const message = lines.join('\n');
+  return {
+    flow: 'admin_reschedule_whatsapp',
+    channel: 'whatsapp',
+    title: 'Reagendamento concluído',
+    subtitle: params.registrationLink
+      ? 'O novo horário foi reservado e um novo link individual foi gerado. Envie à cliente pelo WhatsApp ou Instagram.'
+      : 'O novo horário foi reservado na agenda. Envie a confirmação para a cliente.',
+    buttonLabel: 'Enviar reagendamento no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
+    phoneDigits: normalizeWhatsappPhone(params.clientPhone),
+  };
+}
+
+/**
+ * Fluxo 12 — Reagendamento feito pelo Admin (Instagram Direct — texto limpo sem asteriscos)
+ */
+export function buildAdminRescheduleInstagram(
+  params: AdminRescheduleNotificationParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const periodLabel = resolvePeriodLabel(params.newPeriod, params.newStartTime);
+  const timeRange = params.newEndTime
+    ? `${formatTimeShort(params.newStartTime)} às ${formatTimeShort(params.newEndTime)}`
+    : formatTimeShort(params.newStartTime);
+  const tolerance = Math.max(0, Math.round(params.lateToleranceMinutes));
+
+  const lines = [
+    `Olá, ${firstName}! ✨ Seu atendimento no estúdio Mariane Quintiliano — Nail Designer foi reagendado:`,
+    '',
+    `• Horário anterior (liberado): ${formatDateBR(params.oldDate)} às ${formatTimeShort(params.oldStartTime)}`,
+    `• Novo horário confirmado: ${formatDateBR(params.newDate)} · ${periodLabel} · ${timeRange}`,
+    `• Serviço: ${params.serviceName}`,
+    `• Valor: ${formatPriceBRL(params.price)}`,
+    `• Novo código: #${cleanBookingCode(params.newBookingCode).replace(/^#/, '')}`,
+  ];
+
+  if (params.reason?.trim()) {
+    lines.push(`• Observação: ${params.reason.trim()}`);
+  }
+
+  lines.push(
+    '',
+    `⚠️ Regra de tolerância de atraso: até ${tolerance} minutos. Após esse prazo o agendamento é suspenso automaticamente.`,
+  );
+
+  if (params.registrationLink?.trim()) {
+    lines.push(
+      '',
+      '🔗 Geramos um novo link individual e único para concluir seu cadastro (o anterior foi desativado):',
+      params.registrationLink.trim(),
+    );
+  } else {
+    lines.push('', 'Seu novo horário já está atualizado em Minhas Reservas no aplicativo.');
+  }
+
+  const message = lines.join('\n');
+  return {
+    flow: 'admin_reschedule_instagram',
+    channel: 'instagram',
+    title: 'Reagendamento pronto para Instagram',
+    subtitle:
+      'Mensagem copiada automaticamente! Abra o Direct do Instagram, escolha a cliente e cole na conversa.',
+    buttonLabel: 'Copiar e abrir Direct do Instagram',
+    message,
+    url: resolveInstagramDirectHref(params.userAgent),
+    phoneDigits: '',
+  };
+}
+
+export interface AdminCancelNotificationParams {
+  readonly clientName: string;
+  readonly clientPhone?: string | null;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly bookingCode?: string;
+  readonly cancelType: 'cancelled_by_admin' | 'no_show';
+  readonly reason?: string | null;
+  readonly portalUrl?: string | null;
+  readonly userAgent?: string;
+}
+
+/**
+ * Fluxo 13 — Cancelamento pelo Admin (WhatsApp)
+ */
+export function buildAdminCancelWhatsapp(
+  params: AdminCancelNotificationParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const isNoShow = params.cancelType === 'no_show';
+  const lines = [
+    isNoShow
+      ? `Olá, ${firstName}! Registramos o encerramento por *ausência (falta)* do seu atendimento no estúdio *Mariane Quintiliano — Nail Designer*:`
+      : `Olá, ${firstName}! Confirmamos o *cancelamento* do seu atendimento no estúdio *Mariane Quintiliano — Nail Designer*:`,
+    '',
+    `• *Serviço:* ${params.serviceName}`,
+    `• *Data e horário:* ${formatDateBR(params.scheduledDate)} às ${formatTimeShort(params.startTime)}`,
+    `• *Código:* #${cleanBookingCode(params.bookingCode).replace(/^#/, '')}`,
+  ];
+
+  if (params.reason?.trim()) {
+    lines.push(`• *Observação:* ${params.reason.trim()}`);
+  }
+
+  lines.push(
+    '',
+    'Quando puder, ficaremos felizes em receber você! Escolha um novo dia e horário livre diretamente pelo nosso portal:',
+  );
+  if (params.portalUrl?.trim()) {
+    lines.push(params.portalUrl.trim());
+  }
+
+  const message = lines.join('\n');
+  return {
+    flow: 'admin_cancel_whatsapp',
+    channel: 'whatsapp',
+    title: 'Aviso de cancelamento (WhatsApp)',
+    subtitle: 'Envie o aviso pronto para a cliente pelo WhatsApp.',
+    buttonLabel: 'Avisar no WhatsApp',
+    message,
+    url: buildWhatsappUrl(params.clientPhone, message),
+    phoneDigits: normalizeWhatsappPhone(params.clientPhone),
+  };
+}
+
+/**
+ * Fluxo 14 — Cancelamento pelo Admin (Instagram Direct — texto limpo sem asteriscos)
+ */
+export function buildAdminCancelInstagram(
+  params: AdminCancelNotificationParams,
+): WhatsappMessageResult {
+  const firstName = cleanClientName(params.clientName).split(/\s+/)[0] ?? 'Cliente';
+  const isNoShow = params.cancelType === 'no_show';
+  const lines = [
+    isNoShow
+      ? `Olá, ${firstName}! Registramos o encerramento por ausência do seu atendimento no estúdio Mariane Quintiliano — Nail Designer:`
+      : `Olá, ${firstName}! Confirmamos o cancelamento do seu atendimento no estúdio Mariane Quintiliano — Nail Designer:`,
+    '',
+    `• Serviço: ${params.serviceName}`,
+    `• Data e horário: ${formatDateBR(params.scheduledDate)} às ${formatTimeShort(params.startTime)}`,
+    `• Código: #${cleanBookingCode(params.bookingCode).replace(/^#/, '')}`,
+  ];
+
+  if (params.reason?.trim()) {
+    lines.push(`• Observação: ${params.reason.trim()}`);
+  }
+
+  lines.push(
+    '',
+    'Quando puder, será um prazer atender você! Você pode escolher um novo dia livre pelo nosso portal:',
+  );
+  if (params.portalUrl?.trim()) {
+    lines.push(params.portalUrl.trim());
+  }
+
+  const message = lines.join('\n');
+  return {
+    flow: 'admin_cancel_instagram',
+    channel: 'instagram',
+    title: 'Aviso de cancelamento (Instagram)',
+    subtitle: 'Copie o aviso e cole diretamente no Direct da cliente.',
+    buttonLabel: 'Copiar e abrir Direct do Instagram',
+    message,
+    url: resolveInstagramDirectHref(params.userAgent),
+    phoneDigits: '',
   };
 }

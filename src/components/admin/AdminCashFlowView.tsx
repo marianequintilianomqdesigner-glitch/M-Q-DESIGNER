@@ -34,6 +34,8 @@ import {
   type PaymentRecord,
 } from '../../utils/crmFinance';
 import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
@@ -91,6 +93,10 @@ export function AdminCashFlowView({
   // Modal de Pagamento de Agendamento
   const [paymentTarget, setPaymentTarget] =
     useState<PaymentModalTarget | null>(null);
+  const [receiptTarget, setReceiptTarget] = useState<{
+    readonly paymentId: string;
+    readonly fallback: ReceiptFallbackInput;
+  } | null>(null);
 
   const loadCash = useCallback(
     async (dateIso: string, force = false) => {
@@ -594,6 +600,47 @@ export function AdminCashFlowView({
                     )}
                   </div>
 
+                  {row.kind === 'payment' && row.rawPayment && (
+                    <button
+                      type="button"
+                      data-testid="cash-open-receipt-btn"
+                      onClick={() => {
+                        const pay = row.rawPayment!;
+                        const linkedApt = payload?.appointments.find(
+                          (a) => a.id === pay.appointmentId,
+                        );
+                        setReceiptTarget({
+                          paymentId: pay.id,
+                          fallback: {
+                            paymentId: pay.id,
+                            appointmentId: pay.appointmentId,
+                            clientId: pay.clientId,
+                            clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
+                            clientPhone: linkedApt?.clientPhone ?? '',
+                            serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
+                            appointmentDate: linkedApt?.scheduledDate ?? null,
+                            appointmentTime: linkedApt?.startTime ?? null,
+                            bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
+                            paymentMethod: pay.method,
+                            paymentType: pay.paymentType,
+                            paymentStatus: pay.status,
+                            amountPaid: pay.amountPaid,
+                            amountPending: pay.amountPending,
+                            totalServiceValue: pay.amountPaid + pay.amountPending,
+                            notes: pay.notes,
+                            paidAt: pay.paidAt,
+                          },
+                        });
+                      }}
+                      aria-label="Abrir recibo oficial em imagem"
+                      title="Recibo oficial (PNG / PDF)"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                    >
+                      <ReceiptText size={12} aria-hidden="true" />
+                      <span className="hidden sm:inline">Recibo</span>
+                    </button>
+                  )}
+
                   {confirmDeleteKey === row.id ? (
                     <div className="flex items-center gap-1">
                       <button
@@ -802,7 +849,7 @@ export function AdminCashFlowView({
         </div>
       )}
 
-      {/* Modal rápido de pagamento + Recibo digital */}
+      {/* Modal rápido de pagamento + Recibo oficial PNG */}
       <AdminPaymentModal
         open={Boolean(paymentTarget)}
         target={paymentTarget}
@@ -811,6 +858,16 @@ export function AdminCashFlowView({
         onRecorded={() => {
           void loadCash(selectedDate, true);
         }}
+      />
+
+      {/* Modal de Recibo Oficial (PNG / WhatsApp / Instagram / PDF) */}
+      <PaymentReceiptModal
+        open={Boolean(receiptTarget)}
+        paymentId={receiptTarget?.paymentId ?? null}
+        fallback={receiptTarget?.fallback ?? null}
+        sessionToken={sessionToken}
+        audience="admin"
+        onClose={() => setReceiptTarget(null)}
       />
     </div>
   );

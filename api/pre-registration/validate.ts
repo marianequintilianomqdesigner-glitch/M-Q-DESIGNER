@@ -80,7 +80,7 @@ export default async function handler(
 
   const { data: preClient, error: clientErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, claimed_user_id')
+    .select('id, first_name, phone, contact_channel, claimed_user_id')
     .eq('id', tokenRow.pre_registered_client_id)
     .maybeSingle();
 
@@ -91,6 +91,9 @@ export default async function handler(
     });
     return;
   }
+
+  const contactChannel =
+    preClient.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
 
   let appointmentSummary: {
     serviceName: string;
@@ -122,9 +125,13 @@ export default async function handler(
 
   res.status(200).json({
     valid: true,
+    contact_channel: contactChannel,
     preRegistration: {
       firstName: preClient.first_name,
-      phone: preClient.phone,
+      first_name: preClient.first_name,
+      phone: preClient.phone ?? null,
+      contactChannel,
+      contact_channel: contactChannel,
       expiresAt: tokenRow.expires_at,
       appointment: appointmentSummary,
     },

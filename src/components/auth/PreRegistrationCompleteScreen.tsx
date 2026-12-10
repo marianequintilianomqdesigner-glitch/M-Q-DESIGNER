@@ -7,13 +7,19 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Instagram,
   Lock,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
 import { getSupabaseClient } from '../../lib/supabase';
+import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
-import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import {
+  formatDateBR,
+  getLocalIsoDate,
+  type PreRegistrationContactChannel,
+} from '../../utils/scheduling';
 import {
   formatCpf,
   formatPhone,
@@ -42,6 +48,7 @@ interface PreRegistrationAppointmentSummary {
 interface PreRegistrationPayload {
   readonly firstName: string;
   readonly phone: string | null;
+  readonly contactChannel: PreRegistrationContactChannel;
   readonly expiresAt: string;
   readonly appointment: PreRegistrationAppointmentSummary | null;
 }
@@ -98,21 +105,23 @@ export function PreRegistrationCompleteScreen({
         return;
       }
 
-      // Modo preview local sem Supabase configurado permite validar ambos os estados no navegador
+      // Modo preview local sem Supabase configurado permite validar WhatsApp, Instagram e bloqueado
       const isLocalPreview = import.meta.env.DEV && !getSupabaseClient();
       if (isLocalPreview) {
-        if (token === 'preview-valid-token') {
+        if (token === 'preview-valid-token' || token === 'preview-instagram-token') {
+          const isInstagram = token === 'preview-instagram-token';
           const mockData: PreRegistrationPayload = {
-            firstName: 'Fernanda',
-            phone: '(69) 99876-5432',
+            firstName: isInstagram ? 'Larissa' : 'Fernanda',
+            phone: isInstagram ? null : '(69) 99876-5432',
+            contactChannel: isInstagram ? 'instagram' : 'whatsapp',
             expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
             appointment: {
               serviceName: 'Alongamento em Gel Moldado',
               scheduledDate: getLocalIsoDate(),
-              startTime: '14:00',
-              endTime: '16:00',
+              startTime: isInstagram ? '15:30' : '14:00',
+              endTime: isInstagram ? '17:30' : '16:00',
               price: 180,
-              bookingCode: 'MQ-261208-PRE001',
+              bookingCode: isInstagram ? 'MQ-261209-IG001' : 'MQ-261208-PRE001',
             },
           };
           if (active) {
@@ -136,23 +145,49 @@ export function PreRegistrationCompleteScreen({
             headers: { Accept: 'application/json' },
           },
         );
-        const data = (await response.json()) as {
+        const data = await readApiJsonSafe<{
           valid?: boolean;
-          preRegistration?: PreRegistrationPayload;
-          error?: string;
-        };
+          contact_channel?: string;
+          preRegistration?: {
+            firstName?: string;
+            first_name?: string;
+            phone?: string | null;
+            contactChannel?: string;
+            contact_channel?: string;
+            expiresAt?: string;
+            appointment?: PreRegistrationAppointmentSummary | null;
+          };
+          error?: unknown;
+        }>(response);
 
         if (!active) return;
 
-        if (!response.ok || !data.valid || !data.preRegistration) {
-          setBlockedMessage(data.error ?? BLOCKED_LINK_MESSAGE);
+        if (!response.ok || !data?.valid || !data.preRegistration) {
+          setBlockedMessage(extractApiErrorMessage(data, BLOCKED_LINK_MESSAGE));
           setStatus('blocked');
           return;
         }
 
-        setPreReg(data.preRegistration);
-        setFullName(`${data.preRegistration.firstName} `);
-        setPhone(formatPhone(data.preRegistration.phone ?? ''));
+        const rawChannel =
+          data.preRegistration.contactChannel ??
+          data.preRegistration.contact_channel ??
+          data.contact_channel;
+        const resolvedChannel: PreRegistrationContactChannel =
+          rawChannel === 'instagram' ? 'instagram' : 'whatsapp';
+        const resolvedPayload: PreRegistrationPayload = {
+          firstName:
+            data.preRegistration.firstName ??
+            data.preRegistration.first_name ??
+            'Cliente',
+          phone: data.preRegistration.phone ?? null,
+          contactChannel: resolvedChannel,
+          expiresAt: data.preRegistration.expiresAt ?? '',
+          appointment: data.preRegistration.appointment ?? null,
+        };
+
+        setPreReg(resolvedPayload);
+        setFullName(`${resolvedPayload.firstName} `);
+        setPhone(formatPhone(resolvedPayload.phone ?? ''));
         setStatus('ready');
       } catch {
         if (active) {
@@ -240,21 +275,24 @@ export function PreRegistrationCompleteScreen({
         }),
       });
 
-      const data = (await response.json()) as {
+      const data = await readApiJsonSafe<{
         ok?: boolean;
         message?: string;
-        error?: string;
-      };
+        error?: unknown;
+      }>(response);
 
       if (response.status === 410) {
-        setBlockedMessage(data.error ?? BLOCKED_LINK_MESSAGE);
+        setBlockedMessage(extractApiErrorMessage(data, BLOCKED_LINK_MESSAGE));
         setStatus('blocked');
         return;
       }
 
-      if (!response.ok || !data.ok) {
+      if (!response.ok || !data?.ok) {
         setErrorMsg(
-          data.error ?? 'Não foi possível concluir seu cadastro agora. Tente novamente.',
+          extractApiErrorMessage(
+            data,
+            'Não foi possível concluir seu cadastro agora. Tente novamente.',
+          ),
         );
         return;
       }
@@ -397,6 +435,22 @@ export function PreRegistrationCompleteScreen({
                 Finalize seus dados para acessar seus agendamentos, horários e histórico.
               </p>
 
+              {preReg.contactChannel === 'instagram' && (
+                <div
+                  data-testid="pre-reg-instagram-notice"
+                  className="mt-2.5 flex items-start gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-2 text-[11px] leading-relaxed text-mq-white/95"
+                >
+                  <Instagram
+                    size={14}
+                    className="mt-0.5 shrink-0 text-mq-gold"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Pré-cadastro iniciado pelo <strong className="text-mq-gold">Instagram</strong>. Informe seu número de WhatsApp abaixo para ativar sua conta e receber lembretes.
+                  </span>
+                </div>
+              )}
+
               {preReg.appointment && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-gold/35 bg-mq-charcoal px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -479,21 +533,33 @@ export function PreRegistrationCompleteScreen({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="prereg-phone"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      WhatsApp / Telefone
-                    </label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label
+                        htmlFor="prereg-phone"
+                        className="block text-xs font-medium text-mq-white"
+                      >
+                        WhatsApp / Telefone
+                      </label>
+                      {preReg.contactChannel === 'instagram' && (
+                        <span className="text-[10px] font-semibold text-mq-gold">
+                          Obrigatório
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="prereg-phone"
+                      data-testid="pre-reg-complete-phone-input"
                       type="tel"
                       inputMode="tel"
                       required
                       value={phone}
                       onChange={(event) => setPhone(formatPhone(event.target.value))}
                       placeholder="(00) 90000-0000"
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums"
+                      className={`mt-1 h-10 w-full rounded-lg border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums ${
+                        preReg.contactChannel === 'instagram' && !phone
+                          ? 'border-mq-gold/65'
+                          : 'border-mq-border'
+                      }`}
                     />
                   </div>
                 </div>

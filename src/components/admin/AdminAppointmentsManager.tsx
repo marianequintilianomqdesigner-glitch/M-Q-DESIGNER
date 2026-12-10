@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   AlertTriangle,
+  Ban,
+  CalendarClock,
   CalendarDays,
   CalendarOff,
   Check,
@@ -29,11 +31,9 @@ import {
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
   deleteAdminAppointment,
-  deleteAdminPreRegisteredClient,
   fetchAdminAppointments,
   peekCachedAdminAppointments,
   updateAdminAppointment,
-  updateAdminPreRegisteredClient,
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
@@ -51,11 +51,13 @@ import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_ORDER,
-  BOOKING_ORIGIN_LABELS,
   buildWeekDates,
+  computeDurationFromTimes,
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
+  findAppointmentTimeConflicts,
   formatDateBR,
+  formatTimeShort,
   getLocalIsoDate,
   type AppointmentRecord,
   type AppointmentRenewalRequestRecord,
@@ -67,11 +69,22 @@ import {
 } from '../../utils/scheduling';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
+import { AdminBookingCalendarPanel } from './AdminBookingCalendarPanel';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
+import {
+  AdminCancelModal,
+  AdminRescheduleModal,
+} from './AdminRescheduleCancelModals';
+import {
+  AdminPreRegistrationModal,
+  ContactChannelBadge,
+  ContactChannelSelector,
+  INSTAGRAM_PREREG_HELPER_TEXT,
+} from './PreRegistrationChannelControls';
 
 type AgendaViewMode = 'day' | 'week' | 'shifts' | 'renewals';
 type ManualBookingClientTab = 'registered' | 'pre_registered';
@@ -103,6 +116,8 @@ function statusTextColor(status: AppointmentStatus): string {
   switch (status) {
     case 'confirmed':
       return 'text-emerald-300';
+    case 'in_progress':
+      return 'text-sky-200';
     case 'pending':
       return 'text-mq-gold';
     case 'completed':
@@ -113,11 +128,21 @@ function statusTextColor(status: AppointmentStatus): string {
       return 'text-amber-300';
     case 'cancelled':
     case 'cancelled_in_time':
+    case 'cancelled_by_admin':
     case 'cancelled_after_suspension':
     case 'missed_deadline':
     case 'no_show':
       return 'text-red-300';
   }
+}
+
+function isActionableStatus(status: AppointmentStatus): boolean {
+  return (
+    status === 'pending' ||
+    status === 'confirmed' ||
+    status === 'in_progress' ||
+    status === 'suspended'
+  );
 }
 
 export function AdminAppointmentsManager({
@@ -171,24 +196,18 @@ export function AdminAppointmentsManager({
     readonly bookingCode?: string;
   } | null>(null);
 
-  // Modal de pré-cadastro rápido (Clientes) + edição/exclusão inline sem dialogs nativos
+  // Modal de pré-cadastro rápido (WhatsApp ou Instagram)
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
-  const [preRegFirstName, setPreRegFirstName] = useState<string>('');
-  const [preRegPhone, setPreRegPhone] = useState<string>('');
-  const [preRegChannel, setPreRegChannel] =
-    useState<PreRegistrationContactChannel>('whatsapp');
-  const [preRegSaving, setPreRegSaving] = useState<boolean>(false);
-  const [preRegError, setPreRegError] = useState<string | null>(null);
-  const [editingPreRegId, setEditingPreRegId] = useState<string | null>(null);
-  const [editingPreRegName, setEditingPreRegName] = useState<string>('');
-  const [editingPreRegPhone, setEditingPreRegPhone] = useState<string>('');
-  const [confirmDeletePreRegId, setConfirmDeletePreRegId] = useState<
-    string | null
-  >(null);
 
   // Modal rápido de pagamento (Etapa 4/5)
   const [paymentModalTarget, setPaymentModalTarget] =
     useState<PaymentModalTarget | null>(null);
+
+  // Modais diretos de Reagendar e Cancelar Agendamento com liberação imediata
+  const [rescheduleTarget, setRescheduleTarget] =
+    useState<AppointmentRecord | null>(null);
+  const [cancelTarget, setCancelTarget] =
+    useState<AppointmentRecord | null>(null);
 
   // Modal de reagendamento com atraso para solicitação de renovação
   const [rescheduleRenewalTarget, setRescheduleRenewalTarget] =
@@ -221,6 +240,30 @@ export function AdminAppointmentsManager({
     notes: '',
     cancellationReason: '',
   });
+
+  // Detecta em tempo real qualquer sobreposição com agendamentos ativos na data escolhida
+  const modalTimeConflicts = useMemo(
+    () =>
+      findAppointmentTimeConflicts({
+        appointments,
+        scheduledDate: form.scheduledDate,
+        startTime: form.startTime,
+        endTime: form.endTime,
+        excludeAppointmentId: editingAppointment?.id ?? null,
+      }),
+    [
+      appointments,
+      form.scheduledDate,
+      form.startTime,
+      form.endTime,
+      editingAppointment?.id,
+    ],
+  );
+
+  const modalConflictIdSet = useMemo(
+    () => new Set(modalTimeConflicts.map((item) => item.id)),
+    [modalTimeConflicts],
+  );
 
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success';
@@ -405,47 +448,6 @@ export function AdminAppointmentsManager({
     setModalOpen(true);
   };
 
-  const handleQuickPreRegistrationSubmit = async (
-    event: FormEvent<HTMLFormElement>,
-  ) => {
-    event.preventDefault();
-    setPreRegError(null);
-    const name = preRegFirstName.trim();
-    if (name.length < 2) {
-      setPreRegError('Informe o primeiro nome da cliente.');
-      return;
-    }
-    if (preRegChannel === 'whatsapp' && !isValidPhone(preRegPhone)) {
-      setPreRegError('Informe um telefone/WhatsApp válido com DDD.');
-      return;
-    }
-
-    setPreRegSaving(true);
-    try {
-      const created = await createAdminPreRegisteredClient(sessionToken, {
-        firstName: name,
-        contactChannel: preRegChannel,
-        phone: preRegChannel === 'whatsapp' ? preRegPhone : null,
-      });
-      setPreRegisteredClients((prev) => [created, ...prev]);
-      setPreRegFirstName('');
-      setPreRegPhone('');
-      setPreRegChannel('whatsapp');
-      setFeedback({
-        type: 'success',
-        message: `Pré-cadastro rápido de ${created.firstName} criado com sucesso.`,
-      });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível salvar o pré-cadastro.',
-      );
-    } finally {
-      setPreRegSaving(false);
-    }
-  };
-
   const handleDecideRenewalReschedule = async (
     event: FormEvent<HTMLFormElement>,
   ) => {
@@ -600,74 +602,6 @@ export function AdminAppointmentsManager({
     }
   };
 
-  const startInlineEditPreRegistered = (pre: PreRegisteredClientRecord) => {
-    if (!pre || pre.claimedUserId) return;
-    setConfirmDeletePreRegId(null);
-    setPreRegError(null);
-    setEditingPreRegId(pre.id);
-    setEditingPreRegName(pre.firstName);
-    setEditingPreRegPhone(pre.phone ?? '');
-  };
-
-  const handleSaveInlinePreRegistered = async (
-    pre: PreRegisteredClientRecord,
-  ) => {
-    if (!pre || pre.claimedUserId) return;
-    const cleanName = editingPreRegName.trim();
-    const cleanPhone = formatPhone(editingPreRegPhone);
-    if (cleanName.length < 2) {
-      setPreRegError('Informe o primeiro nome da cliente (mínimo 2 letras).');
-      return;
-    }
-    if (pre.contactChannel === 'whatsapp' && !isValidPhone(cleanPhone)) {
-      setPreRegError('Informe um WhatsApp válido com DDD.');
-      return;
-    }
-
-    setBusyRowId(pre.id);
-    setPreRegError(null);
-    setFeedback(null);
-    try {
-      await updateAdminPreRegisteredClient(sessionToken, {
-        preRegisteredClientId: pre.id,
-        firstName: cleanName,
-        contactChannel: pre.contactChannel,
-        phone: pre.contactChannel === 'whatsapp' ? cleanPhone : null,
-      });
-      setEditingPreRegId(null);
-      setFeedback({ type: 'success', message: 'Pré-cadastro atualizado.' });
-      await loadData({ forceRefresh: true });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
-      );
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
-  const handleDeletePreRegistered = async (pre: PreRegisteredClientRecord) => {
-    if (!pre || pre.claimedUserId) return;
-    setBusyRowId(pre.id);
-    setPreRegError(null);
-    setFeedback(null);
-    try {
-      await deleteAdminPreRegisteredClient(sessionToken, pre.id);
-      setConfirmDeletePreRegId(null);
-      if (editingPreRegId === pre.id) {
-        setEditingPreRegId(null);
-      }
-      setFeedback({ type: 'success', message: 'Pré-cadastro excluído.' });
-      await loadData({ forceRefresh: true });
-    } catch (err) {
-      setPreRegError(
-        err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
-      );
-    } finally {
-      setBusyRowId(null);
-    }
-  };
-
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
@@ -755,7 +689,28 @@ export function AdminAppointmentsManager({
           },
         );
 
-        if (targetChannel === 'whatsapp') {
+        if (targetChannel === 'instagram') {
+          const igResult = whatsappService.buildPreRegisteredInstagramMessage({
+            firstName: targetFirstName,
+            serviceName: createdApt.serviceName,
+            scheduledDate: createdApt.scheduledDate,
+            period: createdApt.period,
+            startTime: createdApt.startTime,
+            price: createdApt.price,
+            bookingCode: createdApt.bookingCode,
+            registrationLink,
+            lateToleranceMinutes: settings.lateToleranceMinutes,
+          });
+
+          setWhatsappModal({
+            result: igResult,
+            bookingCode: createdApt.bookingCode,
+          });
+          setFeedback({
+            type: 'success',
+            message: `Agendamento criado para ${targetFirstName} (Instagram). Mensagem com link único pronta para o Direct.`,
+          });
+        } else {
           const waResult = whatsappService.buildAdminPreRegisteredBooking({
             clientPhone: targetPhone,
             firstName: targetFirstName,
@@ -777,13 +732,6 @@ export function AdminAppointmentsManager({
           setFeedback({
             type: 'success',
             message: `Agendamento e link único de pré-cadastro gerados para ${targetFirstName}.`,
-          });
-        } else {
-          // Instagram não tem telefone: o link vai no aviso do painel.
-          setWhatsappModal(null);
-          setFeedback({
-            type: 'success',
-            message: `Agendamento criado para ${targetFirstName} (Instagram). Envie o link de cadastro: ${registrationLink}`,
           });
         }
       } else {
@@ -864,10 +812,7 @@ export function AdminAppointmentsManager({
           <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
             <button
               type="button"
-              onClick={() => {
-                setPreRegError(null);
-                setPreRegModalOpen(true);
-              }}
+              onClick={() => setPreRegModalOpen(true)}
               data-testid="open-prereg-modal-btn"
               aria-label="Pré-cadastro rápido"
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap lg:h-10 lg:px-3"
@@ -988,7 +933,7 @@ export function AdminAppointmentsManager({
               aria-label="Filtrar por data"
               value={dateFilter}
               onChange={(event) => setDateFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
+              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
             />
 
             <div className="relative min-w-0 lg:w-48">
@@ -1497,17 +1442,17 @@ export function AdminAppointmentsManager({
             </p>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
               {isDesktop ? (
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
                     <tr>
-                      <th className="px-4 py-2.5">Data / Horário</th>
-                      <th className="px-4 py-2.5">Cliente</th>
-                      <th className="px-4 py-2.5">Serviço</th>
-                      <th className="px-4 py-2.5">Valor</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5 text-right">Ações</th>
+                      <th className="px-2.5 py-2.5">Data / Horário</th>
+                      <th className="px-2 py-2.5">Cliente</th>
+                      <th className="px-2 py-2.5">Serviço</th>
+                      <th className="px-2 py-2.5">Valor</th>
+                      <th className="px-2 py-2.5">Status</th>
+                      <th className="px-2.5 py-2.5 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-mq-border">
@@ -1519,44 +1464,55 @@ export function AdminAppointmentsManager({
                           data-testid="admin-appointment-row"
                           className="transition-colors hover:bg-mq-black/35"
                         >
-                          <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 font-mono text-[11px] tabular-nums whitespace-nowrap">
                             <p className="font-semibold text-mq-white">
                               {formatDateBR(item.scheduledDate)}
                             </p>
-                            <p className="text-[11px] text-mq-muted">
+                            <p className="text-[10px] text-mq-muted">
                               {item.startTime}–{item.endTime} ({formatDuration(item.durationMinutes)})
                             </p>
                           </td>
 
-                          <td className="max-w-[180px] px-4 py-2.5">
-                            <p className="truncate font-medium text-mq-white">
-                              {item.clientName ?? 'Cliente'}
-                            </p>
-                            {item.clientPhone && (
-                              <p className="truncate font-mono text-[11px] text-mq-muted tabular-nums">
+                          <td className="max-w-[155px] px-2 py-2.5">
+                            <div className="flex items-center gap-1">
+                              <p className="truncate font-medium text-mq-white">
+                                {item.clientName ?? 'Cliente'}
+                              </p>
+                              {item.isPreRegistered && (
+                                <ContactChannelBadge
+                                  channel={
+                                    item.clientContactChannel ??
+                                    (item.clientPhone ? 'whatsapp' : 'instagram')
+                                  }
+                                />
+                              )}
+                            </div>
+                            {item.clientPhone ? (
+                              <p className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
                                 {item.clientPhone}
                               </p>
-                            )}
+                            ) : item.isPreRegistered ? (
+                              <p className="truncate text-[10px] text-mq-muted">
+                                Pré-cadastro pendente
+                              </p>
+                            ) : null}
                           </td>
 
-                          <td className="max-w-[240px] px-4 py-2.5">
+                          <td className="max-w-[180px] px-2 py-2.5">
                             <p className="truncate font-medium text-mq-white">
                               {item.serviceName}
                             </p>
                             <p className="truncate font-mono text-[10px] text-mq-muted tabular-nums">
                               {SERVICE_PERIOD_LABELS[item.period ?? derivePeriodFromTime(item.startTime)]}
                               {item.bookingCode ? ` · ${item.bookingCode}` : ''}
-                              {item.bookingOrigin && item.bookingOrigin !== 'standard'
-                                ? ` · ${BOOKING_ORIGIN_LABELS[item.bookingOrigin]}`
-                                : ''}
                             </p>
                           </td>
 
-                          <td className="px-4 py-2.5 font-mono text-xs font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                          <td className="px-2 py-2.5 font-mono text-[11px] font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                             {formatPriceBRL(item.price)}
                           </td>
 
-                          <td className="px-4 py-2.5 whitespace-nowrap">
+                          <td className="px-2 py-2.5 whitespace-nowrap">
                             <span
                               className={`text-[11px] font-semibold ${statusTextColor(item.status)}`}
                             >
@@ -1564,8 +1520,8 @@ export function AdminAppointmentsManager({
                             </span>
                           </td>
 
-                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
+                          <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
                               {item.status === 'pending' && (
                                 <button
                                   type="button"
@@ -1574,9 +1530,9 @@ export function AdminAppointmentsManager({
                                     void handleQuickStatus(item, 'confirmed');
                                   }}
                                   aria-label={`Confirmar reserva de ${item.clientName ?? 'cliente'}`}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-400/40 bg-mq-black px-1.5 text-[10px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-950/60"
                                 >
-                                  <Check size={12} aria-hidden="true" />
+                                  <Check size={11} aria-hidden="true" />
                                   <span>Confirmar</span>
                                 </button>
                               )}
@@ -1588,11 +1544,36 @@ export function AdminAppointmentsManager({
                                     void handleQuickStatus(item, 'completed');
                                   }}
                                   aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
-                                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-black px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-mq-gold/50 bg-mq-black px-1.5 text-[10px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
                                 >
-                                  <CheckCircle2 size={12} aria-hidden="true" />
+                                  <CheckCircle2 size={11} aria-hidden="true" />
                                   <span>Concluir</span>
                                 </button>
+                              )}
+                              {isActionableStatus(item.status) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid="agenda-reschedule-btn"
+                                    onClick={() => setRescheduleTarget(item)}
+                                    aria-label={`Reagendar atendimento de ${item.clientName ?? 'cliente'}`}
+                                    title="Reagendar"
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-sky-400/45 bg-mq-black px-1.5 text-[10px] font-semibold text-sky-200 transition-colors hover:bg-sky-950/60"
+                                  >
+                                    <CalendarClock size={11} aria-hidden="true" />
+                                    <span>Reagendar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="agenda-cancel-btn"
+                                    onClick={() => setCancelTarget(item)}
+                                    aria-label={`Cancelar agendamento de ${item.clientName ?? 'cliente'}`}
+                                    title="Cancelar agendamento"
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-amber-400/45 bg-mq-black text-amber-200 transition-colors hover:bg-amber-950/55"
+                                  >
+                                    <Ban size={12} aria-hidden="true" />
+                                  </button>
+                                </>
                               )}
                               <button
                                 type="button"
@@ -1611,17 +1592,17 @@ export function AdminAppointmentsManager({
                                 }
                                 aria-label={`Lançar pagamento de ${item.clientName ?? 'cliente'}`}
                                 title="Lançar pagamento"
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-gold/45 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
                               >
-                                <ReceiptText size={13} aria-hidden="true" />
+                                <ReceiptText size={12} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openEditModal(item)}
                                 aria-label={`Editar reserva ${item.serviceName}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
                               >
-                                <Pencil size={13} aria-hidden="true" />
+                                <Pencil size={12} aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
@@ -1630,9 +1611,9 @@ export function AdminAppointmentsManager({
                                   void handleDelete(item);
                                 }}
                                 aria-label={`Excluir reserva ${item.serviceName}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
                               >
-                                <Trash2 size={13} aria-hidden="true" />
+                                <Trash2 size={12} aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -1667,17 +1648,27 @@ export function AdminAppointmentsManager({
                             <h3 className="mt-0.5 truncate text-sm font-semibold text-mq-white">
                               {item.serviceName}
                             </h3>
-                            <p className="truncate text-xs text-mq-muted">
-                              {item.clientName ?? 'Cliente'}
-                              {item.clientPhone ? ` · ${item.clientPhone}` : ''}
-                            </p>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <p className="truncate text-xs text-mq-muted">
+                                {item.clientName ?? 'Cliente'}
+                                {item.clientPhone ? ` · ${item.clientPhone}` : ''}
+                              </p>
+                              {item.isPreRegistered && (
+                                <ContactChannelBadge
+                                  channel={
+                                    item.clientContactChannel ??
+                                    (item.clientPhone ? 'whatsapp' : 'instagram')
+                                  }
+                                />
+                              )}
+                            </div>
                           </div>
                           <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                             {formatPriceBRL(item.price)}
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           {item.status === 'pending' && (
                             <button
                               type="button"
@@ -1685,19 +1676,61 @@ export function AdminAppointmentsManager({
                               onClick={() => {
                                 void handleQuickStatus(item, 'confirmed');
                               }}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2.5 text-[11px] font-semibold text-emerald-300"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/40 bg-mq-black px-2 text-[11px] font-semibold text-emerald-300"
                             >
                               <Check size={12} aria-hidden="true" />
                               <span>Confirmar</span>
                             </button>
                           )}
+                          {isActionableStatus(item.status) && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="agenda-reschedule-btn"
+                                onClick={() => setRescheduleTarget(item)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-400/45 bg-mq-black px-2 text-[11px] font-semibold text-sky-200"
+                              >
+                                <CalendarClock size={12} aria-hidden="true" />
+                                <span>Reagendar</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="agenda-cancel-btn"
+                                onClick={() => setCancelTarget(item)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/45 bg-mq-black px-2 text-[11px] font-semibold text-amber-200"
+                              >
+                                <Ban size={12} aria-hidden="true" />
+                                <span>Cancelar</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentModalTarget({
+                                appointmentId: item.id,
+                                clientId: item.clientId,
+                                clientName: item.clientName ?? 'Cliente',
+                                clientPhone: item.clientPhone,
+                                serviceName: item.serviceName,
+                                scheduledDate: item.scheduledDate,
+                                startTime: item.startTime,
+                                bookingCode: item.bookingCode,
+                                totalPrice: item.price,
+                              })
+                            }
+                            aria-label={`Lançar pagamento de ${item.clientName ?? 'cliente'}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold"
+                          >
+                            <ReceiptText size={13} aria-hidden="true" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(item)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-white"
+                            aria-label={`Editar reserva ${item.serviceName}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white"
                           >
                             <Pencil size={12} aria-hidden="true" />
-                            <span>Editar</span>
                           </button>
                           <button
                             type="button"
@@ -1739,7 +1772,8 @@ export function AdminAppointmentsManager({
             onSubmit={(event) => {
               void handleFormSubmit(event);
             }}
-            className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+            data-testid="admin-appointment-modal-form"
+            className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
           >
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-4">
               <div>
@@ -1890,33 +1924,31 @@ export function AdminAppointmentsManager({
                         form.preRegisteredClientId === '__new__') && (
                         <div className="space-y-2.5">
                           <div>
-                            <label
-                              htmlFor="adm-inline-pre-channel"
-                              className="block text-[11px] font-medium text-mq-gold"
-                            >
+                            <span className="mb-1 block text-[11px] font-medium text-mq-gold">
                               Canal de contato
-                            </label>
-                            <select
-                              id="adm-inline-pre-channel"
-                              data-testid="inline-prereg-channel-select"
+                            </span>
+                            <ContactChannelSelector
                               value={form.inlinePreChannel}
-                              onChange={(event) =>
+                              onChange={(next) =>
                                 setForm((prev) => ({
                                   ...prev,
-                                  inlinePreChannel: event.target
-                                    .value as PreRegistrationContactChannel,
+                                  inlinePreChannel: next,
+                                  inlinePrePhone:
+                                    next === 'instagram' ? '' : prev.inlinePrePhone,
                                 }))
                               }
-                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                            >
-                              <option value="whatsapp">WhatsApp (com telefone)</option>
-                              <option value="instagram">
-                                Instagram (só o primeiro nome)
-                              </option>
-                            </select>
+                              testIdPrefix="inline-prereg-channel"
+                              compact
+                            />
                           </div>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                            <div>
+                            <div
+                              className={
+                                form.inlinePreChannel === 'instagram'
+                                  ? 'sm:col-span-2'
+                                  : ''
+                              }
+                            >
                               <label
                                 htmlFor="adm-inline-pre-name"
                                 className="block text-[11px] font-medium text-mq-gold"
@@ -1967,12 +1999,33 @@ export function AdminAppointmentsManager({
                               </div>
                             )}
                           </div>
+                          {form.inlinePreChannel === 'instagram' && (
+                            <p
+                              data-testid="inline-prereg-instagram-caption"
+                              className="rounded-lg border border-mq-gold/30 bg-mq-charcoal px-3 py-2 text-[11px] leading-relaxed text-mq-muted"
+                            >
+                              {INSTAGRAM_PREREG_HELPER_TEXT}
+                            </p>
+                          )}
                         </div>
                       )}
-                      <p className="text-[11px] text-mq-muted">
-                        Ao salvar, o sistema gera automaticamente um link único para
-                        a cliente concluir o cadastro e o botão de envio no WhatsApp.
-                      </p>
+                      {(() => {
+                        const selectedPre = preRegisteredClients.find(
+                          (p) => p.id === form.preRegisteredClientId,
+                        );
+                        const effectiveChannel =
+                          !form.preRegisteredClientId ||
+                          form.preRegisteredClientId === '__new__'
+                            ? form.inlinePreChannel
+                            : selectedPre?.contactChannel ?? 'whatsapp';
+                        return (
+                          <p className="text-[11px] text-mq-muted">
+                            {effectiveChannel === 'instagram'
+                              ? 'Ao salvar, o sistema gera o link único e abre a mensagem pronta para copiar e colar no Direct do Instagram.'
+                              : 'Ao salvar, o sistema gera automaticamente um link único para a cliente concluir o cadastro e o botão de envio no WhatsApp.'}
+                          </p>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
@@ -2121,75 +2174,176 @@ export function AdminAppointmentsManager({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="adm-apt-date"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Data
-                  </label>
-                  <input
-                    id="adm-apt-date"
-                    type="date"
-                    required
-                    value={form.scheduledDate}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        scheduledDate: event.target.value,
-                      }))
-                    }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
+              {/* Data, Início e Término com ícones visíveis, cálculo automático de duração e alerta de conflito */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="adm-apt-date"
+                      className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
+                    >
+                      <CalendarDays size={13} className="text-mq-gold" aria-hidden="true" />
+                      <span>Data</span>
+                    </label>
+                    <input
+                      id="adm-apt-date"
+                      data-testid="adm-apt-date-input"
+                      type="date"
+                      required
+                      value={form.scheduledDate}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          scheduledDate: event.target.value,
+                        }))
+                      }
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adm-apt-start"
+                      className={`flex items-center gap-1.5 text-xs font-medium ${
+                        modalTimeConflicts.length > 0 ? 'text-red-300' : 'text-mq-white'
+                      }`}
+                    >
+                      <Clock
+                        size={13}
+                        className={modalTimeConflicts.length > 0 ? 'text-red-400' : 'text-mq-gold'}
+                        aria-hidden="true"
+                      />
+                      <span>Início</span>
+                    </label>
+                    <input
+                      id="adm-apt-start"
+                      data-testid="adm-apt-start-input"
+                      data-conflict={modalTimeConflicts.length > 0 ? 'true' : 'false'}
+                      type="time"
+                      required
+                      value={form.startTime}
+                      onChange={(event) => {
+                        const nextStart = event.target.value;
+                        setForm((prev) => {
+                          if (!nextStart) {
+                            return { ...prev, startTime: nextStart };
+                          }
+                          const computedDuration = computeDurationFromTimes(
+                            nextStart,
+                            prev.endTime,
+                          );
+                          if (computedDuration !== null) {
+                            return {
+                              ...prev,
+                              startTime: nextStart,
+                              durationMinutes: String(computedDuration),
+                            };
+                          }
+                          const fallbackMins = Number(prev.durationMinutes) || 60;
+                          return {
+                            ...prev,
+                            startTime: nextStart,
+                            endTime: addMinutesToTime(nextStart, fallbackMins),
+                          };
+                        });
+                      }}
+                      className={`mt-1.5 h-11 w-full rounded-lg border px-3 font-mono text-xs tabular-nums [color-scheme:dark] focus:outline-none ${
+                        modalTimeConflicts.length > 0
+                          ? 'border-red-500 bg-red-950/40 font-semibold text-red-300 ring-1 ring-red-500/60 focus:border-red-400'
+                          : 'border-mq-border bg-mq-black text-mq-white focus:border-mq-gold'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adm-apt-end"
+                      className={`flex items-center gap-1.5 text-xs font-medium ${
+                        modalTimeConflicts.length > 0 ? 'text-red-300' : 'text-mq-white'
+                      }`}
+                    >
+                      <Clock
+                        size={13}
+                        className={modalTimeConflicts.length > 0 ? 'text-red-400' : 'text-mq-gold'}
+                        aria-hidden="true"
+                      />
+                      <span>Término</span>
+                    </label>
+                    <input
+                      id="adm-apt-end"
+                      data-testid="adm-apt-end-input"
+                      data-conflict={modalTimeConflicts.length > 0 ? 'true' : 'false'}
+                      type="time"
+                      required
+                      value={form.endTime}
+                      onChange={(event) => {
+                        const nextEnd = event.target.value;
+                        setForm((prev) => {
+                          const computedDuration = computeDurationFromTimes(
+                            prev.startTime,
+                            nextEnd,
+                          );
+                          return {
+                            ...prev,
+                            endTime: nextEnd,
+                            durationMinutes:
+                              computedDuration !== null
+                                ? String(computedDuration)
+                                : prev.durationMinutes,
+                          };
+                        });
+                      }}
+                      className={`mt-1.5 h-11 w-full rounded-lg border px-3 font-mono text-xs tabular-nums [color-scheme:dark] focus:outline-none ${
+                        modalTimeConflicts.length > 0
+                          ? 'border-red-500 bg-red-950/40 font-semibold text-red-300 ring-1 ring-red-500/60 focus:border-red-400'
+                          : 'border-mq-border bg-mq-black text-mq-white focus:border-mq-gold'
+                      }`}
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="adm-apt-start"
-                    className="block text-xs font-medium text-mq-white"
+                {modalTimeConflicts.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid="adm-apt-conflict-alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-500/70 bg-red-950/50 px-3 py-2 text-xs text-red-200"
                   >
-                    Início
-                  </label>
-                  <input
-                    id="adm-apt-start"
-                    type="time"
-                    required
-                    value={form.startTime}
-                    onChange={(event) => {
-                      const st = event.target.value;
-                      const mins = Number(form.durationMinutes) || 60;
-                      setForm((prev) => ({
-                        ...prev,
-                        startTime: st,
-                        endTime: st ? addMinutesToTime(st, mins) : prev.endTime,
-                      }));
-                    }}
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-400" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-red-200">
+                        Horário em conflito com agendamento ativo:
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-red-200/90">
+                        {modalTimeConflicts
+                          .map(
+                            (c) =>
+                              `${formatTimeShort(c.startTime)}–${formatTimeShort(c.endTime)} (${c.clientName ?? 'Cliente'} · ${c.serviceName})`,
+                          )
+                          .join(' | ')}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
-                <div>
-                  <label
-                    htmlFor="adm-apt-end"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Término
-                  </label>
-                  <input
-                    id="adm-apt-end"
-                    type="time"
-                    required
-                    value={form.endTime}
-                    onChange={(event) =>
-                      setForm((prev) => ({
+                <AdminBookingCalendarPanel
+                  selectedDate={form.scheduledDate}
+                  appointments={appointments}
+                  excludeAppointmentId={editingAppointment?.id ?? null}
+                  conflictingIds={modalConflictIdSet}
+                  onSelectDate={(iso) =>
+                    setForm((prev) => ({ ...prev, scheduledDate: iso }))
+                  }
+                  onPickStartAfter={(endHHMM) => {
+                    setForm((prev) => {
+                      const mins = Number(prev.durationMinutes) || 60;
+                      return {
                         ...prev,
-                        endTime: event.target.value,
-                      }))
-                    }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
+                        startTime: endHHMM,
+                        endTime: addMinutesToTime(endHHMM, mins),
+                      };
+                    });
+                  }}
+                />
               </div>
 
               <div>
@@ -2272,292 +2426,52 @@ export function AdminAppointmentsManager({
         />
       )}
 
-      {/* Modal de Pré-cadastro Rápido (Módulo 3 — apenas Primeiro Nome + Telefone) */}
-      {preRegModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pré-cadastro rápido de cliente"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
-          onClick={(event) => {
-            if (event.target === event.currentTarget && !preRegSaving) {
-              setPreRegModalOpen(false);
-            }
+      <AdminPreRegistrationModal
+        open={preRegModalOpen}
+        sessionToken={sessionToken}
+        preRegisteredClients={preRegisteredClients}
+        onClose={() => setPreRegModalOpen(false)}
+        onChanged={(nextList, feedbackMessage) => {
+          setPreRegisteredClients(nextList);
+          if (feedbackMessage) {
+            setFeedback({ type: 'success', message: feedbackMessage });
+          }
+          void loadData({ forceRefresh: true, silent: true });
+        }}
+        onSchedulePreClient={(preId) => openCreateModal(preId)}
+      />
+
+      {rescheduleTarget && (
+        <AdminRescheduleModal
+          appointment={rescheduleTarget}
+          sessionToken={sessionToken}
+          settings={settings}
+          onClose={() => setRescheduleTarget(null)}
+          onRescheduled={(result) => {
+            setFeedback({
+              type: 'success',
+              message: `Atendimento de ${result.clientName} reagendado para ${formatDateBR(result.newDate)} às ${result.newStartTime}.`,
+            });
+            void loadData({ forceRefresh: true, silent: true });
           }}
-        >
-          <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
-            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
-              <div>
-                <p className="text-[11px] font-semibold text-mq-gold">
-                  Clientes · Pré-cadastro Rápido
-                </p>
-                <h2 className="font-display text-base font-semibold text-mq-white">
-                  Cadastrar Pré-cadastro Rápido
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreRegModalOpen(false)}
-                aria-label="Fechar pré-cadastro rápido"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </header>
+        />
+      )}
 
-            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 p-5">
-              <form
-                onSubmit={(event) => {
-                  void handleQuickPreRegistrationSubmit(event);
-                }}
-                className="space-y-3"
-              >
-                {preRegError && (
-                  <p
-                    role="alert"
-                    className="rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
-                  >
-                    {preRegError}
-                  </p>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="prereg-channel"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Canal de contato
-                  </label>
-                  <select
-                    id="prereg-channel"
-                    data-testid="prereg-channel-select"
-                    value={preRegChannel}
-                    onChange={(event) =>
-                      setPreRegChannel(
-                        event.target.value as PreRegistrationContactChannel,
-                      )
-                    }
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  >
-                    <option value="whatsapp">WhatsApp (com telefone)</option>
-                    <option value="instagram">
-                      Instagram (só o primeiro nome)
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="prereg-first-name"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Primeiro Nome
-                  </label>
-                  <input
-                    id="prereg-first-name"
-                    data-testid="prereg-first-name-input"
-                    type="text"
-                    required
-                    placeholder="Ex.: Mariana"
-                    value={preRegFirstName}
-                    onChange={(event) => setPreRegFirstName(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-
-                {preRegChannel === 'whatsapp' && (
-                  <div>
-                    <label
-                      htmlFor="prereg-phone"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Telefone / WhatsApp
-                    </label>
-                    <input
-                      id="prereg-phone"
-                      data-testid="prereg-phone-input"
-                      type="tel"
-                      required
-                      placeholder="(69) 99999-0000"
-                      value={preRegPhone}
-                      onChange={(event) =>
-                        setPreRegPhone(formatPhone(event.target.value))
-                      }
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={preRegSaving}
-                  data-testid="prereg-submit-btn"
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
-                >
-                  <UserPlus size={15} aria-hidden="true" />
-                  <span>{preRegSaving ? 'Salvando...' : 'Salvar pré-cadastro rápido'}</span>
-                </button>
-              </form>
-
-              <div className="border-t border-mq-border pt-3">
-                <p className="mb-2 text-[11px] font-semibold text-mq-muted">
-                  Pré-cadastros aguardando ativação ({preRegisteredClients.filter((p) => !p.claimedUserId).length})
-                </p>
-                <div className="space-y-1.5">
-                  {preRegisteredClients.length === 0 ? (
-                    <p className="text-xs text-mq-muted">
-                      Nenhum pré-cadastro criado ainda.
-                    </p>
-                  ) : (
-                    preRegisteredClients.slice(0, 8).map((pre) => {
-                      const isEditing = editingPreRegId === pre.id;
-                      const isConfirmingDelete = confirmDeletePreRegId === pre.id;
-                      return (
-                        <div
-                          key={pre.id}
-                          data-testid={`prereg-row-${pre.id}`}
-                          className="rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                        >
-                          {isEditing ? (
-                            <div className="space-y-2">
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                <input
-                                  type="text"
-                                  data-testid={`prereg-edit-name-${pre.id}`}
-                                  value={editingPreRegName}
-                                  onChange={(e) =>
-                                    setEditingPreRegName(e.target.value)
-                                  }
-                                  placeholder="Primeiro nome"
-                                  className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                                />
-                                {pre.contactChannel === 'whatsapp' && (
-                                  <input
-                                    type="tel"
-                                    data-testid={`prereg-edit-phone-${pre.id}`}
-                                    value={editingPreRegPhone}
-                                    onChange={(e) =>
-                                      setEditingPreRegPhone(
-                                        formatPhone(e.target.value),
-                                      )
-                                    }
-                                    placeholder="(69) 99999-0000"
-                                    className="h-9 rounded-md border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                                  />
-                                )}
-                              </div>
-                              <div className="flex justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingPreRegId(null)}
-                                  className="rounded-md border border-mq-border px-2.5 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                                >
-                                  Cancelar
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid={`prereg-save-edit-${pre.id}`}
-                                  disabled={busyRowId === pre.id}
-                                  onClick={() => {
-                                    void handleSaveInlinePreRegistered(pre);
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md bg-mq-gold px-2.5 py-1 text-[11px] font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                                >
-                                  <Check size={12} aria-hidden="true" />
-                                  <span>Salvar</span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="truncate text-xs font-semibold text-mq-white">
-                                  {pre.firstName}
-                                </p>
-                                <p className="font-mono text-[11px] text-mq-muted">
-                                  {pre.contactChannel === 'instagram'
-                                    ? 'Instagram'
-                                    : pre.phone ?? 'WhatsApp'}
-                                </p>
-                              </div>
-                              {pre.claimedUserId ? (
-                                <span className="text-[10px] font-semibold text-emerald-300">
-                                  Ativada
-                                </span>
-                              ) : isConfirmingDelete ? (
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-confirm-delete-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      void handleDeletePreRegistered(pre);
-                                    }}
-                                    className="rounded-md border border-red-400/60 bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
-                                  >
-                                    Confirmar exclusão
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmDeletePreRegId(null)
-                                    }
-                                    className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      setPreRegModalOpen(false);
-                                      openCreateModal(pre.id);
-                                    }}
-                                    className="rounded-md border border-mq-gold/55 bg-mq-charcoal px-2.5 py-1 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                                  >
-                                    Agendar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-edit-btn-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() =>
-                                      startInlineEditPreRegistered(pre)
-                                    }
-                                    aria-label={`Editar pré-cadastro de ${pre.firstName}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-border bg-mq-black text-mq-white hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
-                                  >
-                                    <Pencil size={12} aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`prereg-delete-btn-${pre.id}`}
-                                    disabled={busyRowId === pre.id}
-                                    onClick={() => {
-                                      setEditingPreRegId(null);
-                                      setConfirmDeletePreRegId(pre.id);
-                                    }}
-                                    aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
-                                  >
-                                    <Trash2 size={12} aria-hidden="true" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      {cancelTarget && (
+        <AdminCancelModal
+          appointment={cancelTarget}
+          sessionToken={sessionToken}
+          onClose={() => setCancelTarget(null)}
+          onCancelled={(result) => {
+            setFeedback({
+              type: 'success',
+              message: result.slotReleased
+                ? 'Agendamento cancelado — vaga liberada imediatamente na agenda!'
+                : 'Agendamento encerrado no histórico.',
+            });
+            void loadData({ forceRefresh: true, silent: true });
+          }}
+        />
       )}
 
       {/* Modal de Reagendamento com Atraso para Solicitação de Renovação */}
@@ -2612,9 +2526,10 @@ export function AdminAppointmentsManager({
                 <div>
                   <label
                     htmlFor="renewal-new-date"
-                    className="block text-xs font-medium text-mq-white"
+                    className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
                   >
-                    Nova Data
+                    <CalendarDays size={13} className="text-mq-gold" aria-hidden="true" />
+                    <span>Nova Data</span>
                   </label>
                   <input
                     id="renewal-new-date"
@@ -2622,15 +2537,16 @@ export function AdminAppointmentsManager({
                     required
                     value={renewalDate}
                     onChange={(event) => setRenewalDate(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="renewal-new-time"
-                    className="block text-xs font-medium text-mq-white"
+                    className="flex items-center gap-1.5 text-xs font-medium text-mq-white"
                   >
-                    Novo Horário
+                    <Clock size={13} className="text-mq-gold" aria-hidden="true" />
+                    <span>Novo Horário</span>
                   </label>
                   <input
                     id="renewal-new-time"
@@ -2638,7 +2554,7 @@ export function AdminAppointmentsManager({
                     required
                     value={renewalTime}
                     onChange={(event) => setRenewalTime(event.target.value)}
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
                   />
                 </div>
               </div>

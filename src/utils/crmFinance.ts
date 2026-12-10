@@ -5,7 +5,7 @@ import type {
   PaymentType,
 } from '../types/database.ts';
 import { formatPriceBRL } from './catalog.ts';
-import { formatDateBR, formatTimeShort, getLocalIsoDate } from './scheduling.ts';
+import { formatDateBR, formatTimeShort, getManausDateParts } from './scheduling.ts';
 import { formatCpf, formatPhone, stripDigits } from './validators.ts';
 import { buildWhatsappUrl, normalizeWhatsappPhone } from './whatsapp.ts';
 
@@ -616,18 +616,18 @@ export function getCurrentWeekRangeIso(referenceDate: Date = new Date()): {
   readonly startIso: string;
   readonly endIso: string;
 } {
-  const end = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate(),
-  );
-  const day = end.getDay();
+  const manaus = getManausDateParts(referenceDate);
+  const end = new Date(Date.UTC(manaus.year, manaus.month - 1, manaus.day, 12, 0, 0));
+  const day = end.getUTCDay();
   const diffToMonday = day === 0 ? 6 : day - 1;
-  const start = new Date(end);
-  start.setDate(end.getDate() - diffToMonday);
+  const start = new Date(
+    Date.UTC(manaus.year, manaus.month - 1, manaus.day - diffToMonday, 12, 0, 0),
+  );
+  const formatUtcIso = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
   return {
-    startIso: getLocalIsoDate(start),
-    endIso: getLocalIsoDate(end),
+    startIso: formatUtcIso(start),
+    endIso: formatUtcIso(end),
   };
 }
 

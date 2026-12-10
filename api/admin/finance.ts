@@ -62,10 +62,10 @@ function isSameOriginMutation(req: ApiRequest): boolean {
   }
 }
 
-function getSaoPauloTodayDate(): Date {
+function getManausTodayDate(): Date {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
+      timeZone: 'America/Manaus',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -196,7 +196,7 @@ async function handleAdminFinance(
 
   // ======================== GET ========================
   if (method === 'GET') {
-    const todayDate = getSaoPauloTodayDate();
+    const todayDate = getManausTodayDate();
     const todayIso = getLocalIsoDate(todayDate);
     const weekRange = getCurrentWeekRangeIso(todayDate);
 
@@ -957,7 +957,7 @@ async function handleAdminFinance(
         typeof body.transactionDate === 'string' ? body.transactionDate.trim() : '';
       const transactionDate = isValidIsoDate(rawDate)
         ? rawDate
-        : getLocalIsoDate(getSaoPauloTodayDate());
+        : getLocalIsoDate(getManausTodayDate());
 
       if (!txType) {
         res.status(400).json({ error: 'Selecione Entrada ou Saída.' });
@@ -1023,6 +1023,44 @@ async function handleAdminFinance(
           createdAt: created.created_at,
         },
       });
+      return;
+    }
+
+    if (action === 'issue-receipt') {
+      const paymentId = isUuid(body.paymentId) ? body.paymentId.trim() : '';
+      if (!paymentId) {
+        res.status(400).json({ error: 'Identificador de pagamento inválido.' });
+        return;
+      }
+
+      const rpcCall = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('issue_payment_receipt', { p_payment_id: paymentId });
+
+      if (rpcCall.error || !rpcCall.data || typeof rpcCall.data !== 'object') {
+        res.status(400).json({
+          error:
+            rpcCall.error?.message ||
+            'Não foi possível emitir o recibo oficial para este pagamento.',
+        });
+        return;
+      }
+
+      const payload = rpcCall.data as Record<string, unknown>;
+      if (payload.ok === false) {
+        res.status(400).json({
+          error:
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Recibo indisponível para este pagamento.',
+        });
+        return;
+      }
+
+      res.status(200).json({ ok: true, receipt: payload });
       return;
     }
 

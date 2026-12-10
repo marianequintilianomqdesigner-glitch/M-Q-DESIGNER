@@ -51,6 +51,7 @@ export default defineConfig(() => {
         manifest: false,
         includeAssets: [
           'manifest.webmanifest',
+          'sw-push.js',
           'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -58,6 +59,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         workbox: {
+          importScripts: ['/sw-push.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           cleanupOutdatedCaches: true,

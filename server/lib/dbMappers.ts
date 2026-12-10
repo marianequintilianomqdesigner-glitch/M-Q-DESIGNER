@@ -259,7 +259,7 @@ export function normalizeBusinessSettingsDbRow(
       ),
     ),
     slot_interval_minutes: Math.max(
-      15,
+      0,
       Math.round(
         readNumber(
           raw,
