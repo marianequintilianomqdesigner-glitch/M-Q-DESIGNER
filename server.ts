@@ -1,25 +1,64 @@
 import 'dotenv/config';
 import express from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import healthHandler from './api/health.ts';
-import adminActionHandler from './api/admin/[action].ts';
-import adminServicesHandler from './api/admin/services.ts';
-import adminFinanceHandler from './api/admin/finance.ts';
-import clientActionHandler from './api/client/[action].ts';
-import whatsappDispatchHandler from './api/whatsapp/dispatch.ts';
-import preRegCreateTokenHandler from './api/pre-registration/create-token.ts';
-import preRegValidateHandler from './api/pre-registration/validate.ts';
-import preRegCompleteHandler from './api/pre-registration/complete.ts';
-import pushDispatchHandler from './api/push/dispatch.ts';
 import { resolveAdminPortalRoute } from './server/lib/adminAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function readCliArg(flag: string): string | undefined {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === flag && argv[i + 1]) {
+      return argv[i + 1];
+    }
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
+
+const parsedCliPort = Number(readCliArg('--port'));
+const PORT =
+  Number.isFinite(parsedCliPort) && parsedCliPort > 0
+    ? parsedCliPort
+    : Number(process.env.PORT) || 3000;
+const HOST = readCliArg('--host') || process.env.HOST || '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
+
+type ApiHandler = (req: Request, res: Response) => Promise<unknown> | unknown;
+
+function createLazyApiHandler(
+  loader: () => Promise<{ default: ApiHandler }>,
+  injectActionParam = false,
+): RequestHandler {
+  let cachedPromise: Promise<ApiHandler> | null = null;
+
+  return async (req, res) => {
+    try {
+      if (injectActionParam && req.params.action) {
+        req.query = { ...req.query, action: String(req.params.action) };
+      }
+      if (!cachedPromise) {
+        cachedPromise = loader().then((mod) => mod.default);
+      }
+      const handler = await cachedPromise;
+      await handler(req, res);
+    } catch (err) {
+      cachedPromise = null;
+      console.error('[server] API handler error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Erro interno ao processar a requisição.' });
+      }
+    }
+  };
+}
 
 async function startServer() {
   const app = express();
@@ -35,39 +74,18 @@ async function startServer() {
     next();
   });
 
-  // Rotas Serverless montadas localmente com o mesmo handler de produção (/api/*)
-  app.all('/api/health', async (req, res) => {
-    await healthHandler(req, res);
-  });
-  app.all('/api/admin/services', async (req, res) => {
-    await adminServicesHandler(req, res);
-  });
-  app.all('/api/admin/finance', async (req, res) => {
-    await adminFinanceHandler(req, res);
-  });
-  app.all('/api/admin/:action', async (req, res) => {
-    req.query = { ...req.query, action: String(req.params.action) };
-    await adminActionHandler(req, res);
-  });
-  app.all('/api/client/:action', async (req, res) => {
-    req.query = { ...req.query, action: String(req.params.action) };
-    await clientActionHandler(req, res);
-  });
-  app.all('/api/whatsapp/dispatch', async (req, res) => {
-    await whatsappDispatchHandler(req, res);
-  });
-  app.all('/api/pre-registration/create-token', async (req, res) => {
-    await preRegCreateTokenHandler(req, res);
-  });
-  app.all('/api/pre-registration/validate', async (req, res) => {
-    await preRegValidateHandler(req, res);
-  });
-  app.all('/api/pre-registration/complete', async (req, res) => {
-    await preRegCompleteHandler(req, res);
-  });
-  app.all('/api/push/dispatch', async (req, res) => {
-    await pushDispatchHandler(req, res);
-  });
+  // Rotas Serverless montadas localmente com carregamento sob demanda para inicialização instantânea
+  app.all('/api/health', createLazyApiHandler(() => import('./api/health.ts')));
+  app.all('/api/admin/services', createLazyApiHandler(() => import('./api/admin/services.ts')));
+  app.all('/api/admin/finance', createLazyApiHandler(() => import('./api/admin/finance.ts')));
+  app.all('/api/admin/:action', createLazyApiHandler(() => import('./api/admin/[action].ts'), true));
+  app.all('/api/client/:action', createLazyApiHandler(() => import('./api/client/[action].ts'), true));
+  app.all('/api/whatsapp/dispatch', createLazyApiHandler(() => import('./api/whatsapp/dispatch.ts')));
+  app.all('/api/pre-registration/create-token', createLazyApiHandler(() => import('./api/pre-registration/create-token.ts')));
+  app.all('/api/pre-registration/validate', createLazyApiHandler(() => import('./api/pre-registration/validate.ts')));
+  app.all('/api/pre-registration/complete', createLazyApiHandler(() => import('./api/pre-registration/complete.ts')));
+  app.all('/api/push/dispatch', createLazyApiHandler(() => import('./api/push/dispatch.ts')));
+  app.all('/api/account/delete', createLazyApiHandler(() => import('./api/account/delete.ts')));
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html
   app.use('/api', (_req, res) => {
@@ -76,13 +94,33 @@ async function startServer() {
     res.status(404).json({ error: 'Endpoint não encontrado.' });
   });
 
+  const httpServer = http.createServer(app);
+
   if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReadyPromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      return createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        },
+        appType: 'spa',
+      });
+    })();
+
+    viteReadyPromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
     });
-    app.use(vite.middlewares);
+
+    app.use((req, res, next) => {
+      viteReadyPromise
+        .then((vite) => {
+          vite.middlewares(req, res, next);
+        })
+        .catch((err) => {
+          next(err);
+        });
+    });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false }));
@@ -96,8 +134,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`M&Q DESIGNER server listening on http://0.0.0.0:${PORT}`);
+  httpServer.on('error', (err) => {
+    console.error('HTTP server failed to bind:', err);
+    process.exit(1);
+  });
+
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`M&Q DESIGNER server listening on http://${HOST}:${PORT}`);
   });
 }
 

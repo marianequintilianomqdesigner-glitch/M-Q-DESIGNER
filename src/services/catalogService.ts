@@ -2,7 +2,6 @@ import { PREVIEW_CATEGORIES, PREVIEW_SERVICES } from '../data/previewCatalog';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
-  supabase,
 } from '../lib/supabase';
 import {
   isSafeMediaUrl,
@@ -148,7 +147,7 @@ function hydrateCatalog(
 export async function fetchPublicCatalog(
   options: { readonly forceRefresh?: boolean } = {},
 ): Promise<PublicCatalogPayload> {
-  const client = supabase;
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!client) {
     return {
       categories: [...PREVIEW_CATEGORIES],
@@ -245,11 +244,21 @@ async function resolveAdminHeaders(
 
 let previewAdminServicesStore: CatalogServiceItem[] = [...PREVIEW_SERVICES];
 
+async function isCatalogPreviewOnly(
+  sessionToken: string | null,
+): Promise<boolean> {
+  if (!import.meta.env.DEV || sessionToken) {
+    return false;
+  }
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  return !client;
+}
+
 export async function fetchAdminCatalog(
   sessionToken: string | null,
   options: { readonly forceRefresh?: boolean } = {},
 ): Promise<AdminCatalogPayload> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     return {
       categories: [...PREVIEW_CATEGORIES],
       services: [...previewAdminServicesStore],
@@ -293,7 +302,7 @@ export async function createAdminService(
   sessionToken: string | null,
   draft: ServiceDraftInput,
 ): Promise<RawServiceRow> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     const cat = PREVIEW_CATEGORIES.find((c) => c.id === draft.categoryId);
     const id = `preview-svc-${Date.now()}`;
     previewAdminServicesStore = [
@@ -362,7 +371,7 @@ export async function updateAdminService(
   serviceId: string,
   patch: Partial<ServiceDraftInput>,
 ): Promise<RawServiceRow> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     let found: CatalogServiceItem | null = null;
     previewAdminServicesStore = previewAdminServicesStore.map((item) => {
       if (item.id !== serviceId) return item;
@@ -426,7 +435,7 @@ export async function deleteAdminService(
   sessionToken: string | null,
   serviceId: string,
 ): Promise<void> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     previewAdminServicesStore = previewAdminServicesStore.filter(
       (item) => item.id !== serviceId,
     );

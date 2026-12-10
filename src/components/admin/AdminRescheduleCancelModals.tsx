@@ -31,6 +31,8 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   formatDateBR,
   getLocalIsoDate,
@@ -65,6 +67,8 @@ export function AdminRescheduleModal({
   onClose,
   onRescheduled,
 }: AdminRescheduleModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const todayIso = useMemo(() => getLocalIsoDate(), []);
   const [newDate, setNewDate] = useState<string>(() =>
     appointment.scheduledDate >= todayIso ? appointment.scheduledDate : todayIso,
@@ -79,6 +83,9 @@ export function AdminRescheduleModal({
   const [reason, setReason] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useAutoDismiss(submitError, () => setSubmitError(null), 6000);
+  useAutoDismiss(slotsError, () => setSlotsError(null), 6000);
 
   const [completed, setCompleted] = useState<AdminRescheduleResult | null>(null);
   const [activeChannel, setActiveChannel] =
@@ -245,14 +252,20 @@ export function AdminRescheduleModal({
       aria-modal="true"
       aria-label="Reagendar atendimento"
       data-testid="admin-reschedule-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+          isDesktop ? 'max-w-4xl' : 'max-w-lg'
+        }`}
+      >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-mq-gold">
@@ -401,7 +414,7 @@ export function AdminRescheduleModal({
                           turno ou outra data.
                         </p>
                       ) : (
-                        <div className="grid max-h-52 grid-cols-3 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-4">
+                        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                           {visibleSlots.map((slot) => {
                             const isSelected =
                               selectedSlot?.startTime === slot.startTime;
@@ -590,7 +603,7 @@ export function AdminRescheduleModal({
                       )}
                     </button>
                   </div>
-                  <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
+                  <pre className="mq-scroll-isolated max-h-36 whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
                     {currentPrepared.message}
                   </pre>
                 </div>
@@ -668,6 +681,8 @@ export function AdminCancelModal({
   onClose,
   onCancelled,
 }: AdminCancelModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [cancelType, setCancelType] = useState<'cancelled_by_admin' | 'no_show'>(
     'cancelled_by_admin',
   );
@@ -676,6 +691,8 @@ export function AdminCancelModal({
   const [error, setError] = useState<string | null>(null);
   const [completed, setCompleted] = useState<AdminCancelResult | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+
+  useAutoDismiss(error, () => setError(null), 6000);
 
   const portalUrl =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -737,14 +754,20 @@ export function AdminCancelModal({
       aria-modal="true"
       aria-label="Cancelar agendamento"
       data-testid="admin-cancel-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-red-400/45 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-red-400/45 bg-mq-charcoal shadow-2xl ${
+          isDesktop ? 'max-w-2xl' : 'max-w-md'
+        }`}
+      >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-red-300">
@@ -799,6 +822,7 @@ export function AdminCancelModal({
                   Selecione o motivo do encerramento:
                 </p>
 
+                <div className={isDesktop ? 'grid grid-cols-2 gap-3' : 'space-y-2'}>
                 <button
                   type="button"
                   data-testid="cancel-option-admin"
@@ -858,6 +882,7 @@ export function AdminCancelModal({
                     </p>
                   </div>
                 </button>
+                </div>
               </div>
 
               <div>

@@ -84,6 +84,24 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Consulte seus agendamentos, horários, status e preços.',
   },
   {
+    id: 'notificacoes',
+    label: 'Notificações',
+    path: '#notificacoes',
+    icon: 'bell',
+    showInMobileBottomBar: false,
+    stageLabel: 'Notificações',
+    summary: 'Histórico completo de avisos, confirmações e recibos.',
+  },
+  {
+    id: 'arquivos',
+    label: 'Arquivos',
+    path: '#arquivos',
+    icon: 'archive',
+    showInMobileBottomBar: false,
+    stageLabel: 'Meus Arquivos',
+    summary: 'Histórico arquivado de atendimentos concluídos e cancelados.',
+  },
+  {
     id: 'perfil',
     label: 'Conta',
     path: '#perfil',
@@ -135,6 +153,24 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Escrituração de pagamentos, recibos, conciliação e livro caixa.',
   },
   {
+    id: 'admin-relatorios',
+    label: 'Relatórios',
+    path: '#admin-relatorios',
+    icon: 'bar-chart',
+    showInMobileBottomBar: false,
+    stageLabel: 'Relatórios e Exportação',
+    summary: 'Gráficos mensais, trimestrais e anuais com exportação CSV.',
+  },
+  {
+    id: 'admin-estoque',
+    label: 'Estoque',
+    path: '#admin-estoque',
+    icon: 'package',
+    showInMobileBottomBar: false,
+    stageLabel: 'Controle de Estoque',
+    summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
+  },
+  {
     id: 'admin-servicos',
     label: 'Serviços',
     path: '#admin-servicos',
@@ -153,23 +189,36 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Configure turnos, intervalos e regras de cancelamento.',
   },
   {
+    id: 'notificacoes',
+    label: 'Notificações',
+    path: '#notificacoes',
+    icon: 'bell',
+    showInMobileBottomBar: false,
+    stageLabel: 'Notificações',
+    summary: 'Central completa de eventos da agenda, pagamentos e alertas.',
+  },
+  {
+    id: 'arquivos',
+    label: 'Arquivos',
+    path: '#arquivos',
+    icon: 'archive',
+    showInMobileBottomBar: false,
+    stageLabel: 'Arquivos do Sistema',
+    summary: 'Histórico permanente, exclusões e dossiês anonimizados LGPD.',
+  },
+  {
     id: 'perfil',
     label: 'Conta',
     path: '#perfil',
     icon: 'shield',
     showInMobileBottomBar: false,
     stageLabel: 'Conta Administrativa',
-    summary: 'Identificação de acesso administrativo e segurança.',
+    summary: 'Identificação de acesso administrativo, segurança e backup.',
   },
 ] as const;
 
 export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
-  ADMIN_NAV_SLOTS[0],
-  ADMIN_NAV_SLOTS[1],
-  ADMIN_NAV_SLOTS[2],
-  ADMIN_NAV_SLOTS[3],
-  ADMIN_NAV_SLOTS[4],
-  ADMIN_NAV_SLOTS[5],
+  ...ADMIN_NAV_SLOTS.slice(0, 8),
   {
     id: 'admin-equipe',
     label: 'Equipe',
@@ -179,7 +228,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     stageLabel: 'Equipe e Convites',
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
-  ADMIN_NAV_SLOTS[6],
+  ...ADMIN_NAV_SLOTS.slice(8),
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
@@ -209,5 +258,7 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
   const direct = slots.find((slot) => slot.path === normalized);
   if (direct) return direct.id;
   if (normalized === '#conta') return 'perfil';
+  if (normalized === '#admin-notificacoes') return 'notificacoes';
+  if (normalized === '#admin-arquivos') return 'arquivos';
   return getDefaultSlotForRole(role);
 }

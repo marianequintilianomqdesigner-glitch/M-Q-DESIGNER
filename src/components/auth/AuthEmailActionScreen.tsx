@@ -1074,7 +1074,7 @@ export function AuthEmailActionScreen({
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4 py-4 lg:px-8">
+      <main className="mq-scroll-isolated flex min-h-0 flex-1 items-center justify-center px-4 py-4 lg:px-8">
         <div
           className={`w-full overflow-hidden rounded-2xl border border-mq-gold/40 bg-mq-charcoal shadow-2xl ${
             isMobile ? 'max-w-md' : 'max-w-4xl'

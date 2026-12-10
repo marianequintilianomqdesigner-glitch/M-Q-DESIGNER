@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
   ExternalLink,
+  FileText,
   Instagram,
   Loader2,
   MessageCircle,
-  Printer,
   ReceiptText,
   X,
 } from 'lucide-react';
@@ -18,6 +19,8 @@ import {
   type GeneratedReceiptImage,
 } from '../../services/receiptImageGenerator';
 import { resolveInstagramDirectHref } from '../../services/whatsappService';
+import { buildPaymentReceiptPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   buildReceiptShareCaption,
   type PaymentReceiptData,
@@ -76,6 +79,8 @@ export function PaymentReceiptModal({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [waFallbackUrl, setWaFallbackUrl] = useState<string | null>(null);
   const [igReadyToOpen, setIgReadyToOpen] = useState<boolean>(false);
+
+  useAutoDismiss(actionFeedback, () => setActionFeedback(null));
 
   useEffect(() => {
     if (!open || !paymentId || !fallback) {
@@ -217,9 +222,11 @@ export function PaymentReceiptModal({
     setActionFeedback(`Arquivo ${image.filename} baixado com sucesso!`);
   };
 
-  const handlePrintPdf = () => {
-    if (!image || typeof window === 'undefined') return;
-    window.print();
+  const handleDownloadPdf = () => {
+    if (!receiptData) return;
+    const spec = buildPaymentReceiptPdfSpec(receiptData);
+    const result = downloadStudioPdf(spec);
+    setActionFeedback(`Recibo oficial em PDF baixado (${result.filename})!`);
   };
 
   return (
@@ -229,7 +236,7 @@ export function PaymentReceiptModal({
         aria-modal="true"
         aria-label="Recibo oficial de pagamento"
         data-testid="payment-receipt-modal"
-        className="mq-no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-xs sm:p-5"
+        className="mq-no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-5"
         onClick={(event) => {
           if (event.target === event.currentTarget) onClose();
         }}
@@ -263,7 +270,7 @@ export function PaymentReceiptModal({
           </header>
 
           {/* Corpo 100dvh-safe com prévia nítida + painel de ações */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 sm:grid-cols-[1fr_220px] sm:overflow-hidden sm:p-4">
+          <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 gap-3 p-3.5 sm:grid-cols-[1fr_220px] sm:overflow-hidden sm:p-4">
             {/* Prévia real da imagem PNG 1080x1520 */}
             <div className="flex min-h-[260px] items-center justify-center overflow-hidden rounded-xl border border-mq-border bg-mq-black p-2.5">
               {loading ? (
@@ -358,13 +365,13 @@ export function PaymentReceiptModal({
 
                 <button
                   type="button"
-                  disabled={!image}
-                  data-testid="receipt-print-btn"
-                  onClick={handlePrintPdf}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
+                  disabled={!receiptData}
+                  data-testid="receipt-pdf-btn"
+                  onClick={handleDownloadPdf}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
                 >
-                  <Printer size={15} aria-hidden="true" />
-                  <span>Imprimir / Salvar PDF</span>
+                  <FileText size={15} aria-hidden="true" />
+                  <span>Baixar Recibo (PDF)</span>
                 </button>
               </div>
 

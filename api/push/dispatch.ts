@@ -1,7 +1,11 @@
 import * as webpushModule from 'web-push';
-import { extractBearerToken } from '../../server/lib/adminAuth.ts';
+import {
+  extractBearerToken,
+  getAdminPortalSlug,
+} from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
@@ -72,19 +76,6 @@ function sanitizeActionUrl(raw: unknown): string {
     return `/${trimmed.slice(0, 120)}`;
   }
   return '/';
-}
-
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!origin || !host) return true;
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
 }
 
 function cleanEnv(raw: string | undefined): string {
@@ -266,7 +257,21 @@ export default async function handler(
       ? body.body.trim().slice(0, 320)
       : 'Você recebeu uma atualização na sua agenda.';
 
-  const actionUrl = sanitizeActionUrl(body.url);
+  const explicitUrl =
+    typeof body.url === 'string' && body.url.trim().length > 0
+      ? sanitizeActionUrl(body.url)
+      : null;
+
+  const defaultDetailUrl = notificationEventId
+    ? recipientRole === 'admin'
+      ? `/${getAdminPortalSlug()}/notificacoes/${notificationEventId}`
+      : `/notificacoes/${notificationEventId}`
+    : recipientRole === 'admin'
+      ? `/${getAdminPortalSlug()}/notificacoes`
+      : '/notificacoes';
+
+  const actionUrl =
+    explicitUrl && explicitUrl !== '/' ? explicitUrl : defaultDetailUrl;
 
   // RBAC: cliente comum só pode disparar para equipe ('admin') ou para si mesmo (teste)
   if (
@@ -365,6 +370,8 @@ export default async function handler(
         title,
         body: messageBody,
         url: actionUrl,
+        action_url: actionUrl,
+        notification_id: notificationEventId,
         category,
         event_type: eventType,
         sound_enabled: Boolean(sub.sound_enabled),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   CalendarClock,
+  FileText,
   Lock,
   MessageCircle,
   Phone,
@@ -17,6 +18,8 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import {
   createAdminClientNote,
@@ -38,9 +41,15 @@ import {
   type CrmClientSummary,
 } from '../../utils/crmFinance';
 import {
+  buildCrmClientDossierPdfSpec,
+  buildCrmDirectoryPdfSpec,
+} from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
+  toStudioIsoDate,
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
@@ -57,6 +66,8 @@ interface AdminCrmViewProps {
 type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato';
 
 export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const cached = peekCachedAdminCrm();
 
   const [crmPayload, setCrmPayload] = useState<AdminCrmPayload | null>(
@@ -85,6 +96,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  useAutoDismiss(crmNotice, () => setCrmNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
+  useAutoDismiss(detailError, () => setDetailError(null), 6000);
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
     readonly fallback: ReceiptFallbackInput;
@@ -285,22 +300,60 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     >
       {/* Barra superior fixa: Título + Busca Preditiva + Filtros */}
       <header className="flex shrink-0 flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
+        <div
+          className={`flex gap-2 ${
+            isDesktop ? 'items-center justify-between' : 'flex-col'
+          }`}
+        >
           <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+            <h1 className="font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
               CRM de Clientes
             </h1>
-            <p className="truncate text-[11px] text-mq-muted">
+            <p className="text-[11px] text-mq-muted">
               Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className={`flex shrink-0 items-center gap-1.5 ${
+              isDesktop ? 'justify-end' : 'justify-between'
+            }`}
+          >
+            <button
+              type="button"
+              data-testid="crm-export-pdf-btn"
+              onClick={() => {
+                const filterLabel =
+                  statusFilter === 'active'
+                    ? 'Clientes ativas (últimos 30 dias)'
+                    : statusFilter === 'inactive'
+                      ? 'Clientes inativas'
+                      : statusFilter === 'prereg'
+                        ? 'Pré-cadastros pendentes'
+                        : 'Base completa de clientes';
+                const spec = buildCrmDirectoryPdfSpec(
+                  filteredClients,
+                  filteredPreRegistered,
+                  filterLabel,
+                );
+                const result = downloadStudioPdf(spec);
+                setCrmNotice(`Relatório CRM emitido em PDF (${result.filename}).`);
+              }}
+              disabled={loading}
+              aria-label="Exportar relatório de clientes em PDF"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span>{isDesktop ? 'Exportar PDF' : 'PDF'}</span>
+            </button>
+
             <button
               type="button"
               data-testid="crm-open-prereg-btn"
               onClick={() => setPreRegModalOpen(true)}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap ${
+                isDesktop ? 'shrink-0' : 'flex-1'
+              }`}
             >
               <UserPlus size={14} aria-hidden="true" />
               <span>Pré-cadastro</span>
@@ -320,7 +373,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              <span className="hidden sm:inline">Atualizar</span>
+              {isDesktop && <span>Atualizar</span>}
             </button>
           </div>
         </div>
@@ -425,7 +478,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
         aria-label="Lista de clientes"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+        <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
           {loading ? (
             <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
               Carregando clientes do estúdio...
@@ -443,7 +496,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black"
                 >
                   <UserPlus size={13} aria-hidden="true" />
-                  <span>Novo pré-cadastro</span>
+                  <span>Pré-cadastro</span>
                 </button>
               </div>
             ) : (
@@ -559,12 +612,16 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="crm-dossier-title"
-          className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-black/80"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedClient(null);
           }}
         >
-          <aside className="flex h-dvh w-full max-w-xl flex-col overflow-hidden border-l border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+          <aside
+            className={`flex h-dvh w-full flex-col overflow-hidden bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl border-l border-mq-gold/50' : ''
+            }`}
+          >
             {/* Cabeçalho fixo do Dossiê */}
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
               <div className="min-w-0">
@@ -592,15 +649,35 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                 </p>
               </div>
 
-              <button
-                type="button"
-                data-testid="crm-close-dossier-btn"
-                onClick={() => setSelectedClient(null)}
-                aria-label="Fechar ficha da cliente"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
-              >
-                <X size={17} aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="crm-dossier-pdf-btn"
+                  onClick={() => {
+                    const spec = buildCrmClientDossierPdfSpec(
+                      selectedClient,
+                      detail,
+                    );
+                    const result = downloadStudioPdf(spec);
+                    setCrmNotice(`Ficha da cliente emitida em PDF (${result.filename}).`);
+                  }}
+                  aria-label="Baixar ficha da cliente em PDF"
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span>Ficha PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="crm-close-dossier-btn"
+                  onClick={() => setSelectedClient(null)}
+                  aria-label="Fechar ficha da cliente"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              </div>
             </header>
 
             {/* 4 Abas fixas da Ficha */}
@@ -718,7 +795,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
                         Recibos de Pagamento ({detail?.payments.length ?? 0})
                       </p>
-                      <div className="flex max-h-28 flex-col gap-1.5 overflow-y-auto">
+                      <div className="mq-scroll-isolated flex max-h-28 flex-col gap-1.5">
                         {(detail?.payments ?? []).map((pay) => (
                           <div
                             key={pay.id}
@@ -729,7 +806,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                                 {pay.serviceName ?? 'Atendimento'}
                               </p>
                               <p className="font-mono text-[10px] text-mq-muted tabular-nums">
-                                {formatDateBR(pay.paidAt.slice(0, 10))} ·{' '}
+                                {formatDateBR(toStudioIsoDate(pay.paidAt))} ·{' '}
                                 {formatPriceBRL(pay.amountPaid)}
                               </p>
                             </div>
@@ -770,7 +847,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   )}
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                    <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
                       {detailAppointments.length === 0 ? (
                         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
                           <CalendarClock size={20} />
@@ -854,7 +931,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </form>
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+                    <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
                       {detailNotes.length === 0 ? (
                         <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                           Nenhuma anotação privada registrada para esta cliente.
@@ -876,7 +953,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                             <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-mq-muted">
                               <span>
                                 {note.authorName ?? 'Equipe'} ·{' '}
-                                {formatDateBR(note.createdAt.slice(0, 10))}
+                                {formatDateBR(toStudioIsoDate(note.createdAt))}
                               </span>
 
                               <div className="flex items-center gap-1.5">
@@ -1023,6 +1100,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           if (feedbackMessage) {
             setCrmNotice(feedbackMessage);
           }
+          void loadCrm(true);
         }}
       />
 

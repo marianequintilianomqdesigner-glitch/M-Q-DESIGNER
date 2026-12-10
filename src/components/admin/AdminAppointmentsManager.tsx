@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  FileText,
   List,
   MessageCircle,
   Moon,
@@ -24,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   createAdminAppointment,
@@ -48,6 +51,8 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
@@ -68,6 +73,11 @@ import {
   type PreRegisteredClientRecord,
   type PreRegistrationContactChannel,
 } from '../../utils/scheduling';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from '../../utils/numericInput';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 import { WhatsappConfirmationModal } from '../client/WhatsappConfirmationModal';
 import { AdminBookingCalendarPanel } from './AdminBookingCalendarPanel';
@@ -272,6 +282,9 @@ export function AdminAppointmentsManager({
     readonly message: string;
   } | null>(null);
 
+  useAutoDismiss(feedback, () => setFeedback(null));
+  useAutoDismiss(formError, () => setFormError(null));
+
   const loadData = useCallback(
     async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
       if (!options.silent) {
@@ -321,8 +334,14 @@ export function AdminAppointmentsManager({
     [renewalRequests],
   );
 
+  const clock = useStudioClock();
+
+  useEffect(() => {
+    void loadData({ forceRefresh: true, silent: true });
+  }, [clock.todayIso, loadData]);
+
   const stats = useMemo(() => {
-    const today = getLocalIsoDate();
+    const today = clock.todayIso;
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
@@ -343,12 +362,19 @@ export function AdminAppointmentsManager({
     }
 
     return { pendingCount, confirmedCount, todayCount, activeRevenue };
-  }, [appointments]);
+  }, [appointments, clock.todayIso]);
+
+  const activeAgendaCount = useMemo(
+    () => appointments.filter((item) => item.status !== 'completed').length,
+    [appointments],
+  );
 
   const filteredAppointments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return appointments.filter((item) => {
-      if (statusFilter !== 'todos' && item.status !== statusFilter) {
+      if (statusFilter === 'todos') {
+        if (item.status === 'completed') return false;
+      } else if (item.status !== statusFilter) {
         return false;
       }
       if (viewMode !== 'week' && dateFilter && item.scheduledDate !== dateFilter) {
@@ -364,9 +390,27 @@ export function AdminAppointmentsManager({
   }, [appointments, statusFilter, dateFilter, searchQuery, viewMode]);
 
   const weekDays = useMemo(
-    () => buildWeekDates(dateFilter || getLocalIsoDate()),
-    [dateFilter],
+    () => buildWeekDates(dateFilter || clock.todayIso),
+    [dateFilter, clock.todayIso],
   );
+
+  const handleExportAgendaPdf = () => {
+    const statusLabel =
+      statusFilter === 'todos'
+        ? 'Agenda ativa (exceto concluídos)'
+        : APPOINTMENT_STATUS_LABELS[statusFilter as AppointmentStatus] ??
+          statusFilter;
+    const dateLabel = dateFilter
+      ? `Data: ${formatDateBR(dateFilter)}`
+      : `Semana de referência: ${formatDateBR(clock.todayIso)}`;
+    const filterSummary = `${statusLabel} · ${dateLabel}`;
+    const spec = buildAgendaSchedulePdfSpec(
+      filteredAppointments,
+      filterSummary,
+      new Date(clock.nowMs),
+    );
+    downloadStudioPdf(spec);
+  };
 
   useEffect(() => {
     if (
@@ -568,7 +612,10 @@ export function AdminAppointmentsManager({
       );
       setFeedback({
         type: 'success',
-        message: `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
+        message:
+          nextStatus === 'completed'
+            ? `Atendimento de ${item.clientName ?? 'cliente'} concluído e movido para Relatórios e Arquivados.`
+            : `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
       });
     } catch (err) {
       setFeedback({
@@ -616,8 +663,10 @@ export function AdminAppointmentsManager({
     setFormError(null);
     setSaving(true);
 
-    const parsedPrice = Number(form.price.replace(',', '.'));
-    const parsedDuration = Math.round(Number(form.durationMinutes));
+    const parsedPrice = parseLocalizedNumber(form.price);
+    const parsedDuration = Math.round(
+      parseLocalizedNumber(form.durationMinutes),
+    );
 
     try {
       if (editingAppointment) {
@@ -845,6 +894,17 @@ export function AdminAppointmentsManager({
 
             <button
               type="button"
+              onClick={handleExportAgendaPdf}
+              data-testid="agenda-export-pdf-btn"
+              aria-label="Exportar agenda em PDF"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 void loadData({ forceRefresh: true });
               }}
@@ -873,18 +933,24 @@ export function AdminAppointmentsManager({
         </div>
 
         {/* Linha 2: Modo de visão + filtros compactos sem overflow */}
-        <div className="flex flex-col gap-2 border-t border-mq-border/70 pt-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          className={`flex gap-2 border-t border-mq-border/70 pt-2.5 ${
+            isDesktop ? 'flex-row items-center justify-between' : 'flex-col'
+          }`}
+        >
           <div
             role="group"
             aria-label="Modo de visualização da agenda"
-            className="grid grid-cols-4 items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 lg:inline-flex"
+            className={`items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 ${
+              isDesktop ? 'inline-flex' : 'grid grid-cols-4'
+            }`}
           >
             {(
               [
-                { id: 'day', label: 'Diária', icon: List },
-                { id: 'week', label: 'Semanal', icon: CalendarDays },
-                { id: 'shifts', label: 'Turnos', icon: Sun },
-                { id: 'renewals', label: 'Renovações', icon: AlertTriangle },
+                { id: 'day', label: 'Diária', mobileLabel: 'Dia', icon: List },
+                { id: 'week', label: 'Semanal', mobileLabel: 'Semana', icon: CalendarDays },
+                { id: 'shifts', label: 'Turnos', mobileLabel: 'Turnos', icon: Sun },
+                { id: 'renewals', label: 'Renovações', mobileLabel: 'Renov.', icon: AlertTriangle },
               ] as const
             ).map((mode) => {
               const Icon = mode.icon;
@@ -897,14 +963,16 @@ export function AdminAppointmentsManager({
                   type="button"
                   data-testid={`agenda-view-${mode.id}`}
                   onClick={() => setViewMode(mode.id)}
-                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap lg:px-3 ${
+                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isDesktop ? 'px-3' : 'px-1.5'
+                  } ${
                     active
                       ? 'bg-mq-gold text-mq-black'
                       : 'text-mq-muted hover:text-mq-white'
                   }`}
                 >
-                  <Icon size={12} aria-hidden="true" className="hidden sm:block" />
-                  <span className="truncate">{mode.label}</span>
+                  {isDesktop && <Icon size={12} aria-hidden="true" />}
+                  <span>{isDesktop ? mode.label : mode.mobileLabel}</span>
                   {showBadge && (
                     <span
                       className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
@@ -921,15 +989,23 @@ export function AdminAppointmentsManager({
             })}
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 lg:flex lg:items-center lg:gap-2">
+          <div
+            className={
+              isDesktop
+                ? 'flex items-center gap-2'
+                : 'grid grid-cols-2 gap-1.5'
+            }
+          >
             <select
               aria-label="Filtrar agendamentos por status"
               data-testid="agenda-status-select"
               value={statusFilter}
               onChange={(event) => setStatusFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 text-[11px] font-medium text-mq-white focus:border-mq-gold focus:outline-none lg:w-44 lg:px-2.5 lg:text-xs"
+              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black text-mq-white focus:border-mq-gold focus:outline-none ${
+                isDesktop ? 'w-44 px-2.5 text-xs' : 'px-2 text-[11px]'
+              } font-medium`}
             >
-              <option value="todos">Todos ({appointments.length})</option>
+              <option value="todos">Ativos ({activeAgendaCount})</option>
               {APPOINTMENT_STATUS_ORDER.map((status) => (
                 <option key={status} value={status}>
                   {APPOINTMENT_STATUS_LABELS[status]}
@@ -942,10 +1018,12 @@ export function AdminAppointmentsManager({
               aria-label="Filtrar por data"
               value={dateFilter}
               onChange={(event) => setDateFilter(event.target.value)}
-              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2 font-mono text-[11px] text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none lg:w-36 lg:px-2.5 lg:text-xs"
+              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black font-mono text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none ${
+                isDesktop ? 'w-36 px-2.5 text-xs' : 'px-2 text-[11px]'
+              }`}
             />
 
-            <div className="relative min-w-0 lg:w-48">
+            <div className={`relative min-w-0 ${isDesktop ? 'w-48' : 'col-span-2'}`}>
               <Search
                 size={13}
                 className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
@@ -955,9 +1033,11 @@ export function AdminAppointmentsManager({
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Buscar..."
+                placeholder="Buscar cliente, serviço ou código..."
                 aria-label="Buscar agendamento"
-                className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2 pl-7 text-[11px] text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none lg:pr-2.5 lg:pl-8 lg:text-xs"
+                className={`h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none ${
+                  isDesktop ? 'text-xs' : 'text-[11px]'
+                }`}
               />
             </div>
           </div>
@@ -966,6 +1046,7 @@ export function AdminAppointmentsManager({
         {feedback && (
           <div
             role="alert"
+            data-testid="admin-appointments-feedback"
             className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
               feedback.type === 'error'
                 ? 'border-red-400/50 bg-red-950/40 text-red-200'
@@ -1027,7 +1108,7 @@ export function AdminAppointmentsManager({
               </span>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
+            <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
               {renewalRequests.length === 0 ? (
                 <div className="flex h-full min-h-[140px] items-center justify-center">
                   <p className="text-center text-xs text-mq-muted">
@@ -1181,7 +1262,7 @@ export function AdminAppointmentsManager({
                           <p className="text-[11px] text-mq-muted/70">Livre</p>
                         </div>
                       ) : (
-                        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+                        <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
                           {dayItems.map((apt) => (
                             <button
                               key={apt.id}
@@ -1243,7 +1324,7 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3">
                   {selectedWeekDayAppointments.length === 0 ? (
                     <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
@@ -1315,7 +1396,7 @@ export function AdminAppointmentsManager({
                         </span>
                       </div>
 
-                      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+                      <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-2.5">
                         {shiftItems.length === 0 ? (
                           <div className="flex h-full min-h-[120px] items-center justify-center">
                             <p className="text-center text-xs text-mq-muted/75">
@@ -1395,7 +1476,7 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+                <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3">
                   {appointmentsByShift[activeShiftMobile].length === 0 ? (
                     <div className="flex h-full min-h-[140px] items-center justify-center">
                       <p className="text-xs text-mq-muted">
@@ -1451,7 +1532,7 @@ export function AdminAppointmentsManager({
             </p>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-x-auto">
               {isDesktop ? (
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
@@ -1621,10 +1702,11 @@ export function AdminAppointmentsManager({
                                     onClick={() => {
                                       void handleDelete(item);
                                     }}
-                                    aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
-                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                                    aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
+                                    title="Excluir da agenda e preservar em Arquivos"
+                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
                                   >
-                                    Excluir
+                                    Excluir e Arquivar
                                   </button>
                                   <button
                                     type="button"
@@ -1640,7 +1722,8 @@ export function AdminAppointmentsManager({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => setConfirmDeleteId(item.id)}
-                                  aria-label={`Excluir reserva ${item.serviceName}`}
+                                  title="Excluir e Arquivar"
+                                  aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
                                   className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
                                 >
                                   <Trash2 size={12} aria-hidden="true" />
@@ -1771,10 +1854,11 @@ export function AdminAppointmentsManager({
                                 onClick={() => {
                                   void handleDelete(item);
                                 }}
-                                aria-label={`Confirmar exclusão da reserva ${item.serviceName}`}
-                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50"
+                                aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
+                                title="Excluir da agenda e preservar em Arquivos"
+                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
                               >
-                                Excluir
+                                Excluir e Arquivar
                               </button>
                               <button
                                 type="button"
@@ -1790,7 +1874,8 @@ export function AdminAppointmentsManager({
                               type="button"
                               disabled={isBusy}
                               onClick={() => setConfirmDeleteId(item.id)}
-                              aria-label={`Excluir reserva ${item.serviceName}`}
+                              title="Excluir e Arquivar"
+                              aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
                               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
                             >
                               <Trash2 size={13} aria-hidden="true" />
@@ -1814,7 +1899,7 @@ export function AdminAppointmentsManager({
           aria-label={
             editingAppointment ? 'Editar agendamento' : 'Novo agendamento'
           }
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-6"
           onClick={(event) => {
             if (event.target === event.currentTarget && !saving) {
               setModalOpen(false);
@@ -1957,7 +2042,7 @@ export function AdminAppointmentsManager({
                           className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
                         >
                           <option value="__new__">
-                            + Novo pré-cadastro rápido agora
+                            + Pré-cadastro rápido
                           </option>
                           {preRegisteredClients
                             .filter((p) => !p.claimedUserId)
@@ -2158,15 +2243,18 @@ export function AdminAppointmentsManager({
                   </label>
                   <input
                     id="adm-apt-price"
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     required
+                    placeholder="0,00"
                     value={form.price}
                     onChange={(event) =>
-                      setForm((prev) => ({ ...prev, price: event.target.value }))
+                      setForm((prev) => ({
+                        ...prev,
+                        price: sanitizeDecimalInput(event.target.value),
+                      }))
                     }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
                 </div>
 
@@ -2179,13 +2267,13 @@ export function AdminAppointmentsManager({
                   </label>
                   <input
                     id="adm-apt-duration"
-                    type="number"
-                    min="15"
-                    max="720"
+                    type="text"
+                    inputMode="numeric"
                     required
+                    placeholder="60"
                     value={form.durationMinutes}
                     onChange={(event) => {
-                      const val = event.target.value;
+                      const val = sanitizeIntegerInput(event.target.value);
                       const mins = Number(val);
                       setForm((prev) => ({
                         ...prev,
@@ -2196,7 +2284,7 @@ export function AdminAppointmentsManager({
                             : prev.endTime,
                       }));
                     }}
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
                 </div>
 
@@ -2533,7 +2621,7 @@ export function AdminAppointmentsManager({
           role="dialog"
           aria-modal="true"
           aria-label="Reagendar com atraso"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
           onClick={(event) => {
             if (event.target === event.currentTarget && !renewalBusy) {
               setRescheduleRenewalTarget(null);
@@ -2544,7 +2632,9 @@ export function AdminAppointmentsManager({
             onSubmit={(event) => {
               void handleDecideRenewalReschedule(event);
             }}
-            className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+            className={`w-full overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
           >
             <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
               <div>
@@ -2665,6 +2755,23 @@ export function AdminAppointmentsManager({
         target={paymentModalTarget}
         sessionToken={sessionToken}
         onClose={() => setPaymentModalTarget(null)}
+        onRecorded={(payment) => {
+          const completedId =
+            payment.appointmentId ?? paymentModalTarget?.appointmentId ?? null;
+          if (completedId) {
+            setAppointments((prev) =>
+              prev.map((row) =>
+                row.id === completedId ? { ...row, status: 'completed' } : row,
+              ),
+            );
+          }
+          setFeedback({
+            type: 'success',
+            message:
+              'Pagamento registrado e recibo emitido! Atendimento concluído e movido automaticamente para Relatórios e Arquivados.',
+          });
+          void loadData({ forceRefresh: true, silent: true });
+        }}
       />
     </div>
   );

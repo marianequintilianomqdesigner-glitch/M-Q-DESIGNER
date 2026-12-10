@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   ArrowLeft,
@@ -92,6 +93,8 @@ export function PreRegistrationCompleteScreen({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<string>('');
+
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
   useEffect(() => {
     let active = true;

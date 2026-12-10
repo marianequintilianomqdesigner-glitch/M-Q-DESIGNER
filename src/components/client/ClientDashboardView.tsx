@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck,
   CalendarPlus,
@@ -6,6 +6,7 @@ import {
   MessageCircle,
   ReceiptText,
   Sparkles,
+  Star,
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
@@ -18,6 +19,7 @@ import {
   peekCachedClientPaidReceipts,
   type ClientPaidReceipt,
 } from '../../services/financeService';
+import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
 import { getLiveWhatsappConfig } from '../../services/whatsappService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
@@ -27,15 +29,24 @@ import {
   PAYMENT_TYPE_LABELS,
 } from '../../utils/crmFinance';
 import {
+  computeLoyaltyProgress,
+  findNextPendingReviewAppointment,
+  type ClientReviewRecord,
+  type LoyaltyProgressSummary,
+} from '../../utils/loyaltyPrivacy';
+import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
   getLocalIsoDate,
+  toStudioIsoDate,
   type AppointmentRecord,
 } from '../../utils/scheduling';
 import { buildWhatsappUrl } from '../../utils/whatsapp';
-import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
+import { LoyaltyStampCard } from './LoyaltyStampCard';
+import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
 
 interface ClientDashboardViewProps {
   readonly clientName: string;
@@ -58,13 +69,30 @@ export function ClientDashboardView({
   const [receipts, setReceipts] = useState<ClientPaidReceipt[]>(
     () => cachedReceipts ?? [],
   );
+  const [loyaltyProgress, setLoyaltyProgress] =
+    useState<LoyaltyProgressSummary>(() =>
+      computeLoyaltyProgress(cachedApts?.appointments ?? []),
+    );
+  const [reviews, setReviews] = useState<ClientReviewRecord[]>([]);
+  const [reviewTarget, setReviewTarget] = useState<{
+    readonly id: string;
+    readonly serviceName: string;
+    readonly scheduledDate: string;
+  } | null>(null);
+  const [dismissedReviewIds, setDismissedReviewIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const autoPromptedRef = useRef(false);
+
   const [studioPhone, setStudioPhone] = useState<string>(
     () =>
       cachedApts?.settings.phoneWhatsapp || getLiveWhatsappConfig().studioPhone,
   );
   const [loading, setLoading] = useState<boolean>(!cachedApts);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [mobileTab, setMobileTab] = useState<'history' | 'receipts'>('history');
+  const [mobileTab, setMobileTab] = useState<'loyalty' | 'history' | 'receipts'>(
+    'loyalty',
+  );
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
     readonly fallback: ReceiptFallbackInput;
@@ -78,11 +106,33 @@ export function ClientDashboardView({
           fetchClientAppointments(),
           fetchClientPaidReceipts(),
         ]);
+        const loyaltyRes = await fetchClientLoyaltyAndReviews(
+          aptRes.appointments,
+        );
         if (!active) return;
         setAppointments(aptRes.appointments);
         setReceipts(recRes);
+        setLoyaltyProgress(loyaltyRes.progress);
+        setReviews(loyaltyRes.reviews);
         if (aptRes.settings.phoneWhatsapp) {
           setStudioPhone(aptRes.settings.phoneWhatsapp);
+        }
+
+        // Dispara automaticamente o modal pós-atendimento se houver atendimento concluído ainda não avaliado
+        if (!autoPromptedRef.current) {
+          const pendingReview = findNextPendingReviewAppointment(
+            aptRes.appointments,
+            loyaltyRes.reviews,
+            dismissedReviewIds,
+          );
+          if (pendingReview) {
+            autoPromptedRef.current = true;
+            setReviewTarget({
+              id: pendingReview.id,
+              serviceName: pendingReview.serviceName,
+              scheduledDate: pendingReview.scheduledDate,
+            });
+          }
         }
       } catch {
         // mantém estado atual seguro
@@ -94,6 +144,7 @@ export function ClientDashboardView({
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Atualiza contagem regressiva a cada 30 segundos
@@ -136,6 +187,11 @@ export function ClientDashboardView({
       .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate));
   }, [appointments, nextAppointment?.id]);
 
+  const reviewByAppointmentId = useMemo(
+    () => new Map(reviews.map((r) => [r.appointmentId, r])),
+    [reviews],
+  );
+
   const firstName = clientName.trim().split(/\s+/)[0] || 'Cliente';
   const studioWhatsappUrl = useMemo(
     () =>
@@ -146,10 +202,21 @@ export function ClientDashboardView({
     [studioPhone, clientName],
   );
 
+  const handleCloseReviewModal = () => {
+    if (reviewTarget) {
+      setDismissedReviewIds((prev) => {
+        const next = new Set(prev);
+        next.add(reviewTarget.id);
+        return next;
+      });
+    }
+    setReviewTarget(null);
+  };
+
   return (
     <div
       data-testid="client-dashboard-view"
-      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3.5 lg:px-6 lg:py-4"
+      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-6 lg:py-4"
     >
       {/* Saudação compacta */}
       <header className="flex shrink-0 items-center justify-between gap-2">
@@ -158,7 +225,7 @@ export function ClientDashboardView({
             Olá, {firstName}
           </h1>
           <p className="truncate text-[11px] text-mq-muted">
-            Acompanhe seu próximo horário, atalhos e comprovantes pagos.
+            Acompanhe seu próximo horário, cartão fidelidade, avaliações e recibos.
           </p>
         </div>
 
@@ -172,74 +239,85 @@ export function ClientDashboardView({
         </button>
       </header>
 
-      {/* Cartão Hero: Próximo Agendamento com Contagem Regressiva */}
-      <section
-        aria-label="Próximo agendamento"
-        data-testid="client-next-appointment-card"
-        className="shrink-0 rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:p-4"
-      >
-        {loading ? (
-          <p className="text-xs text-mq-muted">Consultando seu próximo horário...</p>
-        ) : nextAppointment && countdown ? (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                <Timer size={14} aria-hidden="true" />
-                <span>Próximo atendimento</span>
-              </div>
-              <h2 className="mt-1 truncate text-base font-semibold text-mq-white lg:text-lg">
-                {nextAppointment.serviceName}
-              </h2>
-              <p className="mt-0.5 text-xs text-mq-muted">
-                {formatDateBR(nextAppointment.scheduledDate)} ·{' '}
-                {nextAppointment.period
-                  ? SERVICE_PERIOD_LABELS[nextAppointment.period]
-                  : 'Turno'}{' '}
-                às{' '}
-                <span className="font-mono font-semibold text-mq-white tabular-nums">
-                  {formatTimeShort(nextAppointment.startTime)}
-                </span>
-                {nextAppointment.bookingCode && (
-                  <span className="ml-2 font-mono text-[11px] text-mq-gold">
-                    #{nextAppointment.bookingCode}
+      {/* Linha Hero: Próximo Agendamento + Cartão Fidelidade (lado a lado no Desktop) */}
+      <div className="grid shrink-0 grid-cols-1 gap-2.5 lg:grid-cols-12 lg:gap-3">
+        <section
+          aria-label="Próximo agendamento"
+          data-testid="client-next-appointment-card"
+          className="flex flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:col-span-6 lg:p-4"
+        >
+          {loading ? (
+            <p className="text-xs text-mq-muted">
+              Consultando seu próximo horário...
+            </p>
+          ) : nextAppointment && countdown ? (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                  <Timer size={14} aria-hidden="true" />
+                  <span>Próximo atendimento</span>
+                </div>
+                <h2 className="mt-1 truncate text-base font-semibold text-mq-white lg:text-lg">
+                  {nextAppointment.serviceName}
+                </h2>
+                <p className="mt-0.5 text-xs text-mq-muted">
+                  {formatDateBR(nextAppointment.scheduledDate)} ·{' '}
+                  {nextAppointment.period
+                    ? SERVICE_PERIOD_LABELS[nextAppointment.period]
+                    : 'Turno'}{' '}
+                  às{' '}
+                  <span className="font-mono font-semibold text-mq-white tabular-nums">
+                    {formatTimeShort(nextAppointment.startTime)}
                   </span>
-                )}
-              </p>
-            </div>
+                  {nextAppointment.bookingCode && (
+                    <span className="ml-2 font-mono text-[11px] text-mq-gold">
+                      #{nextAppointment.bookingCode}
+                    </span>
+                  )}
+                </p>
+              </div>
 
-            <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-gold/40 bg-mq-black px-3.5 py-2 sm:flex-col sm:items-end">
-              <span className="text-[10px] tracking-wider text-mq-muted uppercase">
-                Faltam
-              </span>
-              <span
-                data-testid="client-countdown-value"
-                className="font-mono text-lg font-semibold text-mq-gold tabular-nums lg:text-xl"
+              <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-gold/40 bg-mq-black px-3.5 py-2 sm:flex-col sm:items-end">
+                <span className="text-[10px] tracking-wider text-mq-muted uppercase">
+                  Faltam
+                </span>
+                <span
+                  data-testid="client-countdown-value"
+                  className="font-mono text-lg font-semibold text-mq-gold tabular-nums lg:text-xl"
+                >
+                  {countdown.label}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
+              <div>
+                <p className="text-xs font-semibold text-mq-gold">
+                  Nenhum atendimento futuro marcado
+                </p>
+                <p className="mt-0.5 text-xs text-mq-muted">
+                  Reserve seu próximo horário diretamente pelo agendador.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateSlot('agendar')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
               >
-                {countdown.label}
-              </span>
+                <CalendarPlus size={14} aria-hidden="true" />
+                <span>Escolher horário</span>
+              </button>
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-xs font-semibold text-mq-gold">
-                Nenhum atendimento futuro marcado
-              </p>
-              <p className="mt-0.5 text-xs text-mq-muted">
-                Reserve seu próximo horário diretamente pelo agendador.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigateSlot('agendar')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
-            >
-              <CalendarPlus size={14} aria-hidden="true" />
-              <span>Escolher horário</span>
-            </button>
+          )}
+        </section>
+
+        {/* Cartão Fidelidade Digital sempre visível no Desktop */}
+        {!isMobile && (
+          <div className="lg:col-span-6">
+            <LoyaltyStampCard progress={loyaltyProgress} compact />
           </div>
         )}
-      </section>
+      </div>
 
       {/* Atalhos Rápidos */}
       <section
@@ -249,7 +327,7 @@ export function ClientDashboardView({
         <button
           type="button"
           onClick={() => onNavigateSlot('agendar')}
-          className="flex min-h-[44px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
         >
           <CalendarPlus size={15} className="shrink-0 text-mq-gold" />
           <span className="truncate">Novo horário</span>
@@ -258,7 +336,7 @@ export function ClientDashboardView({
         <button
           type="button"
           onClick={() => onNavigateSlot('reservas')}
-          className="flex min-h-[44px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
         >
           <CalendarCheck size={15} className="shrink-0 text-mq-gold" />
           <span className="truncate">Minhas reservas</span>
@@ -267,7 +345,7 @@ export function ClientDashboardView({
         <button
           type="button"
           onClick={() => onNavigateSlot('servicos')}
-          className="flex min-h-[44px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
         >
           <Sparkles size={15} className="shrink-0 text-mq-gold" />
           <span className="truncate">Ver serviços</span>
@@ -278,7 +356,7 @@ export function ClientDashboardView({
             href={studioWhatsappUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
           >
             <MessageCircle size={15} className="shrink-0" />
             <span className="truncate">WhatsApp Estúdio</span>
@@ -287,7 +365,7 @@ export function ClientDashboardView({
           <button
             type="button"
             onClick={() => onNavigateSlot('perfil')}
-            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
           >
             <Clock size={15} className="shrink-0 text-mq-gold" />
             <span className="truncate">Minha conta</span>
@@ -295,11 +373,24 @@ export function ClientDashboardView({
         )}
       </section>
 
-      {/* Alternador Mobile: Histórico vs Recibos Pagos */}
+      {/* Alternador Mobile: Fidelidade vs Histórico vs Recibos Pagos */}
       {isMobile && (
-        <div className="grid shrink-0 grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+        <div className="grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
           <button
             type="button"
+            data-testid="mobile-client-tab-loyalty"
+            onClick={() => setMobileTab('loyalty')}
+            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
+              mobileTab === 'loyalty'
+                ? 'bg-mq-gold text-mq-black'
+                : 'text-mq-muted hover:text-mq-white'
+            }`}
+          >
+            Fidelidade
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-client-tab-history"
             onClick={() => setMobileTab('history')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
               mobileTab === 'history'
@@ -311,6 +402,7 @@ export function ClientDashboardView({
           </button>
           <button
             type="button"
+            data-testid="mobile-client-tab-receipts"
             onClick={() => setMobileTab('receipts')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
               mobileTab === 'receipts'
@@ -323,150 +415,199 @@ export function ClientDashboardView({
         </div>
       )}
 
+      {/* Mobile: Cartão Fidelidade dedicado na aba Fidelidade */}
+      {isMobile && mobileTab === 'loyalty' && (
+        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pb-1">
+          <LoyaltyStampCard progress={loyaltyProgress} />
+        </div>
+      )}
+
       {/* Área inferior em 2 colunas (Desktop) ou Aba ativa (Mobile) */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-2">
-        {(!isMobile || mobileTab === 'history') && (
-          <section
-            aria-label="Histórico de atendimentos"
-            className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-          >
-            <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
-              <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
-                Histórico Recente
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigateSlot('reservas')}
-                className="text-[11px] font-semibold text-mq-gold hover:underline"
-              >
-                Ver tudo
-              </button>
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-              {historyList.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
-                  Seus atendimentos anteriores aparecerão aqui.
-                </div>
-              ) : (
-                historyList.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-mq-white">
-                        {item.serviceName}
-                      </p>
-                      <p className="text-[11px] text-mq-muted">
-                        {formatDateBR(item.scheduledDate)} às{' '}
-                        {formatTimeShort(item.startTime)} ·{' '}
-                        {APPOINTMENT_STATUS_LABELS[item.status]}
-                      </p>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                      {formatPriceBRL(item.price)}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-        )}
-
-        {(!isMobile || mobileTab === 'receipts') && (
-          <section
-            aria-label="Meus recibos pagos"
-            data-testid="client-paid-receipts-section"
-            className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-          >
-            <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5">
-                <ReceiptText
-                  size={14}
-                  className="text-mq-gold"
-                  aria-hidden="true"
-                />
+      {(!isMobile || mobileTab !== 'loyalty') && (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-2">
+          {(!isMobile || mobileTab === 'history') && (
+            <section
+              aria-label="Histórico de atendimentos"
+              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
                 <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
-                  Meus Recibos Pagos
+                  Histórico Recente e Avaliações
                 </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigateSlot('reservas')}
+                  className="text-[11px] font-semibold text-mq-gold hover:underline"
+                >
+                  Ver tudo
+                </button>
               </div>
-              <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                {receipts.length === 1 ? '1 pago' : `${receipts.length} pagos`}
-              </span>
-            </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-              {receipts.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
-                  Seus comprovantes de pagamento confirmados aparecerão aqui.
-                </div>
-              ) : (
-                receipts.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-mq-white">
-                        {rec.serviceName}
-                      </p>
-                      <p className="text-[11px] text-mq-muted">
-                        {formatDateBR(rec.paidAt.slice(0, 10))} ·{' '}
-                        {PAYMENT_METHOD_LABELS[rec.method]} (
-                        {PAYMENT_TYPE_LABELS[rec.paymentType]})
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <div className="text-right">
-                        <p className="font-mono text-xs font-semibold text-emerald-400 tabular-nums">
-                          {formatPriceBRL(rec.amountPaid)}
-                        </p>
-                        {rec.amountPending > 0 && (
-                          <p className="font-mono text-[10px] text-amber-300 tabular-nums">
-                            Resta {formatPriceBRL(rec.amountPending)}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        data-testid="client-open-receipt-btn"
-                        onClick={() =>
-                          setReceiptTarget({
-                            paymentId: rec.id,
-                            fallback: {
-                              paymentId: rec.id,
-                              appointmentId: rec.appointmentId,
-                              studioWhatsapp: studioPhone,
-                              clientName,
-                              serviceName: rec.serviceName,
-                              appointmentDate: rec.scheduledDate,
-                              appointmentTime: rec.startTime,
-                              bookingCode: rec.bookingCode,
-                              paymentMethod: rec.method,
-                              paymentType: rec.paymentType,
-                              paymentStatus: rec.status,
-                              amountPaid: rec.amountPaid,
-                              amountPending: rec.amountPending,
-                              totalServiceValue: rec.amountPaid + rec.amountPending,
-                              notes: null,
-                              paidAt: rec.paidAt,
-                            },
-                          })
-                        }
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                      >
-                        <ReceiptText size={12} aria-hidden="true" />
-                        <span>Ver Recibo</span>
-                      </button>
-                    </div>
+              <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+                {historyList.length === 0 ? (
+                  <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                    Seus atendimentos anteriores aparecerão aqui.
                   </div>
-                ))
-              )}
-            </div>
-          </section>
-        )}
-      </div>
+                ) : (
+                  historyList.map((item) => {
+                    const existingReview = reviewByAppointmentId.get(item.id);
+                    const isCompleted = item.status === 'completed';
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-mq-white">
+                            {item.serviceName}
+                          </p>
+                          <p className="text-[11px] text-mq-muted">
+                            {formatDateBR(item.scheduledDate)} às{' '}
+                            {formatTimeShort(item.startTime)} ·{' '}
+                            {APPOINTMENT_STATUS_LABELS[item.status]}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {isCompleted && (
+                            <button
+                              type="button"
+                              data-testid={`client-rate-btn-${item.id}`}
+                              onClick={() =>
+                                setReviewTarget({
+                                  id: item.id,
+                                  serviceName: item.serviceName,
+                                  scheduledDate: item.scheduledDate,
+                                })
+                              }
+                              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                existingReview
+                                  ? 'border-mq-gold/40 bg-mq-gold/10 text-mq-gold'
+                                  : 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
+                              }`}
+                            >
+                              <Star
+                                size={12}
+                                className={
+                                  existingReview ? 'fill-mq-gold' : ''
+                                }
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {existingReview
+                                  ? `${existingReview.rating}/5`
+                                  : 'Avaliar'}
+                              </span>
+                            </button>
+                          )}
+
+                          <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                            {formatPriceBRL(item.price)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+          )}
+
+          {(!isMobile || mobileTab === 'receipts') && (
+            <section
+              aria-label="Meus recibos pagos"
+              data-testid="client-paid-receipts-section"
+              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
+                <div className="flex items-center gap-1.5">
+                  <ReceiptText
+                    size={14}
+                    className="text-mq-gold"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
+                    Meus Recibos Pagos
+                  </h2>
+                </div>
+                <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                  {receipts.length === 1 ? '1 pago' : `${receipts.length} pagos`}
+                </span>
+              </div>
+
+              <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+                {receipts.length === 0 ? (
+                  <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
+                    Seus comprovantes de pagamento confirmados aparecerão aqui.
+                  </div>
+                ) : (
+                  receipts.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-mq-white">
+                          {rec.serviceName}
+                        </p>
+                        <p className="text-[11px] text-mq-muted">
+                          {formatDateBR(toStudioIsoDate(rec.paidAt))} ·{' '}
+                          {PAYMENT_METHOD_LABELS[rec.method]} (
+                          {PAYMENT_TYPE_LABELS[rec.paymentType]})
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="text-right">
+                          <p className="font-mono text-xs font-semibold text-emerald-400 tabular-nums">
+                            {formatPriceBRL(rec.amountPaid)}
+                          </p>
+                          {rec.amountPending > 0 && (
+                            <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                              Resta {formatPriceBRL(rec.amountPending)}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="client-open-receipt-btn"
+                          onClick={() =>
+                            setReceiptTarget({
+                              paymentId: rec.id,
+                              fallback: {
+                                paymentId: rec.id,
+                                appointmentId: rec.appointmentId,
+                                studioWhatsapp: studioPhone,
+                                clientName,
+                                serviceName: rec.serviceName,
+                                appointmentDate: rec.scheduledDate,
+                                appointmentTime: rec.startTime,
+                                bookingCode: rec.bookingCode,
+                                paymentMethod: rec.method,
+                                paymentType: rec.paymentType,
+                                paymentStatus: rec.status,
+                                amountPaid: rec.amountPaid,
+                                amountPending: rec.amountPending,
+                                totalServiceValue:
+                                  rec.amountPaid + rec.amountPending,
+                                notes: null,
+                                paidAt: rec.paidAt,
+                              },
+                            })
+                          }
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                        >
+                          <ReceiptText size={12} aria-hidden="true" />
+                          <span>Ver Recibo</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
 
       <PaymentReceiptModal
         open={Boolean(receiptTarget)}
@@ -474,6 +615,24 @@ export function ClientDashboardView({
         fallback={receiptTarget?.fallback ?? null}
         audience="client"
         onClose={() => setReceiptTarget(null)}
+      />
+
+      <PostAppointmentReviewModal
+        key={reviewTarget?.id ?? 'closed'}
+        open={Boolean(reviewTarget)}
+        appointment={reviewTarget}
+        existingReview={
+          reviewTarget
+            ? reviewByAppointmentId.get(reviewTarget.id) ?? null
+            : null
+        }
+        onSubmitted={(savedReview) => {
+          setReviews((prev) => [
+            savedReview,
+            ...prev.filter((r) => r.appointmentId !== savedReview.appointmentId),
+          ]);
+        }}
+        onClose={handleCloseReviewModal}
       />
     </div>
   );

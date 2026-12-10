@@ -13,11 +13,14 @@ import {
   Moon,
   RefreshCw,
   Send,
+  Star,
   Sun,
   Sunset,
   X,
   XCircle,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
   cancelClientAppointmentWithCheck,
@@ -53,6 +56,9 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
+import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
 import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
@@ -107,6 +113,8 @@ export function ClientAppointmentsView({
   refreshKey,
   onNewBooking,
 }: ClientAppointmentsViewProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const initialCached = useMemo(() => peekCachedClientAppointments(), []);
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
@@ -123,6 +131,8 @@ export function ClientAppointmentsView({
     readonly message: string;
   } | null>(null);
 
+  useAutoDismiss(feedback, () => setFeedback(null));
+
   // Modal de WhatsApp Business para todos os fluxos de confirmação
   const [whatsappModal, setWhatsappModal] = useState<{
     readonly result: WhatsappMessageResult;
@@ -134,6 +144,11 @@ export function ClientAppointmentsView({
     useState<AppointmentRecord | null>(null);
   const [renewalJustification, setRenewalJustification] = useState<string>('');
   const [renewalSubmitting, setRenewalSubmitting] = useState<boolean>(false);
+
+  // Avaliações pós-atendimento concluído
+  const [reviews, setReviews] = useState<ClientReviewRecord[]>([]);
+  const [reviewModalApt, setReviewModalApt] =
+    useState<AppointmentRecord | null>(null);
 
   // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
   const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
@@ -179,6 +194,9 @@ export function ClientAppointmentsView({
       silent: Boolean(initialCached) && refreshKey === 0,
       forceRefresh: refreshKey > 0,
     });
+    void fetchClientLoyaltyAndReviews()
+      .then((res) => setReviews(res.reviews))
+      .catch(() => undefined);
   }, [loadAppointments, refreshKey, initialCached]);
 
   // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
@@ -266,7 +284,9 @@ export function ClientAppointmentsView({
         missedDeadlineCount += 1;
         upcomingCount += 1;
       } else if (
-        (item.status === 'pending' || item.status === 'confirmed') &&
+        (item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
         item.scheduledDate >= todayIso
       ) {
         upcomingCount += 1;
@@ -290,7 +310,9 @@ export function ClientAppointmentsView({
       const isActiveUpcoming =
         item.status === 'suspended' ||
         item.status === 'missed_deadline' ||
-        ((item.status === 'pending' || item.status === 'confirmed') &&
+        ((item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
           item.scheduledDate >= todayIso);
       if (filterTab === 'proximas') return isActiveUpcoming;
       if (filterTab === 'historico') return !isActiveUpcoming;
@@ -679,7 +701,7 @@ export function ClientAppointmentsView({
 
       {/* Lista de agendamentos com rolagem interna isolada */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:p-4">
+        <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
           {loading ? (
             <div className="flex h-full min-h-[160px] items-center justify-center">
               <p className="text-center text-sm text-mq-muted">
@@ -968,22 +990,88 @@ export function ClientAppointmentsView({
                   {isMissedDeadline && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/35 pt-3">
                       <span className="text-[11px] font-medium text-amber-200">
-                        Prazo encerrado · Nova marcação disponível pela fila
+                        Prazo encerrado · Solicitação de novo agendamento liberada
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Novo agendamento</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`queue-rebook-btn-${item.id}`}
+                          onClick={() =>
+                            openSlotPicker({
+                              kind: 'queue',
+                              appointment: item,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarClock size={14} aria-hidden="true" />
+                          <span>Escolher nova data na fila</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {item.status === 'completed' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-gold/30 pt-3">
+                      <span className="text-[11px] text-mq-muted">
+                        Atendimento concluído · Carimbo fidelidade contabilizado
                       </span>
                       <button
                         type="button"
-                        data-testid={`queue-rebook-btn-${item.id}`}
-                        onClick={() =>
-                          openSlotPicker({
-                            kind: 'queue',
-                            appointment: item,
-                          })
-                        }
-                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        data-testid={`appointments-rate-btn-${item.id}`}
+                        onClick={() => setReviewModalApt(item)}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
                       >
-                        <CalendarClock size={14} aria-hidden="true" />
-                        <span>Escolher nova data na fila</span>
+                        <Star
+                          size={14}
+                          className={
+                            reviews.some((r) => r.appointmentId === item.id)
+                              ? 'fill-mq-gold'
+                              : ''
+                          }
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {reviews.some((r) => r.appointmentId === item.id)
+                            ? `Avaliado (${reviews.find((r) => r.appointmentId === item.id)?.rating}/5)`
+                            : 'Avaliar atendimento'}
+                        </span>
                       </button>
+                    </div>
+                  )}
+
+                  {(item.status === 'cancelled' ||
+                    item.status === 'cancelled_in_time' ||
+                    item.status === 'cancelled_by_admin' ||
+                    item.status === 'cancelled_after_suspension' ||
+                    item.status === 'no_show' ||
+                    item.status === 'rescheduled') && (
+                    <div
+                      data-testid={`client-status-actions-${item.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border pt-3"
+                    >
+                      <span className="text-[11px] text-mq-muted">
+                        Status atualizado pelo estúdio · Nova marcação liberada
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid={`request-new-booking-btn-${item.id}`}
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Solicitar Novo Agendamento</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </article>
@@ -1005,14 +1093,20 @@ export function ClientAppointmentsView({
               : 'Perda de prazo e nova reserva na fila'
           }
           data-testid={`slot-picker-modal-${pickerMode.kind}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !pickerSubmitting) {
               setPickerMode(null);
             }
           }}
         >
-          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+          <div
+            className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-3xl' : 'max-w-lg'
+            }`}
+          >
             <header className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
@@ -1229,14 +1323,20 @@ export function ClientAppointmentsView({
           aria-modal="true"
           aria-label="Solicitar renovação de agendamento suspenso"
           data-testid="renewal-request-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-5"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !renewalSubmitting) {
               setRenewalModalApt(null);
             }
           }}
         >
-          <div className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+          <div
+            className={`flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
+          >
             <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">
@@ -1323,6 +1423,33 @@ export function ClientAppointmentsView({
           onClose={() => setWhatsappModal(null)}
         />
       )}
+
+      {/* Modal de Avaliação Pós-Atendimento (1 a 5 estrelas + depoimento opcional) */}
+      <PostAppointmentReviewModal
+        key={reviewModalApt?.id ?? 'closed'}
+        open={Boolean(reviewModalApt)}
+        appointment={
+          reviewModalApt
+            ? {
+                id: reviewModalApt.id,
+                serviceName: reviewModalApt.serviceName,
+                scheduledDate: reviewModalApt.scheduledDate,
+              }
+            : null
+        }
+        existingReview={
+          reviewModalApt
+            ? reviews.find((r) => r.appointmentId === reviewModalApt.id) ?? null
+            : null
+        }
+        onSubmitted={(savedReview) => {
+          setReviews((prev) => [
+            savedReview,
+            ...prev.filter((r) => r.appointmentId !== savedReview.appointmentId),
+          ]);
+        }}
+        onClose={() => setReviewModalApt(null)}
+      />
     </div>
   );
 }

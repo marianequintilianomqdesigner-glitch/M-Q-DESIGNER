@@ -53,6 +53,11 @@ import {
 } from './utils/authCallback';
 import { isStaffRole } from './utils/scheduling';
 import { shouldShowEntrySplash } from './utils/entryAnimation';
+import {
+  isArchivesPathname,
+  isNotificationsPathname,
+  parseNotificationIdFromPath,
+} from './utils/archivesNotifications';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -96,10 +101,22 @@ function resolveInitialAuthCallback(): ParsedAuthCallback | null {
   return null;
 }
 
+function isClientModulePathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return (
+    pathname === '/arquivos' ||
+    pathname === '/notificacoes' ||
+    /^\/notificacoes\/[^/]+$/i.test(pathname)
+  );
+}
+
 function isNonRootPathname(): boolean {
   if (typeof window === 'undefined') return false;
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
-  return pathname !== '/' && pathname !== '/index.html';
+  if (pathname === '/' || pathname === '/index.html') return false;
+  if (isClientModulePathname()) return false;
+  return true;
 }
 
 function isPreRegistrationPathname(): boolean {
@@ -219,8 +236,26 @@ export default function App() {
     if (typeof window === 'undefined') {
       return getDefaultSlotForRole(initialRole);
     }
+    if (isNotificationsPathname(window.location.pathname)) {
+      return 'notificacoes';
+    }
+    if (isArchivesPathname(window.location.pathname)) {
+      return 'arquivos';
+    }
     return resolveSlotForRole(window.location.hash, initialRole);
   });
+
+  const [activeNotificationId, setActiveNotificationId] = useState<string | null>(
+    () =>
+      typeof window === 'undefined'
+        ? null
+        : parseNotificationIdFromPath(window.location.pathname),
+  );
+  const [returnAfterNotification, setReturnAfterNotification] = useState<{
+    readonly slotId: AppNavId;
+    readonly label: string;
+  } | null>(null);
+  const [focusArchiveId, setFocusArchiveId] = useState<string | null>(null);
 
   // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
   const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
@@ -425,8 +460,20 @@ export default function App() {
         setUserSummary(hydrated);
         setGuestAuthView(null);
 
-        // Direciona automaticamente conforme o perfil real identificado no banco
-        if (isStaffRole(hydrated.role)) {
+        // Direciona automaticamente conforme a rota atual ou o perfil real identificado no banco
+        if (
+          typeof window !== 'undefined' &&
+          isNotificationsPathname(window.location.pathname)
+        ) {
+          setActiveSlotId('notificacoes');
+          const deepId = parseNotificationIdFromPath(window.location.pathname);
+          if (deepId) setActiveNotificationId(deepId);
+        } else if (
+          typeof window !== 'undefined' &&
+          isArchivesPathname(window.location.pathname)
+        ) {
+          setActiveSlotId('arquivos');
+        } else if (isStaffRole(hydrated.role)) {
           const requestedHash =
             typeof window !== 'undefined' ? window.location.hash : '';
           const target = requestedHash
@@ -492,6 +539,8 @@ export default function App() {
         }
         setGuestAuthView(null);
       }
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
       setActiveSlotId(
         resolveSlotForRole(window.location.hash, userSummary?.role ?? 'client'),
       );
@@ -502,6 +551,49 @@ export default function App() {
       window.removeEventListener('hashchange', handleHashChange);
     };
   }, [userSummary]);
+
+  // Escuta cliques em Push Notifications vindos do Service Worker (`MQ_OPEN_NOTIFICATION_URL`)
+  useEffect(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !navigator.serviceWorker
+    ) {
+      return undefined;
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        url?: string;
+        notificationId?: string | null;
+      } | null;
+      if (!data || data.type !== 'MQ_OPEN_NOTIFICATION_URL') return;
+      const targetUrl = typeof data.url === 'string' ? data.url : '';
+      const notifId =
+        (typeof data.notificationId === 'string' && data.notificationId) ||
+        parseNotificationIdFromPath(targetUrl);
+      if (notifId) {
+        setReturnAfterNotification({
+          slotId: activeSlotId,
+          label: 'Voltar para Notificações',
+        });
+        setActiveSlotId('notificacoes');
+        setActiveNotificationId(notifId);
+      } else if (isNotificationsPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('notificacoes');
+      } else if (isArchivesPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('arquivos');
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [activeSlotId]);
 
   if (isPreRegistrationRoute) {
     return (
@@ -578,11 +670,44 @@ export default function App() {
   ) : null;
 
   const handleSelectSlot = (slotId: AppNavId) => {
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
     setActiveSlotId(slotId);
     const targetSlot = roleSlots.find((slot) => slot.id === slotId);
     if (targetSlot && typeof window !== 'undefined') {
-      window.history.replaceState(null, '', targetSlot.path);
+      const searchSuffix = window.location.search || '';
+      window.history.replaceState(null, '', `/${searchSuffix}${targetSlot.path}`);
     }
+  };
+
+  const handleOpenNotificationDetail = (notificationId: string) => {
+    const currentSlotMeta = roleSlots.find((slot) => slot.id === activeSlotId);
+    const backLabel = currentSlotMeta
+      ? `Voltar para ${currentSlotMeta.label}`
+      : 'Voltar para Notificações';
+    setReturnAfterNotification({
+      slotId: activeSlotId,
+      label: backLabel,
+    });
+    setActiveNotificationId(notificationId);
+  };
+
+  const handleCloseNotificationDetail = () => {
+    const previous = returnAfterNotification;
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
+    if (previous) {
+      setActiveSlotId(previous.slotId);
+    } else {
+      setActiveSlotId('notificacoes');
+    }
+  };
+
+  const handleOpenArchiveRecord = (archiveId?: string | null) => {
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
+    setFocusArchiveId(archiveId ?? null);
+    setActiveSlotId('arquivos');
   };
 
   const handleOpenAuth = (tab: 'login' | 'signup' = 'login') => {
@@ -699,12 +824,21 @@ export default function App() {
     const workspace = (
       <CleanModuleCanvas
         activeSlotId={activeSlotId}
+        activeNotificationId={activeNotificationId}
+        notificationBackLabel={
+          returnAfterNotification?.label ?? 'Voltar para Notificações'
+        }
+        focusArchiveId={focusArchiveId}
         user={userSummary}
         terms={terms}
         termsLoading={termsLoading}
         selectedBookingIntent={pendingBookingIntent}
         onBookService={handleBookService}
         onNavigateSlot={handleSelectSlot}
+        onOpenNotificationDetail={handleOpenNotificationDetail}
+        onCloseNotificationDetail={handleCloseNotificationDetail}
+        onOpenArchiveRecord={handleOpenArchiveRecord}
+        onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={handleClearBookingIntent}
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
@@ -717,6 +851,7 @@ export default function App() {
           slots={roleSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectSlot}
+          onOpenNotificationDetail={handleOpenNotificationDetail}
           onOpenAuth={handleOpenAuth}
           onSignOut={handleSignOut}
           user={userSummary}
@@ -728,6 +863,7 @@ export default function App() {
           slots={roleSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectSlot}
+          onOpenNotificationDetail={handleOpenNotificationDetail}
           onOpenAuth={handleOpenAuth}
           onSignOut={handleSignOut}
           user={userSummary}

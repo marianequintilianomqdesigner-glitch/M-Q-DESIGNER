@@ -13,6 +13,7 @@ import {
   getSupabaseClient,
   supabase,
 } from '../../lib/supabase';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import type { InvitationStatus, UserRole } from '../../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import {
@@ -95,6 +96,8 @@ export function AdminInvitesManager({
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const resolveAuthHeaders = useCallback(async (): Promise<
     Record<string, string>
@@ -564,7 +567,7 @@ export function AdminInvitesManager({
             </button>
           </header>
 
-          <div className="min-h-0 flex-1 divide-y divide-mq-border overflow-y-auto px-4">
+          <div className="mq-scroll-isolated min-h-0 flex-1 divide-y divide-mq-border px-4">
             {loadingList && invitations.length === 0 ? (
               <div className="flex h-full min-h-[140px] items-center justify-center">
                 <p className="text-sm text-mq-muted">Carregando convites...</p>

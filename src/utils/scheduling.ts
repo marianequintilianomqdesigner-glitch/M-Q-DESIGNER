@@ -1,4 +1,4 @@
-import type { ServicePeriod } from './catalog';
+import type { ServicePeriod } from './catalog.ts';
 
 export type AppointmentStatus =
   | 'pending'
@@ -150,6 +150,19 @@ export interface AvailableTimeSlot {
   readonly startTime: string; // HH:MM
   readonly endTime: string; // HH:MM
   readonly period: ServicePeriod;
+  readonly spannedPeriods?: readonly ServicePeriod[];
+}
+
+export interface ShiftWindowSegment {
+  readonly period: ServicePeriod;
+  readonly startMin: number;
+  readonly endMin: number;
+}
+
+export interface MergedShiftSpan {
+  readonly startMin: number;
+  readonly endMin: number;
+  readonly segments: readonly ShiftWindowSegment[];
 }
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettingsData = {
@@ -355,6 +368,70 @@ export function getLocalIsoDate(date: Date = new Date()): string {
   return getManausIsoDate(date);
 }
 
+/**
+ * Converte qualquer data ISO (`YYYY-MM-DD`), timestamp completo (`...T...Z` ou com offset)
+ * ou objeto `Date` para a data civil oficial do estúdio (`YYYY-MM-DD` em America/Manaus).
+ * Evita deslocamento de 1 dia causado por `.slice(0, 10)` em timestamps UTC ou duplo shift.
+ */
+export function toStudioIsoDate(
+  value: string | Date | null | undefined,
+): string {
+  if (!value) return '';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : getManausIsoDate(value);
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(trimmed) ||
+    trimmed.endsWith('Z') ||
+    /[+-]\d{2}:?\d{2}$/.test(trimmed)
+  ) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getManausIsoDate(parsed);
+    }
+  }
+  const prefixMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return prefixMatch ? prefixMatch[1] : '';
+}
+
+const STUDIO_WEEKDAYS_FULL = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado',
+] as const;
+
+export function formatStudioClockTime(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+}
+
+export function formatStudioWeekdayAndDate(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  const utcMidday = new Date(Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0));
+  const weekday = STUDIO_WEEKDAYS_FULL[utcMidday.getUTCDay()] ?? '';
+  const dd = String(p.day).padStart(2, '0');
+  const mm = String(p.month).padStart(2, '0');
+  return `${weekday}, ${dd}/${mm}/${p.year}`;
+}
+
+export function formatStudioTimestampBR(date: Date = new Date()): string {
+  const p = getManausDateParts(date);
+  const dd = String(p.day).padStart(2, '0');
+  const mm = String(p.month).padStart(2, '0');
+  const hh = String(p.hour).padStart(2, '0');
+  const min = String(p.minute).padStart(2, '0');
+  return `${dd}/${mm}/${p.year} às ${hh}:${min}`;
+}
+
 export function buildUpcomingDates(
   daysCount = 14,
   fromDate: Date = new Date(),
@@ -455,6 +532,163 @@ export function rangesOverlap(
  * os horários candidatos incluem tanto a grade regular de 15 min quanto o minuto
  * exato de término de cada atendimento já marcado dentro do turno.
  */
+/**
+ * Agrupa turnos adjacentes contínuos (ex.: Manhã 08:00–12:50 + Tarde 12:50–18:00,
+ * ou Tarde 12:50–18:00 + Noite 18:00–22:00) em janelas unificadas para permitir
+ * agendamentos que atravessam dois turnos sem bloqueio artificial.
+ */
+export function buildMergedShiftSpans(
+  settings: Pick<
+    BusinessSettingsData,
+    | 'morningStart'
+    | 'morningEnd'
+    | 'afternoonStart'
+    | 'afternoonEnd'
+    | 'nightStart'
+    | 'nightEnd'
+  >,
+  allowedPeriods?: readonly ServicePeriod[],
+): MergedShiftSpan[] {
+  const allowed = new Set<ServicePeriod>(
+    allowedPeriods && allowedPeriods.length > 0
+      ? allowedPeriods
+      : ['morning', 'afternoon', 'night'],
+  );
+
+  const rawWindows: readonly {
+    readonly period: ServicePeriod;
+    readonly start: string | null;
+    readonly end: string | null;
+  }[] = [
+    { period: 'morning', start: settings.morningStart, end: settings.morningEnd },
+    { period: 'afternoon', start: settings.afternoonStart, end: settings.afternoonEnd },
+    { period: 'night', start: settings.nightStart, end: settings.nightEnd },
+  ];
+
+  const activeSegments: ShiftWindowSegment[] = [];
+  for (const win of rawWindows) {
+    if (!allowed.has(win.period)) continue;
+    const startMin = win.start ? timeToMinutes(win.start) : -1;
+    const endMin = win.end ? timeToMinutes(win.end) : -1;
+    if (startMin < 0 || endMin <= startMin) continue;
+    activeSegments.push({ period: win.period, startMin, endMin });
+  }
+
+  activeSegments.sort((a, b) => a.startMin - b.startMin);
+
+  const spans: {
+    startMin: number;
+    endMin: number;
+    segments: ShiftWindowSegment[];
+  }[] = [];
+
+  for (const seg of activeSegments) {
+    const prev = spans[spans.length - 1];
+    if (prev && seg.startMin <= prev.endMin) {
+      prev.endMin = Math.max(prev.endMin, seg.endMin);
+      prev.segments.push(seg);
+    } else {
+      spans.push({
+        startMin: seg.startMin,
+        endMin: seg.endMin,
+        segments: [seg],
+      });
+    }
+  }
+
+  return spans;
+}
+
+/**
+ * Verifica se o intervalo [startMin, endMin) cabe dentro de algum turno isolado
+ * ou de uma janela contínua formada por turnos adjacentes conectados.
+ */
+export function fitsWithinShiftSpans(
+  settings: Pick<
+    BusinessSettingsData,
+    | 'morningStart'
+    | 'morningEnd'
+    | 'afternoonStart'
+    | 'afternoonEnd'
+    | 'nightStart'
+    | 'nightEnd'
+  >,
+  startMin: number,
+  endMin: number,
+  allowedPeriods?: readonly ServicePeriod[],
+): {
+  readonly fits: boolean;
+  readonly startPeriod: ServicePeriod;
+  readonly spannedPeriods: readonly ServicePeriod[];
+} {
+  if (startMin < 0 || endMin <= startMin) {
+    return {
+      fits: false,
+      startPeriod: derivePeriodFromTime(minutesToTimeHHMM(Math.max(0, startMin))),
+      spannedPeriods: [],
+    };
+  }
+
+  const spans = buildMergedShiftSpans(settings, allowedPeriods);
+  for (const span of spans) {
+    if (startMin >= span.startMin && endMin <= span.endMin) {
+      const startSeg =
+        span.segments.find((seg) => startMin >= seg.startMin && startMin < seg.endMin) ??
+        span.segments[0];
+      const spanned = span.segments
+        .filter((seg) => rangesOverlap(startMin, endMin, seg.startMin, seg.endMin))
+        .map((seg) => seg.period);
+      return {
+        fits: true,
+        startPeriod: startSeg.period,
+        spannedPeriods: spanned.length > 0 ? spanned : [startSeg.period],
+      };
+    }
+  }
+
+  const fallbackPeriod = derivePeriodFromTime(minutesToTimeHHMM(startMin));
+  return {
+    fits: false,
+    startPeriod: fallbackPeriod,
+    spannedPeriods: [fallbackPeriod],
+  };
+}
+
+/**
+ * Detecta se turnos adjacentes estão configurados sem intervalo entre si
+ * (ex.: Manhã termina 12:50 e Tarde inicia 12:50), habilitando atendimentos contínuos.
+ */
+export function getContiguousShiftLinks(
+  settings: Pick<
+    BusinessSettingsData,
+    | 'morningStart'
+    | 'morningEnd'
+    | 'afternoonStart'
+    | 'afternoonEnd'
+    | 'nightStart'
+    | 'nightEnd'
+  >,
+): {
+  readonly morningToAfternoon: boolean;
+  readonly afternoonToNight: boolean;
+} {
+  const mStart = settings.morningStart ? timeToMinutes(settings.morningStart) : -1;
+  const mEnd = settings.morningEnd ? timeToMinutes(settings.morningEnd) : -1;
+  const aStart = settings.afternoonStart ? timeToMinutes(settings.afternoonStart) : -1;
+  const aEnd = settings.afternoonEnd ? timeToMinutes(settings.afternoonEnd) : -1;
+  const nStart = settings.nightStart ? timeToMinutes(settings.nightStart) : -1;
+  const nEnd = settings.nightEnd ? timeToMinutes(settings.nightEnd) : -1;
+
+  const morningActive = mStart >= 0 && mEnd > mStart;
+  const afternoonActive = aStart >= 0 && aEnd > aStart;
+  const nightActive = nStart >= 0 && nEnd > nStart;
+
+  return {
+    morningToAfternoon: morningActive && afternoonActive && aStart <= mEnd,
+    afternoonToNight: afternoonActive && nightActive && nStart <= aEnd,
+  };
+}
+
 export function generateAvailableSlots(params: {
   readonly settings: BusinessSettingsData;
   readonly durationMinutes: number;
@@ -470,11 +704,6 @@ export function generateAvailableSlots(params: {
     : Math.max(15, Math.min(120, Math.round(Number.isFinite(rawInterval) ? rawInterval : 30)));
   const duration = Math.max(15, Math.round(params.durationMinutes));
   const buffer = isZeroGap ? 0 : Math.max(0, Math.round(params.bufferMinutes ?? 0));
-  const allowed = new Set<ServicePeriod>(
-    params.allowedPeriods.length > 0
-      ? params.allowedPeriods
-      : ['morning', 'afternoon', 'night'],
-  );
 
   const occupiedRanges = params.occupied
     .map((item) => ({
@@ -483,33 +712,25 @@ export function generateAvailableSlots(params: {
     }))
     .filter((r) => r.start >= 0 && r.end > r.start);
 
-  const windows: readonly {
-    readonly period: ServicePeriod;
-    readonly start: string | null;
-    readonly end: string | null;
-  }[] = [
-    { period: 'morning', start: params.settings.morningStart, end: params.settings.morningEnd },
-    { period: 'afternoon', start: params.settings.afternoonStart, end: params.settings.afternoonEnd },
-    { period: 'night', start: params.settings.nightStart, end: params.settings.nightEnd },
-  ];
+  const mergedSpans = buildMergedShiftSpans(params.settings, params.allowedPeriods);
 
   const slots: AvailableTimeSlot[] = [];
   const seen = new Set<string>();
 
-  for (const win of windows) {
-    if (!allowed.has(win.period)) continue;
-    const winStart = win.start ? timeToMinutes(win.start) : -1;
-    const winEnd = win.end ? timeToMinutes(win.end) : -1;
-    if (winStart < 0 || winEnd <= winStart) continue;
-
-    // Monta lista ordenada de horários candidatos no turno
+  for (const span of mergedSpans) {
+    // Monta lista ordenada de horários candidatos na janela contínua (incluindo início exato de cada turno interno)
     const candidateStarts = new Set<number>();
-    for (let cursor = winStart; cursor + duration <= winEnd; cursor += step) {
+    for (let cursor = span.startMin; cursor + duration <= span.endMin; cursor += step) {
       candidateStarts.add(cursor);
+    }
+    for (const seg of span.segments) {
+      for (let cursor = seg.startMin; cursor + duration <= span.endMin && cursor < seg.endMin; cursor += step) {
+        candidateStarts.add(cursor);
+      }
     }
     if (isZeroGap) {
       for (const occ of occupiedRanges) {
-        if (occ.end >= winStart && occ.end + duration <= winEnd) {
+        if (occ.end >= span.startMin && occ.end + duration <= span.endMin) {
           candidateStarts.add(occ.end);
         }
       }
@@ -523,7 +744,7 @@ export function generateAvailableSlots(params: {
       }
 
       const endMin = cursor + duration;
-      if (endMin > winEnd) continue;
+      if (endMin > span.endMin) continue;
 
       const blockedEnd = endMin + buffer;
       const hasConflict = occupiedRanges.some((occ) =>
@@ -535,10 +756,18 @@ export function generateAvailableSlots(params: {
       if (seen.has(startStr)) continue;
       seen.add(startStr);
 
+      const startSeg =
+        span.segments.find((seg) => cursor >= seg.startMin && cursor < seg.endMin) ??
+        span.segments[0];
+      const spannedPeriods = span.segments
+        .filter((seg) => rangesOverlap(cursor, endMin, seg.startMin, seg.endMin))
+        .map((seg) => seg.period);
+
       slots.push({
         startTime: startStr,
         endTime: minutesToTimeHHMM(endMin),
-        period: win.period,
+        period: startSeg.period,
+        spannedPeriods: spannedPeriods.length > 0 ? spannedPeriods : [startSeg.period],
       });
     }
   }
@@ -935,9 +1164,18 @@ export function filterSlotsByBlocks(
     const slotStart = timeToMinutes(slot.startTime);
     const slotEnd = timeToMinutes(slot.endTime);
 
+    const slotPeriods =
+      slot.spannedPeriods && slot.spannedPeriods.length > 0
+        ? slot.spannedPeriods
+        : [slot.period];
+
     for (const block of activeBlocks) {
       if (block.blockType === 'full_day') return false;
-      if (block.blockType === 'period' && block.periodName === slot.period) {
+      if (
+        block.blockType === 'period' &&
+        block.periodName &&
+        slotPeriods.includes(block.periodName)
+      ) {
         return false;
       }
       if (

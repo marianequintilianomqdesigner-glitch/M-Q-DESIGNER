@@ -8,6 +8,7 @@ import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
 import { buildClientSignupConfirmEmailHtml } from '../../server/lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
+  isSameOriginMutation,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
@@ -40,19 +41,6 @@ interface CompletePreRegistrationBody {
 
 const INVALID_TOKEN_MESSAGE =
   'Este link de cadastro já foi utilizado ou expirou e não está mais disponível.';
-
-function isSameOriginMutation(req: ApiRequest): boolean {
-  const originHeader = req.headers?.origin;
-  const hostHeader = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!origin || !host) return true;
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Serverless Function: POST /api/pre-registration/complete

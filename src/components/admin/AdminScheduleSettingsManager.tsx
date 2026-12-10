@@ -10,6 +10,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   fetchAdminBusinessSettings,
   peekCachedAdminBusinessSettings,
@@ -18,10 +19,15 @@ import {
 import {
   DEFAULT_BUSINESS_SETTINGS,
   generateAvailableSlots,
+  getContiguousShiftLinks,
   LATE_TOLERANCE_PRESETS,
   validateBusinessSettingsInput,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import {
+  parseClampedInteger,
+  sanitizeIntegerInput,
+} from '../../utils/numericInput';
 import {
   formatWhatsappBrazilianDisplay,
   normalizeWhatsappPhone,
@@ -59,6 +65,8 @@ export function AdminScheduleSettingsManager({
     readonly type: 'error' | 'success';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   const loadSettings = useCallback(
     async (silent = false) => {
@@ -101,6 +109,11 @@ export function AdminScheduleSettingsManager({
         allowedPeriods: ['morning', 'afternoon', 'night'],
         occupied: [],
       }),
+    [settings],
+  );
+
+  const contiguousLinks = useMemo(
+    () => getContiguousShiftLinks(settings),
     [settings],
   );
 
@@ -532,15 +545,16 @@ export function AdminScheduleSettingsManager({
                       htmlFor="settings-late-tolerance"
                       className="text-xs font-semibold text-mq-gold"
                     >
-                      Limite antes da suspensão automática
+                      Tolerância de atraso (referência)
                     </label>
                     <span className="font-mono text-xs font-bold text-mq-white tabular-nums">
                       {settings.lateToleranceMinutes} min
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-mq-muted">
-                    Agendamentos não iniciados após o limite passam para{' '}
-                    <strong>Suspenso por Atraso</strong>.
+                    Exibido nas regras da cliente. A alteração de status para{' '}
+                    <strong>Suspenso por Atraso</strong> é feita manualmente pela
+                    administradora na Agenda.
                   </p>
                   <div className="mt-2.5 grid grid-cols-5 gap-1.5">
                     {LATE_TOLERANCE_PRESETS.map((minutes) => {
@@ -570,19 +584,21 @@ export function AdminScheduleSettingsManager({
                   <input
                     id="settings-late-tolerance"
                     data-testid="settings-late-tolerance-input"
-                    type="number"
-                    min={0}
-                    max={180}
-                    value={settings.lateToleranceMinutes}
-                    onChange={(event) =>
+                    type="text"
+                    inputMode="numeric"
+                    value={String(settings.lateToleranceMinutes)}
+                    onChange={(event) => {
+                      const sanitized = sanitizeIntegerInput(event.target.value, 3);
                       setSettings((prev) => ({
                         ...prev,
-                        lateToleranceMinutes: Math.max(
-                          0,
-                          Math.min(180, Number(event.target.value) || 0),
-                        ),
-                      }))
-                    }
+                        lateToleranceMinutes: parseClampedInteger(sanitized, {
+                          min: 0,
+                          max: 180,
+                          fallback: 0,
+                        }),
+                      }));
+                    }}
+                    placeholder="15"
                     className="mt-2.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
                   />
                 </div>
@@ -650,16 +666,21 @@ export function AdminScheduleSettingsManager({
                     </label>
                     <input
                       id="settings-cancel-limit"
-                      type="number"
-                      min={0}
-                      max={168}
-                      value={settings.cancellationLimitHours}
-                      onChange={(event) =>
+                      type="text"
+                      inputMode="numeric"
+                      value={String(settings.cancellationLimitHours)}
+                      onChange={(event) => {
+                        const sanitized = sanitizeIntegerInput(event.target.value, 3);
                         setSettings((prev) => ({
                           ...prev,
-                          cancellationLimitHours: Number(event.target.value),
-                        }))
-                      }
+                          cancellationLimitHours: parseClampedInteger(sanitized, {
+                            min: 0,
+                            max: 168,
+                            fallback: 0,
+                          }),
+                        }));
+                      }}
+                      placeholder="24"
                       className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
                     />
                   </div>
@@ -670,9 +691,28 @@ export function AdminScheduleSettingsManager({
             <div className="grid min-h-0 flex-1 grid-cols-12 gap-4 overflow-hidden">
               {/* Esquerda: Turnos */}
               <div className="col-span-7 flex min-h-0 flex-col justify-between gap-2.5 overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-4">
-                <h2 className="shrink-0 font-display text-base font-semibold text-mq-white">
-                  Turnos de Funcionamento
-                </h2>
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-semibold text-mq-white">
+                    Turnos de Funcionamento
+                  </h2>
+                  {(contiguousLinks.morningToAfternoon ||
+                    contiguousLinks.afternoonToNight) && (
+                    <span
+                      data-testid="contiguous-shifts-badge"
+                      className="rounded-md border border-mq-gold/50 bg-mq-gold/10 px-2 py-0.5 text-[10px] font-semibold text-mq-gold"
+                    >
+                      {contiguousLinks.morningToAfternoon &&
+                      contiguousLinks.afternoonToNight
+                        ? 'Turnos contínuos: Manhã → Tarde → Noite'
+                        : contiguousLinks.morningToAfternoon
+                          ? 'Turnos contínuos: Manhã → Tarde'
+                          : 'Turnos contínuos: Tarde → Noite'}
+                    </span>
+                  )}
+                </div>
+                <p className="shrink-0 text-[11px] text-mq-muted">
+                  Dica: para permitir atendimentos que atravessam turnos (ex.: 10:00 às 14:00), defina o término de um turno igual ao início do próximo (ex.: 12:50 e 12:50).
+                </p>
 
                 <div className="flex min-h-0 flex-1 flex-col justify-between gap-2.5">
                   {shifts.map((shift) => {

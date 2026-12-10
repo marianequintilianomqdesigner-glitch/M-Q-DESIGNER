@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowDownCircle,
   ArrowUpCircle,
-  Download,
+  FileText,
   Landmark,
   Plus,
   ReceiptText,
@@ -13,6 +13,9 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   createAdminCashTransaction,
   deleteAdminCashTransaction,
@@ -24,16 +27,22 @@ import {
 import type { CashTransactionType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
-  buildAccountingLedgerCsv,
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
+  computeDailyCashSummary,
   computePaymentMethodBreakdown,
   PAYMENT_METHOD_LABELS,
   PAYMENT_TYPE_LABELS,
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../utils/crmFinance';
-import { formatDateBR, getLocalIsoDate } from '../../utils/scheduling';
+import { buildCashFlowLedgerPdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import { formatDateBR, toStudioIsoDate } from '../../utils/scheduling';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+} from '../../utils/numericInput';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
@@ -63,9 +72,11 @@ interface StatementRow {
 export function AdminCashFlowView({
   sessionToken = null,
 }: AdminCashFlowViewProps) {
-  const [selectedDate, setSelectedDate] = useState<string>(() =>
-    getLocalIsoDate(new Date()),
-  );
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const clock = useStudioClock(30_000);
+  const manualDatePickedRef = useRef(false);
+  const [selectedDate, setSelectedDate] = useState<string>(() => clock.todayIso);
   const cached = peekCachedAdminCashFlow(selectedDate);
 
   const [payload, setPayload] = useState<AdminCashFlowPayload | null>(
@@ -74,6 +85,13 @@ export function AdminCashFlowView({
   const [loading, setLoading] = useState<boolean>(!cached);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!manualDatePickedRef.current && selectedDate !== clock.todayIso) {
+      setSelectedDate(clock.todayIso);
+    }
+  }, [clock.todayIso, selectedDate]);
 
   const [activeTab, setActiveTab] = useState<CashTab>('statement');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -89,6 +107,10 @@ export function AdminCashFlowView({
   const [cashAmount, setCashAmount] = useState<string>('');
   const [savingCash, setSavingCash] = useState<boolean>(false);
   const [cashFormError, setCashFormError] = useState<string | null>(null);
+
+  useAutoDismiss(pdfNotice, () => setPdfNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
+  useAutoDismiss(cashFormError, () => setCashFormError(null), 6000);
 
   // Modal de Pagamento de Agendamento
   const [paymentTarget, setPaymentTarget] =
@@ -130,7 +152,7 @@ export function AdminCashFlowView({
 
     if (activeTab === 'statement' || activeTab === 'payments') {
       for (const p of payload?.payments ?? []) {
-        const pDate = p.paidAt.slice(0, 10);
+        const pDate = toStudioIsoDate(p.paidAt);
         if (activeTab === 'statement' && pDate !== selectedDate) continue;
         rows.push({
           id: `pay:${p.id}`,
@@ -186,26 +208,30 @@ export function AdminCashFlowView({
   const settledPaymentsCount = useMemo(
     () =>
       (payload?.payments ?? []).filter(
-        (p) => p.status === 'paid' && p.paidAt.slice(0, 10) === selectedDate,
+        (p) => p.status === 'paid' && toStudioIsoDate(p.paidAt) === selectedDate,
       ).length,
     [payload?.payments, selectedDate],
   );
 
-  const handleExportAccountingCsv = () => {
-    const csv = buildAccountingLedgerCsv(
-      payload?.payments ?? [],
-      payload?.transactions ?? [],
+  const handleExportAccountingPdf = () => {
+    const paymentsList = payload?.payments ?? [];
+    const transactionsList = payload?.transactions ?? [];
+    const summary =
+      payload?.dailySummary ??
+      computeDailyCashSummary(transactionsList, paymentsList, selectedDate);
+    const spec = buildCashFlowLedgerPdfSpec({
       selectedDate,
-    );
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `livro-caixa-${selectedDate}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+      dailySummary: summary,
+      paymentBreakdown,
+      payments: paymentsList,
+      transactions: transactionsList,
+      scope: activeTab === 'statement' ? 'day' : 'all',
+    });
+    const result = downloadStudioPdf(spec);
+    setPdfNotice(`Livro Caixa emitido em PDF (${result.filename}).`);
+    window.setTimeout(() => {
+      setPdfNotice((prev) => (prev?.includes(result.filename) ? null : prev));
+    }, 4000);
   };
 
   const openCashModal = (type: CashTransactionType) => {
@@ -224,7 +250,7 @@ export function AdminCashFlowView({
   const handleSaveCash = async (event: FormEvent) => {
     event.preventDefault();
     setCashFormError(null);
-    const parsedAmount = Number(cashAmount.replace(',', '.'));
+    const parsedAmount = parseLocalizedNumber(cashAmount);
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setCashFormError('Informe um valor maior que zero.');
       return;
@@ -295,12 +321,12 @@ export function AdminCashFlowView({
           <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
             <button
               type="button"
-              data-testid="cash-export-csv-mobile-btn"
-              onClick={handleExportAccountingCsv}
-              aria-label="Exportar livro caixa em CSV"
+              data-testid="cash-export-pdf-mobile-btn"
+              onClick={handleExportAccountingPdf}
+              aria-label="Exportar livro caixa em PDF"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold/10"
             >
-              <Download size={14} aria-hidden="true" />
+              <FileText size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -320,17 +346,32 @@ export function AdminCashFlowView({
         </div>
 
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
-          <input
-            type="date"
-            aria-label="Data do livro caixa"
-            value={selectedDate}
-            onChange={(e) => {
-              if (e.target.value) {
-                setSelectedDate(e.target.value);
-              }
-            }}
-            className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
-          />
+          <div className="flex min-w-0 items-center gap-1">
+            <input
+              type="date"
+              aria-label="Data do livro caixa"
+              value={selectedDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  manualDatePickedRef.current = e.target.value !== clock.todayIso;
+                  setSelectedDate(e.target.value);
+                }
+              }}
+              className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
+            />
+            {selectedDate !== clock.todayIso && (
+              <button
+                type="button"
+                onClick={() => {
+                  manualDatePickedRef.current = false;
+                  setSelectedDate(clock.todayIso);
+                }}
+                className="h-9 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap"
+              >
+                Hoje
+              </button>
+            )}
+          </div>
 
           <button
             type="button"
@@ -377,12 +418,12 @@ export function AdminCashFlowView({
 
           <button
             type="button"
-            data-testid="cash-export-csv-btn"
-            onClick={handleExportAccountingCsv}
-            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap lg:inline-flex"
+            data-testid="cash-export-pdf-btn"
+            onClick={handleExportAccountingPdf}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
           >
-            <Download size={14} aria-hidden="true" />
-            <span>Exportar CSV</span>
+            <FileText size={14} aria-hidden="true" />
+            <span>Exportar PDF</span>
           </button>
 
           <button
@@ -401,6 +442,16 @@ export function AdminCashFlowView({
           </button>
         </div>
       </header>
+
+      {pdfNotice && (
+        <div
+          role="status"
+          data-testid="cash-pdf-notice"
+          className="shrink-0 rounded-lg border border-mq-gold/50 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
+        >
+          {pdfNotice}
+        </div>
+      )}
 
       {/* Cards de Escrituração Contábil do Dia */}
       <section
@@ -543,7 +594,7 @@ export function AdminCashFlowView({
         aria-label="Movimentações do livro caixa"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-2.5">
           {loading ? (
             <div className="flex h-full min-h-[140px] items-center justify-center text-xs text-mq-muted">
               Calculando escrituração do caixa...
@@ -554,125 +605,245 @@ export function AdminCashFlowView({
               <span>Nenhuma movimentação encontrada para este filtro.</span>
             </div>
           ) : (
-            statementRows.map((row) => (
-              <div
-                key={row.id}
-                className="flex items-center justify-between gap-2.5 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  {row.direction === 'income' ? (
-                    <ArrowUpCircle
-                      size={17}
-                      className="shrink-0 text-emerald-400"
-                    />
-                  ) : (
-                    <ArrowDownCircle
-                      size={17}
-                      className="shrink-0 text-red-300"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-mq-white">
-                      {row.title}
-                    </p>
-                    <p className="truncate text-[11px] text-mq-muted">
-                      {row.subtitle}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <div className="text-right">
-                    <p
-                      className={`font-mono text-xs font-semibold tabular-nums ${
-                        row.direction === 'income'
-                          ? 'text-emerald-400'
-                          : 'text-red-300'
-                      }`}
-                    >
-                      {row.direction === 'income' ? '+' : '-'}{' '}
-                      {formatPriceBRL(row.amount)}
-                    </p>
-                    {row.pending > 0 && (
-                      <p className="font-mono text-[10px] text-amber-300 tabular-nums">
-                        Pend. {formatPriceBRL(row.pending)}
+            statementRows.map((row) =>
+              isDesktop ? (
+                <div
+                  key={row.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {row.direction === 'income' ? (
+                      <ArrowUpCircle
+                        size={17}
+                        className="shrink-0 text-emerald-400"
+                      />
+                    ) : (
+                      <ArrowDownCircle
+                        size={17}
+                        className="shrink-0 text-red-300"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-mq-white">
+                        {row.title}
                       </p>
+                      <p className="truncate text-[11px] text-mq-muted">
+                        {row.subtitle}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <div className="text-right">
+                      <p
+                        className={`font-mono text-xs font-semibold tabular-nums ${
+                          row.direction === 'income'
+                            ? 'text-emerald-400'
+                            : 'text-red-300'
+                        }`}
+                      >
+                        {row.direction === 'income' ? '+' : '-'}{' '}
+                        {formatPriceBRL(row.amount)}
+                      </p>
+                      {row.pending > 0 && (
+                        <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                          Pend. {formatPriceBRL(row.pending)}
+                        </p>
+                      )}
+                    </div>
+
+                    {row.kind === 'payment' && row.rawPayment && (
+                      <button
+                        type="button"
+                        data-testid="cash-open-receipt-btn"
+                        onClick={() => {
+                          const pay = row.rawPayment!;
+                          const linkedApt = payload?.appointments.find(
+                            (a) => a.id === pay.appointmentId,
+                          );
+                          setReceiptTarget({
+                            paymentId: pay.id,
+                            fallback: {
+                              paymentId: pay.id,
+                              appointmentId: pay.appointmentId,
+                              clientId: pay.clientId,
+                              clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
+                              clientPhone: linkedApt?.clientPhone ?? '',
+                              serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
+                              appointmentDate: linkedApt?.scheduledDate ?? null,
+                              appointmentTime: linkedApt?.startTime ?? null,
+                              bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
+                              paymentMethod: pay.method,
+                              paymentType: pay.paymentType,
+                              paymentStatus: pay.status,
+                              amountPaid: pay.amountPaid,
+                              amountPending: pay.amountPending,
+                              totalServiceValue: pay.amountPaid + pay.amountPending,
+                              notes: pay.notes,
+                              paidAt: pay.paidAt,
+                            },
+                          });
+                        }}
+                        aria-label="Abrir recibo oficial em imagem"
+                        title="Recibo oficial (PNG / PDF)"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                      >
+                        <ReceiptText size={12} aria-hidden="true" />
+                        <span>Recibo</span>
+                      </button>
+                    )}
+
+                    {confirmDeleteKey === row.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleDeleteRow(row);
+                          }}
+                          className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                        >
+                          Excluir
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(row.id)}
+                        aria-label="Excluir lançamento"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     )}
                   </div>
-
-                  {row.kind === 'payment' && row.rawPayment && (
-                    <button
-                      type="button"
-                      data-testid="cash-open-receipt-btn"
-                      onClick={() => {
-                        const pay = row.rawPayment!;
-                        const linkedApt = payload?.appointments.find(
-                          (a) => a.id === pay.appointmentId,
-                        );
-                        setReceiptTarget({
-                          paymentId: pay.id,
-                          fallback: {
-                            paymentId: pay.id,
-                            appointmentId: pay.appointmentId,
-                            clientId: pay.clientId,
-                            clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                            clientPhone: linkedApt?.clientPhone ?? '',
-                            serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                            appointmentDate: linkedApt?.scheduledDate ?? null,
-                            appointmentTime: linkedApt?.startTime ?? null,
-                            bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
-                            paymentMethod: pay.method,
-                            paymentType: pay.paymentType,
-                            paymentStatus: pay.status,
-                            amountPaid: pay.amountPaid,
-                            amountPending: pay.amountPending,
-                            totalServiceValue: pay.amountPaid + pay.amountPending,
-                            notes: pay.notes,
-                            paidAt: pay.paidAt,
-                          },
-                        });
-                      }}
-                      aria-label="Abrir recibo oficial em imagem"
-                      title="Recibo oficial (PNG / PDF)"
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                    >
-                      <ReceiptText size={12} aria-hidden="true" />
-                      <span className="hidden sm:inline">Recibo</span>
-                    </button>
-                  )}
-
-                  {confirmDeleteKey === row.id ? (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleDeleteRow(row);
-                        }}
-                        className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
-                      >
-                        Excluir
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteKey(null)}
-                        className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
-                      >
-                        Não
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteKey(row.id)}
-                      aria-label="Excluir lançamento"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))
+              ) : (
+                <article
+                  key={row.id}
+                  className="flex flex-col gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      {row.direction === 'income' ? (
+                        <ArrowUpCircle
+                          size={16}
+                          className="mt-0.5 shrink-0 text-emerald-400"
+                        />
+                      ) : (
+                        <ArrowDownCircle
+                          size={16}
+                          className="mt-0.5 shrink-0 text-red-300"
+                        />
+                      )}
+                      <p className="text-xs font-semibold leading-snug text-mq-white">
+                        {row.title}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p
+                        className={`font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
+                          row.direction === 'income'
+                            ? 'text-emerald-400'
+                            : 'text-red-300'
+                        }`}
+                      >
+                        {row.direction === 'income' ? '+' : '-'}{' '}
+                        {formatPriceBRL(row.amount)}
+                      </p>
+                      {row.pending > 0 && (
+                        <p className="font-mono text-[10px] text-amber-300 tabular-nums">
+                          Pend. {formatPriceBRL(row.pending)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-mq-border/50 pt-2">
+                    <p className="min-w-0 flex-1 text-[11px] leading-snug text-mq-muted">
+                      {row.subtitle}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {row.kind === 'payment' && row.rawPayment && (
+                        <button
+                          type="button"
+                          data-testid="cash-open-receipt-btn"
+                          onClick={() => {
+                            const pay = row.rawPayment!;
+                            const linkedApt = payload?.appointments.find(
+                              (a) => a.id === pay.appointmentId,
+                            );
+                            setReceiptTarget({
+                              paymentId: pay.id,
+                              fallback: {
+                                paymentId: pay.id,
+                                appointmentId: pay.appointmentId,
+                                clientId: pay.clientId,
+                                clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
+                                clientPhone: linkedApt?.clientPhone ?? '',
+                                serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
+                                appointmentDate: linkedApt?.scheduledDate ?? null,
+                                appointmentTime: linkedApt?.startTime ?? null,
+                                bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
+                                paymentMethod: pay.method,
+                                paymentType: pay.paymentType,
+                                paymentStatus: pay.status,
+                                amountPaid: pay.amountPaid,
+                                amountPending: pay.amountPending,
+                                totalServiceValue: pay.amountPaid + pay.amountPending,
+                                notes: pay.notes,
+                                paidAt: pay.paidAt,
+                              },
+                            });
+                          }}
+                          aria-label="Abrir recibo oficial"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold"
+                        >
+                          <ReceiptText size={12} aria-hidden="true" />
+                          <span>Recibo</span>
+                        </button>
+                      )}
+
+                      {confirmDeleteKey === row.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleDeleteRow(row);
+                            }}
+                            className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                          >
+                            Excluir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(row.id)}
+                          aria-label="Excluir lançamento"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ),
+            )
           )}
         </div>
       </section>
@@ -684,19 +855,30 @@ export function AdminCashFlowView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="cash-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCashModalOpen(false);
           }}
         >
-          <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
-            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-4 py-3">
-              <h2
-                id="cash-modal-title"
-                className="text-sm font-semibold text-mq-white"
-              >
-                Lançamento Manual de Caixa
-              </h2>
+          <div
+            className={`w-full overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl' : 'max-w-md'
+            }`}
+          >
+            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  Livro Caixa · Escrituração
+                </p>
+                <h2
+                  id="cash-modal-title"
+                  className="font-display text-base font-semibold text-mq-white"
+                >
+                  Lançamento Manual de Caixa
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setCashModalOpen(false)}
@@ -711,7 +893,7 @@ export function AdminCashFlowView({
               onSubmit={(e) => {
                 void handleSaveCash(e);
               }}
-              className="space-y-3 p-4"
+              className={`space-y-3.5 ${isDesktop ? 'p-5' : 'p-4'}`}
             >
               {cashFormError && (
                 <div
@@ -758,28 +940,52 @@ export function AdminCashFlowView({
                 </button>
               </div>
 
-              <div>
-                <label
-                  htmlFor="cash-cat"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Categoria
-                </label>
-                <select
-                  id="cash-cat"
-                  value={cashCategory}
-                  onChange={(e) => setCashCategory(e.target.value)}
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                >
-                  {(cashType === 'expense'
-                    ? CASH_EXPENSE_CATEGORIES
-                    : CASH_INCOME_CATEGORIES
-                  ).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+              <div className={isDesktop ? 'grid grid-cols-2 gap-3.5' : 'space-y-3'}>
+                <div>
+                  <label
+                    htmlFor="cash-cat"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Categoria
+                  </label>
+                  <select
+                    id="cash-cat"
+                    value={cashCategory}
+                    onChange={(e) => setCashCategory(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                  >
+                    {(cashType === 'expense'
+                      ? CASH_EXPENSE_CATEGORIES
+                      : CASH_INCOME_CATEGORIES
+                    ).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="cash-amount"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Valor (R$)
+                  </label>
+                  <input
+                    id="cash-amount"
+                    data-testid="cash-amount-input"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={cashAmount}
+                    onChange={(e) =>
+                      setCashAmount(sanitizeDecimalInput(e.target.value))
+                    }
+                    placeholder="0,00"
+                    className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div>
@@ -803,27 +1009,6 @@ export function AdminCashFlowView({
                       : 'Ex.: Venda de óleo de cutícula avulso'
                   }
                   className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="cash-amount"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Valor (R$)
-                </label>
-                <input
-                  id="cash-amount"
-                  data-testid="cash-amount-input"
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  required
-                  value={cashAmount}
-                  onChange={(e) => setCashAmount(e.target.value)}
-                  placeholder="0,00"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/50 bg-mq-black px-3 font-mono text-sm font-semibold text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
                 />
               </div>
 

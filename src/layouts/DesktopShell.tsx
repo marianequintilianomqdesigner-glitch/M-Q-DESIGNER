@@ -3,6 +3,7 @@ import { LogIn, LogOut, ShieldCheck, User } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { AppNavId, NavSlot } from '../types/layout';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 import {
@@ -14,6 +15,7 @@ interface DesktopShellProps {
   readonly slots: readonly NavSlot[];
   readonly activeSlotId: AppNavId;
   readonly onSelectSlot: (slotId: AppNavId) => void;
+  readonly onOpenNotificationDetail?: (notificationId: string) => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
   readonly user: AuthenticatedUserSummary | null;
@@ -25,12 +27,17 @@ export function DesktopShell({
   slots,
   activeSlotId,
   onSelectSlot,
+  onOpenNotificationDetail,
   onOpenAuth,
   onSignOut,
   user,
   adminSessionToken = null,
   children,
 }: DesktopShellProps) {
+  const unreadNotifications = useUnreadNotificationsCount(
+    user,
+    adminSessionToken,
+  );
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
   const firstName =
@@ -74,43 +81,56 @@ export function DesktopShell({
         </div>
 
         <nav
-          className="flex flex-1 flex-col gap-1.5 p-4"
+          className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-3"
           aria-label="Menu principal"
         >
           {slots.map((slot) => {
             const Icon = NAV_ICON_MAP[slot.icon];
             const isActive = slot.id === activeSlotId;
+            const showUnreadBadge =
+              slot.id === 'notificacoes' && unreadNotifications > 0;
             return (
               <button
                 key={slot.id}
                 type="button"
+                data-testid={`sidebar-nav-${slot.id}`}
                 onClick={() => onSelectSlot(slot.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg border px-3.5 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg border px-3 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                     : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
                 }`}
               >
-                <Icon
-                  size={18}
-                  strokeWidth={isActive ? 2.1 : 1.75}
-                  aria-hidden="true"
-                />
-                <span>{slot.label}</span>
+                <span className="flex min-w-0 items-center gap-3">
+                  <Icon
+                    size={17}
+                    strokeWidth={isActive ? 2.1 : 1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{slot.label}</span>
+                </span>
+                {showUnreadBadge && (
+                  <span
+                    data-testid="sidebar-notifications-badge"
+                    className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
+                  >
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        <div className="shrink-0 space-y-2.5 border-t border-mq-border p-4">
+        <div className="shrink-0 space-y-2 border-t border-mq-border p-3.5">
           <PWAInstallButton />
 
           {user ? (
             <button
               type="button"
               onClick={onSignOut}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
             >
               <LogOut size={15} aria-hidden="true" />
               <span>Sair da conta</span>
@@ -119,7 +139,7 @@ export function DesktopShell({
             <button
               type="button"
               onClick={() => onOpenAuth('signup')}
-              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+              className="flex min-h-[42px] w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
             >
               Criar conta
             </button>
@@ -146,6 +166,8 @@ export function DesktopShell({
               user={user}
               adminSessionToken={adminSessionToken}
               onOpenAgenda={staff ? () => onSelectSlot('admin-agenda') : undefined}
+              onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
+              onOpenNotificationDetail={onOpenNotificationDetail}
             />
 
             {user ? (

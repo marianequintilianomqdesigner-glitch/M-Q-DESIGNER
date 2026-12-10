@@ -8,6 +8,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -16,6 +17,11 @@ import {
 import { supabase } from '../../lib/supabase';
 import { getSlotsForRole } from '../../routes/slots';
 import type { AppNavId } from '../../types/layout';
+import {
+  isArchivesPathname,
+  isNotificationsPathname,
+  parseNotificationIdFromPath,
+} from '../../utils/archivesNotifications';
 import { isValidEmail, stripDigits } from '../../utils/validators';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
@@ -29,8 +35,12 @@ export type AdminPortalSubroute =
   | 'agenda'
   | 'crm'
   | 'caixa'
+  | 'relatorios'
+  | 'estoque'
   | 'servicos'
   | 'horarios'
+  | 'notificacoes'
+  | 'arquivos'
   | 'convites'
   | 'aceitar-convite';
 
@@ -42,9 +52,17 @@ type AdminAuthStep = 'credentials' | 'otp' | 'forgot';
 
 function derivePortalBasePath(pathname: string): string {
   const cleaned = pathname.replace(/\/+$/, '');
+  const notifDetailMatch = /^(.*)\/notificacoes\/[^/]+$/i.exec(cleaned);
+  if (notifDetailMatch?.[1]) {
+    return notifDetailMatch[1] || '/';
+  }
   for (const suffix of [
     '/aceitar-convite',
+    '/notificacoes',
+    '/arquivos',
     '/convites',
+    '/relatorios',
+    '/estoque',
     '/servicos',
     '/dashboard',
     '/agenda',
@@ -67,10 +85,18 @@ function mapSubrouteToSlot(subroute: AdminPortalSubroute): AppNavId {
       return 'admin-crm';
     case 'caixa':
       return 'admin-caixa';
+    case 'relatorios':
+      return 'admin-relatorios';
+    case 'estoque':
+      return 'admin-estoque';
     case 'servicos':
       return 'admin-servicos';
     case 'horarios':
       return 'admin-horarios';
+    case 'notificacoes':
+      return 'notificacoes';
+    case 'arquivos':
+      return 'arquivos';
     case 'convites':
       return 'admin-equipe';
     case 'dashboard':
@@ -88,10 +114,18 @@ function mapSlotToSubroute(slotId: AppNavId): AdminPortalSubroute {
       return 'crm';
     case 'admin-caixa':
       return 'caixa';
+    case 'admin-relatorios':
+      return 'relatorios';
+    case 'admin-estoque':
+      return 'estoque';
     case 'admin-servicos':
       return 'servicos';
     case 'admin-horarios':
       return 'horarios';
+    case 'notificacoes':
+      return 'notificacoes';
+    case 'arquivos':
+      return 'arquivos';
     case 'admin-equipe':
       return 'convites';
     case 'admin-dashboard':
@@ -114,11 +148,65 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() =>
     mapSubrouteToSlot(initialSubroute),
   );
+  const [activeNotificationId, setActiveNotificationId] = useState<string | null>(
+    () =>
+      typeof window === 'undefined'
+        ? null
+        : parseNotificationIdFromPath(window.location.pathname),
+  );
+  const [returnAfterNotification, setReturnAfterNotification] = useState<{
+    readonly slotId: AppNavId;
+    readonly label: string;
+  } | null>(null);
+  const [focusArchiveId, setFocusArchiveId] = useState<string | null>(null);
 
   const portalBasePath = useMemo(() => {
     if (typeof window === 'undefined') return '/';
     return derivePortalBasePath(window.location.pathname);
   }, []);
+
+  // Escuta cliques em Push Notifications vindos do Service Worker
+  useEffect(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !navigator.serviceWorker
+    ) {
+      return undefined;
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        url?: string;
+        notificationId?: string | null;
+      } | null;
+      if (!data || data.type !== 'MQ_OPEN_NOTIFICATION_URL') return;
+      const targetUrl = typeof data.url === 'string' ? data.url : '';
+      const notifId =
+        (typeof data.notificationId === 'string' && data.notificationId) ||
+        parseNotificationIdFromPath(targetUrl);
+      if (notifId) {
+        setReturnAfterNotification({
+          slotId: activeSlotId,
+          label: 'Voltar para Notificações',
+        });
+        setActiveSlotId('notificacoes');
+        setActiveNotificationId(notifId);
+      } else if (isNotificationsPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('notificacoes');
+      } else if (isArchivesPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('arquivos');
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [activeSlotId]);
 
   // Aplica dinamicamente <meta name="robots" content="noindex, nofollow" />
   useEffect(() => {
@@ -172,6 +260,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     readonly type: 'error' | 'success' | 'info';
     readonly message: string;
   } | null>(null);
+
+  useAutoDismiss(feedback, () => setFeedback(null));
 
   // Tenta restaurar sessão ativa via Cookie HttpOnly
   useEffect(() => {
@@ -273,6 +363,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     try {
       const response = await fetch('/api/admin/send-login-code', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, password }),
       });
@@ -473,15 +564,59 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     };
 
     const handleSelectAdminSlot = (slotId: AppNavId) => {
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
       setActiveSlotId(slotId);
       if (slotId !== 'perfil') {
         navigateAdminSubroute(mapSlotToSubroute(slotId));
       }
     };
 
+    const handleOpenAdminNotificationDetail = (notificationId: string) => {
+      const currentMeta = adminSlots.find((slot) => slot.id === activeSlotId);
+      setReturnAfterNotification({
+        slotId: activeSlotId,
+        label: currentMeta
+          ? `Voltar para ${currentMeta.label}`
+          : 'Voltar para Notificações',
+      });
+      setActiveNotificationId(notificationId);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(
+          null,
+          '',
+          `${portalBasePath}/notificacoes/${encodeURIComponent(notificationId)}`,
+        );
+      }
+    };
+
+    const handleCloseAdminNotificationDetail = () => {
+      const previous = returnAfterNotification;
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
+      const targetSlot = previous?.slotId ?? 'notificacoes';
+      setActiveSlotId(targetSlot);
+      if (targetSlot !== 'perfil') {
+        navigateAdminSubroute(mapSlotToSubroute(targetSlot));
+      }
+    };
+
+    const handleOpenAdminArchiveRecord = (archiveId?: string | null) => {
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
+      setFocusArchiveId(archiveId ?? null);
+      setActiveSlotId('arquivos');
+      navigateAdminSubroute('arquivos');
+    };
+
     const workspace = (
       <CleanModuleCanvas
         activeSlotId={activeSlotId}
+        activeNotificationId={activeNotificationId}
+        notificationBackLabel={
+          returnAfterNotification?.label ?? 'Voltar para Notificações'
+        }
+        focusArchiveId={focusArchiveId}
         user={adminSummary}
         adminSessionToken={sessionToken}
         terms={FALLBACK_LGPD_TERMS}
@@ -489,6 +624,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         selectedBookingIntent={null}
         onBookService={() => handleSelectAdminSlot('admin-agenda')}
         onNavigateSlot={handleSelectAdminSlot}
+        onOpenNotificationDetail={handleOpenAdminNotificationDetail}
+        onCloseNotificationDetail={handleCloseAdminNotificationDetail}
+        onOpenArchiveRecord={handleOpenAdminArchiveRecord}
+        onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={() => undefined}
         onOpenAuth={() => undefined}
         onSignOut={() => {
@@ -503,6 +642,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           slots={adminSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectAdminSlot}
+          onOpenNotificationDetail={handleOpenAdminNotificationDetail}
           onOpenAuth={() => undefined}
           onSignOut={() => {
             void handleLogout();
@@ -520,6 +660,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         slots={adminSlots}
         activeSlotId={activeSlotId}
         onSelectSlot={handleSelectAdminSlot}
+        onOpenNotificationDetail={handleOpenAdminNotificationDetail}
         onOpenAuth={() => undefined}
         onSignOut={() => {
           void handleLogout();

@@ -86,14 +86,14 @@ export function PublicServicesShowcase({
           <div
             role="tablist"
             aria-label="Filtrar serviços por categoria"
-            className="grid w-full grid-cols-5 gap-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2"
+            className="flex flex-wrap items-center gap-1.5 sm:gap-2"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeCategorySlug === 'todos'}
               onClick={() => setActiveCategorySlug('todos')}
-              className={`inline-flex h-9 items-center justify-center rounded-lg border px-1.5 text-[11px] font-semibold transition-colors duration-150 whitespace-nowrap sm:h-9 sm:px-3.5 sm:text-xs ${
+              className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
                 activeCategorySlug === 'todos'
                   ? 'border-mq-gold bg-mq-gold text-mq-black'
                   : 'border-mq-border bg-mq-charcoal text-mq-white/85 hover:border-mq-gold/60 hover:text-mq-gold'
@@ -112,7 +112,7 @@ export function PublicServicesShowcase({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => setActiveCategorySlug(slug)}
-                  className={`inline-flex h-9 items-center justify-center truncate rounded-lg border px-1.5 text-[11px] font-semibold transition-colors duration-150 whitespace-nowrap sm:h-9 sm:px-3.5 sm:text-xs ${
+                  className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
                     isSelected
                       ? 'border-mq-gold bg-mq-gold text-mq-black'
                       : 'border-mq-border bg-mq-charcoal text-mq-white/85 hover:border-mq-gold/60 hover:text-mq-gold'
@@ -134,7 +134,7 @@ export function PublicServicesShowcase({
       {/* Área central responsiva com scroll interno isolado (viewport 100dvh fixa) */}
       <div
         data-testid="services-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-6 lg:py-4"
+        className="mq-scroll-isolated min-h-0 flex-1 px-3 py-3 lg:px-6 lg:py-4"
       >
         <div className="mx-auto w-full max-w-6xl">
           {loading ? (

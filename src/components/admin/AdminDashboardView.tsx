@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CalendarClock,
   CheckCheck,
   Clock,
+  FileText,
   ReceiptText,
   RefreshCw,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { markAllAdminNotificationsRead } from '../../services/appointmentsService';
 import {
@@ -20,6 +23,9 @@ import {
 } from '../../services/financeService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
+import { filterActiveTodayQueue } from '../../utils/crmFinance';
+import { buildDashboardExecutivePdfSpec } from '../../utils/pdfDocumentSpecs';
+import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
@@ -56,14 +62,22 @@ export function AdminDashboardView({
 }: AdminDashboardViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
+  const clock = useStudioClock(15_000);
   const cached = peekCachedAdminDashboard();
 
   const [payload, setPayload] = useState<AdminDashboardPayload | null>(
-    () => cached ?? null,
+    () => (cached && cached.todayDate === clock.todayIso ? cached : null),
   );
-  const [loading, setLoading] = useState<boolean>(!cached);
+  const [loading, setLoading] = useState<boolean>(
+    !(cached && cached.todayDate === clock.todayIso),
+  );
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const lastFetchedAtRef = useRef<number>(0);
+
+  useAutoDismiss(pdfNotice, () => setPdfNotice(null));
+  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
   // Mobile alterna entre Fila do Dia e Notificações sem gerar scroll global
   const [mobileTab, setMobileTab] = useState<'queue' | 'notifications'>(
@@ -80,6 +94,7 @@ export function AdminDashboardView({
       try {
         const next = await fetchAdminDashboard(sessionToken, { force });
         setPayload(next);
+        lastFetchedAtRef.current = Date.now();
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -94,10 +109,38 @@ export function AdminDashboardView({
     [sessionToken, payload],
   );
 
+  // Recarrega automaticamente na abertura e sempre que a data oficial virar (meia-noite)
   useEffect(() => {
-    void loadDashboard(false);
+    const isDayMismatch = Boolean(payload && payload.todayDate !== clock.todayIso);
+    void loadDashboard(isDayMismatch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken]);
+  }, [sessionToken, clock.todayIso]);
+
+  // Mantém o Dashboard e a Fila de Hoje sincronizados em tempo real ao voltar para a aba ou a cada 60s
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (Date.now() - lastFetchedAtRef.current >= 30_000) {
+        void loadDashboard(true);
+      }
+    };
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadDashboard(true);
+      }
+    }, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshIfStale();
+      }
+    };
+    window.addEventListener('focus', refreshIfStale);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshIfStale);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [loadDashboard]);
 
   useSyncOverdueAppointments({
     sessionToken,
@@ -107,7 +150,12 @@ export function AdminDashboardView({
     },
   });
 
-  const todayQueue = payload?.todayQueue ?? [];
+  // Garantia adicional no cliente: Fila de Hoje exibe APENAS atendimentos ativos da data de hoje
+  const activeTodayIso = payload?.todayDate ?? clock.todayIso;
+  const todayQueue = useMemo(
+    () => filterActiveTodayQueue(payload?.todayQueue ?? [], activeTodayIso),
+    [payload?.todayQueue, activeTodayIso],
+  );
   const recentNotifications = payload?.recentNotifications ?? [];
 
   const handleMarkAllRead = async () => {
@@ -119,6 +167,20 @@ export function AdminDashboardView({
     }
   };
 
+  const handleExportDashboardPdf = () => {
+    if (!payload) return;
+    const spec = buildDashboardExecutivePdfSpec({
+      ...payload,
+      todayDate: activeTodayIso,
+      todayQueue,
+    });
+    const result = downloadStudioPdf(spec);
+    setPdfNotice(`PDF emitido com sucesso (${result.filename}).`);
+    window.setTimeout(() => {
+      setPdfNotice((prev) => (prev?.includes(result.filename) ? null : prev));
+    }, 4000);
+  };
+
   const metrics = payload?.metrics;
 
   return (
@@ -126,20 +188,34 @@ export function AdminDashboardView({
       data-testid="admin-dashboard-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Cabeçalho compacto + Ações rápidas */}
+      {/* Cabeçalho compacto + Relógio sincronizado + Ações rápidas */}
       <header className="flex shrink-0 items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
             Dashboard Executivo
           </h1>
-          <p className="truncate text-[11px] text-mq-muted">
-            {payload?.todayDate
-              ? `Operação de ${formatDateBR(payload.todayDate)}`
-              : 'Visão consolidada do estúdio'}
+          <p
+            data-testid="dashboard-synced-date"
+            className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
+          >
+            {clock.weekdayAndDateLabel} · {clock.timeLabel} (Manaus)
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            data-testid="dashboard-export-pdf-btn"
+            onClick={handleExportDashboardPdf}
+            disabled={loading || !payload}
+            aria-label="Exportar resumo executivo em PDF"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+          >
+            <FileText size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Exportar PDF</span>
+            <span className="sm:hidden">PDF</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigateSlot('admin-caixa')}
@@ -167,6 +243,16 @@ export function AdminDashboardView({
           </button>
         </div>
       </header>
+
+      {pdfNotice && (
+        <div
+          role="status"
+          data-testid="dashboard-pdf-notice"
+          className="shrink-0 rounded-lg border border-mq-gold/50 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
+        >
+          {pdfNotice}
+        </div>
+      )}
 
       {/* 4 Cards Superiores em Dourado e Chumbo */}
       <section
@@ -306,7 +392,7 @@ export function AdminDashboardView({
                 : 'text-mq-muted hover:text-mq-white'
             }`}
           >
-            Fila de Hoje ({payload?.todayQueue.length ?? 0})
+            Fila de Hoje ({todayQueue.length})
           </button>
           <button
             type="button"
@@ -334,7 +420,7 @@ export function AdminDashboardView({
               <div className="flex items-center gap-2">
                 <Clock size={15} className="text-mq-gold" aria-hidden="true" />
                 <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
-                  Fila de Atendimentos do Dia
+                  Fila de Hoje ({formatDateBR(activeTodayIso)})
                 </h2>
               </div>
               <button
@@ -346,7 +432,7 @@ export function AdminDashboardView({
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando fila do dia...
@@ -359,7 +445,9 @@ export function AdminDashboardView({
                     aria-hidden="true"
                   />
                   <p className="text-xs text-mq-muted">
-                    Nenhum atendimento agendado para hoje.
+                    {(metrics?.todayCompletedCount ?? 0) > 0
+                      ? `Todos os ${metrics?.todayCompletedCount} atendimento(s) de hoje (${formatDateBR(activeTodayIso)}) já foram concluídos.`
+                      : `Nenhum atendimento ativo na fila de hoje (${formatDateBR(activeTodayIso)}).`}
                   </p>
                   <button
                     type="button"
@@ -473,7 +561,7 @@ export function AdminDashboardView({
               )}
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 lg:p-3">
+            <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
               {loading ? (
                 <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                   Carregando alertas...

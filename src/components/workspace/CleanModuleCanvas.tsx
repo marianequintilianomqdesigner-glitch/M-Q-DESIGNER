@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import { CalendarClock, LogIn, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
+import { ArchivesPage } from '../../pages/ArchivesPage';
+import { NotificationDetailPage } from '../../pages/NotificationDetailPage';
+import {
+  DEFAULT_NOTIFICATIONS_PAGE_FILTERS,
+  NotificationsPage,
+  type NotificationsPageFilters,
+} from '../../pages/NotificationsPage';
 import type { AppNavId } from '../../types/layout';
 import type {
   CatalogServiceItem,
@@ -12,7 +19,9 @@ import { AdminAppointmentsManager } from '../admin/AdminAppointmentsManager';
 import { AdminCashFlowView } from '../admin/AdminCashFlowView';
 import { AdminCrmView } from '../admin/AdminCrmView';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
+import { AdminInventoryView } from '../admin/AdminInventoryView';
 import { AdminInvitesManager } from '../admin/AdminInvitesManager';
+import { AdminReportsView } from '../admin/AdminReportsView';
 import { AdminScheduleSettingsManager } from '../admin/AdminScheduleSettingsManager';
 import { AdminServicesManager } from '../admin/AdminServicesManager';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
@@ -25,6 +34,9 @@ import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
 interface CleanModuleCanvasProps {
   readonly activeSlotId: AppNavId;
+  readonly activeNotificationId?: string | null;
+  readonly notificationBackLabel?: string;
+  readonly focusArchiveId?: string | null;
   readonly user: AuthenticatedUserSummary | null;
   readonly adminSessionToken?: string | null;
   readonly terms: ActiveTermsVersion;
@@ -32,6 +44,10 @@ interface CleanModuleCanvasProps {
   readonly selectedBookingIntent: PendingBookingIntent | null;
   readonly onBookService: (service: CatalogServiceItem) => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
+  readonly onOpenNotificationDetail?: (notificationId: string) => void;
+  readonly onCloseNotificationDetail?: () => void;
+  readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onConsumeFocusArchiveId?: () => void;
   readonly onClearBookingIntent: () => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
@@ -39,6 +55,9 @@ interface CleanModuleCanvasProps {
 
 export function CleanModuleCanvas({
   activeSlotId,
+  activeNotificationId = null,
+  notificationBackLabel = 'Voltar',
+  focusArchiveId = null,
   user,
   adminSessionToken = null,
   terms,
@@ -46,12 +65,76 @@ export function CleanModuleCanvas({
   selectedBookingIntent,
   onBookService,
   onNavigateSlot,
+  onOpenNotificationDetail,
+  onCloseNotificationDetail,
+  onOpenArchiveRecord,
+  onConsumeFocusArchiveId,
   onClearBookingIntent,
   onOpenAuth,
   onSignOut,
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
+  const [notificationsFilters, setNotificationsFilters] =
+    useState<NotificationsPageFilters>(DEFAULT_NOTIFICATIONS_PAGE_FILTERS);
   const staff = user ? isStaffRole(user.role) : false;
+
+  // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
+  if (user && activeNotificationId) {
+    return (
+      <NotificationDetailPage
+        isStaff={staff}
+        sessionToken={adminSessionToken}
+        notificationId={activeNotificationId}
+        backLabel={notificationBackLabel}
+        onBack={() => {
+          if (onCloseNotificationDetail) {
+            onCloseNotificationDetail();
+          } else {
+            onNavigateSlot('notificacoes');
+          }
+        }}
+        onNavigateSlot={(targetSlot) => {
+          onCloseNotificationDetail?.();
+          onNavigateSlot(targetSlot);
+        }}
+        onOpenArchiveRecord={(archiveId) => {
+          if (onOpenArchiveRecord) {
+            onOpenArchiveRecord(archiveId);
+          } else {
+            onCloseNotificationDetail?.();
+            onNavigateSlot('arquivos');
+          }
+        }}
+      />
+    );
+  }
+
+  // Tela completa de Notificações (Admin e Cliente, 100dvh)
+  if (user && activeSlotId === 'notificacoes') {
+    return (
+      <NotificationsPage
+        isStaff={staff}
+        sessionToken={adminSessionToken}
+        filters={notificationsFilters}
+        onFiltersChange={setNotificationsFilters}
+        onOpenDetail={(notificationId) => {
+          onOpenNotificationDetail?.(notificationId);
+        }}
+      />
+    );
+  }
+
+  // Tela completa de Arquivos (Admin: Arquivos do Sistema / Cliente: Meus Arquivos, 100dvh)
+  if (user && activeSlotId === 'arquivos') {
+    return (
+      <ArchivesPage
+        isStaff={staff}
+        sessionToken={adminSessionToken}
+        initialFocusArchiveId={focusArchiveId}
+        onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+      />
+    );
+  }
 
   // Módulos Administrativos (acessíveis apenas para role owner | admin)
   if (staff && user) {
@@ -74,6 +157,19 @@ export function CleanModuleCanvas({
 
     if (activeSlotId === 'admin-caixa') {
       return <AdminCashFlowView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-relatorios') {
+      return <AdminReportsView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-estoque') {
+      return (
+        <AdminInventoryView
+          sessionToken={adminSessionToken}
+          actorName={user.fullName}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-servicos') {
