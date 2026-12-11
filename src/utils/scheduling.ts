@@ -88,14 +88,6 @@ export interface AppointmentRenewalRequestRecord {
   readonly createdAt: string;
 }
 
-export type AppointmentPaymentStatus =
-  | 'unpaid'
-  | 'paid'
-  | 'partial'
-  | 'deferred'
-  | 'refunded'
-  | 'not_applicable';
-
 export interface AppointmentRecord {
   readonly id: string;
   readonly clientId: string | null;
@@ -107,7 +99,6 @@ export interface AppointmentRecord {
   readonly clientContactChannel?: PreRegistrationContactChannel | null;
   readonly serviceId: string | null;
   readonly serviceName: string;
-  readonly serviceCategory?: string | null;
   readonly price: number;
   readonly durationMinutes: number;
   readonly scheduledDate: string; // YYYY-MM-DD
@@ -123,8 +114,9 @@ export interface AppointmentRecord {
   readonly suspendedAt?: string | null;
   readonly cancelledAt?: string | null;
   readonly slotReleased?: boolean;
-  readonly paymentStatus?: AppointmentPaymentStatus;
+  readonly paymentStatus?: string | null;
   readonly paymentDueDate?: string | null;
+  readonly paymentPendingAmount?: number;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }

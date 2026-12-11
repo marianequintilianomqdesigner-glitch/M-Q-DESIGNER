@@ -23,12 +23,9 @@ import type {
   PaymentType,
 } from '../../src/types/database.ts';
 import {
-  computeConsolidatedCashSummary,
   computeDailyCashSummary,
-  computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
-  filterNonMirroredCashTransactions,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -42,9 +39,16 @@ import {
 import { sanitizeOwnerBackupPayload } from '../../src/utils/loyaltyPrivacy.ts';
 import {
   getLocalIsoDate,
+  getManausMinutesNow,
   isValidIsoDate,
+  minutesToTimeHHMM,
   toStudioIsoDate,
 } from '../../src/utils/scheduling.ts';
+import {
+  normalizePendencyRow,
+  summarizeAdminPendencies,
+  type AdminPendencyRecord,
+} from '../../src/utils/adminPendencies.ts';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -89,9 +93,9 @@ async function fetchAppointmentsResilient(
     .limit(limit);
 
   if (!res1.error) {
-    return (res1.data ?? [])
-      .filter((row) => !(row as Record<string, unknown>).deleted_at)
-      .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
+    return (res1.data ?? []).map((row) =>
+      normalizeAppointmentDbRow(row as Record<string, unknown>),
+    );
   }
 
   let q2 = supabaseAdmin.from('appointments').select('*');
@@ -103,16 +107,15 @@ async function fetchAppointmentsResilient(
     .limit(limit);
 
   if (!res2.error) {
-    return (res2.data ?? [])
-      .filter((row) => !(row as Record<string, unknown>).deleted_at)
-      .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
+    return (res2.data ?? []).map((row) =>
+      normalizeAppointmentDbRow(row as Record<string, unknown>),
+    );
   }
 
   let q3 = supabaseAdmin.from('appointments').select('*');
   if (options.clientId) q3 = q3.eq('client_id', options.clientId);
   const res3 = await q3.limit(limit);
   return (res3.data ?? [])
-    .filter((row) => !(row as Record<string, unknown>).deleted_at)
     .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>))
     .filter((row) => !options.dateIso || row.scheduled_date === options.dateIso)
     .sort((a, b) => {
@@ -173,898 +176,6 @@ async function completeAppointmentOnPaymentOrReceipt(
   });
 
   return true;
-}
-
-function getCurrentTimeHHMMManaus(now: Date = new Date()): string {
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'America/Manaus',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).formatToParts(now);
-    const hour = parts.find((p) => p.type === 'hour')?.value ?? '00';
-    const minute = parts.find((p) => p.type === 'minute')?.value ?? '00';
-    return `${hour}:${minute}`;
-  } catch {
-    return '23:59';
-  }
-}
-
-function formatDateBrSimple(iso: string | null | undefined): string {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '';
-  const [y, m, d] = iso.slice(0, 10).split('-');
-  return `${d}/${m}/${y}`;
-}
-
-async function fetchServiceCategoryMap(
-  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-): Promise<Map<string, string>> {
-  const [servicesRes, categoriesRes] = await Promise.all([
-    supabaseAdmin.from('services').select('id, category_id').limit(300),
-    supabaseAdmin.from('service_categories').select('id, name').limit(100),
-  ]);
-  const catNames = new Map<string, string>(
-    (categoriesRes.data ?? []).map((c) => [String(c.id), String(c.name ?? '')]),
-  );
-  const serviceMap = new Map<string, string>();
-  for (const srv of servicesRes.data ?? []) {
-    const catName = srv.category_id ? catNames.get(String(srv.category_id)) : undefined;
-    if (catName) {
-      serviceMap.set(String(srv.id), catName);
-    }
-  }
-  return serviceMap;
-}
-
-async function invokeUntypedRpc(
-  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-  fn: string,
-  args: Record<string, unknown> = {},
-): Promise<{ data: Record<string, unknown> | null; error: { message?: string } | null }> {
-  const res = await (
-    supabaseAdmin.rpc as unknown as (
-      name: string,
-      params?: Record<string, unknown>,
-    ) => Promise<{ data: unknown; error: { message?: string } | null }>
-  )(fn, args);
-  const data =
-    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
-      ? (res.data as Record<string, unknown>)
-      : null;
-  return { data, error: res.error };
-}
-
-async function syncAndGetPendenciesServer(
-  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-): Promise<Record<string, unknown>> {
-  // Tenta RPC primeiro; se service_role sem auth.uid() retornar forbidden, executa equivalente direto.
-  const rpcRes = await invokeUntypedRpc(supabaseAdmin, 'sync_and_get_admin_pendencies');
-  if (!rpcRes.error && rpcRes.data && rpcRes.data.ok === true) {
-    return rpcRes.data;
-  }
-
-  const now = new Date();
-  const todayIso = getLocalIsoDate(now);
-  const nowHHMM = getCurrentTimeHHMMManaus(now);
-  const nowIso = now.toISOString();
-
-  const [appointments, paymentsRes, profilesRes, preRegRes, serviceCatMap, existingOpenRes] =
-    await Promise.all([
-      fetchAppointmentsResilient(supabaseAdmin, { limit: 600 }),
-      supabaseAdmin
-        .from('payments')
-        .select(
-          'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
-        )
-        .eq('status', 'pending')
-        .limit(400),
-      supabaseAdmin.from('profiles').select('id, full_name, phone').limit(600),
-      supabaseAdmin
-        .from('pre_registered_clients')
-        .select('id, first_name, phone, contact_channel, claimed_user_id')
-        .is('claimed_user_id', null)
-        .limit(300),
-      fetchServiceCategoryMap(supabaseAdmin),
-      supabaseAdmin
-        .from('admin_pendencies' as never)
-        .select('*')
-        .eq('status', 'open')
-        .limit(400),
-    ]);
-
-  const profileMap = new Map(
-    ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
-      safeProfileString(p, 'id'),
-      {
-        full_name: safeProfileString(p, 'full_name') || 'Cliente',
-        phone: safeProfileString(p, 'phone') || null,
-      },
-    ]),
-  );
-
-  const preClientMap = new Map(
-    (preRegRes.data ?? []).map((row) => {
-      const norm = normalizePreRegisteredClientDbRow(row as Record<string, unknown>);
-      return [norm.id, norm] as const;
-    }),
-  );
-
-  const aptMap = new Map(appointments.map((a) => [a.id, a]));
-  const existingOpen = (existingOpenRes.data ?? []) as Record<string, unknown>[];
-  const openServiceAptIds = new Set(
-    existingOpen
-      .filter((p) => p.pendency_type === 'service_closure' && typeof p.appointment_id === 'string')
-      .map((p) => String(p.appointment_id)),
-  );
-  const openPaymentIds = new Set(
-    existingOpen
-      .filter(
-        (p) =>
-          (p.pendency_type === 'deferred_payment_due' || p.pendency_type === 'partial_payment_due') &&
-          typeof p.payment_id === 'string',
-      )
-      .map((p) => String(p.payment_id)),
-  );
-
-  // Passo 1: Atendimentos cujo horário já passou e continuam sem fechamento
-  const overdueClosures: Record<string, unknown>[] = [];
-  for (const apt of appointments) {
-    if (!['confirmed', 'in_progress', 'suspended'].includes(apt.status)) continue;
-    const isPastDate = apt.scheduled_date < todayIso;
-    const isTodayEnded =
-      apt.scheduled_date === todayIso && String(apt.end_time ?? '').slice(0, 5) <= nowHHMM;
-    if (!isPastDate && !isTodayEnded) continue;
-    if (openServiceAptIds.has(apt.id)) continue;
-
-    const cli = apt.client_id ? profileMap.get(apt.client_id) : undefined;
-    const pre = apt.pre_registered_client_id
-      ? preClientMap.get(apt.pre_registered_client_id)
-      : undefined;
-    const clientName = cli?.full_name ?? pre?.first_name ?? 'Cliente';
-    overdueClosures.push({
-      pendency_type: 'service_closure',
-      appointment_id: apt.id,
-      client_id: apt.client_id,
-      pre_client_id: apt.pre_registered_client_id,
-      title: `Fechar atendimento — ${apt.service_name || 'Serviço'}`,
-      description: `${clientName} • ${formatDateBrSimple(apt.scheduled_date)} às ${String(apt.start_time ?? '').slice(0, 5)}`,
-      amount_due: Number(apt.price) || 0,
-      due_date: apt.scheduled_date,
-    });
-  }
-
-  if (overdueClosures.length > 0) {
-    await supabaseAdmin
-      .from('admin_pendencies' as never)
-      .upsert(overdueClosures as never, { onConflict: 'appointment_id', ignoreDuplicates: true } as never)
-      .then(async (res) => {
-        if (res.error) {
-          for (const row of overdueClosures) {
-            await supabaseAdmin.from('admin_pendencies' as never).insert(row as never);
-          }
-        }
-      });
-  }
-
-  // Passo 2: Pagamentos em outra data / parciais vencidos
-  const pendingRows = (paymentsRes.data ?? []) as Record<string, unknown>[];
-  const overduePaymentPendencies: Record<string, unknown>[] = [];
-  for (const pay of pendingRows) {
-    const payId = safeProfileString(pay, 'id');
-    const dueDate = safeProfileString(pay, 'due_date');
-    const amountPending = Number(pay.amount_pending) || 0;
-    if (!payId || !dueDate || amountPending <= 0 || dueDate >= todayIso) continue;
-    if (openPaymentIds.has(payId)) continue;
-
-    const cliId = safeProfileString(pay, 'client_id') || null;
-    const preId = safeProfileString(pay, 'pre_client_id') || null;
-    const cli = cliId ? profileMap.get(cliId) : undefined;
-    const pre = preId ? preClientMap.get(preId) : undefined;
-    const clientName = cli?.full_name ?? pre?.first_name ?? 'Cliente';
-    const isPartial = pay.payment_type === 'partial';
-
-    overduePaymentPendencies.push({
-      pendency_type: isPartial ? 'partial_payment_due' : 'deferred_payment_due',
-      appointment_id: safeProfileString(pay, 'appointment_id') || null,
-      payment_id: payId,
-      client_id: cliId,
-      pre_client_id: preId,
-      title: isPartial ? 'Receber saldo restante' : 'Receber pagamento em outra data',
-      description: `${clientName} • venceu em ${formatDateBrSimple(dueDate)} • R$ ${amountPending.toFixed(2).replace('.', ',')}`,
-      amount_due: amountPending,
-      due_date: dueDate,
-    });
-  }
-
-  if (overduePaymentPendencies.length > 0) {
-    for (const row of overduePaymentPendencies) {
-      await supabaseAdmin.from('admin_pendencies' as never).insert(row as never);
-    }
-  }
-
-  // Passo 3: Auto-resolve pendências obsoletas (atendimento já fechado ou pagamento quitado/reagendado para o futuro)
-  const paymentMap = new Map(pendingRows.map((p) => [safeProfileString(p, 'id'), p]));
-  const staleIds: string[] = [];
-  for (const p of existingOpen) {
-    const pid = safeProfileString(p, 'id');
-    if (p.pendency_type === 'service_closure' && typeof p.appointment_id === 'string') {
-      const apt = aptMap.get(p.appointment_id);
-      if (apt && !['confirmed', 'in_progress', 'suspended'].includes(apt.status)) {
-        staleIds.push(pid);
-      }
-    } else if (
-      (p.pendency_type === 'deferred_payment_due' || p.pendency_type === 'partial_payment_due') &&
-      typeof p.payment_id === 'string'
-    ) {
-      const pay = paymentMap.get(p.payment_id);
-      const payDue = pay ? safeProfileString(pay, 'due_date') : '';
-      if (!pay || Number(pay.amount_pending || 0) <= 0 || (payDue && payDue >= todayIso)) {
-        staleIds.push(pid);
-      }
-    }
-  }
-  if (staleIds.length > 0) {
-    await supabaseAdmin
-      .from('admin_pendencies' as never)
-      .update({ status: 'resolved', resolved_at: nowIso, updated_at: nowIso } as never)
-      .in('id', staleIds);
-  }
-
-  // Passo 4: Recarrega todas as pendências abertas
-  const { data: openRows } = await supabaseAdmin
-    .from('admin_pendencies' as never)
-    .select('*')
-    .eq('status', 'open')
-    .order('due_date', { ascending: true });
-
-  const mappedOpen = ((openRows ?? []) as Record<string, unknown>[]).map((p) => {
-    const aptId = safeProfileString(p, 'appointment_id') || null;
-    const payId = safeProfileString(p, 'payment_id') || null;
-    const cliId = safeProfileString(p, 'client_id') || null;
-    const preId = safeProfileString(p, 'pre_client_id') || null;
-    const apt = aptId ? aptMap.get(aptId) : undefined;
-    const pay = payId ? paymentMap.get(payId) : undefined;
-    const cli = cliId ? profileMap.get(cliId) : undefined;
-    const pre = preId ? preClientMap.get(preId) : undefined;
-    const snoozedUntil = safeProfileString(p, 'snoozed_until') || null;
-    const isReady = !snoozedUntil || snoozedUntil <= nowIso;
-
-    return {
-      is_ready: isReady,
-      item: {
-        id: safeProfileString(p, 'id'),
-        pendency_type: safeProfileString(p, 'pendency_type') || 'service_closure',
-        title: safeProfileString(p, 'title') || 'Pendência',
-        description: safeProfileString(p, 'description') || '',
-        amount_due: Number(p.amount_due) || 0,
-        due_date: safeProfileString(p, 'due_date') || null,
-        snoozed_until: snoozedUntil,
-        snooze_count: Number(p.snooze_count) || 0,
-        appointment_id: aptId,
-        payment_id: payId,
-        client_name: cli?.full_name ?? pre?.first_name ?? 'Cliente não identificado',
-        client_type: cliId ? 'registered' : preId ? 'pre_registered' : 'unknown',
-        contact_channel: preId ? pre?.contact_channel ?? 'whatsapp' : 'whatsapp',
-        client_phone: cli?.phone ?? pre?.phone ?? null,
-        service_name: apt?.service_name || 'Serviço',
-        service_category:
-          (apt?.service_id ? serviceCatMap.get(apt.service_id) : undefined) ?? 'Sem categoria',
-        appointment_date: apt?.scheduled_date ?? (pay ? safeProfileString(pay, 'due_date') || null : null),
-        start_time: apt?.start_time ?? null,
-      },
-    };
-  });
-
-  const dueAlerts = mappedOpen.filter((x) => x.is_ready).map((x) => x.item);
-  const allOpenPendencies = mappedOpen.map((x) => x.item);
-
-  const upcomingDeferredPayments = pendingRows
-    .filter((pay) => {
-      const amountPending = Number(pay.amount_pending) || 0;
-      const dueDate = safeProfileString(pay, 'due_date');
-      return amountPending > 0 && (!dueDate || dueDate >= todayIso);
-    })
-    .sort((a, b) => safeProfileString(a, 'due_date').localeCompare(safeProfileString(b, 'due_date')))
-    .map((pay) => {
-      const aptId = safeProfileString(pay, 'appointment_id') || null;
-      const cliId = safeProfileString(pay, 'client_id') || null;
-      const preId = safeProfileString(pay, 'pre_client_id') || null;
-      const apt = aptId ? aptMap.get(aptId) : undefined;
-      const cli = cliId ? profileMap.get(cliId) : undefined;
-      const pre = preId ? preClientMap.get(preId) : undefined;
-      return {
-        payment_id: safeProfileString(pay, 'id'),
-        appointment_id: aptId,
-        client_name: cli?.full_name ?? pre?.first_name ?? 'Cliente não identificado',
-        client_type: cliId ? 'registered' : preId ? 'pre_registered' : 'unknown',
-        contact_channel: preId ? pre?.contact_channel ?? 'whatsapp' : 'whatsapp',
-        client_phone: cli?.phone ?? pre?.phone ?? null,
-        service_name: apt?.service_name || 'Serviço',
-        service_category:
-          (apt?.service_id ? serviceCatMap.get(apt.service_id) : undefined) ?? 'Sem categoria',
-        amount_pending: Number(pay.amount_pending) || 0,
-        due_date: safeProfileString(pay, 'due_date') || null,
-        payment_type: safeProfileString(pay, 'payment_type') || 'deferred',
-      };
-    });
-
-  const totalPendingAmount = roundMoney(
-    allOpenPendencies.reduce((acc, item) => acc + item.amount_due, 0) +
-      upcomingDeferredPayments.reduce((acc, item) => acc + item.amount_pending, 0),
-  );
-
-  return {
-    ok: true,
-    timezone: 'America/Manaus',
-    generated_at: nowIso,
-    due_alerts: dueAlerts,
-    all_open_pendencies: allOpenPendencies,
-    upcoming_deferred_payments: upcomingDeferredPayments,
-    totals: {
-      due_alerts_count: dueAlerts.length,
-      total_open_count: allOpenPendencies.length,
-      total_pending_amount: totalPendingAmount,
-    },
-  };
-}
-
-async function resolveServicePendencyServer(
-  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-  actorId: string,
-  params: {
-    readonly appointmentId: string;
-    readonly finalStatus: 'completed' | 'no_show' | 'cancelled_by_admin';
-    readonly paymentMode: 'pay_now' | 'pay_later' | 'none';
-    readonly paymentMethod: PaymentMethod | null;
-    readonly paymentType: PaymentType;
-    readonly amountPaid: number | null;
-    readonly dueDate: string | null;
-    readonly notes: string | null;
-  },
-): Promise<{ ok: boolean; status: number; payload: Record<string, unknown> }> {
-  const rpcRes = await invokeUntypedRpc(supabaseAdmin, 'admin_resolve_service_pendency', {
-    p_appointment_id: params.appointmentId,
-    p_final_status: params.finalStatus,
-    p_payment_mode: params.paymentMode,
-    p_payment_method: params.paymentMethod,
-    p_payment_type: params.paymentType,
-    p_amount_paid: params.amountPaid,
-    p_due_date: params.dueDate,
-    p_notes: params.notes,
-  });
-
-  if (!rpcRes.error && rpcRes.data && rpcRes.data.ok === true) {
-    return { ok: true, status: 200, payload: rpcRes.data };
-  }
-  if (rpcRes.data && rpcRes.data.ok === false && rpcRes.data.code !== 'forbidden') {
-    return { ok: false, status: 400, payload: rpcRes.data };
-  }
-
-  // Fallback service_role quando auth.uid() é nulo
-  const { data: aptRaw } = await supabaseAdmin
-    .from('appointments')
-    .select('*')
-    .eq('id', params.appointmentId)
-    .maybeSingle();
-
-  if (!aptRaw) {
-    return { ok: false, status: 404, payload: { error: 'Atendimento não encontrado.' } };
-  }
-
-  const apt = normalizeAppointmentDbRow(aptRaw as Record<string, unknown>);
-  const totalPrice = roundMoney(Number(apt.price) || 0);
-  let clientName = 'Cliente';
-  let clientPhone: string | null = null;
-  let contactChannel: 'whatsapp' | 'instagram' = 'whatsapp';
-  const clientType = apt.pre_registered_client_id ? 'pre_registered' : 'registered';
-
-  if (apt.client_id) {
-    const { data: prof } = await supabaseAdmin
-      .from('profiles')
-      .select('full_name, phone')
-      .eq('id', apt.client_id)
-      .maybeSingle();
-    clientName = prof?.full_name ?? 'Cliente';
-    clientPhone = prof?.phone ?? null;
-  } else if (apt.pre_registered_client_id) {
-    const { data: pre } = await supabaseAdmin
-      .from('pre_registered_clients')
-      .select('first_name, phone, contact_channel')
-      .eq('id', apt.pre_registered_client_id)
-      .maybeSingle();
-    clientName = pre?.first_name ?? 'Cliente';
-    clientPhone = pre?.phone ?? null;
-    contactChannel = pre?.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
-  }
-
-  const catMap = await fetchServiceCategoryMap(supabaseAdmin);
-  const serviceCategory =
-    (apt.service_id ? catMap.get(apt.service_id) : undefined) ?? 'Sem categoria';
-
-  let paid = 0;
-  let pending = 0;
-  let paymentId: string | null = null;
-  let receipt: Record<string, unknown> | null = null;
-  const nowIso = new Date().toISOString();
-  const todayIso = getLocalIsoDate(new Date());
-
-  if (params.finalStatus === 'no_show' || params.finalStatus === 'cancelled_by_admin') {
-    const { error: updErr } = await supabaseAdmin
-      .from('appointments')
-      .update({
-        status: params.finalStatus,
-        payment_status: 'not_applicable',
-        ...(params.notes ? { cancellation_reason: params.notes } : {}),
-        updated_at: nowIso,
-      } as never)
-      .eq('id', apt.id);
-    if (updErr) {
-      return { ok: false, status: 500, payload: { error: updErr.message } };
-    }
-  } else if (params.paymentMode === 'pay_now') {
-    if (!params.paymentMethod || !ALLOWED_METHODS.includes(params.paymentMethod)) {
-      return {
-        ok: false,
-        status: 400,
-        payload: { error: 'Informe a forma de pagamento: Dinheiro, Pix ou Cartão.' },
-      };
-    }
-
-    const inputPaid =
-      params.amountPaid !== null && Number.isFinite(params.amountPaid)
-        ? roundMoney(params.amountPaid)
-        : totalPrice;
-    paid = Math.min(totalPrice > 0 ? totalPrice : inputPaid, Math.max(0, inputPaid));
-    pending = Math.max(0, roundMoney(totalPrice - paid));
-    const resolvedType: PaymentType = pending === 0 ? 'full' : 'partial';
-
-    const { data: createdPay, error: payErr } = await supabaseAdmin
-      .from('payments')
-      .insert({
-        appointment_id: apt.id,
-        client_id: apt.client_id,
-        pre_client_id: apt.pre_registered_client_id,
-        method: params.paymentMethod,
-        payment_type: resolvedType,
-        status: pending === 0 ? 'paid' : 'pending',
-        amount_paid: paid,
-        amount_pending: pending,
-        notes: params.notes || null,
-        due_date: pending > 0 ? params.dueDate : null,
-        paid_at: paid > 0 ? nowIso : null,
-      } as never)
-      .select('id')
-      .single();
-
-    if (payErr || !createdPay) {
-      return {
-        ok: false,
-        status: 500,
-        payload: { error: payErr?.message || 'Não foi possível registrar o pagamento.' },
-      };
-    }
-    paymentId = createdPay.id;
-
-    if (paid > 0) {
-      await supabaseAdmin.from('cash_transactions').insert({
-        type: 'income',
-        category: 'Atendimento',
-        description: `${apt.service_name || 'Serviço'} • ${clientName}`,
-        amount: paid,
-        transaction_date: todayIso,
-        created_by: actorId,
-      });
-    }
-
-    const receiptRpc = await invokeUntypedRpc(supabaseAdmin, 'issue_payment_receipt', {
-      p_payment_id: paymentId,
-    });
-    receipt = receiptRpc.data;
-
-    await supabaseAdmin
-      .from('appointments')
-      .update({
-        status: 'completed',
-        payment_status: pending === 0 ? 'paid' : 'partial',
-        payment_due_date: pending > 0 ? params.dueDate : null,
-        updated_at: nowIso,
-      } as never)
-      .eq('id', apt.id);
-  } else if (params.paymentMode === 'pay_later') {
-    if (!params.dueDate || !isValidIsoDate(params.dueDate)) {
-      return {
-        ok: false,
-        status: 400,
-        payload: { error: 'Informe a data combinada para o pagamento.' },
-      };
-    }
-    pending = totalPrice;
-
-    const { data: createdPay, error: payErr } = await supabaseAdmin
-      .from('payments')
-      .insert({
-        appointment_id: apt.id,
-        client_id: apt.client_id,
-        pre_client_id: apt.pre_registered_client_id,
-        method: null,
-        payment_type: 'deferred',
-        status: 'pending',
-        amount_paid: 0,
-        amount_pending: pending,
-        notes: params.notes || null,
-        due_date: params.dueDate,
-        paid_at: null,
-      } as never)
-      .select('id')
-      .single();
-
-    if (payErr || !createdPay) {
-      return {
-        ok: false,
-        status: 500,
-        payload: { error: payErr?.message || 'Não foi possível registrar o pagamento em outra data.' },
-      };
-    }
-    paymentId = createdPay.id;
-
-    await supabaseAdmin
-      .from('appointments')
-      .update({
-        status: 'completed',
-        payment_status: 'deferred',
-        payment_due_date: params.dueDate,
-        updated_at: nowIso,
-      } as never)
-      .eq('id', apt.id);
-
-    if (params.dueDate < todayIso) {
-      await supabaseAdmin.from('admin_pendencies' as never).insert({
-        pendency_type: 'deferred_payment_due',
-        appointment_id: apt.id,
-        payment_id: paymentId,
-        client_id: apt.client_id,
-        pre_client_id: apt.pre_registered_client_id,
-        title: 'Receber pagamento em outra data',
-        description: `${clientName} • venceu em ${formatDateBrSimple(params.dueDate)}`,
-        amount_due: pending,
-        due_date: params.dueDate,
-      } as never);
-    }
-  } else {
-    return {
-      ok: false,
-      status: 400,
-      payload: { error: 'Atendimento concluído exige pagamento imediato ou em outra data.' },
-    };
-  }
-
-  await supabaseAdmin
-    .from('admin_pendencies' as never)
-    .update({
-      status: 'resolved',
-      resolved_at: nowIso,
-      resolved_by: actorId,
-      updated_at: nowIso,
-    } as never)
-    .eq('appointment_id', apt.id)
-    .eq('pendency_type', 'service_closure')
-    .eq('status', 'open');
-
-  const { data: settings } = await supabaseAdmin
-    .from('business_settings')
-    .select('phone_whatsapp')
-    .order('updated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  return {
-    ok: true,
-    status: 200,
-    payload: {
-      ok: true,
-      appointment_id: apt.id,
-      status: params.finalStatus,
-      payment_status:
-        params.finalStatus === 'completed' && params.paymentMode === 'pay_now'
-          ? pending === 0
-            ? 'paid'
-            : 'partial'
-          : params.finalStatus === 'completed' && params.paymentMode === 'pay_later'
-            ? 'deferred'
-            : 'not_applicable',
-      payment_id: paymentId,
-      receipt,
-      client_type: clientType,
-      contact_channel: contactChannel,
-      client_name: clientName,
-      client_phone: clientPhone,
-      service_name: apt.service_name || 'Serviço',
-      service_category: serviceCategory,
-      appointment_date: apt.scheduled_date,
-      start_time: apt.start_time,
-      amount_paid: paid,
-      amount_pending: pending,
-      due_date: params.dueDate,
-      studio_whatsapp: settings?.phone_whatsapp ?? null,
-    },
-  };
-}
-
-async function settleDeferredPaymentServer(
-  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-  actorId: string,
-  params: {
-    readonly paymentId: string;
-    readonly action: 'pay' | 'reschedule_date';
-    readonly paymentMethod: PaymentMethod | null;
-    readonly amountPaid: number | null;
-    readonly newDueDate: string | null;
-    readonly notes: string | null;
-  },
-): Promise<{ ok: boolean; status: number; payload: Record<string, unknown> }> {
-  const rpcRes = await invokeUntypedRpc(supabaseAdmin, 'admin_settle_deferred_payment', {
-    p_payment_id: params.paymentId,
-    p_action: params.action,
-    p_payment_method: params.paymentMethod,
-    p_amount_paid: params.amountPaid,
-    p_new_due_date: params.newDueDate,
-    p_notes: params.notes,
-  });
-
-  if (!rpcRes.error && rpcRes.data && rpcRes.data.ok === true) {
-    return { ok: true, status: 200, payload: rpcRes.data };
-  }
-  if (rpcRes.data && rpcRes.data.ok === false && rpcRes.data.code !== 'forbidden') {
-    return { ok: false, status: 400, payload: rpcRes.data };
-  }
-
-  const { data: payRaw } = await supabaseAdmin
-    .from('payments')
-    .select('*')
-    .eq('id', params.paymentId)
-    .maybeSingle();
-
-  if (!payRaw) {
-    return { ok: false, status: 404, payload: { error: 'Pagamento não encontrado.' } };
-  }
-
-  const paymentRow = payRaw as Record<string, unknown>;
-  const appointmentId = safeProfileString(paymentRow, 'appointment_id') || null;
-  const clientId = safeProfileString(paymentRow, 'client_id') || null;
-  const preClientId = safeProfileString(paymentRow, 'pre_client_id') || null;
-
-  let apt: ReturnType<typeof normalizeAppointmentDbRow> | null = null;
-  if (appointmentId) {
-    const { data: aptRaw } = await supabaseAdmin
-      .from('appointments')
-      .select('*')
-      .eq('id', appointmentId)
-      .maybeSingle();
-    if (aptRaw) apt = normalizeAppointmentDbRow(aptRaw as Record<string, unknown>);
-  }
-
-  let clientName = 'Cliente';
-  let clientPhone: string | null = null;
-  let contactChannel: 'whatsapp' | 'instagram' = 'whatsapp';
-  const clientType = preClientId ? 'pre_registered' : 'registered';
-
-  if (clientId) {
-    const { data: prof } = await supabaseAdmin
-      .from('profiles')
-      .select('full_name, phone')
-      .eq('id', clientId)
-      .maybeSingle();
-    clientName = prof?.full_name ?? 'Cliente';
-    clientPhone = prof?.phone ?? null;
-  } else if (preClientId) {
-    const { data: pre } = await supabaseAdmin
-      .from('pre_registered_clients')
-      .select('first_name, phone, contact_channel')
-      .eq('id', preClientId)
-      .maybeSingle();
-    clientName = pre?.first_name ?? 'Cliente';
-    clientPhone = pre?.phone ?? null;
-    contactChannel = pre?.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
-  }
-
-  const catMap = await fetchServiceCategoryMap(supabaseAdmin);
-  const serviceCategory =
-    (apt?.service_id ? catMap.get(apt.service_id) : undefined) ?? 'Sem categoria';
-
-  const nowIso = new Date().toISOString();
-  const todayIso = getLocalIsoDate(new Date());
-  let receipt: Record<string, unknown> | null = null;
-  let updatedPay: Record<string, unknown> = paymentRow;
-
-  if (params.action === 'pay') {
-    if (!params.paymentMethod || !ALLOWED_METHODS.includes(params.paymentMethod)) {
-      return {
-        ok: false,
-        status: 400,
-        payload: { error: 'Informe a forma de pagamento: Dinheiro, Pix ou Cartão.' },
-      };
-    }
-
-    const currentPaid = Number(paymentRow.amount_paid) || 0;
-    const currentPending = Number(paymentRow.amount_pending) || 0;
-    const newPaid = Math.max(
-      0,
-      roundMoney(params.amountPaid !== null ? params.amountPaid : currentPending),
-    );
-    const remaining = Math.max(0, roundMoney(currentPending - newPaid));
-    const currentDueDate = safeProfileString(paymentRow, 'due_date') || null;
-    const nextDueDate = remaining === 0 ? currentDueDate : params.newDueDate || currentDueDate;
-
-    const { data: upd, error: updErr } = await supabaseAdmin
-      .from('payments')
-      .update({
-        amount_paid: roundMoney(currentPaid + newPaid),
-        amount_pending: remaining,
-        status: remaining === 0 ? 'paid' : 'pending',
-        method: params.paymentMethod,
-        due_date: nextDueDate,
-        notes: params.notes || (paymentRow.notes as string | null) || null,
-        paid_at: newPaid > 0 ? nowIso : (paymentRow.paid_at as string | null) ?? null,
-      } as never)
-      .eq('id', params.paymentId)
-      .select('*')
-      .single();
-
-    if (updErr || !upd) {
-      return {
-        ok: false,
-        status: 500,
-        payload: { error: updErr?.message || 'Não foi possível liquidar o pagamento.' },
-      };
-    }
-    updatedPay = upd as Record<string, unknown>;
-
-    if (newPaid > 0) {
-      await supabaseAdmin.from('cash_transactions').insert({
-        type: 'income',
-        category: 'Atendimento',
-        description: `Recebimento • ${clientName}`,
-        amount: newPaid,
-        transaction_date: todayIso,
-        created_by: actorId,
-      });
-    }
-
-    if (appointmentId) {
-      await supabaseAdmin
-        .from('appointments')
-        .update({
-          payment_status: remaining === 0 ? 'paid' : 'partial',
-          payment_due_date: remaining === 0 ? null : nextDueDate,
-          updated_at: nowIso,
-        } as never)
-        .eq('id', appointmentId);
-    }
-
-    if (remaining === 0) {
-      await supabaseAdmin
-        .from('admin_pendencies' as never)
-        .update({
-          status: 'resolved',
-          resolved_at: nowIso,
-          resolved_by: actorId,
-          updated_at: nowIso,
-        } as never)
-        .eq('payment_id', params.paymentId)
-        .eq('status', 'open');
-    } else {
-      await supabaseAdmin
-        .from('admin_pendencies' as never)
-        .update({
-          amount_due: remaining,
-          due_date: nextDueDate,
-          updated_at: nowIso,
-        } as never)
-        .eq('payment_id', params.paymentId)
-        .eq('status', 'open');
-    }
-
-    const receiptRpc = await invokeUntypedRpc(supabaseAdmin, 'issue_payment_receipt', {
-      p_payment_id: params.paymentId,
-    });
-    receipt = receiptRpc.data;
-  } else {
-    if (!params.newDueDate || !isValidIsoDate(params.newDueDate)) {
-      return {
-        ok: false,
-        status: 400,
-        payload: { error: 'Informe a nova data para o pagamento.' },
-      };
-    }
-
-    const { data: upd, error: updErr } = await supabaseAdmin
-      .from('payments')
-      .update({
-        due_date: params.newDueDate,
-        notes: params.notes || (paymentRow.notes as string | null) || null,
-      } as never)
-      .eq('id', params.paymentId)
-      .select('*')
-      .single();
-
-    if (updErr || !upd) {
-      return {
-        ok: false,
-        status: 500,
-        payload: { error: updErr?.message || 'Não foi possível reagendar a data do pagamento.' },
-      };
-    }
-    updatedPay = upd as Record<string, unknown>;
-
-    if (appointmentId) {
-      await supabaseAdmin
-        .from('appointments')
-        .update({
-          payment_due_date: params.newDueDate,
-          updated_at: nowIso,
-        } as never)
-        .eq('id', appointmentId);
-    }
-
-    if (params.newDueDate >= todayIso) {
-      await supabaseAdmin
-        .from('admin_pendencies' as never)
-        .update({
-          status: 'resolved',
-          resolved_at: nowIso,
-          resolved_by: actorId,
-          updated_at: nowIso,
-        } as never)
-        .eq('payment_id', params.paymentId)
-        .eq('status', 'open');
-    } else {
-      await supabaseAdmin
-        .from('admin_pendencies' as never)
-        .update({
-          due_date: params.newDueDate,
-          snoozed_until: null,
-          updated_at: nowIso,
-        } as never)
-        .eq('payment_id', params.paymentId)
-        .eq('status', 'open');
-    }
-  }
-
-  const { data: settings } = await supabaseAdmin
-    .from('business_settings')
-    .select('phone_whatsapp')
-    .order('updated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  return {
-    ok: true,
-    status: 200,
-    payload: {
-      ok: true,
-      action: params.action,
-      payment_id: params.paymentId,
-      appointment_id: appointmentId,
-      status: updatedPay.status,
-      payment_type: updatedPay.payment_type,
-      method: updatedPay.method,
-      amount_paid: Number(updatedPay.amount_paid) || 0,
-      amount_pending: Number(updatedPay.amount_pending) || 0,
-      due_date: updatedPay.due_date ?? null,
-      paid_at: updatedPay.paid_at ?? null,
-      receipt,
-      client_type: clientType,
-      contact_channel: contactChannel,
-      client_name: clientName,
-      client_phone: clientPhone,
-      service_name: apt?.service_name || 'Serviço',
-      service_category: serviceCategory,
-      appointment_date: apt?.scheduled_date ?? null,
-      start_time: apt?.start_time ?? null,
-      studio_whatsapp: settings?.phone_whatsapp ?? null,
-    },
-  };
 }
 
 /**
@@ -1131,13 +242,6 @@ async function handleAdminFinance(
     const todayIso = getLocalIsoDate(now);
     const weekRange = getCurrentWeekRangeIso(now);
 
-    // 0. Monitor de Pendências de Atendimentos & Pagamentos em Outra Data
-    if (resource === 'pendencies') {
-      const pendenciesPayload = await syncAndGetPendenciesServer(supabaseAdmin);
-      res.status(200).json(pendenciesPayload);
-      return;
-    }
-
     // 1. Dashboard Executivo Consolidado
     if (resource === 'dashboard' || resource === '') {
       const [
@@ -1160,9 +264,9 @@ async function handleAdminFinance(
           .select(
             'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
           )
-          // Pagamentos recebidos na semana + pagamentos pendentes ou quitados sem paid_at
+          // Pagamentos recebidos na semana + pagamentos em outra data ainda abertos
           .or(
-            `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending),and(paid_at.is.null,status.eq.paid)`,
+            `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending)`,
           )
           .order('paid_at', { ascending: false, nullsFirst: false })
           .limit(300),
@@ -1304,12 +408,8 @@ async function handleAdminFinance(
       for (const pay of payments) {
         if (pay.status === 'refunded') continue;
 
-        // Receita: dinheiro recebido (paid_at ou fallback seguro se quitado com due_date).
-        const payIso = pay.paidAt
-          ? toIsoDateOnly(pay.paidAt)
-          : pay.status === 'paid' && pay.dueDate
-            ? toIsoDateOnly(pay.dueDate)
-            : '';
+        // Receita: só dinheiro que realmente entrou (paid_at preenchido).
+        const payIso = pay.paidAt ? toIsoDateOnly(pay.paidAt) : '';
         if (payIso && pay.amountPaid > 0) {
           const isToday = payIso === todayIso;
           const inWeek = payIso >= weekRange.startIso && payIso <= weekRange.endIso;
@@ -1334,46 +434,17 @@ async function handleAdminFinance(
         }
       }
 
-      const rawCashForDedup = (cashRes.data ?? []).map((tx) => ({
-        id: tx.id,
-        type: tx.type as CashTransactionType,
-        category: tx.category,
-        description: tx.description,
-        amount: Number(tx.amount) || 0,
-        transactionDate: tx.transaction_date,
-      }));
-      const dedupedCash = filterNonMirroredCashTransactions(
-        rawCashForDedup,
-        payments.map((p) => {
-          const linked = p.appointmentId
-            ? normalizedAppointments.find((a) => a.id === p.appointmentId)
-            : undefined;
-          const cli = p.clientId ? profileMap.get(p.clientId) : undefined;
-          const pre = linked?.pre_registered_client_id
-            ? preClientMap.get(linked.pre_registered_client_id)
-            : undefined;
-          return {
-            id: p.id,
-            status: p.status,
-            amountPaid: p.amountPaid,
-            paidAt: p.paidAt,
-            clientName: cli?.full_name ?? pre?.first_name ?? 'Cliente',
-            serviceName: linked?.service_name ?? 'Atendimento',
-          };
-        }),
-      );
-
       let todayCashIncome = 0;
       let todayCashExpense = 0;
       let weekCashIncome = 0;
       let weekCashExpense = 0;
 
-      for (const tx of dedupedCash) {
+      for (const tx of cashRes.data ?? []) {
         const amount = Number(tx.amount) || 0;
-        const isToday = tx.transactionDate === todayIso;
+        const isToday = tx.transaction_date === todayIso;
         const inWeek =
-          tx.transactionDate >= weekRange.startIso &&
-          tx.transactionDate <= weekRange.endIso;
+          tx.transaction_date >= weekRange.startIso &&
+          tx.transaction_date <= weekRange.endIso;
         if (tx.type === 'income') {
           if (inWeek) weekCashIncome += amount;
           if (isToday) todayCashIncome += amount;
@@ -1570,10 +641,10 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('payments')
             .select(
-              'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
+              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
             )
             .eq('client_id', clientId)
-            .order('paid_at', { ascending: false, nullsFirst: false })
+            .order('paid_at', { ascending: false })
             .limit(150),
           supabaseAdmin
             .from('client_notes')
@@ -1609,18 +680,16 @@ async function handleAdminFinance(
           id: p.id,
           appointmentId: p.appointment_id,
           clientId: p.client_id,
-          preClientId: p.pre_client_id ?? null,
           clientName: profileFullName,
           serviceName: linked?.service_name ?? 'Atendimento',
           bookingCode: linked?.booking_code ?? null,
-          method: (p.method ?? null) as PaymentMethod | null,
+          method: p.method as PaymentMethod,
           paymentType: p.payment_type as PaymentType,
           status: p.status as PaymentStatus,
           amountPaid: Number(p.amount_paid) || 0,
           amountPending: Number(p.amount_pending) || 0,
           notes: p.notes ?? '',
-          paidAt: p.paid_at ?? null,
-          dueDate: p.due_date ?? null,
+          paidAt: p.paid_at,
         };
       });
 
@@ -1659,7 +728,7 @@ async function handleAdminFinance(
       const requestedDate = readQueryParam(req, 'date').trim();
       const targetDate = isValidIsoDate(requestedDate) ? requestedDate : todayIso;
 
-      const [cashRes, paymentsRes, normalizedApts, profilesRes, preRegRes, serviceCatMap] =
+      const [cashRes, paymentsRes, normalizedApts, profilesRes, preRegRes] =
         await Promise.all([
           supabaseAdmin
             .from('cash_transactions')
@@ -1668,36 +737,24 @@ async function handleAdminFinance(
             )
             .order('transaction_date', { ascending: false })
             .order('created_at', { ascending: false })
-            .limit(1000),
+            .limit(200),
           supabaseAdmin
             .from('payments')
             .select(
-              'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
+              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
             .order('paid_at', { ascending: false, nullsFirst: false })
-            .limit(1000),
-          fetchAppointmentsResilient(supabaseAdmin, { limit: 1000 }),
+            .limit(200),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 150 }),
           supabaseAdmin
             .from('profiles')
             .select('*')
-            .limit(1000),
+            .limit(500),
           supabaseAdmin
             .from('pre_registered_clients')
             .select('*')
-            .limit(500),
-          fetchServiceCategoryMap(supabaseAdmin),
+            .limit(150),
         ]);
-
-      if (cashRes.error || paymentsRes.error) {
-        console.error(
-          '[api/admin/finance] Falha ao consultar fluxo de caixa:',
-          cashRes.error ?? paymentsRes.error,
-        );
-        res.status(500).json({
-          error: 'Não foi possível sincronizar os lançamentos do Livro Caixa.',
-        });
-        return;
-      }
 
       const profileMap = new Map(
         ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
@@ -1724,7 +781,6 @@ async function handleAdminFinance(
           : undefined;
         return {
           ...norm,
-          service_category: norm.service_id ? serviceCatMap.get(norm.service_id) ?? null : null,
           client_name: cli?.full_name ?? pre?.first_name ?? 'Cliente',
           client_phone: cli?.phone ?? pre?.phone ?? '',
         };
@@ -1747,20 +803,14 @@ async function handleAdminFinance(
       const payments: PaymentRecord[] = (paymentsRes.data ?? []).map((p) => {
         const linked = p.appointment_id ? aptMap.get(p.appointment_id) : undefined;
         const cli = p.client_id ? profileMap.get(p.client_id) : undefined;
-        const preId = (p as { pre_client_id?: string | null }).pre_client_id ?? null;
-        const pre = preId ? preClientMap.get(preId) : undefined;
         return {
           id: p.id,
           appointmentId: p.appointment_id,
           clientId: p.client_id,
-          preClientId: preId,
-          clientName: cli?.full_name ?? pre?.first_name ?? linked?.client_name ?? 'Cliente',
-          clientPhone: cli?.phone ?? pre?.phone ?? linked?.client_phone ?? null,
-          contactChannel: pre ? pre.contact_channel : 'whatsapp',
+          clientName: cli?.full_name ?? linked?.client_name ?? 'Cliente',
           serviceName: linked?.service_name ?? 'Atendimento',
-          serviceCategory: linked?.service_category ?? null,
           bookingCode: linked?.booking_code ?? null,
-          method: (p.method ?? null) as PaymentMethod | null,
+          method: p.method as PaymentMethod,
           paymentType: p.payment_type as PaymentType,
           status: p.status as PaymentStatus,
           amountPaid: Number(p.amount_paid) || 0,
@@ -1776,18 +826,11 @@ async function handleAdminFinance(
         payments,
         targetDate,
       );
-      const overallSummary = computeConsolidatedCashSummary(
-        transactions,
-        payments,
-      );
-      const forecastSummary = computeForecastRevenueSummary(appointments);
 
       res.status(200).json({
         ok: true,
         date: targetDate,
         dailySummary,
-        overallSummary,
-        forecastSummary,
         transactions,
         payments,
         appointments,
@@ -2074,6 +1117,301 @@ async function handleAdminFinance(
       return;
     }
 
+    // 8. Pendências Administrativas (Atendimentos pendentes de baixa + Pagamentos em outra data)
+    if (resource === 'pendencies') {
+      const nowTimeHHMM = minutesToTimeHHMM(getManausMinutesNow(now));
+
+      // Sincroniza pendências de baixa de atendimento vencidos (horário final já passou)
+      const activeApts = await fetchAppointmentsResilient(supabaseAdmin, {
+        limit: 400,
+      });
+      const overdueServiceApts = activeApts.filter((a) => {
+        if (
+          a.status !== 'pending' &&
+          a.status !== 'confirmed' &&
+          a.status !== 'in_progress'
+        ) {
+          return false;
+        }
+        if (!a.scheduled_date) return false;
+        if (a.scheduled_date < todayIso) return true;
+        if (a.scheduled_date === todayIso) {
+          const endHHMM = (a.end_time || a.start_time || '23:59').slice(0, 5);
+          return endHHMM <= nowTimeHHMM;
+        }
+        return false;
+      });
+
+      const [existingPendRes, pendingPaymentsRes, profilesRes, preRegRes, servicesRes, categoriesRes] =
+        await Promise.all([
+          supabaseAdmin
+            .from('admin_pendencies')
+            .select('*')
+            .eq('status', 'open')
+            .limit(300),
+          supabaseAdmin
+            .from('payments')
+            .select(
+              'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
+            )
+            .eq('status', 'pending')
+            .gt('amount_pending', 0)
+            .limit(300),
+          supabaseAdmin
+            .from('profiles')
+            .select('id, full_name, phone')
+            .limit(500),
+          supabaseAdmin
+            .from('pre_registered_clients')
+            .select('*')
+            .limit(250),
+          supabaseAdmin
+            .from('services')
+            .select('id, name, category_id')
+            .limit(200),
+          supabaseAdmin
+            .from('service_categories')
+            .select('id, name')
+            .limit(50),
+        ]);
+
+      const tableMissingCode = String(
+        (existingPendRes.error as { code?: unknown } | null)?.code ?? '',
+      );
+      if (tableMissingCode === '42P01' || tableMissingCode === 'PGRST205') {
+        res.status(200).json({
+          ok: true,
+          dueAlerts: [],
+          allPendencies: [],
+          upcomingDeferredPayments: [],
+          totalPendingAmount: 0,
+          overdueCount: 0,
+          serviceClosureCount: 0,
+          deferredCount: 0,
+        });
+        return;
+      }
+
+      const existingOpen = (existingPendRes.data ?? []) as Record<string, unknown>[];
+      const existingServiceAptIds = new Set(
+        existingOpen
+          .filter((p) => p.pendency_type === 'service_closure' && typeof p.appointment_id === 'string')
+          .map((p) => String(p.appointment_id)),
+      );
+      const existingPaymentIds = new Set(
+        existingOpen
+          .filter(
+            (p) =>
+              (p.pendency_type === 'deferred_payment_due' ||
+                p.pendency_type === 'partial_payment_due') &&
+              typeof p.payment_id === 'string',
+          )
+          .map((p) => String(p.payment_id)),
+      );
+
+      // Cria pendências faltantes de baixa de atendimento
+      const missingServiceInserts = overdueServiceApts
+        .filter((a) => !existingServiceAptIds.has(a.id))
+        .map((a) => ({
+          pendency_type: 'service_closure' as const,
+          appointment_id: a.id,
+          client_id: a.client_id,
+          pre_client_id: a.pre_registered_client_id,
+          title: `Confirmar atendimento: ${a.service_name}`,
+          description: `Atendimento de ${a.scheduled_date} (${a.start_time}–${a.end_time}) aguardando confirmação.`,
+          amount_due: roundMoney(a.price),
+          due_date: a.scheduled_date,
+          status: 'open' as const,
+        }));
+
+      // Cria pendências faltantes de pagamentos vencidos ou vencendo hoje
+      const pendingPayments = (pendingPaymentsRes.data ?? []) as Record<string, unknown>[];
+      const aptById = new Map(activeApts.map((a) => [a.id, a]));
+      const missingPaymentInserts = pendingPayments
+        .filter((pay) => {
+          const id = String(pay.id ?? '');
+          const due = typeof pay.due_date === 'string' ? pay.due_date.slice(0, 10) : '';
+          return id && due && due <= todayIso && !existingPaymentIds.has(id);
+        })
+        .map((pay) => {
+          const aptId = typeof pay.appointment_id === 'string' ? pay.appointment_id : null;
+          const apt = aptId ? aptById.get(aptId) : undefined;
+          const isPartial =
+            pay.payment_type === 'partial' || Number(pay.amount_paid ?? 0) > 0;
+          return {
+            pendency_type: isPartial
+              ? ('partial_payment_due' as const)
+              : ('deferred_payment_due' as const),
+            appointment_id: aptId,
+            payment_id: String(pay.id),
+            client_id: typeof pay.client_id === 'string' ? pay.client_id : apt?.client_id ?? null,
+            pre_client_id:
+              typeof pay.pre_client_id === 'string'
+                ? pay.pre_client_id
+                : apt?.pre_registered_client_id ?? null,
+            title: isPartial
+              ? `Saldo restante: ${apt?.service_name ?? 'Atendimento'}`
+              : `Pagamento agendado: ${apt?.service_name ?? 'Atendimento'}`,
+            description:
+              typeof pay.notes === 'string' && pay.notes.trim()
+                ? pay.notes.trim()
+                : `Pagamento combinado com vencimento em ${String(pay.due_date ?? '').slice(0, 10)}.`,
+            amount_due: roundMoney(Number(pay.amount_pending ?? 0)),
+            due_date: String(pay.due_date ?? todayIso).slice(0, 10),
+            status: 'open' as const,
+          };
+        });
+
+      if (missingServiceInserts.length > 0) {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .insert(missingServiceInserts)
+          .then(undefined, () => undefined);
+      }
+      if (missingPaymentInserts.length > 0) {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .insert(missingPaymentInserts)
+          .then(undefined, () => undefined);
+      }
+
+      const freshPendRes =
+        missingServiceInserts.length > 0 || missingPaymentInserts.length > 0
+          ? await supabaseAdmin
+              .from('admin_pendencies')
+              .select('*')
+              .eq('status', 'open')
+              .order('due_date', { ascending: true })
+              .limit(300)
+          : existingPendRes;
+
+      const profileMap = new Map(
+        ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
+          safeProfileString(p, 'id'),
+          {
+            full_name: safeProfileString(p, 'full_name') || 'Cliente',
+            phone: safeProfileString(p, 'phone'),
+          },
+        ]),
+      );
+      const preClientMap = new Map(
+        (preRegRes.data ?? []).map((row) => {
+          const norm = normalizePreRegisteredClientDbRow(
+            row as Record<string, unknown>,
+          );
+          return [norm.id, norm] as const;
+        }),
+      );
+      const categoryMap = new Map(
+        ((categoriesRes.data ?? []) as Record<string, unknown>[]).map((c) => [
+          safeProfileString(c, 'id'),
+          safeProfileString(c, 'name'),
+        ]),
+      );
+      const serviceCategoryByServiceId = new Map(
+        ((servicesRes.data ?? []) as Record<string, unknown>[]).map((s) => [
+          safeProfileString(s, 'id'),
+          categoryMap.get(safeProfileString(s, 'category_id')) ?? '',
+        ]),
+      );
+
+      const paymentById = new Map(
+        pendingPayments.map((p) => [String(p.id), p]),
+      );
+
+      const enrichPendency = (rawRow: Record<string, unknown>): AdminPendencyRecord => {
+        const aptId = typeof rawRow.appointment_id === 'string' ? rawRow.appointment_id : null;
+        const payId = typeof rawRow.payment_id === 'string' ? rawRow.payment_id : null;
+        const apt = aptId ? aptById.get(aptId) : undefined;
+        const pay = payId ? paymentById.get(payId) : undefined;
+        const clientId =
+          (typeof rawRow.client_id === 'string' ? rawRow.client_id : null) ??
+          apt?.client_id ??
+          (typeof pay?.client_id === 'string' ? pay.client_id : null);
+        const preId =
+          (typeof rawRow.pre_client_id === 'string' ? rawRow.pre_client_id : null) ??
+          apt?.pre_registered_client_id ??
+          (typeof pay?.pre_client_id === 'string' ? pay.pre_client_id : null);
+        const cli = clientId ? profileMap.get(clientId) : undefined;
+        const pre = preId ? preClientMap.get(preId) : undefined;
+        const serviceCategory = apt?.service_id
+          ? serviceCategoryByServiceId.get(apt.service_id) ?? null
+          : null;
+
+        return normalizePendencyRow({
+          ...rawRow,
+          client_id: clientId,
+          pre_client_id: preId,
+          client_type: !clientId && preId ? 'pre_registered' : 'registered',
+          client_name: cli?.full_name ?? pre?.first_name ?? 'Cliente',
+          client_phone: cli?.phone ?? pre?.phone ?? null,
+          contact_channel: pre?.contact_channel ?? 'whatsapp',
+          service_name: apt?.service_name ?? 'Atendimento',
+          service_category: serviceCategory,
+          appointment_date: apt?.scheduled_date ?? null,
+          start_time: apt?.start_time ?? null,
+          end_time: apt?.end_time ?? null,
+          booking_code: apt?.booking_code ?? null,
+          amount_paid: pay ? Number(pay.amount_paid ?? 0) : 0,
+          total_amount: apt?.price ?? Number(rawRow.amount_due ?? 0),
+        });
+      };
+
+      const openPendencies = ((freshPendRes.data ?? []) as Record<string, unknown>[]).map(
+        enrichPendency,
+      );
+      const openPaymentIds = new Set(
+        openPendencies.map((p) => p.paymentId).filter(Boolean),
+      );
+
+      // Pagamentos combinados para datas futuras (aparecem na aba Caixa > A Receber)
+      const upcomingDeferredPayments: AdminPendencyRecord[] = pendingPayments
+        .filter((pay) => {
+          const id = String(pay.id ?? '');
+          const due = typeof pay.due_date === 'string' ? pay.due_date.slice(0, 10) : '';
+          return id && (!due || due > todayIso) && !openPaymentIds.has(id);
+        })
+        .map((pay) => {
+          const aptId = typeof pay.appointment_id === 'string' ? pay.appointment_id : null;
+          const apt = aptId ? aptById.get(aptId) : undefined;
+          const isPartial =
+            pay.payment_type === 'partial' || Number(pay.amount_paid ?? 0) > 0;
+          return enrichPendency({
+            id: `upcoming-${String(pay.id)}`,
+            pendency_type: isPartial ? 'partial_payment_due' : 'deferred_payment_due',
+            appointment_id: aptId,
+            payment_id: String(pay.id),
+            client_id: pay.client_id ?? apt?.client_id ?? null,
+            pre_client_id: pay.pre_client_id ?? apt?.pre_registered_client_id ?? null,
+            title: isPartial
+              ? `Saldo restante: ${apt?.service_name ?? 'Atendimento'}`
+              : `Pagamento agendado: ${apt?.service_name ?? 'Atendimento'}`,
+            description:
+              typeof pay.notes === 'string' && pay.notes.trim()
+                ? pay.notes.trim()
+                : 'Pagamento combinado para data futura.',
+            amount_due: roundMoney(Number(pay.amount_pending ?? 0)),
+            due_date: typeof pay.due_date === 'string' ? pay.due_date.slice(0, 10) : null,
+            status: 'open',
+            snoozed_until: null,
+            snooze_count: 0,
+            is_upcoming: true,
+          });
+        });
+
+      const summary = summarizeAdminPendencies(
+        [...openPendencies, ...upcomingDeferredPayments],
+        { nowMs: now.getTime() },
+      );
+
+      res.status(200).json({
+        ok: true,
+        ...summary,
+        upcomingDeferredPayments,
+      });
+      return;
+    }
+
     res.status(400).json({ error: 'Recurso financeiro desconhecido.' });
     return;
   }
@@ -2142,40 +1480,22 @@ async function handleAdminFinance(
         ? body.appointmentId.trim()
         : null;
       let clientId = isUuid(body.clientId) ? body.clientId.trim() : null;
-      let preClientId = isUuid(body.preClientId) ? body.preClientId.trim() : null;
-      const paymentType =
-        typeof body.paymentType === 'string' &&
-        ALLOWED_PAYMENT_TYPES.includes(body.paymentType as PaymentType)
-          ? (body.paymentType as PaymentType)
-          : null;
       const paymentMethod =
         typeof body.method === 'string' &&
         ALLOWED_METHODS.includes(body.method as PaymentMethod)
           ? (body.method as PaymentMethod)
           : null;
-      const rawDueDate =
-        typeof body.dueDate === 'string' ? body.dueDate.trim() : '';
-      const dueDate = rawDueDate && isValidIsoDate(rawDueDate) ? rawDueDate : null;
+      const paymentType =
+        typeof body.paymentType === 'string' &&
+        ALLOWED_PAYMENT_TYPES.includes(body.paymentType as PaymentType)
+          ? (body.paymentType as PaymentType)
+          : null;
       const notes =
         typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
-      if (!paymentType) {
+      if (!paymentMethod || !paymentType) {
         res.status(400).json({
-          error: 'Selecione a modalidade de pagamento.',
-        });
-        return;
-      }
-
-      if (paymentType !== 'deferred' && !paymentMethod) {
-        res.status(400).json({
-          error: 'Selecione forma de pagamento (Dinheiro, Pix ou Cartão).',
-        });
-        return;
-      }
-
-      if (paymentType === 'deferred' && !dueDate) {
-        res.status(400).json({
-          error: 'Informe a data combinada para o pagamento em outra data.',
+          error: 'Selecione forma de pagamento (Dinheiro, Pix ou Cartão) e modalidade.',
         });
         return;
       }
@@ -2184,7 +1504,6 @@ async function handleAdminFinance(
       let linkedServiceName =
         typeof body.serviceName === 'string' ? body.serviceName.trim() : 'Atendimento';
       let linkedBookingCode: string | null = null;
-      let linkedServiceCategory: string | null = null;
 
       if (appointmentId) {
         const { data: aptRow } = await supabaseAdmin
@@ -2200,18 +1519,11 @@ async function handleAdminFinance(
           if (!clientId && normApt.client_id) {
             clientId = normApt.client_id;
           }
-          if (!preClientId && normApt.pre_registered_client_id) {
-            preClientId = normApt.pre_registered_client_id;
-          }
           if (!Number.isFinite(resolvedTotalPrice) || resolvedTotalPrice <= 0) {
             resolvedTotalPrice = normApt.price;
           }
           linkedServiceName = normApt.service_name || linkedServiceName;
           linkedBookingCode = normApt.booking_code ?? null;
-          if (normApt.service_id) {
-            const catMap = await fetchServiceCategoryMap(supabaseAdmin);
-            linkedServiceCategory = catMap.get(normApt.service_id) ?? null;
-          }
         }
       }
 
@@ -2229,33 +1541,25 @@ async function handleAdminFinance(
         return;
       }
 
-      const nowIso = new Date().toISOString();
-      const todayIso = getLocalIsoDate(new Date());
-
       const { data: created, error } = await supabaseAdmin
         .from('payments')
         .insert({
           appointment_id: appointmentId,
           client_id: clientId,
-          pre_client_id: preClientId,
-          method: paymentType === 'deferred' ? null : paymentMethod,
+          method: paymentMethod,
           payment_type: paymentType,
           status: calc.status,
           amount_paid: calc.amountPaid,
           amount_pending: calc.amountPending,
           notes: notes || null,
-          due_date: calc.amountPending > 0 ? dueDate : null,
-          paid_at: calc.amountPaid > 0 ? nowIso : null,
-        } as never)
+        })
         .select(
-          'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
+          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
         )
         .single();
 
       if (error || !created) {
-        res.status(500).json({
-          error: error?.message || 'Não foi possível registrar o pagamento.',
-        });
+        res.status(500).json({ error: 'Não foi possível registrar o pagamento.' });
         return;
       }
 
@@ -2268,46 +1572,6 @@ async function handleAdminFinance(
           ipHash,
           { source: 'payment', paymentId: created.id },
         );
-
-        await supabaseAdmin
-          .from('appointments')
-          .update({
-            payment_status:
-              paymentType === 'deferred'
-                ? 'deferred'
-                : calc.amountPending === 0
-                  ? 'paid'
-                  : 'partial',
-            payment_due_date: calc.amountPending > 0 ? dueDate : null,
-            updated_at: nowIso,
-          } as never)
-          .eq('id', appointmentId);
-
-        await supabaseAdmin
-          .from('admin_pendencies' as never)
-          .update({
-            status: 'resolved',
-            resolved_at: nowIso,
-            resolved_by: actorId,
-            updated_at: nowIso,
-          } as never)
-          .eq('appointment_id', appointmentId)
-          .eq('pendency_type', 'service_closure')
-          .eq('status', 'open');
-      }
-
-      if (paymentType === 'deferred' && dueDate && dueDate < todayIso && calc.amountPending > 0) {
-        await supabaseAdmin.from('admin_pendencies' as never).insert({
-          pendency_type: 'deferred_payment_due',
-          appointment_id: appointmentId,
-          payment_id: created.id,
-          client_id: clientId,
-          pre_client_id: preClientId,
-          title: 'Receber pagamento em outra data',
-          description: `Venceu em ${formatDateBrSimple(dueDate)}`,
-          amount_due: calc.amountPending,
-          due_date: dueDate,
-        } as never);
       }
 
       await supabaseAdmin.from('audit_logs').insert({
@@ -2317,11 +1581,10 @@ async function handleAdminFinance(
         details: {
           payment_id: created.id,
           appointment_id: appointmentId,
-          method: paymentType === 'deferred' ? null : paymentMethod,
+          method: paymentMethod,
           payment_type: paymentType,
           amount_paid: calc.amountPaid,
           amount_pending: calc.amountPending,
-          due_date: dueDate,
           appointment_completed: appointmentCompleted,
         },
         ip_address: ipHash,
@@ -2335,18 +1598,15 @@ async function handleAdminFinance(
           id: created.id,
           appointmentId: created.appointment_id,
           clientId: created.client_id,
-          preClientId: (created as { pre_client_id?: string | null }).pre_client_id ?? null,
           serviceName: linkedServiceName,
-          serviceCategory: linkedServiceCategory,
           bookingCode: linkedBookingCode,
-          method: (created.method ?? null) as PaymentMethod | null,
+          method: created.method as PaymentMethod,
           paymentType: created.payment_type as PaymentType,
           status: created.status as PaymentStatus,
           amountPaid: Number(created.amount_paid) || 0,
           amountPending: Number(created.amount_pending) || 0,
           notes: created.notes ?? '',
-          paidAt: created.paid_at ?? null,
-          dueDate: (created as { due_date?: string | null }).due_date ?? null,
+          paidAt: created.paid_at,
         },
       });
       return;
@@ -2740,62 +2000,67 @@ async function handleAdminFinance(
 
     if (action === 'snooze-pendency') {
       const pendencyId = isUuid(body.pendencyId) ? body.pendencyId.trim() : '';
-      const hours = Math.max(1, Math.min(168, Math.floor(Number(body.hours) || 24)));
+      const rawHours = Math.round(Number(body.hours ?? 24));
+      const hours = Number.isFinite(rawHours)
+        ? Math.max(1, Math.min(168, rawHours))
+        : 24;
+
       if (!pendencyId) {
         res.status(400).json({ error: 'Identificador de pendência inválido.' });
         return;
       }
 
-      const rpcRes = await invokeUntypedRpc(supabaseAdmin, 'admin_snooze_pendency', {
-        p_pendency_id: pendencyId,
-        p_hours: hours,
-      });
-
-      if (!rpcRes.error && rpcRes.data && rpcRes.data.ok === true) {
-        res.status(200).json(rpcRes.data);
-        return;
-      }
-
-      const { data: currRaw } = await supabaseAdmin
-        .from('admin_pendencies' as never)
+      const { data: existing } = await supabaseAdmin
+        .from('admin_pendencies')
         .select('id, snooze_count')
         .eq('id', pendencyId)
         .eq('status', 'open')
         .maybeSingle();
 
-      if (!currRaw) {
+      if (!existing) {
         res.status(404).json({ error: 'Pendência não encontrada ou já resolvida.' });
         return;
       }
 
-      const snoozeUntilIso = new Date(Date.now() + hours * 3600_000).toISOString();
-      const currentCount = Number((currRaw as Record<string, unknown>).snooze_count) || 0;
-      const { error: updErr } = await supabaseAdmin
-        .from('admin_pendencies' as never)
+      const snoozedUntil = new Date(
+        Date.now() + hours * 60 * 60 * 1000,
+      ).toISOString();
+
+      const { error: snoozeErr } = await supabaseAdmin
+        .from('admin_pendencies')
         .update({
-          snoozed_until: snoozeUntilIso,
-          snooze_count: currentCount + 1,
+          snoozed_until: snoozedUntil,
+          snooze_count: (Number(existing.snooze_count) || 0) + 1,
           last_snoozed_by: actorId,
           updated_at: new Date().toISOString(),
-        } as never)
-        .eq('id', pendencyId)
-        .eq('status', 'open');
+        })
+        .eq('id', pendencyId);
 
-      if (updErr) {
-        res.status(500).json({ error: 'Não foi possível adiar a pendência.' });
+      if (snoozeErr) {
+        res.status(500).json({ error: 'Não foi possível adiar esta pendência.' });
         return;
       }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'admin_pendency_snoozed',
+        resource: 'admin_pendencies',
+        details: { pendency_id: pendencyId, hours, snoozed_until: snoozedUntil },
+        ip_address: ipHash,
+      });
 
       res.status(200).json({
         ok: true,
         id: pendencyId,
-        snoozed_until: snoozeUntilIso,
+        snoozedUntil,
       });
       return;
     }
 
     if (action === 'resolve-service-pendency') {
-      const appointmentId = isUuid(body.appointmentId) ? body.appointmentId.trim() : '';
+      const appointmentId = isUuid(body.appointmentId)
+        ? body.appointmentId.trim()
+        : '';
       const finalStatus =
         body.finalStatus === 'completed' ||
         body.finalStatus === 'no_show' ||
@@ -2803,49 +2068,417 @@ async function handleAdminFinance(
           ? body.finalStatus
           : null;
       const paymentMode =
-        body.paymentMode === 'pay_now' ||
-        body.paymentMode === 'pay_later' ||
-        body.paymentMode === 'none'
-          ? body.paymentMode
-          : 'none';
+        body.paymentMode === 'pay_later' ? 'pay_later' : 'pay_now';
       const paymentMethod =
         typeof body.paymentMethod === 'string' &&
         ALLOWED_METHODS.includes(body.paymentMethod as PaymentMethod)
           ? (body.paymentMethod as PaymentMethod)
           : null;
       const paymentType =
-        typeof body.paymentType === 'string' &&
-        ALLOWED_PAYMENT_TYPES.includes(body.paymentType as PaymentType)
-          ? (body.paymentType as PaymentType)
-          : 'full';
-      const amountPaid =
-        body.amountPaid !== undefined && body.amountPaid !== null && body.amountPaid !== ''
-          ? roundMoney(Number(body.amountPaid))
-          : null;
-      const rawDueDate = typeof body.dueDate === 'string' ? body.dueDate.trim() : '';
-      const dueDate = rawDueDate && isValidIsoDate(rawDueDate) ? rawDueDate : null;
+        body.paymentType === 'partial' ? 'partial' : 'full';
+      const rawDueDate =
+        typeof body.dueDate === 'string' ? body.dueDate.trim() : '';
+      const dueDate = isValidIsoDate(rawDueDate) ? rawDueDate : null;
       const notes =
-        typeof body.notes === 'string' && body.notes.trim()
-          ? body.notes.trim().slice(0, 400)
-          : null;
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
       if (!appointmentId || !finalStatus) {
-        res.status(400).json({ error: 'Dados inválidos para encerrar o atendimento.' });
+        res.status(400).json({
+          error: 'Informe o atendimento e o status final (Concluído, Falta ou Cancelado).',
+        });
         return;
       }
 
-      const result = await resolveServicePendencyServer(supabaseAdmin, actorId, {
-        appointmentId,
-        finalStatus,
-        paymentMode,
-        paymentMethod,
+      const { data: aptRaw } = await supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('id', appointmentId)
+        .maybeSingle();
+
+      if (!aptRaw) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+
+      const normApt = normalizeAppointmentDbRow(aptRaw as Record<string, unknown>);
+      const nowIso = new Date().toISOString();
+      const todayIso = getLocalIsoDate(new Date());
+
+      // Carrega metadados de cliente, categoria e WhatsApp do estúdio para o retorno rico
+      const [cliRes, preRes, svcRes, settingsRes] = await Promise.all([
+        normApt.client_id
+          ? supabaseAdmin
+              .from('profiles')
+              .select('id, full_name, phone')
+              .eq('id', normApt.client_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        normApt.pre_registered_client_id
+          ? supabaseAdmin
+              .from('pre_registered_clients')
+              .select('*')
+              .eq('id', normApt.pre_registered_client_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        normApt.service_id
+          ? supabaseAdmin
+              .from('services')
+              .select('id, category_id')
+              .eq('id', normApt.service_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabaseAdmin
+          .from('business_settings')
+          .select('phone_whatsapp')
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      let serviceCategory: string | null = null;
+      if (svcRes.data?.category_id) {
+        const { data: catRow } = await supabaseAdmin
+          .from('service_categories')
+          .select('name')
+          .eq('id', svcRes.data.category_id)
+          .maybeSingle();
+        serviceCategory = catRow?.name ?? null;
+      }
+
+      const preClient = preRes.data
+        ? normalizePreRegisteredClientDbRow(preRes.data as Record<string, unknown>)
+        : null;
+      const clientName =
+        cliRes.data?.full_name ?? preClient?.first_name ?? 'Cliente';
+      const clientPhone = cliRes.data?.phone ?? preClient?.phone ?? null;
+      const contactChannel = preClient?.contact_channel ?? 'whatsapp';
+      const clientType =
+        !normApt.client_id && normApt.pre_registered_client_id
+          ? 'pre_registered'
+          : 'registered';
+      const studioWhatsapp = settingsRes.data?.phone_whatsapp ?? null;
+
+      // Falta ou Cancelado
+      if (finalStatus !== 'completed') {
+        const { error: aptErr } = await supabaseAdmin
+          .from('appointments')
+          .update({
+            status: finalStatus,
+            payment_status: 'not_applicable',
+            payment_due_date: null,
+            cancellation_reason: notes || null,
+          })
+          .eq('id', appointmentId);
+
+        if (aptErr) {
+          res.status(500).json({ error: 'Não foi possível atualizar o status do atendimento.' });
+          return;
+        }
+
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq('appointment_id', appointmentId)
+          .eq('status', 'open');
+
+        await supabaseAdmin.from('audit_logs').insert({
+          user_id: actorId,
+          action: 'service_pendency_resolved',
+          resource: 'appointments',
+          details: { appointment_id: appointmentId, final_status: finalStatus },
+          ip_address: ipHash,
+        });
+
+        res.status(200).json({
+          ok: true,
+          appointmentId,
+          status: finalStatus,
+          paymentStatus: 'not_applicable',
+          paymentId: null,
+          receipt: null,
+          clientType,
+          contactChannel,
+          clientName,
+          clientPhone,
+          serviceName: normApt.service_name,
+          serviceCategory,
+          appointmentDate: normApt.scheduled_date,
+          startTime: normApt.start_time,
+          amountPaid: 0,
+          amountPending: 0,
+          dueDate: null,
+          studioWhatsapp,
+        });
+        return;
+      }
+
+      // Concluído + Pagar em outra data
+      if (paymentMode === 'pay_later') {
+        if (!dueDate) {
+          res.status(400).json({
+            error: 'Informe a data combinada para receber o pagamento.',
+          });
+          return;
+        }
+
+        const totalPrice = roundMoney(normApt.price);
+        const { data: createdPay, error: payErr } = await supabaseAdmin
+          .from('payments')
+          .insert({
+            appointment_id: appointmentId,
+            client_id: normApt.client_id,
+            pre_client_id: normApt.pre_registered_client_id,
+            method: null,
+            payment_type: 'deferred',
+            status: 'pending',
+            amount_paid: 0,
+            amount_pending: totalPrice,
+            notes: notes || `Pagamento combinado para ${dueDate}`,
+            paid_at: null,
+            due_date: dueDate,
+          })
+          .select('id')
+          .single();
+
+        if (payErr || !createdPay) {
+          res.status(500).json({
+            error: 'Não foi possível agendar o pagamento para outra data.',
+          });
+          return;
+        }
+
+        await supabaseAdmin
+          .from('appointments')
+          .update({
+            status: 'completed',
+            payment_status: 'deferred',
+            payment_due_date: dueDate,
+          })
+          .eq('id', appointmentId);
+
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq('appointment_id', appointmentId)
+          .eq('pendency_type', 'service_closure')
+          .eq('status', 'open');
+
+        if (dueDate <= todayIso) {
+          await supabaseAdmin
+            .from('admin_pendencies')
+            .insert({
+              pendency_type: 'deferred_payment_due',
+              appointment_id: appointmentId,
+              payment_id: createdPay.id,
+              client_id: normApt.client_id,
+              pre_client_id: normApt.pre_registered_client_id,
+              title: `Pagamento agendado: ${normApt.service_name}`,
+              description: notes || `Pagamento combinado com vencimento em ${dueDate}.`,
+              amount_due: totalPrice,
+              due_date: dueDate,
+              status: 'open',
+            })
+            .then(undefined, () => undefined);
+        }
+
+        await supabaseAdmin.from('audit_logs').insert({
+          user_id: actorId,
+          action: 'service_completed_deferred_payment',
+          resource: 'payments',
+          details: {
+            appointment_id: appointmentId,
+            payment_id: createdPay.id,
+            amount_pending: totalPrice,
+            due_date: dueDate,
+          },
+          ip_address: ipHash,
+        });
+
+        res.status(200).json({
+          ok: true,
+          appointmentId,
+          status: 'completed',
+          paymentStatus: 'deferred',
+          paymentId: createdPay.id,
+          receipt: null,
+          clientType,
+          contactChannel,
+          clientName,
+          clientPhone,
+          serviceName: normApt.service_name,
+          serviceCategory,
+          appointmentDate: normApt.scheduled_date,
+          startTime: normApt.start_time,
+          amountPaid: 0,
+          amountPending: totalPrice,
+          dueDate,
+          studioWhatsapp,
+        });
+        return;
+      }
+
+      // Concluído + Pago Agora (Integral ou Parcial)
+      if (!paymentMethod) {
+        res.status(400).json({
+          error: 'Selecione a forma de pagamento (Pix, Dinheiro ou Cartão).',
+        });
+        return;
+      }
+
+      const totalPrice = roundMoney(normApt.price);
+      const calc = computePaymentAmounts({
+        totalPrice,
         paymentType,
-        amountPaid,
-        dueDate,
-        notes,
+        amountPaidInput:
+          body.amountPaid !== undefined ? Number(body.amountPaid) : undefined,
       });
 
-      res.status(result.status).json(result.payload);
+      if (!calc.ok) {
+        res.status(400).json({ error: calc.error ?? 'Valor de pagamento inválido.' });
+        return;
+      }
+
+      if (calc.amountPending > 0 && !dueDate) {
+        res.status(400).json({
+          error: 'Para pagamento parcial, informe a data prevista do valor restante.',
+        });
+        return;
+      }
+
+      const { data: createdPay, error: payErr } = await supabaseAdmin
+        .from('payments')
+        .insert({
+          appointment_id: appointmentId,
+          client_id: normApt.client_id,
+          pre_client_id: normApt.pre_registered_client_id,
+          method: paymentMethod,
+          payment_type: paymentType,
+          status: calc.amountPending > 0 ? 'pending' : 'paid',
+          amount_paid: calc.amountPaid,
+          amount_pending: calc.amountPending,
+          notes: notes || null,
+          paid_at: nowIso,
+          due_date: calc.amountPending > 0 ? dueDate : null,
+        })
+        .select('id')
+        .single();
+
+      if (payErr || !createdPay) {
+        res.status(500).json({ error: 'Não foi possível registrar o pagamento.' });
+        return;
+      }
+
+      if (calc.amountPaid > 0) {
+        await supabaseAdmin
+          .from('cash_transactions')
+          .insert({
+            type: 'income',
+            category: 'Atendimento',
+            description: `${normApt.service_name} — ${clientName}`,
+            amount: calc.amountPaid,
+            transaction_date: todayIso,
+            created_by: actorId,
+          })
+          .then(undefined, () => undefined);
+      }
+
+      await supabaseAdmin
+        .from('appointments')
+        .update({
+          status: 'completed',
+          payment_status: calc.amountPending > 0 ? 'partial' : 'paid',
+          payment_due_date: calc.amountPending > 0 ? dueDate : null,
+        })
+        .eq('id', appointmentId);
+
+      await supabaseAdmin
+        .from('admin_pendencies')
+        .update({
+          status: 'resolved',
+          resolved_at: nowIso,
+          resolved_by: actorId,
+          updated_at: nowIso,
+        })
+        .eq('appointment_id', appointmentId)
+        .eq('pendency_type', 'service_closure')
+        .eq('status', 'open');
+
+      if (calc.amountPending > 0 && dueDate && dueDate <= todayIso) {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .insert({
+            pendency_type: 'partial_payment_due',
+            appointment_id: appointmentId,
+            payment_id: createdPay.id,
+            client_id: normApt.client_id,
+            pre_client_id: normApt.pre_registered_client_id,
+            title: `Saldo restante: ${normApt.service_name}`,
+            description: notes || `Saldo restante combinado para ${dueDate}.`,
+            amount_due: calc.amountPending,
+            due_date: dueDate,
+            status: 'open',
+          })
+          .then(undefined, () => undefined);
+      }
+
+      // Emite recibo oficial
+      let receiptPayload: Record<string, unknown> | null = null;
+      const receiptRpc = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('issue_payment_receipt', { p_payment_id: createdPay.id });
+      if (!receiptRpc.error && receiptRpc.data && typeof receiptRpc.data === 'object') {
+        const rp = receiptRpc.data as Record<string, unknown>;
+        if (rp.ok !== false) {
+          receiptPayload = rp;
+        }
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'service_pendency_paid',
+        resource: 'payments',
+        details: {
+          appointment_id: appointmentId,
+          payment_id: createdPay.id,
+          amount_paid: calc.amountPaid,
+          amount_pending: calc.amountPending,
+          method: paymentMethod,
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({
+        ok: true,
+        appointmentId,
+        status: 'completed',
+        paymentStatus: calc.amountPending > 0 ? 'partial' : 'paid',
+        paymentId: createdPay.id,
+        receipt: receiptPayload,
+        clientType,
+        contactChannel,
+        clientName,
+        clientPhone,
+        serviceName: normApt.service_name,
+        serviceCategory,
+        appointmentDate: normApt.scheduled_date,
+        startTime: normApt.start_time,
+        amountPaid: calc.amountPaid,
+        amountPending: calc.amountPending,
+        dueDate: calc.amountPending > 0 ? dueDate : null,
+        studioWhatsapp,
+      });
       return;
     }
 
@@ -2858,34 +2491,320 @@ async function handleAdminFinance(
         ALLOWED_METHODS.includes(body.paymentMethod as PaymentMethod)
           ? (body.paymentMethod as PaymentMethod)
           : null;
-      const amountPaid =
-        body.amountPaid !== undefined && body.amountPaid !== null && body.amountPaid !== ''
-          ? roundMoney(Number(body.amountPaid))
-          : null;
       const rawNewDueDate =
         typeof body.newDueDate === 'string' ? body.newDueDate.trim() : '';
-      const newDueDate =
-        rawNewDueDate && isValidIsoDate(rawNewDueDate) ? rawNewDueDate : null;
+      const newDueDate = isValidIsoDate(rawNewDueDate) ? rawNewDueDate : null;
       const notes =
-        typeof body.notes === 'string' && body.notes.trim()
-          ? body.notes.trim().slice(0, 400)
-          : null;
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
       if (!paymentId) {
-        res.status(400).json({ error: 'Identificador de pagamento inválido.' });
+        res.status(400).json({ error: 'Identificador de pagamento pendente inválido.' });
         return;
       }
 
-      const result = await settleDeferredPaymentServer(supabaseAdmin, actorId, {
-        paymentId,
-        action: settleAction,
-        paymentMethod,
-        amountPaid,
-        newDueDate,
-        notes,
+      const { data: payRow } = await supabaseAdmin
+        .from('payments')
+        .select('*')
+        .eq('id', paymentId)
+        .maybeSingle();
+
+      if (!payRow) {
+        res.status(404).json({ error: 'Pagamento pendente não encontrado.' });
+        return;
+      }
+
+      const currentPaid = roundMoney(Number(payRow.amount_paid ?? 0));
+      const currentPending = roundMoney(Number(payRow.amount_pending ?? 0));
+      const nowIso = new Date().toISOString();
+      const todayIso = getLocalIsoDate(new Date());
+
+      const aptRawRes = payRow.appointment_id
+        ? await supabaseAdmin
+            .from('appointments')
+            .select('*')
+            .eq('id', payRow.appointment_id)
+            .maybeSingle()
+        : { data: null };
+      const normApt = aptRawRes.data
+        ? normalizeAppointmentDbRow(aptRawRes.data as Record<string, unknown>)
+        : null;
+
+      const resolvedClientId = payRow.client_id ?? normApt?.client_id ?? null;
+      const resolvedPreId =
+        (payRow as Record<string, unknown>).pre_client_id &&
+        typeof (payRow as Record<string, unknown>).pre_client_id === 'string'
+          ? String((payRow as Record<string, unknown>).pre_client_id)
+          : normApt?.pre_registered_client_id ?? null;
+
+      const [cliRes, preRes, svcRes, settingsRes] = await Promise.all([
+        resolvedClientId
+          ? supabaseAdmin
+              .from('profiles')
+              .select('id, full_name, phone')
+              .eq('id', resolvedClientId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        resolvedPreId
+          ? supabaseAdmin
+              .from('pre_registered_clients')
+              .select('*')
+              .eq('id', resolvedPreId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        normApt?.service_id
+          ? supabaseAdmin
+              .from('services')
+              .select('id, category_id')
+              .eq('id', normApt.service_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabaseAdmin
+          .from('business_settings')
+          .select('phone_whatsapp')
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      let serviceCategory: string | null = null;
+      if (svcRes.data?.category_id) {
+        const { data: catRow } = await supabaseAdmin
+          .from('service_categories')
+          .select('name')
+          .eq('id', svcRes.data.category_id)
+          .maybeSingle();
+        serviceCategory = catRow?.name ?? null;
+      }
+
+      const preClient = preRes.data
+        ? normalizePreRegisteredClientDbRow(preRes.data as Record<string, unknown>)
+        : null;
+      const clientName =
+        cliRes.data?.full_name ?? preClient?.first_name ?? 'Cliente';
+      const clientPhone = cliRes.data?.phone ?? preClient?.phone ?? null;
+      const contactChannel = preClient?.contact_channel ?? 'whatsapp';
+      const clientType =
+        !resolvedClientId && resolvedPreId ? 'pre_registered' : 'registered';
+      const studioWhatsapp = settingsRes.data?.phone_whatsapp ?? null;
+
+      if (settleAction === 'reschedule_date') {
+        if (!newDueDate) {
+          res.status(400).json({ error: 'Informe a nova data prevista de pagamento.' });
+          return;
+        }
+
+        await supabaseAdmin
+          .from('payments')
+          .update({
+            due_date: newDueDate,
+            notes: notes || payRow.notes,
+          })
+          .eq('id', paymentId);
+
+        if (normApt) {
+          await supabaseAdmin
+            .from('appointments')
+            .update({ payment_due_date: newDueDate })
+            .eq('id', normApt.id);
+        }
+
+        if (newDueDate > todayIso) {
+          await supabaseAdmin
+            .from('admin_pendencies')
+            .update({
+              due_date: newDueDate,
+              status: 'resolved',
+              resolved_at: nowIso,
+              resolved_by: actorId,
+              updated_at: nowIso,
+            })
+            .eq('payment_id', paymentId)
+            .eq('status', 'open');
+        } else {
+          await supabaseAdmin
+            .from('admin_pendencies')
+            .update({
+              due_date: newDueDate,
+              snoozed_until: null,
+              updated_at: nowIso,
+            })
+            .eq('payment_id', paymentId)
+            .eq('status', 'open');
+        }
+
+        res.status(200).json({
+          ok: true,
+          action: 'reschedule_date',
+          paymentId,
+          appointmentId: normApt?.id ?? null,
+          status: 'pending',
+          paymentType: payRow.payment_type,
+          method: payRow.method,
+          amountPaid: currentPaid,
+          amountPending: currentPending,
+          dueDate: newDueDate,
+          paidAt: payRow.paid_at,
+          receipt: null,
+          clientType,
+          contactChannel,
+          clientName,
+          clientPhone,
+          serviceName: normApt?.service_name ?? 'Atendimento',
+          serviceCategory,
+          appointmentDate: normApt?.scheduled_date ?? null,
+          startTime: normApt?.start_time ?? null,
+          studioWhatsapp,
+        });
+        return;
+      }
+
+      // Quitar / receber valor agora
+      if (!paymentMethod) {
+        res.status(400).json({
+          error: 'Selecione a forma de pagamento (Pix, Dinheiro ou Cartão).',
+        });
+        return;
+      }
+
+      const paidNowRaw =
+        body.amountPaid !== undefined
+          ? roundMoney(Number(body.amountPaid))
+          : currentPending;
+
+      if (!Number.isFinite(paidNowRaw) || paidNowRaw <= 0 || paidNowRaw > currentPending) {
+        res.status(400).json({
+          error: `Informe um valor entre R$ 0,01 e R$ ${currentPending.toFixed(2).replace('.', ',')}.`,
+        });
+        return;
+      }
+
+      const newAmountPaid = roundMoney(currentPaid + paidNowRaw);
+      const newAmountPending = roundMoney(Math.max(0, currentPending - paidNowRaw));
+      const nextStatus: PaymentStatus = newAmountPending > 0 ? 'pending' : 'paid';
+      const nextPaymentType: PaymentType =
+        newAmountPending > 0 ? 'partial' : 'full';
+      const nextDueDate =
+        newAmountPending > 0 ? newDueDate ?? payRow.due_date ?? todayIso : null;
+
+      const { error: updPayErr } = await supabaseAdmin
+        .from('payments')
+        .update({
+          method: paymentMethod,
+          payment_type: nextPaymentType,
+          status: nextStatus,
+          amount_paid: newAmountPaid,
+          amount_pending: newAmountPending,
+          paid_at: nowIso,
+          due_date: nextDueDate,
+          notes: notes || payRow.notes,
+        })
+        .eq('id', paymentId);
+
+      if (updPayErr) {
+        res.status(500).json({ error: 'Não foi possível confirmar o recebimento.' });
+        return;
+      }
+
+      await supabaseAdmin
+        .from('cash_transactions')
+        .insert({
+          type: 'income',
+          category: 'Recebimento Pendente',
+          description: `${normApt?.service_name ?? 'Atendimento'} — ${clientName}`,
+          amount: paidNowRaw,
+          transaction_date: todayIso,
+          created_by: actorId,
+        })
+        .then(undefined, () => undefined);
+
+      if (normApt) {
+        await supabaseAdmin
+          .from('appointments')
+          .update({
+            status: 'completed',
+            payment_status: newAmountPending > 0 ? 'partial' : 'paid',
+            payment_due_date: nextDueDate,
+          })
+          .eq('id', normApt.id);
+      }
+
+      if (newAmountPending === 0) {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            amount_due: 0,
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq('payment_id', paymentId)
+          .eq('status', 'open');
+      } else {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            pendency_type: 'partial_payment_due',
+            amount_due: newAmountPending,
+            due_date: nextDueDate,
+            status: nextDueDate && nextDueDate > todayIso ? 'resolved' : 'open',
+            resolved_at: nextDueDate && nextDueDate > todayIso ? nowIso : null,
+            resolved_by: nextDueDate && nextDueDate > todayIso ? actorId : null,
+            updated_at: nowIso,
+          })
+          .eq('payment_id', paymentId)
+          .eq('status', 'open');
+      }
+
+      let receiptPayload: Record<string, unknown> | null = null;
+      const receiptRpc = await (
+        supabaseAdmin.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('issue_payment_receipt', { p_payment_id: paymentId });
+      if (!receiptRpc.error && receiptRpc.data && typeof receiptRpc.data === 'object') {
+        const rp = receiptRpc.data as Record<string, unknown>;
+        if (rp.ok !== false) {
+          receiptPayload = rp;
+        }
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: actorId,
+        action: 'deferred_payment_settled',
+        resource: 'payments',
+        details: {
+          payment_id: paymentId,
+          paid_now: paidNowRaw,
+          new_pending: newAmountPending,
+          method: paymentMethod,
+        },
+        ip_address: ipHash,
       });
 
-      res.status(result.status).json(result.payload);
+      res.status(200).json({
+        ok: true,
+        action: 'pay',
+        paymentId,
+        appointmentId: normApt?.id ?? null,
+        status: nextStatus,
+        paymentType: nextPaymentType,
+        method: paymentMethod,
+        amountPaid: newAmountPaid,
+        amountPending: newAmountPending,
+        dueDate: nextDueDate,
+        paidAt: nowIso,
+        receipt: receiptPayload,
+        clientType,
+        contactChannel,
+        clientName,
+        clientPhone,
+        serviceName: normApt?.service_name ?? 'Atendimento',
+        serviceCategory,
+        appointmentDate: normApt?.scheduled_date ?? null,
+        startTime: normApt?.start_time ?? null,
+        studioWhatsapp,
+      });
       return;
     }
 
@@ -2941,33 +2860,15 @@ async function handleAdminFinance(
         return;
       }
 
-      const { data: existingPay, error: fetchPayErr } = await supabaseAdmin
-        .from('payments')
-        .select('id, paid_at')
-        .eq('id', paymentId)
-        .maybeSingle();
-
-      if (fetchPayErr || !existingPay) {
-        res.status(404).json({ error: 'Pagamento não encontrado.' });
-        return;
-      }
-
       const patch: {
         status?: PaymentStatus;
         amount_paid?: number;
         amount_pending?: number;
-        paid_at?: string;
       } = {};
       if (status) patch.status = status;
       if (amountPaid !== undefined && amountPaid >= 0) patch.amount_paid = amountPaid;
       if (amountPending !== undefined && amountPending >= 0) {
         patch.amount_pending = amountPending;
-      }
-      if (
-        !existingPay.paid_at &&
-        (status === 'paid' || (amountPaid !== undefined && amountPaid > 0))
-      ) {
-        patch.paid_at = new Date().toISOString();
       }
 
       const { data: updated, error } = await supabaseAdmin
@@ -2975,7 +2876,7 @@ async function handleAdminFinance(
         .update(patch)
         .eq('id', paymentId)
         .select(
-          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
+          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
         )
         .maybeSingle();
 
@@ -3050,12 +2951,6 @@ async function handleAdminFinance(
       res.status(400).json({ error: 'Identificador de pagamento inválido.' });
       return;
     }
-    const { data: existingPayment } = await supabaseAdmin
-      .from('payments')
-      .select('id, appointment_id, amount_paid, paid_at')
-      .eq('id', paymentId)
-      .maybeSingle();
-
     const { error } = await supabaseAdmin
       .from('payments')
       .delete()
@@ -3064,70 +2959,6 @@ async function handleAdminFinance(
       res.status(500).json({ error: 'Não foi possível excluir o pagamento.' });
       return;
     }
-
-    if (existingPayment) {
-      const paidIso = existingPayment.paid_at
-        ? toStudioIsoDate(existingPayment.paid_at)
-        : '';
-      const amtPaid = roundMoney(Number(existingPayment.amount_paid) || 0);
-      if (paidIso && amtPaid > 0) {
-        const { data: mirrored } = await supabaseAdmin
-          .from('cash_transactions')
-          .select('id')
-          .eq('type', 'income')
-          .eq('category', 'Atendimento')
-          .eq('transaction_date', paidIso)
-          .eq('amount', amtPaid)
-          .limit(1)
-          .maybeSingle();
-        if (mirrored?.id) {
-          await supabaseAdmin
-            .from('cash_transactions')
-            .delete()
-            .eq('id', mirrored.id);
-        }
-      }
-
-      if (existingPayment.appointment_id) {
-        const { data: remainingPayments } = await supabaseAdmin
-          .from('payments')
-          .select('status, amount_paid, amount_pending, due_date')
-          .eq('appointment_id', existingPayment.appointment_id)
-          .neq('status', 'refunded');
-
-        const rest = remainingPayments ?? [];
-        let nextPaymentStatus: string = 'unpaid';
-        let nextDueDate: string | null = null;
-        if (rest.length > 0) {
-          const totalPaidRest = rest.reduce(
-            (sum, p) => sum + (Number(p.amount_paid) || 0),
-            0,
-          );
-          const totalPendingRest = rest.reduce(
-            (sum, p) => sum + (Number(p.amount_pending) || 0),
-            0,
-          );
-          nextDueDate =
-            rest.find((p) => typeof p.due_date === 'string' && p.due_date)
-              ?.due_date ?? null;
-          nextPaymentStatus =
-            totalPendingRest <= 0 && totalPaidRest > 0
-              ? 'paid'
-              : totalPaidRest > 0
-                ? 'partial'
-                : 'deferred';
-        }
-        await supabaseAdmin
-          .from('appointments')
-          .update({
-            payment_status: nextPaymentStatus,
-            payment_due_date: nextDueDate,
-            updated_at: new Date().toISOString(),
-          } as never)
-          .eq('id', existingPayment.appointment_id);
-      }
-    }
-
     await supabaseAdmin.from('audit_logs').insert({
       user_id: actorId,
       action: 'payment_deleted',

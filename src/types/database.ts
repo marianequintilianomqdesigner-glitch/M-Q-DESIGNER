@@ -59,7 +59,7 @@ export type AdminPendencyType =
   | 'service_closure'
   | 'deferred_payment_due'
   | 'partial_payment_due';
-export type AdminPendencyStatus = 'open' | 'resolved' | 'dismissed';
+export type AdminPendencyStatus = 'open' | 'resolved';
 export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
@@ -333,8 +333,8 @@ export interface Database {
           price_snapshot: number;
           suspended_at: string | null;
           replaced_by_appointment_id: string | null;
-          payment_status: AppointmentPaymentStatus;
-          payment_due_date: string | null;
+          payment_status?: AppointmentPaymentStatus | null;
+          payment_due_date?: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -360,7 +360,7 @@ export interface Database {
           price_snapshot?: number;
           suspended_at?: string | null;
           replaced_by_appointment_id?: string | null;
-          payment_status?: AppointmentPaymentStatus;
+          payment_status?: AppointmentPaymentStatus | null;
           payment_due_date?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -627,7 +627,7 @@ export interface Database {
           id: string;
           appointment_id: string | null;
           client_id: string | null;
-          pre_client_id: string | null;
+          pre_client_id?: string | null;
           method: PaymentMethod | null;
           payment_type: PaymentType;
           status: PaymentStatus;
@@ -670,8 +670,6 @@ export interface Database {
           last_snoozed_by: string | null;
           resolved_at: string | null;
           resolved_by: string | null;
-          resolution_action: string | null;
-          resolution_notes: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -692,8 +690,6 @@ export interface Database {
           last_snoozed_by?: string | null;
           resolved_at?: string | null;
           resolved_by?: string | null;
-          resolution_action?: string | null;
-          resolution_notes?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -830,6 +826,10 @@ export interface Database {
         Returns: boolean;
       };
       is_owner_or_admin: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+      is_admin_or_owner: {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
@@ -1155,10 +1155,10 @@ export interface Database {
       admin_resolve_service_pendency: {
         Args: {
           p_appointment_id: string;
-          p_final_status: 'completed' | 'no_show' | 'cancelled_by_admin';
-          p_payment_mode?: 'pay_now' | 'pay_later' | 'none';
-          p_payment_method?: PaymentMethod | null;
-          p_payment_type?: 'full' | 'partial';
+          p_final_status: string;
+          p_payment_mode?: string | null;
+          p_payment_method?: string | null;
+          p_payment_type?: string | null;
           p_amount_paid?: number | null;
           p_due_date?: string | null;
           p_notes?: string | null;
@@ -1168,8 +1168,8 @@ export interface Database {
       admin_settle_deferred_payment: {
         Args: {
           p_payment_id: string;
-          p_action?: 'pay' | 'reschedule_date';
-          p_payment_method?: PaymentMethod | null;
+          p_action?: string;
+          p_payment_method?: string | null;
           p_amount_paid?: number | null;
           p_new_due_date?: string | null;
           p_notes?: string | null;

@@ -208,15 +208,20 @@ export function AdminPreRegistrationModal({
         contactChannel: channel,
         phone: channel === 'whatsapp' ? phone : null,
       });
-      const freshList = await fetchAdminPreRegisteredClients(sessionToken);
-      const nextList = freshList.some((item) => item.id === created.id)
+      const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
+        () => [
+          created,
+          ...preRegisteredClients.filter((item) => item.id !== created.id),
+        ],
+      );
+      const deduped = freshList.some((item) => item.id === created.id)
         ? freshList
         : [created, ...freshList];
       const msg = `Pré-cadastro de ${created.firstName} (${created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}) salvo com sucesso.`;
       setFirstName('');
       setPhone('');
       setSuccessMsg(msg);
-      onChanged(nextList, msg);
+      onChanged(deduped, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -262,13 +267,15 @@ export function AdminPreRegistrationModal({
         phone: cleanPhone,
       });
       setEditingId(null);
-      const freshList = await fetchAdminPreRegisteredClients(sessionToken);
-      const nextList = freshList.some((item) => item.id === updated.id)
-        ? freshList
-        : freshList.map((item) => (item.id === pre.id ? updated : item));
+      const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
+        () =>
+          preRegisteredClients.map((item) =>
+            item.id === pre.id ? updated : item,
+          ),
+      );
       const msg = 'Pré-cadastro atualizado com sucesso.';
       setSuccessMsg(msg);
-      onChanged(nextList, msg);
+      onChanged(freshList, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Falha ao editar pré-cadastro.',
@@ -288,10 +295,12 @@ export function AdminPreRegistrationModal({
       if (editingId === pre.id) {
         setEditingId(null);
       }
-      const nextList = await fetchAdminPreRegisteredClients(sessionToken);
+      const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
+        () => preRegisteredClients.filter((item) => item.id !== pre.id),
+      );
       const msg = 'Pré-cadastro excluído.';
       setSuccessMsg(msg);
-      onChanged(nextList, msg);
+      onChanged(freshList, msg);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',

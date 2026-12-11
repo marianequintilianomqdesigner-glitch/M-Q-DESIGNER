@@ -55,7 +55,7 @@ import {
   type AppointmentStatus,
 } from '../../src/utils/scheduling.ts';
 
-import { isValidPhone, stripDigits } from '../../src/utils/validators.ts';
+import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validators.ts';
 
 const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'pending',
@@ -277,19 +277,16 @@ async function handleAdminServices(
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
-          .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
 
-      const activePreClients = (preRegistered ?? [])
-        .map((row) => normalizePreRegisteredClientDbRow(row as Record<string, unknown>))
-        .filter((row) => row.status !== 'converted' && !row.claimed_user_id);
-
       res.status(200).json({
         ok: true,
         clients: profiles ?? [],
-        preRegisteredClients: activePreClients,
+        preRegisteredClients: (preRegistered ?? []).map((row) =>
+          normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
+        ),
       });
       return;
     }
@@ -586,7 +583,7 @@ async function handleAdminServices(
           .select('*')
           .order('scheduled_date', { ascending: false })
           .order('start_time', { ascending: false })
-          .limit(1000);
+          .limit(250);
         if (!primary.error) return primary;
 
         const byAppointmentDate = await supabaseAdmin
@@ -594,14 +591,14 @@ async function handleAdminServices(
           .select('*')
           .order('appointment_date', { ascending: false })
           .order('start_time', { ascending: false })
-          .limit(1000);
+          .limit(250);
         if (!byAppointmentDate.error) return byAppointmentDate;
 
         return supabaseAdmin
           .from('appointments')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(1000);
+          .limit(250);
       };
 
       const [
@@ -610,9 +607,9 @@ async function handleAdminServices(
         preRegRes,
         renewalsRes,
         servicesRes,
-        categoriesRes,
         normalizedSettings,
         blocksRes,
+        pendingPaymentsRes,
       ] = await Promise.all([
         fetchAppointmentsResilient(),
         supabaseAdmin
@@ -623,7 +620,6 @@ async function handleAdminServices(
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
-          .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
           .limit(200),
         supabaseAdmin
@@ -634,14 +630,10 @@ async function handleAdminServices(
         supabaseAdmin
           .from('services')
           .select(
-            'id, category_id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
+            'id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published',
           )
           .order('name', { ascending: true })
           .limit(150),
-        supabaseAdmin
-          .from('service_categories')
-          .select('id, name')
-          .limit(50),
         getCachedNormalizedSettingsRow(supabaseAdmin),
         supabaseAdmin
           .from('blocked_times')
@@ -650,6 +642,13 @@ async function handleAdminServices(
           )
           .order('start_date', { ascending: true })
           .limit(150),
+        supabaseAdmin
+          .from('payments')
+          .select('appointment_id, amount_pending, due_date, status')
+          .eq('status', 'pending')
+          .gt('amount_pending', 0)
+          .not('appointment_id', 'is', null)
+          .limit(300),
       ]);
 
       if (appointmentsRes.error) {
@@ -666,31 +665,17 @@ async function handleAdminServices(
         .filter((row) => !(row as Record<string, unknown>).deleted_at)
         .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
       const profiles = profilesRes.data ?? [];
-      const normalizedPreClients = (
-        preRegRes.error
-          ? []
-          : (preRegRes.data ?? []).map((row) =>
-              normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
-            )
-      ).filter((row) => row.status !== 'converted' && !row.claimed_user_id);
+      const normalizedPreClients = preRegRes.error
+        ? []
+        : (preRegRes.data ?? []).map((row) =>
+            normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
+          );
       const normalizedRenewals = renewalsRes.error
         ? []
         : (renewalsRes.data ?? []).map((row) =>
             normalizeRenewalDbRow(row as Record<string, unknown>),
           );
       const services = servicesRes.error ? [] : (servicesRes.data ?? []);
-      const categoryById = new Map(
-        (categoriesRes.error ? [] : (categoriesRes.data ?? [])).map((c) => [
-          c.id,
-          c.name,
-        ]),
-      );
-      const serviceCategoryById = new Map(
-        services.map((s) => [
-          s.id,
-          s.category_id ? (categoryById.get(s.category_id) ?? null) : null,
-        ]),
-      );
       const blocks = blocksRes.error ? [] : (blocksRes.data ?? []);
 
       // Sincronização leve em background (usa cache de assinatura de 60s)
@@ -704,17 +689,36 @@ async function handleAdminServices(
       const renewalByAppointment = new Map(
         normalizedRenewals.map((r) => [r.appointment_id, r]),
       );
+      const pendingPaymentByAppointment = new Map<
+        string,
+        { dueDate: string | null; amountPending: number }
+      >();
+      if (!pendingPaymentsRes.error) {
+        for (const p of pendingPaymentsRes.data ?? []) {
+          if (!p.appointment_id) continue;
+          const prev = pendingPaymentByAppointment.get(p.appointment_id);
+          const amt = Number(p.amount_pending) || 0;
+          const due = typeof p.due_date === 'string' ? p.due_date.slice(0, 10) : null;
+          pendingPaymentByAppointment.set(p.appointment_id, {
+            dueDate: due ?? prev?.dueDate ?? null,
+            amountPending: (prev?.amountPending ?? 0) + amt,
+          });
+        }
+      }
 
       const enriched = normalizedAppointments.map((row) => {
         const client = row.client_id ? profileMap.get(row.client_id) : undefined;
         const preClient = row.pre_registered_client_id
           ? preClientMap.get(row.pre_registered_client_id)
           : undefined;
+        const pendingPay = pendingPaymentByAppointment.get(row.id);
         return {
           ...row,
-          service_category: row.service_id
-            ? (serviceCategoryById.get(row.service_id) ?? null)
-            : null,
+          payment_due_date: row.payment_due_date ?? pendingPay?.dueDate ?? null,
+          payment_pending_amount:
+            row.payment_pending_amount > 0
+              ? row.payment_pending_amount
+              : pendingPay?.amountPending ?? 0,
           client_name: client?.full_name ?? preClient?.first_name ?? 'Cliente',
           client_phone: client?.phone ?? preClient?.phone ?? '',
           client_email: client?.email ?? '',
@@ -1412,7 +1416,7 @@ async function handleAdminServices(
           newPreChannel === 'whatsapp' &&
           typeof body.newPrePhone === 'string' &&
           body.newPrePhone.trim()
-            ? stripDigits(body.newPrePhone)
+            ? formatPhone(stripDigits(body.newPrePhone))
             : null;
 
         const channelAwareCall = await (

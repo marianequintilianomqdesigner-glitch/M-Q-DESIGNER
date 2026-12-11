@@ -1,102 +1,53 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import {
   buildDeferredPaymentThankYouMessage,
   buildServiceThankYouMessage,
-  detectServiceThankYouCategory,
+  classifyThankYouServiceDomain,
 } from './messageDispatchService';
 
-test('detectServiceThankYouCategory identifies manicure, pedicure, trancas, cabelo, and generic', () => {
-  assert.equal(
-    detectServiceThankYouCategory('Manicure', 'Alongamento em Fibra de Vidro'),
-    'manicure',
-  );
-  assert.equal(
-    detectServiceThankYouCategory(null, 'Esmaltação em Gel Premium'),
-    'manicure',
-  );
-  assert.equal(
-    detectServiceThankYouCategory('Pedicure', 'Spa dos Pés'),
-    'pedicure',
-  );
-  assert.equal(
-    detectServiceThankYouCategory(null, 'Box Braids Longas'),
-    'trancas',
-  );
-  assert.equal(
-    detectServiceThankYouCategory('Tranças', 'Nagô Desenhada'),
-    'trancas',
-  );
-  assert.equal(
-    detectServiceThankYouCategory('Cabelo', 'Escova Modelada'),
-    'cabelo',
-  );
-  assert.equal(
-    detectServiceThankYouCategory(null, 'Atendimento Personalizado'),
-    'generic',
-  );
+test('classifyThankYouServiceDomain identifica manicure, pedicure, tranças, cabelo e genérico', () => {
+  assert.equal(classifyThankYouServiceDomain('Blindagem em Gel'), 'manicure');
+  assert.equal(classifyThankYouServiceDomain('Spa dos Pés e Pedicure'), 'pedicure');
+  assert.equal(classifyThankYouServiceDomain('Tranças Box Braids Média'), 'trancas');
+  assert.equal(classifyThankYouServiceDomain('Escova Modelada', 'Cabelo'), 'cabelo');
+  assert.equal(classifyThankYouServiceDomain('Design de Sobrancelhas'), 'generic');
 });
 
-test('buildServiceThankYouMessage personalizes first name, formatted value, and category tips', () => {
-  const manicureMsg = buildServiceThankYouMessage({
+test('buildServiceThankYouMessage personaliza o texto conforme cada serviço e inclui recibo', () => {
+  const nails = buildServiceThankYouMessage({
     clientName: 'Camila Ferreira',
-    serviceName: 'Alongamento em Gel',
-    serviceCategory: 'manicure',
-    totalPaid: 180,
+    serviceName: 'Alongamento em Fibra',
+    receiptCode: 'MQ-2026-0001',
+    amountPaid: 180,
   });
-  assert.match(manicureMsg, /Olá, Camila!/);
-  assert.match(manicureMsg, /cuidar das suas unhas/i);
-  assert.match(manicureMsg, /180,00/);
-  assert.match(manicureMsg, /cutículas/i);
+  assert.match(nails, /Camila/);
+  assert.match(nails, /unhas/i);
+  assert.match(nails, /MQ-2026-0001/);
 
-  const trancasMsg = buildServiceThankYouMessage({
-    clientName: 'Beatriz Oliveira',
-    serviceName: 'Box Braids',
-    serviceCategory: 'trancas',
-    totalPaid: 320,
+  const braids = buildServiceThankYouMessage({
+    clientName: 'Larissa',
+    serviceName: 'Tranças Nagô',
   });
-  assert.match(trancasMsg, /Olá, Beatriz!/);
-  assert.match(trancasMsg, /tranças/i);
-  assert.match(trancasMsg, /touca ou fronha de cetim/i);
+  assert.match(braids, /tranças/i);
+  assert.match(braids, /cetim/i);
 
-  const pedicureMsg = buildServiceThankYouMessage({
-    clientName: 'Larissa Costa',
-    serviceName: 'Spa dos Pés',
-    serviceCategory: 'pedicure',
-    totalPaid: 95,
+  const generic = buildServiceThankYouMessage({
+    clientName: 'Ana Paula',
+    serviceName: 'Spa Relaxante',
   });
-  assert.match(pedicureMsg, /cuidar dos seus pés/i);
-  assert.match(pedicureMsg, /95,00/);
-
-  const cabeloMsg = buildServiceThankYouMessage({
-    clientName: 'Fernanda',
-    serviceName: 'Hidratação Profunda',
-    serviceCategory: 'cabelo',
-    totalPaid: 150,
-  });
-  assert.match(cabeloMsg, /protetor térmico/i);
+  assert.match(generic, /Spa Relaxante/);
 });
 
-test('buildDeferredPaymentThankYouMessage formats due date DD/MM/AAAA and category tips', () => {
+test('buildDeferredPaymentThankYouMessage agradece sem emitir recibo de pago e registra data combinada', () => {
   const msg = buildDeferredPaymentThankYouMessage({
-    clientName: 'Larissa Mendonça',
-    serviceName: 'Blindagem em Gel',
-    serviceCategory: 'manicure',
-    amountPending: 140,
+    clientName: 'Juliana Costa',
+    serviceName: 'Banho de Gel',
     dueDateIso: '2026-12-20',
+    amountPending: 140,
   });
-  assert.match(msg, /Olá, Larissa!/);
-  assert.match(msg, /Blindagem em Gel/);
-  assert.match(msg, /140,00/);
+  assert.match(msg, /Juliana/);
   assert.match(msg, /20\/12\/2026/);
-  assert.match(msg, /cutículas/i);
-
-  const noDateMsg = buildDeferredPaymentThankYouMessage({
-    clientName: 'Ana',
-    serviceName: 'Atendimento Especial',
-    amountPending: 85.5,
-    dueDateIso: null,
-  });
-  assert.match(noDateMsg, /data combinada/);
-  assert.match(noDateMsg, /85,50/);
+  assert.match(msg, /140,00/);
+  assert.doesNotMatch(msg, /\bPAGO\b/);
 });

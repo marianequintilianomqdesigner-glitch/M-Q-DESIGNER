@@ -32,10 +32,12 @@ import {
   rescheduleClientAppointment,
   SchedulingApiError,
 } from '../../services/appointmentsService';
+import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
+import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
 import {
   formatDuration,
   formatPriceBRL,
@@ -794,19 +796,24 @@ export function ClientAppointmentsView({
                       </span>
                     </div>
 
-                    {(item.paymentStatus === 'deferred' ||
-                      (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
-                      <div
-                        data-testid={`client-deferred-payment-badge-${item.id}`}
-                        className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-1.5 text-[11px] font-semibold text-amber-200"
-                      >
-                        Aguardando Pagamento (Data:{' '}
-                        {item.paymentDueDate
-                          ? formatDateBR(item.paymentDueDate)
-                          : 'A combinar com o estúdio'}
-                        )
-                      </div>
-                    )}
+                    {(() => {
+                      const deferredDue =
+                        item.paymentDueDate ??
+                        (import.meta.env.DEV
+                          ? getPreviewDeferredDueDatesByAppointment().get(item.id)
+                              ?.dueDate ?? null
+                          : null);
+                      const badge = formatDeferredPaymentBadge(deferredDue);
+                      return badge ? (
+                        <div
+                          data-testid={`client-deferred-badge-${item.id}`}
+                          className="flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-950/35 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200"
+                        >
+                          <Clock size={12} className="shrink-0 text-amber-300" aria-hidden="true" />
+                          <span>{badge}</span>
+                        </div>
+                      ) : null;
+                    })()}
 
                     {item.notes && (
                       <p className="text-xs leading-relaxed text-mq-muted">

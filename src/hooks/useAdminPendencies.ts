@@ -1,220 +1,148 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  fetchAdminPendencies,
-  resolveAdminServicePendency,
-  settleAdminDeferredPayment,
-  snoozeAdminPendency,
-  type DeferredPaymentSettleResult,
-  type PendencyResolutionResult,
-} from '../services/financeService';
-import type { PaymentMethod, PaymentType } from '../types/database';
-import type {
-  AdminPendenciesSummary,
-  AdminPendencyItem,
-  UpcomingDeferredPaymentItem,
-} from '../utils/crmFinance';
-
-export type DirectPendencyTarget =
-  | { readonly kind: 'pendency'; readonly item: AdminPendencyItem }
-  | { readonly kind: 'upcoming'; readonly item: UpcomingDeferredPaymentItem };
+  subscribePendenciesUpdated,
+  syncAndGetAdminPendencies,
+} from '../services/pendenciesService';
+import type { AdminPendenciesSummary } from '../utils/adminPendencies';
+import { useAutoDismiss } from './useAutoDismiss';
 
 export interface UseAdminPendenciesOptions {
   readonly enabled: boolean;
   readonly sessionToken?: string | null;
-  readonly onDataChanged?: () => void;
+  readonly autoOpenModal?: boolean;
 }
 
-export const SNOOZE_SUCCESS_MESSAGE =
-  'Adiado! Se não for resolvido, voltará a aparecer em 24 horas.';
-
-const EMPTY_SUMMARY: AdminPendenciesSummary = {
-  timezone: 'America/Manaus',
-  generatedAt: '',
-  dueAlerts: [],
-  allOpenPendencies: [],
-  upcomingDeferredPayments: [],
-  totals: {
-    dueAlertsCount: 0,
-    totalOpenCount: 0,
-    totalPendingAmount: 0,
-  },
-};
+export interface UseAdminPendenciesResult {
+  readonly summary: AdminPendenciesSummary | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly modalOpen: boolean;
+  readonly focusedPendencyId: string | null;
+  readonly snoozeToast: string | null;
+  readonly setSnoozeToast: (msg: string | null) => void;
+  readonly openModal: (pendencyId?: string | null) => void;
+  readonly closeModal: () => void;
+  readonly refresh: (options?: { readonly silent?: boolean }) => Promise<void>;
+}
 
 export function useAdminPendencies({
   enabled,
   sessionToken = null,
-  onDataChanged,
-}: UseAdminPendenciesOptions) {
-  const [summary, setSummary] = useState<AdminPendenciesSummary>(EMPTY_SUMMARY);
+  autoOpenModal = true,
+}: UseAdminPendenciesOptions): UseAdminPendenciesResult {
+  const [summary, setSummary] = useState<AdminPendenciesSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState<boolean>(false);
-  const [directTarget, setDirectTarget] = useState<DirectPendencyTarget | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [focusedPendencyId, setFocusedPendencyId] = useState<string | null>(null);
+  const [snoozeToast, setSnoozeToast] = useState<string | null>(null);
 
-  const lastSyncAtRef = useRef<number>(0);
-  const previousDueCountRef = useRef<number>(0);
-  const hasAutoOpenedOnceRef = useRef<boolean>(false);
+  const dismissedAlertSignatureRef = useRef<string | null>(null);
+  const inFlightRef = useRef<boolean>(false);
 
-  const refreshPendencies = useCallback(
-    async (options?: { readonly force?: boolean; readonly openIfDue?: boolean }) => {
-      if (!enabled) return;
-      const nowMs = Date.now();
-      if (!options?.force && nowMs - lastSyncAtRef.current < 4500) {
-        return;
-      }
-      lastSyncAtRef.current = nowMs;
-      setLoading(true);
-      setErrorMessage(null);
+  useAutoDismiss(snoozeToast, () => setSnoozeToast(null), 5000);
+  useAutoDismiss(error, () => setError(null), 6000);
+
+  const refresh = useCallback(
+    async (options: { readonly silent?: boolean } = {}) => {
+      if (!enabled || inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (!options.silent) setLoading(true);
       try {
-        const next = await fetchAdminPendencies(sessionToken);
+        const next = await syncAndGetAdminPendencies(sessionToken);
         setSummary(next);
-        const dueCount = next.dueAlerts.length;
-        const shouldOpen =
-          dueCount > 0 &&
-          (!hasAutoOpenedOnceRef.current ||
-            options?.openIfDue ||
-            dueCount > previousDueCountRef.current);
-        if (shouldOpen) {
-          setDirectTarget(null);
-          setModalOpen(true);
-          hasAutoOpenedOnceRef.current = true;
+        setError(null);
+
+        if (autoOpenModal && next.dueAlerts.length > 0) {
+          const signature = next.dueAlerts
+            .map((item) => item.id)
+            .sort()
+            .join(',');
+          if (dismissedAlertSignatureRef.current !== signature) {
+            setFocusedPendencyId(null);
+            setModalOpen(true);
+          }
         }
-        previousDueCountRef.current = dueCount;
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar as pendências do estúdio.',
-        );
+        if (!options.silent) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível verificar pendências administrativas.',
+          );
+        }
       } finally {
+        inFlightRef.current = false;
         setLoading(false);
       }
     },
-    [enabled, sessionToken],
+    [enabled, sessionToken, autoOpenModal],
   );
 
-  // Sincroniza ao entrar no painel admin
+  // Dispara ao entrar no Admin e reseta memória ao sair
   useEffect(() => {
     if (!enabled) {
-      hasAutoOpenedOnceRef.current = false;
-      previousDueCountRef.current = 0;
+      setSummary(null);
       setModalOpen(false);
-      setDirectTarget(null);
-      setSummary(EMPTY_SUMMARY);
+      setFocusedPendencyId(null);
+      dismissedAlertSignatureRef.current = null;
       return;
     }
-    void refreshPendencies({ force: true, openIfDue: true });
-  }, [enabled, refreshPendencies]);
+    void refresh();
+  }, [enabled, refresh]);
 
-  // Sincroniza ao retornar foco para a aba/janela
+  // Re-verifica ao retornar foco/visibilidade da aba e quando outra tela altera pendências
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined') return;
-    const handleFocusOrVisibility = () => {
-      if (document.visibilityState === 'hidden') return;
-      void refreshPendencies({ openIfDue: true });
+    if (!enabled) return;
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refresh({ silent: true });
+      }
     };
-    window.addEventListener('focus', handleFocusOrVisibility);
-    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+    const handleFocus = () => {
+      void refresh({ silent: true });
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const unsubscribe = subscribePendenciesUpdated(() => {
+      void refresh({ silent: true });
+    });
+
     return () => {
-      window.removeEventListener('focus', handleFocusOrVisibility);
-      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubscribe();
     };
-  }, [enabled, refreshPendencies]);
+  }, [enabled, refresh]);
 
-  // Auto-dispensa toast após 5s
-  useEffect(() => {
-    if (!toastMessage) return;
-    const timer = window.setTimeout(() => setToastMessage(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [toastMessage]);
-
-  const openAlertsModal = useCallback(() => {
-    setDirectTarget(null);
-    setModalOpen(true);
-  }, []);
-
-  const openDirectTarget = useCallback((target: DirectPendencyTarget) => {
-    setDirectTarget(target);
+  const openModal = useCallback((pendencyId?: string | null) => {
+    setFocusedPendencyId(pendencyId ?? null);
     setModalOpen(true);
   }, []);
 
   const closeModal = useCallback(() => {
     setModalOpen(false);
-    setDirectTarget(null);
-  }, []);
-
-  const handleSnooze = useCallback(
-    async (pendencyId: string, hours = 24) => {
-      await snoozeAdminPendency(pendencyId, hours, sessionToken);
-      const next = await fetchAdminPendencies(sessionToken);
-      setSummary(next);
-      previousDueCountRef.current = next.dueAlerts.length;
-      setToastMessage(SNOOZE_SUCCESS_MESSAGE);
-      onDataChanged?.();
-      if (directTarget || next.dueAlerts.length === 0) {
-        setModalOpen(false);
-        setDirectTarget(null);
-      }
-    },
-    [directTarget, onDataChanged, sessionToken],
-  );
-
-  const handleResolveService = useCallback(
-    async (input: {
-      readonly appointmentId: string;
-      readonly finalStatus: 'completed' | 'no_show' | 'cancelled_by_admin';
-      readonly paymentMode: 'pay_now' | 'pay_later' | 'none';
-      readonly paymentMethod?: PaymentMethod | null;
-      readonly paymentType?: PaymentType;
-      readonly amountPaid?: number | null;
-      readonly dueDate?: string | null;
-      readonly notes?: string | null;
-    }): Promise<PendencyResolutionResult> => {
-      const result = await resolveAdminServicePendency(input, sessionToken);
-      const next = await fetchAdminPendencies(sessionToken);
-      setSummary(next);
-      previousDueCountRef.current = next.dueAlerts.length;
-      onDataChanged?.();
-      return result;
-    },
-    [onDataChanged, sessionToken],
-  );
-
-  const handleSettleDeferred = useCallback(
-    async (input: {
-      readonly paymentId: string;
-      readonly action: 'pay' | 'reschedule_date';
-      readonly paymentMethod?: PaymentMethod | null;
-      readonly amountPaid?: number | null;
-      readonly newDueDate?: string | null;
-      readonly notes?: string | null;
-    }): Promise<DeferredPaymentSettleResult> => {
-      const result = await settleAdminDeferredPayment(input, sessionToken);
-      const next = await fetchAdminPendencies(sessionToken);
-      setSummary(next);
-      previousDueCountRef.current = next.dueAlerts.length;
-      onDataChanged?.();
-      return result;
-    },
-    [onDataChanged, sessionToken],
-  );
+    setFocusedPendencyId(null);
+    if (summary && summary.dueAlerts.length > 0) {
+      dismissedAlertSignatureRef.current = summary.dueAlerts
+        .map((item) => item.id)
+        .sort()
+        .join(',');
+    }
+  }, [summary]);
 
   return {
     summary,
     loading,
+    error,
     modalOpen,
-    setModalOpen,
-    directTarget,
-    openAlertsModal,
-    openDirectTarget,
+    focusedPendencyId,
+    snoozeToast,
+    setSnoozeToast,
+    openModal,
     closeModal,
-    toastMessage,
-    setToastMessage,
-    errorMessage,
-    refreshPendencies,
-    handleSnooze,
-    handleResolveService,
-    handleSettleDeferred,
+    refresh,
   };
 }

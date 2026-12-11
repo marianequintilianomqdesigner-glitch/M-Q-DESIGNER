@@ -24,15 +24,8 @@ export const PAYMENT_TYPE_LABELS: Record<PaymentType, string> = {
   full: 'Total',
   deposit: 'Sinal de Reserva',
   partial: 'Parcial / Restante no Local',
-  deferred: 'Pagamento em outra data',
+  deferred: 'Combinado (Outra Data)',
 };
-
-export function formatPaymentMethodLabel(
-  method: PaymentMethod | null | undefined,
-): string {
-  if (!method) return 'A definir';
-  return PAYMENT_METHOD_LABELS[method] ?? 'A definir';
-}
 
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   paid: 'Pago',
@@ -87,14 +80,10 @@ export interface PaymentRecord {
   readonly id: string;
   readonly appointmentId: string | null;
   readonly clientId: string | null;
-  readonly preClientId?: string | null;
   readonly clientName?: string;
-  readonly clientPhone?: string | null;
-  readonly contactChannel?: 'whatsapp' | 'instagram' | null;
   readonly serviceName?: string;
-  readonly serviceCategory?: string | null;
   readonly bookingCode?: string | null;
-  readonly method: PaymentMethod | null;
+  readonly method: PaymentMethod;
   readonly paymentType: PaymentType;
   readonly status: PaymentStatus;
   readonly amountPaid: number;
@@ -103,59 +92,6 @@ export interface PaymentRecord {
   /** Nulo enquanto nenhum dinheiro entrou (pagamento em outra data). */
   readonly paidAt: string | null;
   readonly dueDate?: string | null;
-}
-
-export type AdminPendencyType =
-  | 'service_closure'
-  | 'deferred_payment_due'
-  | 'partial_payment_due';
-
-export interface AdminPendencyItem {
-  readonly id: string;
-  readonly pendencyType: AdminPendencyType;
-  readonly title: string;
-  readonly description: string;
-  readonly amountDue: number;
-  readonly dueDate: string | null;
-  readonly snoozedUntil: string | null;
-  readonly snoozeCount: number;
-  readonly appointmentId: string | null;
-  readonly paymentId: string | null;
-  readonly clientName: string;
-  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
-  readonly contactChannel: 'whatsapp' | 'instagram';
-  readonly clientPhone: string | null;
-  readonly serviceName: string;
-  readonly serviceCategory: string | null;
-  readonly appointmentDate: string | null;
-  readonly startTime: string | null;
-}
-
-export interface UpcomingDeferredPaymentItem {
-  readonly paymentId: string;
-  readonly appointmentId: string | null;
-  readonly clientName: string;
-  readonly clientType: 'registered' | 'pre_registered' | 'unknown';
-  readonly contactChannel: 'whatsapp' | 'instagram';
-  readonly clientPhone: string | null;
-  readonly serviceName: string;
-  readonly serviceCategory?: string | null;
-  readonly amountPending: number;
-  readonly dueDate: string | null;
-  readonly paymentType: PaymentType;
-}
-
-export interface AdminPendenciesSummary {
-  readonly timezone: string;
-  readonly generatedAt: string;
-  readonly dueAlerts: readonly AdminPendencyItem[];
-  readonly allOpenPendencies: readonly AdminPendencyItem[];
-  readonly upcomingDeferredPayments: readonly UpcomingDeferredPaymentItem[];
-  readonly totals: {
-    readonly dueAlertsCount: number;
-    readonly totalOpenCount: number;
-    readonly totalPendingAmount: number;
-  };
 }
 
 export interface CashTransactionRecord {
@@ -233,15 +169,6 @@ export function computePaymentAmounts(input: {
       amountPaid: paid,
       amountPending: 0,
       status: 'paid',
-    };
-  }
-
-  if (input.paymentType === 'deferred') {
-    return {
-      ok: true,
-      amountPaid: 0,
-      amountPending: safeTotal,
-      status: 'pending',
     };
   }
 
@@ -408,165 +335,6 @@ export function formatMaskedPhone(rawPhone: string | null | undefined): string {
   return formatPhone(digits);
 }
 
-export interface ForecastRevenueSummary {
-  readonly forecastRevenue: number;
-  readonly appointmentsCount: number;
-  readonly lastAppointmentDate: string | null;
-}
-
-const FORECAST_INCLUDED_STATUSES: ReadonlySet<string> = new Set([
-  'pending',
-  'confirmed',
-  'completed',
-]);
-
-/**
- * Calcula a Receita Prevista idêntica entre Agenda e Livro Caixa:
- * soma todos os agendamentos não excluídos com status ativo/faturável
- * (`pending`, `confirmed`, `completed`) e identifica a maior data agendada.
- * Cancelamentos, faltas e reagendamentos substituídos são excluídos automaticamente.
- */
-export function computeForecastRevenueSummary(
-  appointments: readonly {
-    readonly status?: string | null;
-    readonly price?: number | string | null;
-    readonly scheduledDate?: string | null;
-    readonly scheduled_date?: string | null;
-    readonly deletedAt?: string | null;
-    readonly deleted_at?: string | null;
-  }[],
-): ForecastRevenueSummary {
-  let forecastRevenue = 0;
-  let appointmentsCount = 0;
-  let lastAppointmentDate: string | null = null;
-
-  for (const apt of appointments) {
-    if (apt.deletedAt || apt.deleted_at) continue;
-    const status = String(apt.status ?? '').toLowerCase();
-    if (!FORECAST_INCLUDED_STATUSES.has(status)) continue;
-
-    const price = Math.max(0, Number(apt.price) || 0);
-    forecastRevenue += price;
-    appointmentsCount += 1;
-
-    const dateIso = toStudioIsoDate(
-      apt.scheduledDate ?? apt.scheduled_date ?? '',
-    );
-    if (dateIso && (!lastAppointmentDate || dateIso > lastAppointmentDate)) {
-      lastAppointmentDate = dateIso;
-    }
-  }
-
-  return {
-    forecastRevenue: roundMoney(forecastRevenue),
-    appointmentsCount,
-    lastAppointmentDate,
-  };
-}
-
-export interface MinimalCashSyncTx {
-  readonly id: string;
-  readonly type: CashTransactionType;
-  readonly category: string;
-  readonly description: string;
-  readonly amount: number;
-  readonly transactionDate: string;
-}
-
-export interface MinimalCashSyncPayment {
-  readonly id: string;
-  readonly status: PaymentStatus;
-  readonly amountPaid: number;
-  readonly paidAt: string | null;
-  readonly clientName?: string;
-  readonly serviceName?: string;
-}
-
-function isSameOrAdjacentIsoDate(aIso: string, bIso: string): {
-  readonly sameDay: boolean;
-  readonly adjacentDay: boolean;
-} {
-  if (!aIso || !bIso) return { sameDay: false, adjacentDay: false };
-  if (aIso === bIso) return { sameDay: true, adjacentDay: true };
-  const ma = /^(\d{4})-(\d{2})-(\d{2})$/.exec(aIso);
-  const mb = /^(\d{4})-(\d{2})-(\d{2})$/.exec(bIso);
-  if (!ma || !mb) return { sameDay: false, adjacentDay: false };
-  const da = Date.UTC(Number(ma[1]), Number(ma[2]) - 1, Number(ma[3]));
-  const db = Date.UTC(Number(mb[1]), Number(mb[2]) - 1, Number(mb[3]));
-  return {
-    sameDay: false,
-    adjacentDay: Math.abs(da - db) <= 24 * 60 * 60 * 1000,
-  };
-}
-
-/**
- * Remove lançamentos automáticos espelhados em `cash_transactions` (`category = 'Atendimento'`)
- * que já correspondem a um recebimento registrado em `payments`, evitando contagem dupla
- * enquanto preserva todas as entradas manuais e despesas do caixa.
- */
-export function filterNonMirroredCashTransactions<
-  TTx extends MinimalCashSyncTx,
-  TPay extends MinimalCashSyncPayment,
->(transactions: readonly TTx[], payments: readonly TPay[]): TTx[] {
-  const paymentPool = payments
-    .filter((p) => p.status !== 'refunded' && (Number(p.amountPaid) || 0) > 0)
-    .map((p) => ({
-      remaining: roundMoney(Number(p.amountPaid) || 0),
-      dateIso: p.paidAt ? toStudioIsoDate(p.paidAt) : '',
-      clientLower: (p.clientName ?? '').trim().toLowerCase(),
-      serviceLower: (p.serviceName ?? '').trim().toLowerCase(),
-    }));
-
-  const result: TTx[] = [];
-
-  for (const tx of transactions) {
-    const isAutoAtendimento =
-      tx.type === 'income' &&
-      tx.category.trim().toLowerCase() === 'atendimento';
-
-    if (!isAutoAtendimento) {
-      result.push(tx);
-      continue;
-    }
-
-    const txAmount = roundMoney(Number(tx.amount) || 0);
-    const txDate = toStudioIsoDate(tx.transactionDate);
-    const descLower = tx.description.trim().toLowerCase();
-
-    const matched = paymentPool.find((slot) => {
-      if (slot.remaining + 0.01 < txAmount) return false;
-      if (!slot.dateIso) return false;
-      const dateMatch = isSameOrAdjacentIsoDate(slot.dateIso, txDate);
-      if (!dateMatch.sameDay && !dateMatch.adjacentDay) return false;
-
-      const matchesExactAmount = Math.abs(slot.remaining - txAmount) <= 0.01;
-      const matchesClient =
-        slot.clientLower.length >= 2 &&
-        slot.clientLower !== 'cliente' &&
-        descLower.includes(slot.clientLower);
-      const matchesService =
-        slot.serviceLower.length >= 2 &&
-        slot.serviceLower !== 'atendimento' &&
-        slot.serviceLower !== 'serviço' &&
-        descLower.includes(slot.serviceLower);
-
-      if (dateMatch.sameDay) {
-        return matchesExactAmount || matchesClient || matchesService;
-      }
-      return matchesExactAmount && (matchesClient || matchesService);
-    });
-
-    if (matched) {
-      matched.remaining = Math.max(0, roundMoney(matched.remaining - txAmount));
-      continue;
-    }
-
-    result.push(tx);
-  }
-
-  return result;
-}
-
 export interface DailyCashSummary {
   readonly dateIso: string;
   readonly paymentsIncome: number;
@@ -578,36 +346,20 @@ export interface DailyCashSummary {
   readonly transactionsCount: number;
 }
 
-export interface ConsolidatedCashSummary {
-  readonly paymentsIncome: number;
-  readonly manualIncome: number;
-  readonly totalIncome: number;
-  readonly totalExpense: number;
-  readonly balance: number;
-  readonly pendingTotal: number;
-  readonly receivedPaymentsCount: number;
-  readonly transactionsCount: number;
-}
-
 /**
- * Calcula em memória o extrato consolidado de caixa para a data selecionada,
- * evitando contagem dupla entre recebimentos e espelhos automáticos.
+ * Calcula em memória o extrato consolidado de caixa para a data selecionada.
  */
 export function computeDailyCashSummary(
   transactions: readonly CashTransactionRecord[],
   payments: readonly PaymentRecord[],
   targetDateIso: string,
 ): DailyCashSummary {
-  const dedupedTransactions = filterNonMirroredCashTransactions(
-    transactions,
-    payments,
-  );
   let manualIncome = 0;
   let totalExpense = 0;
   let transactionsCount = 0;
 
-  for (const tx of dedupedTransactions) {
-    if (toStudioIsoDate(tx.transactionDate) !== targetDateIso) continue;
+  for (const tx of transactions) {
+    if (tx.transactionDate !== targetDateIso) continue;
     transactionsCount += 1;
     if (tx.type === 'income') {
       manualIncome += Number(tx.amount) || 0;
@@ -622,19 +374,16 @@ export function computeDailyCashSummary(
   for (const pay of payments) {
     if (pay.status === 'refunded') continue;
 
-    // Dinheiro que entrou: considera paid_at ou fallback seguro se já estiver quitado sem timestamp.
-    if (pay.amountPaid > 0) {
-      const payDateIso = pay.paidAt
-        ? toStudioIsoDate(pay.paidAt)
-        : pay.status === 'paid' && pay.dueDate
-          ? toStudioIsoDate(pay.dueDate)
-          : '';
+    // Dinheiro que entrou: só conta quando existe paid_at e valor recebido.
+    // Um sinal/parcial entra no caixa na data em que foi recebido.
+    if (pay.paidAt && pay.amountPaid > 0) {
+      const payDateIso = toStudioIsoDate(pay.paidAt);
       if (payDateIso === targetDateIso) {
         paymentsIncome += Number(pay.amountPaid) || 0;
       }
     }
 
-    // A receber: valor combinado pendente.
+    // A receber: valor combinado, sem data de recebimento.
     if (pay.status === 'pending') {
       pendingTotal += Number(pay.amountPending) || 0;
     }
@@ -652,61 +401,6 @@ export function computeDailyCashSummary(
     balance: roundMoney(totalIncome - safeExpense),
     pendingTotal: roundMoney(pendingTotal),
     transactionsCount,
-  };
-}
-
-/**
- * Consolida TODO o histórico de entradas recebidas, lançamentos manuais e saídas
- * do Livro Caixa, sincronizando integralmente pagamentos e movimentações.
- */
-export function computeConsolidatedCashSummary(
-  transactions: readonly CashTransactionRecord[],
-  payments: readonly PaymentRecord[],
-): ConsolidatedCashSummary {
-  const dedupedTransactions = filterNonMirroredCashTransactions(
-    transactions,
-    payments,
-  );
-  let manualIncome = 0;
-  let totalExpense = 0;
-
-  for (const tx of dedupedTransactions) {
-    if (tx.type === 'income') {
-      manualIncome += Number(tx.amount) || 0;
-    } else if (tx.type === 'expense') {
-      totalExpense += Number(tx.amount) || 0;
-    }
-  }
-
-  let paymentsIncome = 0;
-  let pendingTotal = 0;
-  let receivedPaymentsCount = 0;
-
-  for (const pay of payments) {
-    if (pay.status === 'refunded') continue;
-
-    if ((Number(pay.amountPaid) || 0) > 0) {
-      paymentsIncome += Number(pay.amountPaid) || 0;
-      receivedPaymentsCount += 1;
-    }
-
-    if (pay.status === 'pending') {
-      pendingTotal += Number(pay.amountPending) || 0;
-    }
-  }
-
-  const totalIncome = roundMoney(manualIncome + paymentsIncome);
-  const safeExpense = roundMoney(totalExpense);
-
-  return {
-    paymentsIncome: roundMoney(paymentsIncome),
-    manualIncome: roundMoney(manualIncome),
-    totalIncome,
-    totalExpense: safeExpense,
-    balance: roundMoney(totalIncome - safeExpense),
-    pendingTotal: roundMoney(pendingTotal),
-    receivedPaymentsCount,
-    transactionsCount: dedupedTransactions.length,
   };
 }
 
@@ -832,7 +526,7 @@ export function buildDigitalPaymentReceiptText(
   }
 
   lines.push(
-    `• *Forma:* ${formatPaymentMethodLabel(params.method)}`,
+    `• *Forma:* ${PAYMENT_METHOD_LABELS[params.method]}`,
     `• *Modalidade:* ${PAYMENT_TYPE_LABELS[params.paymentType]}`,
     `• *Valor pago:* ${formatPriceBRL(params.amountPaid)}`,
   );
@@ -885,7 +579,7 @@ export function buildCrmWhatsappTemplates(params: {
     readonly serviceName?: string;
     readonly amountPaid: number;
     readonly amountPending: number;
-    readonly method: PaymentMethod | null;
+    readonly method: PaymentMethod;
     readonly paymentType: PaymentType;
   } | null;
   readonly portalUrl?: string;
@@ -916,7 +610,7 @@ export function buildCrmWhatsappTemplates(params: {
         `Olá, ${firstName}! Confirmamos o recebimento do seu pagamento no estúdio *Mariane Quintiliano — Nail Designer*:`,
         '',
         `• *Serviço:* ${params.lastPayment.serviceName || 'Atendimento no estúdio'}`,
-        `• *Forma:* ${formatPaymentMethodLabel(params.lastPayment.method)} (${PAYMENT_TYPE_LABELS[params.lastPayment.paymentType]})`,
+        `• *Forma:* ${PAYMENT_METHOD_LABELS[params.lastPayment.method]} (${PAYMENT_TYPE_LABELS[params.lastPayment.paymentType]})`,
         `• *Valor pago:* ${formatPriceBRL(params.lastPayment.amountPaid)}`,
         params.lastPayment.amountPending > 0
           ? `• *Saldo restante:* ${formatPriceBRL(params.lastPayment.amountPending)}`
@@ -998,7 +692,7 @@ export interface PaymentMethodBreakdown {
 
 /**
  * Consolida recebimentos confirmados por forma de pagamento (Pix, Dinheiro, Cartão)
- * para conciliação contábil diária ou geral (incluindo parciais/sinais recebidos).
+ * para conciliação contábil diária.
  */
 export function computePaymentMethodBreakdown(
   payments: readonly PaymentRecord[],
@@ -1009,17 +703,9 @@ export function computePaymentMethodBreakdown(
   let card = 0;
 
   for (const p of payments) {
-    if (p.status === 'refunded') continue;
+    if (p.status === 'refunded' || !p.paidAt || p.amountPaid <= 0) continue;
+    if (targetDateIso && toStudioIsoDate(p.paidAt) !== targetDateIso) continue;
     const val = Number(p.amountPaid) || 0;
-    if (val <= 0) continue;
-    if (targetDateIso) {
-      const payDate = p.paidAt
-        ? toStudioIsoDate(p.paidAt)
-        : p.status === 'paid' && p.dueDate
-          ? toStudioIsoDate(p.dueDate)
-          : '';
-      if (payDate !== targetDateIso) continue;
-    }
     if (p.method === 'pix') pix += val;
     else if (p.method === 'cash') cash += val;
     else if (p.method === 'card') card += val;
@@ -1066,10 +752,6 @@ export function buildAccountingLedgerCsv(
     readonly receivable: number;
   }
 
-  const dedupedTransactions = filterNonMirroredCashTransactions(
-    transactions,
-    payments,
-  );
   const entries: LedgerEntry[] = [];
 
   for (const p of payments) {
@@ -1088,14 +770,14 @@ export function buildAccountingLedgerCsv(
       nature: 'Receita',
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} - ${p.serviceName ?? 'Atendimento'}`,
-      methodLabel: formatPaymentMethodLabel(p.method),
-      credit: p.paidAt || p.status === 'paid' ? roundMoney(p.amountPaid) : 0,
+      methodLabel: PAYMENT_METHOD_LABELS[p.method],
+      credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
       debit: 0,
       receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
     });
   }
 
-  for (const tx of dedupedTransactions) {
+  for (const tx of transactions) {
     if (filterDateIso && tx.transactionDate !== filterDateIso) continue;
     const isIncome = tx.type === 'income';
     entries.push({

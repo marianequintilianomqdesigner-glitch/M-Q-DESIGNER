@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDownCircle,
   ArrowUpCircle,
-  CalendarClock,
+  CheckCircle2,
+  Clock,
   FileText,
   Landmark,
   Plus,
@@ -11,59 +13,63 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAdminPendencies } from '../../hooks/useAdminPendencies';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
-import type { DirectPendencyTarget } from '../../hooks/useAdminPendencies';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import {
   createAdminCashTransaction,
   deleteAdminCashTransaction,
   deleteAdminPayment,
   fetchAdminCashFlow,
-  fetchAdminPendencies,
   peekCachedAdminCashFlow,
   type AdminCashFlowPayload,
 } from '../../services/financeService';
 import type { CashTransactionType } from '../../types/database';
+import {
+  isDeferredPaymentOverdue,
+  isPendencySnoozedNow,
+  type AdminPendencyRecord,
+} from '../../utils/adminPendencies';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
-  computeConsolidatedCashSummary,
   computeDailyCashSummary,
-  computeForecastRevenueSummary,
   computePaymentMethodBreakdown,
-  filterNonMirroredCashTransactions,
-  formatPaymentMethodLabel,
+  PAYMENT_METHOD_LABELS,
   PAYMENT_TYPE_LABELS,
-  type AdminPendenciesSummary,
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../utils/crmFinance';
 import { buildCashFlowLedgerPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
-import { formatDateBR, toStudioIsoDate } from '../../utils/scheduling';
+import {
+  formatDateBR,
+  formatTimeShort,
+  toStudioIsoDate,
+} from '../../utils/scheduling';
 import {
   parseLocalizedNumber,
   sanitizeDecimalInput,
 } from '../../utils/numericInput';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPaymentModal,
   type PaymentModalTarget,
 } from './AdminPaymentModal';
+import { ContactChannelBadge } from './PreRegistrationChannelControls';
 
 interface AdminCashFlowViewProps {
   readonly sessionToken?: string | null;
 }
 
-type CashTab = 'statement' | 'payments' | 'manual' | 'pendencies';
-type CashScope = 'all' | 'day';
+type CashTab = 'statement' | 'pendencies' | 'payments' | 'manual';
 
 interface StatementRow {
   readonly id: string;
@@ -86,13 +92,11 @@ export function AdminCashFlowView({
   const clock = useStudioClock(30_000);
   const manualDatePickedRef = useRef(false);
   const [selectedDate, setSelectedDate] = useState<string>(() => clock.todayIso);
-  const [cashScope, setCashScope] = useState<CashScope>('all');
   const cached = peekCachedAdminCashFlow(selectedDate);
 
   const [payload, setPayload] = useState<AdminCashFlowPayload | null>(
     () => cached ?? null,
   );
-  const hasPayloadRef = useRef<boolean>(Boolean(cached));
   const [loading, setLoading] = useState<boolean>(!cached);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -123,6 +127,13 @@ export function AdminCashFlowView({
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
   useAutoDismiss(cashFormError, () => setCashFormError(null), 6000);
 
+  // Pendências e A Receber integradas ao Caixa (inclui adiadas 24h e futuras)
+  const pendencies = useAdminPendencies({
+    enabled: true,
+    sessionToken,
+    autoOpenModal: false,
+  });
+
   // Modal de Pagamento de Agendamento
   const [paymentTarget, setPaymentTarget] =
     useState<PaymentModalTarget | null>(null);
@@ -131,31 +142,14 @@ export function AdminCashFlowView({
     readonly fallback: ReceiptFallbackInput;
   } | null>(null);
 
-  const [pendenciesSummary, setPendenciesSummary] =
-    useState<AdminPendenciesSummary | null>(null);
-
-  const openPendencyTarget = useCallback((target: DirectPendencyTarget | null) => {
-    if (typeof window === 'undefined') return;
-    window.dispatchEvent(
-      new CustomEvent('mq:open-pendency-modal', { detail: target }),
-    );
-  }, []);
-
   const loadCash = useCallback(
     async (dateIso: string, force = false) => {
       if (force) setRefreshing(true);
-      else if (!hasPayloadRef.current) setLoading(true);
+      else if (!payload) setLoading(true);
       setErrorMsg(null);
       try {
-        const [next, pendNext] = await Promise.all([
-          fetchAdminCashFlow(dateIso, sessionToken, { force }),
-          fetchAdminPendencies(sessionToken).catch(() => null),
-        ]);
-        hasPayloadRef.current = true;
+        const next = await fetchAdminCashFlow(dateIso, sessionToken, { force });
         setPayload(next);
-        if (pendNext) {
-          setPendenciesSummary(pendNext);
-        }
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -167,72 +161,40 @@ export function AdminCashFlowView({
         setRefreshing(false);
       }
     },
-    [sessionToken],
+    [sessionToken, payload],
   );
 
   useEffect(() => {
     void loadCash(selectedDate, false);
-  }, [loadCash, selectedDate]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onFinanceUpdated = () => {
-      void loadCash(selectedDate, true);
-    };
-    window.addEventListener('mq:finance-updated', onFinanceUpdated);
-    return () => {
-      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
-    };
-  }, [loadCash, selectedDate]);
-
-  const dedupedTransactions = useMemo(
-    () =>
-      filterNonMirroredCashTransactions(
-        payload?.transactions ?? [],
-        payload?.payments ?? [],
-      ),
-    [payload?.transactions, payload?.payments],
-  );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate, sessionToken]);
 
   const statementRows = useMemo<StatementRow[]>(() => {
     const rows: StatementRow[] = [];
 
     if (activeTab === 'statement' || activeTab === 'payments') {
       for (const p of payload?.payments ?? []) {
-        if (p.status === 'refunded') continue;
-        const paidDate = p.paidAt
-          ? toStudioIsoDate(p.paidAt)
-          : p.status === 'paid' && p.dueDate
-            ? toStudioIsoDate(p.dueDate)
-            : '';
-        const dueDateIso = p.dueDate ? toStudioIsoDate(p.dueDate) : '';
-        if (activeTab === 'statement') {
-          if (p.amountPaid <= 0) continue;
-          if (cashScope === 'day' && paidDate !== selectedDate) continue;
-        }
-        const effectiveDate = paidDate || dueDateIso || selectedDate;
-        const isDeferredPending = p.status === 'pending' && p.amountPaid <= 0;
-        const subtitle = isDeferredPending
-          ? `Aguardando Pagamento (Data: ${dueDateIso ? formatDateBR(dueDateIso) : 'A definir'}) · ${PAYMENT_TYPE_LABELS[p.paymentType]}`
-          : `${formatDateBR(effectiveDate)} · ${formatPaymentMethodLabel(p.method)} (${PAYMENT_TYPE_LABELS[p.paymentType]})`;
+        // Pagamentos adiados sem dinheiro recebido (paidAt === null) ficam na aba "Pendências e A Receber"
+        if (!p.paidAt || p.amountPaid <= 0) continue;
+        const pDate = toStudioIsoDate(p.paidAt);
+        if (activeTab === 'statement' && pDate !== selectedDate) continue;
         rows.push({
           id: `pay:${p.id}`,
           kind: 'payment',
           direction: 'income',
           title: `${p.clientName ?? 'Cliente'} — ${p.serviceName ?? 'Atendimento'}`,
-          subtitle,
+          subtitle: `${formatDateBR(pDate)} · ${PAYMENT_METHOD_LABELS[p.method]} (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
           amount: p.amountPaid,
           pending: p.amountPending,
-          dateIso: effectiveDate,
+          dateIso: pDate,
           rawPayment: p,
         });
       }
     }
 
     if (activeTab === 'statement' || activeTab === 'manual') {
-      for (const tx of dedupedTransactions) {
-        const txDate = toStudioIsoDate(tx.transactionDate);
-        if (activeTab === 'statement' && cashScope === 'day' && txDate !== selectedDate) {
+      for (const tx of payload?.transactions ?? []) {
+        if (activeTab === 'statement' && tx.transactionDate !== selectedDate) {
           continue;
         }
         rows.push({
@@ -243,7 +205,7 @@ export function AdminCashFlowView({
           subtitle: `${formatDateBR(tx.transactionDate)} · ${tx.category}`,
           amount: tx.amount,
           pending: 0,
-          dateIso: txDate || tx.transactionDate,
+          dateIso: tx.transactionDate,
           rawCash: tx,
         });
       }
@@ -259,98 +221,62 @@ export function AdminCashFlowView({
       : rows;
 
     return filtered.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
-  }, [payload?.payments, dedupedTransactions, activeTab, cashScope, selectedDate, searchQuery]);
+  }, [payload, activeTab, selectedDate, searchQuery]);
 
-  const pendenciesCount =
-    (pendenciesSummary?.allOpenPendencies.length ?? 0) +
-    (pendenciesSummary?.upcomingDeferredPayments.length ?? 0);
-
-  const filteredOpenPendencies = useMemo(() => {
-    const list = pendenciesSummary?.allOpenPendencies ?? [];
+  const filteredPendencies = useMemo<AdminPendencyRecord[]>(() => {
+    const list = pendencies.summary?.allPendencies ?? [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.clientName.toLowerCase().includes(q) ||
-        item.serviceName.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q),
-    );
-  }, [pendenciesSummary?.allOpenPendencies, searchQuery]);
-
-  const filteredUpcomingDeferred = useMemo(() => {
-    const list = pendenciesSummary?.upcomingDeferredPayments ?? [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.clientName.toLowerCase().includes(q) ||
-        item.serviceName.toLowerCase().includes(q),
-    );
-  }, [pendenciesSummary?.upcomingDeferredPayments, searchQuery]);
-
-  const dailySummary = useMemo(
-    () =>
-      payload?.dailySummary ??
-      computeDailyCashSummary(
-        payload?.transactions ?? [],
-        payload?.payments ?? [],
-        selectedDate,
-      ),
-    [payload, selectedDate],
-  );
-
-  const overallSummary = useMemo(
-    () =>
-      payload?.overallSummary ??
-      computeConsolidatedCashSummary(
-        payload?.transactions ?? [],
-        payload?.payments ?? [],
-      ),
-    [payload],
-  );
-
-  const forecastSummary = useMemo(
-    () =>
-      payload?.forecastSummary ??
-      computeForecastRevenueSummary(payload?.appointments ?? []),
-    [payload],
-  );
+    const filtered = q
+      ? list.filter((item) =>
+          `${item.clientName} ${item.serviceName} ${item.notes} ${item.bookingCode}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : list;
+    return [...filtered].sort((a, b) => {
+      const aOverdue =
+        a.pendencyType === 'service_closure' ||
+        isDeferredPaymentOverdue(a, clock.todayIso);
+      const bOverdue =
+        b.pendencyType === 'service_closure' ||
+        isDeferredPaymentOverdue(b, clock.todayIso);
+      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+      return (a.dueDate ?? a.scheduledDate).localeCompare(
+        b.dueDate ?? b.scheduledDate,
+      );
+    });
+  }, [pendencies.summary?.allPendencies, searchQuery, clock.todayIso]);
 
   const paymentBreakdown = useMemo(
     () =>
-      cashScope === 'all'
-        ? computePaymentMethodBreakdown(payload?.payments ?? [])
-        : computePaymentMethodBreakdown(payload?.payments ?? [], selectedDate),
-    [payload?.payments, cashScope, selectedDate],
+      computePaymentMethodBreakdown(payload?.payments ?? [], selectedDate),
+    [payload?.payments, selectedDate],
   );
 
   const settledPaymentsCount = useMemo(
     () =>
-      (payload?.payments ?? []).filter((p) => {
-        if (p.status === 'refunded' || p.amountPaid <= 0) return false;
-        if (cashScope === 'all') return true;
-        const payDate = p.paidAt
-          ? toStudioIsoDate(p.paidAt)
-          : p.status === 'paid' && p.dueDate
-            ? toStudioIsoDate(p.dueDate)
-            : '';
-        return payDate === selectedDate;
-      }).length,
-    [payload?.payments, cashScope, selectedDate],
+      (payload?.payments ?? []).filter(
+        (p) =>
+          p.amountPaid > 0 &&
+          p.paidAt !== null &&
+          toStudioIsoDate(p.paidAt) === selectedDate,
+      ).length,
+    [payload?.payments, selectedDate],
   );
 
   const handleExportAccountingPdf = () => {
     const paymentsList = payload?.payments ?? [];
     const transactionsList = payload?.transactions ?? [];
+    const summary =
+      payload?.dailySummary ??
+      computeDailyCashSummary(transactionsList, paymentsList, selectedDate);
     const spec = buildCashFlowLedgerPdfSpec({
       selectedDate,
-      dailySummary,
-      overallSummary,
-      forecastSummary,
+      dailySummary: summary,
       paymentBreakdown,
       payments: paymentsList,
       transactions: transactionsList,
-      scope: cashScope,
+      scope: activeTab === 'statement' ? 'day' : 'all',
     });
     const result = downloadStudioPdf(spec);
     setPdfNotice(`Livro Caixa emitido em PDF (${result.filename}).`);
@@ -424,21 +350,14 @@ export function AdminCashFlowView({
     }
   };
 
-  const activeIncome =
-    cashScope === 'all' ? overallSummary.totalIncome : dailySummary.totalIncome;
-  const activeExpense =
-    cashScope === 'all' ? overallSummary.totalExpense : dailySummary.totalExpense;
-  const activeBalance =
-    cashScope === 'all' ? overallSummary.balance : dailySummary.balance;
-  const activePending =
-    cashScope === 'all' ? overallSummary.pendingTotal : dailySummary.pendingTotal;
+  const summary = payload?.dailySummary;
 
   return (
     <div
       data-testid="admin-cashflow-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Cabeçalho fixo com Escopo / Data + Botões de Ação Contábil */}
+      {/* Cabeçalho fixo com Data + Botões de Ação Contábil */}
       <header className="flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="min-w-0">
@@ -446,9 +365,7 @@ export function AdminCashFlowView({
               Livro Caixa e Pagamentos
             </h1>
             <p className="truncate text-[11px] text-mq-muted">
-              {cashScope === 'all'
-                ? 'Sincronização integral de recebimentos, receitas manuais, saídas e saldo em caixa.'
-                : `Movimentação contábil de ${formatDateBR(selectedDate)}, conciliação e saldo líquido.`}
+              Escrituração contábil diária, conciliação por meio de pagamento e saldo líquido.
             </p>
           </div>
 
@@ -481,32 +398,6 @@ export function AdminCashFlowView({
 
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
           <div className="flex min-w-0 items-center gap-1">
-            <div className="inline-flex shrink-0 rounded-lg border border-mq-border bg-mq-charcoal p-0.5">
-              <button
-                type="button"
-                data-testid="cash-scope-all-btn"
-                onClick={() => setCashScope('all')}
-                className={`h-8 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  cashScope === 'all'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                Geral
-              </button>
-              <button
-                type="button"
-                data-testid="cash-scope-day-btn"
-                onClick={() => setCashScope('day')}
-                className={`h-8 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  cashScope === 'day'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                Por Dia
-              </button>
-            </div>
             <input
               type="date"
               aria-label="Data do livro caixa"
@@ -515,7 +406,6 @@ export function AdminCashFlowView({
                 if (e.target.value) {
                   manualDatePickedRef.current = e.target.value !== clock.todayIso;
                   setSelectedDate(e.target.value);
-                  setCashScope('day');
                 }
               }}
               className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
@@ -526,7 +416,6 @@ export function AdminCashFlowView({
                 onClick={() => {
                   manualDatePickedRef.current = false;
                   setSelectedDate(clock.todayIso);
-                  setCashScope('day');
                 }}
                 className="h-9 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap"
               >
@@ -550,37 +439,19 @@ export function AdminCashFlowView({
             type="button"
             data-testid="cash-record-payment-btn"
             onClick={() => {
-              const appointments = payload?.appointments ?? [];
-              const preferredApt =
-                appointments.find(
-                  (a) =>
-                    (a.status === 'confirmed' ||
-                      a.status === 'pending' ||
-                      a.status === 'completed') &&
-                    a.paymentStatus !== 'paid',
-                ) ??
-                appointments.find(
-                  (a) =>
-                    a.status === 'confirmed' ||
-                    a.status === 'pending' ||
-                    a.status === 'completed',
-                ) ??
-                appointments[0];
+              const firstApt = payload?.appointments[0];
               setPaymentTarget(
-                preferredApt
+                firstApt
                   ? {
-                      appointmentId: preferredApt.id,
-                      clientId: preferredApt.clientId,
-                      preClientId: preferredApt.preRegisteredClientId,
-                      clientName: preferredApt.clientName ?? 'Cliente',
-                      clientPhone: preferredApt.clientPhone,
-                      contactChannel: preferredApt.clientContactChannel ?? 'whatsapp',
-                      serviceName: preferredApt.serviceName,
-                      serviceCategory: preferredApt.serviceCategory ?? null,
-                      scheduledDate: preferredApt.scheduledDate,
-                      startTime: preferredApt.startTime,
-                      bookingCode: preferredApt.bookingCode,
-                      totalPrice: preferredApt.price,
+                      appointmentId: firstApt.id,
+                      clientId: firstApt.clientId,
+                      clientName: firstApt.clientName ?? 'Cliente',
+                      clientPhone: firstApt.clientPhone,
+                      serviceName: firstApt.serviceName,
+                      scheduledDate: firstApt.scheduledDate,
+                      startTime: firstApt.startTime,
+                      bookingCode: firstApt.bookingCode,
+                      totalPrice: firstApt.price,
                     }
                   : {
                       clientName: 'Atendimento Avulso',
@@ -633,128 +504,77 @@ export function AdminCashFlowView({
         </div>
       )}
 
-      {/* Cards de Escrituração Contábil (Entradas, Saídas, Saldo e A Receber) */}
+      {/* Cards de Escrituração Contábil do Dia */}
       <section
-        aria-label="Resumo contábil do livro caixa"
+        aria-label="Resumo contábil diário do livro caixa"
         className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
       >
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>{cashScope === 'all' ? 'Entradas Totais' : 'Receitas do Dia'}</span>
+            <span>Receitas do Dia</span>
             <ArrowUpCircle size={14} className="text-emerald-400" />
           </div>
           <p
             data-testid="cash-summary-income"
             className="mt-1 font-mono text-base font-semibold text-emerald-400 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(activeIncome)}
+            {loading ? '—' : formatPriceBRL(summary?.totalIncome ?? 0)}
           </p>
-          {cashScope === 'all' && !loading && (
-            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
-              Hoje: {formatPriceBRL(dailySummary.totalIncome)}
-            </p>
-          )}
         </article>
 
         <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>{cashScope === 'all' ? 'Saídas Totais' : 'Despesas do Dia'}</span>
+            <span>Despesas do Dia</span>
             <ArrowDownCircle size={14} className="text-red-300" />
           </div>
           <p
             data-testid="cash-summary-expense"
             className="mt-1 font-mono text-base font-semibold text-red-300 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(activeExpense)}
+            {loading ? '—' : formatPriceBRL(summary?.totalExpense ?? 0)}
           </p>
-          {cashScope === 'all' && !loading && (
-            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
-              Hoje: {formatPriceBRL(dailySummary.totalExpense)}
-            </p>
-          )}
         </article>
 
         <article className="rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2">
           <div className="flex items-center justify-between text-[11px] text-mq-gold">
-            <span>{cashScope === 'all' ? 'Saldo em Caixa' : 'Saldo do Dia'}</span>
+            <span>Saldo Contábil</span>
             <Wallet size={14} className="text-mq-gold" />
           </div>
           <p
             data-testid="cash-summary-balance"
             className="mt-1 font-mono text-base font-semibold text-mq-gold tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(activeBalance)}
+            {loading ? '—' : formatPriceBRL(summary?.balance ?? 0)}
           </p>
-          {cashScope === 'all' && !loading && (
-            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
-              Hoje: {formatPriceBRL(dailySummary.balance)}
-            </p>
-          )}
         </article>
 
-        <article className="rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('pendencies')}
+          className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+            (pendencies.summary?.allPendencies.length ?? 0) > 0
+              ? 'border-amber-400/55 bg-mq-charcoal hover:border-amber-300'
+              : 'border-mq-border bg-mq-charcoal hover:border-mq-gold/50'
+          }`}
+        >
           <div className="flex items-center justify-between text-[11px] text-mq-muted">
-            <span>Contas a Receber</span>
+            <span>Pendências e A Receber</span>
             <ReceiptText size={14} className="text-amber-300" />
           </div>
           <p
             data-testid="cash-summary-pending"
             className="mt-1 font-mono text-base font-semibold text-amber-300 tabular-nums lg:text-lg"
           >
-            {loading ? '—' : formatPriceBRL(activePending)}
+            {loading
+              ? '—'
+              : formatPriceBRL(
+                  Math.max(
+                    summary?.pendingTotal ?? 0,
+                    pendencies.summary?.totalPendingAmount ?? 0,
+                  ),
+                )}
           </p>
-          {cashScope === 'all' && !loading && (
-            <p className="mt-0.5 truncate text-[10px] text-mq-muted tabular-nums">
-              Valores pendentes em aberto
-            </p>
-          )}
-        </article>
-      </section>
-
-      {/* Espaço Reservado: Receita Prevista da Agenda (NÃO integrada ao saldo do caixa) */}
-      <section
-        aria-label="Receita prevista da agenda"
-        data-testid="cash-forecast-revenue-card"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-black px-3.5 py-2"
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
-            <TrendingUp size={15} aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <h2 className="text-xs font-semibold text-mq-white">
-                Receita prevista
-              </h2>
-              <span className="text-[10px] text-mq-muted">
-                Previsão da agenda · não somada ao saldo do caixa
-              </span>
-            </div>
-            <p
-              data-testid="cash-forecast-last-date"
-              className="mt-0.5 truncate text-[11px] text-mq-muted tabular-nums"
-            >
-              {forecastSummary.lastAppointmentDate ? (
-                <>
-                  Até{' '}
-                  <strong className="font-mono text-mq-white">
-                    {formatDateBR(forecastSummary.lastAppointmentDate)}
-                  </strong>{' '}
-                  · {forecastSummary.appointmentsCount} agendamento(s) ativo(s)
-                </>
-              ) : (
-                'Nenhum agendamento ativo previsto na agenda'
-              )}
-            </p>
-          </div>
-        </div>
-
-        <p
-          data-testid="cash-forecast-revenue"
-          className="shrink-0 font-mono text-base font-semibold text-mq-gold tabular-nums lg:text-lg"
-        >
-          {loading ? '—' : formatPriceBRL(forecastSummary.forecastRevenue)}
-        </p>
+        </button>
       </section>
 
       {/* Conciliação Contábil por Meio de Pagamento */}
@@ -765,9 +585,7 @@ export function AdminCashFlowView({
       >
         <div className="flex items-center gap-1.5 font-semibold text-mq-gold">
           <Landmark size={13} className="shrink-0" aria-hidden="true" />
-          <span>
-            Conciliação ({cashScope === 'all' ? 'Caixa Completo' : formatDateBR(selectedDate)}):
-          </span>
+          <span>Conciliação ({formatDateBR(selectedDate)}):</span>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-mq-white">
           <span>
@@ -790,43 +608,50 @@ export function AdminCashFlowView({
 
       {/* Barra fixa de Abas + Busca */}
       <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 sm:grid-cols-4">
+        <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 sm:inline-flex">
           {(
             [
-              {
-                id: 'statement',
-                label: cashScope === 'all' ? 'Extrato Geral' : 'Livro Diário',
-              },
+              { id: 'statement', label: 'Livro Diário' },
+              { id: 'pendencies', label: 'Pendências e A Receber' },
               { id: 'payments', label: 'Recebimentos' },
               { id: 'manual', label: 'Lançamentos' },
-              { id: 'pendencies', label: 'Pendências e A Receber' },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={`cash-tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeTab === tab.id
-                  ? 'bg-mq-gold text-mq-black'
-                  : 'text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.id === 'pendencies' && pendenciesCount > 0 && (
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                    activeTab === 'pendencies'
-                      ? 'bg-mq-black text-mq-gold'
-                      : 'bg-amber-400/20 text-amber-300'
-                  }`}
-                >
-                  {pendenciesCount}
-                </span>
-              )}
-            </button>
-          ))}
+          ).map((tab) => {
+            const isPendTab = tab.id === 'pendencies';
+            const pendCount = pendencies.summary?.allPendencies.length ?? 0;
+            const pendTotal = pendencies.summary?.totalPendingAmount ?? 0;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`cash-tab-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-mq-gold text-mq-black'
+                    : isPendTab && pendCount > 0
+                      ? 'border border-amber-400/45 bg-amber-950/30 text-amber-200 hover:bg-amber-950/50'
+                      : 'text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {isPendTab && pendCount > 0 && (
+                  <span
+                    data-testid="cash-pendencies-badge"
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                      active
+                        ? 'bg-mq-black text-mq-gold'
+                        : 'bg-amber-400 text-mq-black'
+                    }`}
+                  >
+                    <span>{pendCount}</span>
+                    {isDesktop && <span>· {formatPriceBRL(pendTotal)}</span>}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <div className="relative flex-1">
@@ -859,130 +684,129 @@ export function AdminCashFlowView({
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
         <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-2.5">
-          {loading ? (
+          {activeTab === 'pendencies' ? (
+            pendencies.loading && filteredPendencies.length === 0 ? (
+              <div className="flex h-full min-h-[140px] items-center justify-center text-xs text-mq-muted">
+                Sincronizando pendências e contas a receber...
+              </div>
+            ) : filteredPendencies.length === 0 ? (
+              <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
+                <CheckCircle2 size={22} className="text-emerald-400" />
+                <span>Nenhuma pendência ou pagamento a receber em aberto.</span>
+              </div>
+            ) : (
+              filteredPendencies.map((item) => {
+                const isServiceClosure = item.pendencyType === 'service_closure';
+                const isOverdue = isDeferredPaymentOverdue(item, clock.todayIso);
+                const isSnoozed = isPendencySnoozedNow(item);
+
+                return (
+                  <article
+                    key={item.id}
+                    data-testid={`cash-pendency-row-${item.id}`}
+                    className={`flex flex-col gap-2 rounded-lg border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between ${
+                      isServiceClosure
+                        ? 'border-mq-gold/50 bg-mq-black'
+                        : isOverdue
+                          ? 'border-amber-400/60 bg-amber-950/15'
+                          : 'border-mq-border bg-mq-black'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                            isServiceClosure
+                              ? 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold'
+                              : isOverdue
+                                ? 'border-amber-400/60 bg-amber-950/50 text-amber-200'
+                                : 'border-sky-400/45 bg-sky-950/40 text-sky-200'
+                          }`}
+                        >
+                          {isServiceClosure
+                            ? 'Encerrar Atendimento'
+                            : isOverdue
+                              ? 'Vencido / Hoje'
+                              : 'A Receber Futuro'}
+                        </span>
+
+                        {item.isPreRegistered && (
+                          <ContactChannelBadge channel={item.contactChannel} />
+                        )}
+
+                        {isSnoozed && (
+                          <span className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[10px] text-mq-muted">
+                            <Clock size={10} aria-hidden="true" />
+                            <span>Adiado 24h</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="truncate text-xs font-semibold text-mq-white">
+                        {item.clientName} —{' '}
+                        <span className="text-mq-gold">{item.serviceName}</span>
+                      </p>
+
+                      <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                        <span>
+                          Atendimento: {formatDateBR(item.scheduledDate)} às{' '}
+                          {formatTimeShort(item.startTime)}
+                        </span>
+                        {item.dueDate && !isServiceClosure && (
+                          <span
+                            className={
+                              isOverdue
+                                ? 'font-semibold text-amber-300'
+                                : 'text-sky-200'
+                            }
+                          >
+                            · Combinado: {formatDateBR(item.dueDate)}
+                          </span>
+                        )}
+                      </p>
+
+                      {item.notes && (
+                        <p className="truncate text-[11px] text-mq-muted">
+                          {item.notes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center justify-between gap-3 border-t border-mq-border/50 pt-2 sm:border-t-0 sm:pt-0">
+                      <div className="text-left sm:text-right">
+                        <p className="font-mono text-sm font-bold text-amber-300 tabular-nums">
+                          {formatPriceBRL(item.amountPending)}
+                        </p>
+                        {item.amountPaid > 0 && (
+                          <p className="font-mono text-[10px] text-emerald-400 tabular-nums">
+                            Já pago: {formatPriceBRL(item.amountPaid)}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid={`cash-pendency-resolve-btn-${item.id}`}
+                        onClick={() => pendencies.openModal(item.id)}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                      >
+                        {isServiceClosure ? (
+                          <AlertTriangle size={13} aria-hidden="true" />
+                        ) : (
+                          <ReceiptText size={13} aria-hidden="true" />
+                        )}
+                        <span>
+                          {isServiceClosure ? 'Resolver' : 'Receber Agora'}
+                        </span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )
+          ) : loading ? (
             <div className="flex h-full min-h-[140px] items-center justify-center text-xs text-mq-muted">
               Calculando escrituração do caixa...
-            </div>
-          ) : activeTab === 'pendencies' ? (
-            <div data-testid="cash-pendencies-tab" className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-gold/40 bg-mq-black px-3 py-2.5">
-                <div>
-                  <p className="text-xs font-semibold text-mq-white">
-                    Total combinado a receber
-                  </p>
-                  <p className="text-[11px] text-mq-muted">
-                    Atendimentos vencidos sem fechamento e pagamentos agendados para outra data
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                    {formatPriceBRL(pendenciesSummary?.totals.totalPendingAmount ?? 0)}
-                  </span>
-                  {(pendenciesSummary?.dueAlerts.length ?? 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => openPendencyTarget(null)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black hover:opacity-90"
-                    >
-                      <CalendarClock size={12} aria-hidden="true" />
-                      <span>Resolver Alertas ({pendenciesSummary?.dueAlerts.length})</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {filteredOpenPendencies.length === 0 &&
-              filteredUpcomingDeferred.length === 0 ? (
-                <div className="flex min-h-[140px] flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
-                  <CalendarClock size={20} />
-                  <span>Nenhuma pendência ou valor a receber em aberto.</span>
-                </div>
-              ) : (
-                <>
-                  {filteredOpenPendencies.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
-                        Pendências Vencidas ou Sem Fechamento ({filteredOpenPendencies.length})
-                      </p>
-                      {filteredOpenPendencies.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex flex-col justify-between gap-2 rounded-lg border border-amber-400/35 bg-mq-black px-3 py-2.5 sm:flex-row sm:items-center"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="truncate text-xs font-semibold text-mq-white">
-                                {item.clientName} · {item.serviceName}
-                              </p>
-                              {item.snoozedUntil && (
-                                <span className="rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[10px] text-mq-muted">
-                                  Adiado até {formatDateBR(toStudioIsoDate(item.snoozedUntil))}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                              {item.title} · {item.description}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-                            <span className="font-mono text-xs font-semibold text-amber-300 tabular-nums">
-                              {formatPriceBRL(item.amountDue)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openPendencyTarget({ kind: 'pendency', item })
-                              }
-                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
-                            >
-                              <span>Resolver Agora</span>
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {filteredUpcomingDeferred.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-muted">
-                        Pagamentos Combinados em Outra Data ({filteredUpcomingDeferred.length})
-                      </p>
-                      {filteredUpcomingDeferred.map((item) => (
-                        <div
-                          key={item.paymentId}
-                          className="flex flex-col justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 sm:flex-row sm:items-center"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-mq-white">
-                              {item.clientName} · {item.serviceName}
-                            </p>
-                            <p className="mt-0.5 truncate text-[11px] text-amber-200/90">
-                              Aguardando Pagamento (Data:{' '}
-                              {item.dueDate ? formatDateBR(item.dueDate) : 'A definir'}) · Canal:{' '}
-                              {item.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-                            <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                              {formatPriceBRL(item.amountPending)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openPendencyTarget({ kind: 'upcoming', item })
-                              }
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                            >
-                              <span>Confirmar Recebimento / Alterar Data</span>
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
             </div>
           ) : statementRows.length === 0 ? (
             <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
@@ -1037,44 +861,7 @@ export function AdminCashFlowView({
                       )}
                     </div>
 
-                    {row.kind === 'payment' &&
-                      row.rawPayment &&
-                      row.rawPayment.status === 'pending' &&
-                      row.rawPayment.amountPending > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const pay = row.rawPayment!;
-                            const linkedApt = payload?.appointments.find(
-                              (a) => a.id === pay.appointmentId,
-                            );
-                            openPendencyTarget({
-                              kind: 'upcoming',
-                              item: {
-                                paymentId: pay.id,
-                                appointmentId: pay.appointmentId,
-                                clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                                clientType: pay.preClientId ? 'pre_registered' : 'registered',
-                                contactChannel: pay.contactChannel ?? 'whatsapp',
-                                clientPhone: pay.clientPhone ?? linkedApt?.clientPhone ?? null,
-                                serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                                serviceCategory: pay.serviceCategory ?? linkedApt?.serviceCategory ?? null,
-                                amountPending: pay.amountPending,
-                                dueDate: pay.dueDate ?? null,
-                                paymentType: pay.paymentType,
-                              },
-                            });
-                          }}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
-                        >
-                          <CalendarClock size={12} aria-hidden="true" />
-                          <span>Receber / Data</span>
-                        </button>
-                      )}
-
-                    {row.kind === 'payment' &&
-                      row.rawPayment &&
-                      row.rawPayment.amountPaid > 0 && (
+                    {row.kind === 'payment' && row.rawPayment && (
                       <button
                         type="button"
                         data-testid="cash-open-receipt-btn"
@@ -1089,23 +876,20 @@ export function AdminCashFlowView({
                               paymentId: pay.id,
                               appointmentId: pay.appointmentId,
                               clientId: pay.clientId,
-                              preClientId: pay.preClientId ?? linkedApt?.preRegisteredClientId ?? null,
                               clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                              clientPhone: pay.clientPhone ?? linkedApt?.clientPhone ?? '',
-                              contactChannel: pay.contactChannel ?? linkedApt?.clientContactChannel ?? 'whatsapp',
+                              clientPhone: linkedApt?.clientPhone ?? '',
                               serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                              serviceCategory: pay.serviceCategory ?? linkedApt?.serviceCategory ?? null,
                               appointmentDate: linkedApt?.scheduledDate ?? null,
                               appointmentTime: linkedApt?.startTime ?? null,
                               bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
-                              paymentMethod: pay.method ?? 'pix',
+                              paymentMethod: pay.method,
                               paymentType: pay.paymentType,
                               paymentStatus: pay.status,
                               amountPaid: pay.amountPaid,
                               amountPending: pay.amountPending,
                               totalServiceValue: pay.amountPaid + pay.amountPending,
                               notes: pay.notes,
-                              paidAt: pay.paidAt,
+                              paidAt: pay.paidAt ?? new Date().toISOString(),
                             },
                           });
                         }}
@@ -1195,44 +979,7 @@ export function AdminCashFlowView({
                       {row.subtitle}
                     </p>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {row.kind === 'payment' &&
-                        row.rawPayment &&
-                        row.rawPayment.status === 'pending' &&
-                        row.rawPayment.amountPending > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const pay = row.rawPayment!;
-                              const linkedApt = payload?.appointments.find(
-                                (a) => a.id === pay.appointmentId,
-                              );
-                              openPendencyTarget({
-                                kind: 'upcoming',
-                                item: {
-                                  paymentId: pay.id,
-                                  appointmentId: pay.appointmentId,
-                                  clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                                  clientType: pay.preClientId ? 'pre_registered' : 'registered',
-                                  contactChannel: pay.contactChannel ?? 'whatsapp',
-                                  clientPhone: pay.clientPhone ?? linkedApt?.clientPhone ?? null,
-                                  serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                                  serviceCategory: pay.serviceCategory ?? linkedApt?.serviceCategory ?? null,
-                                  amountPending: pay.amountPending,
-                                  dueDate: pay.dueDate ?? null,
-                                  paymentType: pay.paymentType,
-                                },
-                              });
-                            }}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-mq-gold px-2 text-[11px] font-semibold text-mq-black whitespace-nowrap"
-                          >
-                            <CalendarClock size={12} aria-hidden="true" />
-                            <span>Receber</span>
-                          </button>
-                        )}
-
-                      {row.kind === 'payment' &&
-                        row.rawPayment &&
-                        row.rawPayment.amountPaid > 0 && (
+                      {row.kind === 'payment' && row.rawPayment && (
                         <button
                           type="button"
                           data-testid="cash-open-receipt-btn"
@@ -1247,23 +994,20 @@ export function AdminCashFlowView({
                                 paymentId: pay.id,
                                 appointmentId: pay.appointmentId,
                                 clientId: pay.clientId,
-                                preClientId: pay.preClientId ?? linkedApt?.preRegisteredClientId ?? null,
                                 clientName: pay.clientName ?? linkedApt?.clientName ?? 'Cliente',
-                                clientPhone: pay.clientPhone ?? linkedApt?.clientPhone ?? '',
-                                contactChannel: pay.contactChannel ?? linkedApt?.clientContactChannel ?? 'whatsapp',
+                                clientPhone: linkedApt?.clientPhone ?? '',
                                 serviceName: pay.serviceName ?? linkedApt?.serviceName ?? 'Atendimento',
-                                serviceCategory: pay.serviceCategory ?? linkedApt?.serviceCategory ?? null,
                                 appointmentDate: linkedApt?.scheduledDate ?? null,
                                 appointmentTime: linkedApt?.startTime ?? null,
                                 bookingCode: pay.bookingCode ?? linkedApt?.bookingCode ?? null,
-                                paymentMethod: pay.method ?? 'pix',
+                                paymentMethod: pay.method,
                                 paymentType: pay.paymentType,
                                 paymentStatus: pay.status,
                                 amountPaid: pay.amountPaid,
                                 amountPending: pay.amountPending,
                                 totalServiceValue: pay.amountPaid + pay.amountPending,
                                 notes: pay.notes,
-                                paidAt: pay.paidAt,
+                                paidAt: pay.paidAt ?? new Date().toISOString(),
                               },
                             });
                           }}
@@ -1519,6 +1263,31 @@ export function AdminCashFlowView({
         audience="admin"
         onClose={() => setReceiptTarget(null)}
       />
+
+      {/* Modal de Pendências acionado diretamente pelo Caixa > Pendências e A Receber */}
+      <AdminPendenciesModal
+        open={pendencies.modalOpen}
+        summary={pendencies.summary}
+        focusedPendencyId={pendencies.focusedPendencyId}
+        sessionToken={sessionToken}
+        onClose={pendencies.closeModal}
+        onSnoozed={(message) => pendencies.setSnoozeToast(message)}
+        onResolved={() => {
+          void pendencies.refresh({ silent: true });
+          void loadCash(selectedDate, true);
+        }}
+      />
+
+      {pendencies.snoozeToast && (
+        <div
+          role="status"
+          data-testid="pendencies-snooze-toast"
+          className="fixed right-4 bottom-4 z-[60] flex max-w-sm items-center gap-2 rounded-xl border border-mq-gold/60 bg-mq-charcoal px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
+        >
+          <Clock size={15} className="shrink-0 text-mq-gold" aria-hidden="true" />
+          <span>{pendencies.snoozeToast}</span>
+        </div>
+      )}
     </div>
   );
 }

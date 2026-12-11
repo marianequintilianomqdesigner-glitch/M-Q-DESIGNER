@@ -920,24 +920,29 @@ async function handleClientAppointments(
 
   // GET: lista somente as reservas da cliente autenticada + eventuais solicitações de renovação
   if (method === 'GET') {
-    const [appointmentsRes, renewalsRes, servicesRes, categoriesRes] =
-      await Promise.all([
-        supabaseAdmin
-          .from('appointments')
-          .select('*')
-          .eq('client_id', userId)
-          .order('scheduled_date', { ascending: false })
-          .order('start_time', { ascending: false })
-          .limit(150),
-        supabaseAdmin
-          .from('appointment_renewal_requests')
-          .select('*')
-          .eq('client_id', userId)
-          .order('created_at', { ascending: false })
-          .limit(60),
-        supabaseAdmin.from('services').select('id, category_id').limit(200),
-        supabaseAdmin.from('service_categories').select('id, name').limit(50),
-      ]);
+    const [appointmentsRes, renewalsRes, pendingPaymentsRes] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .order('scheduled_date', { ascending: false })
+        .order('start_time', { ascending: false })
+        .limit(150),
+      supabaseAdmin
+        .from('appointment_renewal_requests')
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(60),
+      supabaseAdmin
+        .from('payments')
+        .select('appointment_id, amount_pending, due_date, status')
+        .eq('client_id', userId)
+        .eq('status', 'pending')
+        .gt('amount_pending', 0)
+        .not('appointment_id', 'is', null)
+        .limit(100),
+    ]);
 
     if (appointmentsRes.error) {
       console.error(
@@ -948,16 +953,6 @@ async function handleClientAppointments(
       return;
     }
 
-    const categoryNameById = new Map(
-      (categoriesRes.data ?? []).map((c) => [c.id, c.name]),
-    );
-    const serviceCategoryMap = new Map(
-      (servicesRes.data ?? []).map((s) => [
-        s.id,
-        s.category_id ? (categoryNameById.get(s.category_id) ?? null) : null,
-      ]),
-    );
-
     const normalizedRenewals = renewalsRes.error
       ? []
       : (renewalsRes.data ?? []).map((r) =>
@@ -967,18 +962,35 @@ async function handleClientAppointments(
     const renewalByAppointment = new Map(
       normalizedRenewals.map((r) => [r.appointment_id, r]),
     );
-    const enriched = (appointmentsRes.data ?? [])
-      .filter((rawRow) => !(rawRow as Record<string, unknown>).deleted_at)
-      .map((rawRow) => {
-        const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
-        return {
-          ...row,
-          service_category: row.service_id
-            ? (serviceCategoryMap.get(row.service_id) ?? null)
-            : null,
-          renewal_request: renewalByAppointment.get(row.id) ?? null,
-        };
-      });
+    const pendingPaymentByAppointment = new Map<
+      string,
+      { dueDate: string | null; amountPending: number }
+    >();
+    if (!pendingPaymentsRes.error) {
+      for (const p of pendingPaymentsRes.data ?? []) {
+        if (!p.appointment_id) continue;
+        const prev = pendingPaymentByAppointment.get(p.appointment_id);
+        const amt = Number(p.amount_pending) || 0;
+        const due = typeof p.due_date === 'string' ? p.due_date.slice(0, 10) : null;
+        pendingPaymentByAppointment.set(p.appointment_id, {
+          dueDate: due ?? prev?.dueDate ?? null,
+          amountPending: (prev?.amountPending ?? 0) + amt,
+        });
+      }
+    }
+    const enriched = (appointmentsRes.data ?? []).map((rawRow) => {
+      const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
+      const pendingPay = pendingPaymentByAppointment.get(row.id);
+      return {
+        ...row,
+        payment_due_date: row.payment_due_date ?? pendingPay?.dueDate ?? null,
+        payment_pending_amount:
+          row.payment_pending_amount > 0
+            ? row.payment_pending_amount
+            : pendingPay?.amountPending ?? 0,
+        renewal_request: renewalByAppointment.get(row.id) ?? null,
+      };
+    });
 
     res.status(200).json({
       ok: true,
@@ -2428,20 +2440,20 @@ async function handleClientPayments(
   const { data: paymentRows, error: payError } = await supabaseAdmin
     .from('payments')
     .select(
-      'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at, due_date, notes',
+      'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at',
     )
     .eq('client_id', userId)
-    .in('status', ['paid', 'pending'])
-    .order('paid_at', { ascending: false, nullsFirst: false })
-    .limit(120);
+    .eq('status', 'paid')
+    .order('paid_at', { ascending: false })
+    .limit(60);
 
   if (payError) {
     const code = String((payError as { code?: unknown }).code ?? '');
     if (code === '42P01' || code === 'PGRST205') {
-      res.status(200).json({ ok: true, receipts: [], pendingPayments: [] });
+      res.status(200).json({ ok: true, receipts: [] });
       return;
     }
-    res.status(500).json({ error: 'Não foi possível carregar seus recibos e pagamentos.' });
+    res.status(500).json({ error: 'Não foi possível carregar seus recibos.' });
     return;
   }
 
@@ -2455,40 +2467,20 @@ async function handleClientPayments(
 
   const aptMap = new Map<
     string,
-    {
-      serviceName: string;
-      serviceCategory: string | null;
-      scheduledDate: string;
-      startTime: string;
-      bookingCode: string;
-    }
+    { serviceName: string; scheduledDate: string; startTime: string; bookingCode: string }
   >();
 
   if (appointmentIds.length > 0) {
-    const [{ data: aptRows }, { data: svcRows }, { data: catRows }] =
-      await Promise.all([
-        supabaseAdmin
-          .from('appointments')
-          .select('*')
-          .eq('client_id', userId)
-          .in('id', appointmentIds),
-        supabaseAdmin.from('services').select('id, category_id').limit(200),
-        supabaseAdmin.from('service_categories').select('id, name').limit(50),
-      ]);
-
-    const catMap = new Map((catRows ?? []).map((c) => [c.id, c.name]));
-    const svcCatMap = new Map(
-      (svcRows ?? []).map((s) => [
-        s.id,
-        s.category_id ? (catMap.get(s.category_id) ?? null) : null,
-      ]),
-    );
+    const { data: aptRows } = await supabaseAdmin
+      .from('appointments')
+      .select('*')
+      .eq('client_id', userId)
+      .in('id', appointmentIds);
 
     for (const rawRow of aptRows ?? []) {
       const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
       aptMap.set(row.id, {
         serviceName: row.service_name || 'Atendimento',
-        serviceCategory: row.service_id ? (svcCatMap.get(row.service_id) ?? null) : null,
         scheduledDate: row.scheduled_date,
         startTime: row.start_time,
         bookingCode: row.booking_code ?? '',
@@ -2496,38 +2488,27 @@ async function handleClientPayments(
     }
   }
 
-  const allMapped = (paymentRows ?? []).map((row) => {
+  const receipts = (paymentRows ?? []).map((row) => {
     const apt = row.appointment_id ? aptMap.get(row.appointment_id) : undefined;
     return {
       id: row.id,
       appointmentId: row.appointment_id,
-      method: row.method ?? null,
+      method: row.method,
       paymentType: row.payment_type,
       status: row.status,
       amountPaid: Number(row.amount_paid ?? 0),
       amountPending: Number(row.amount_pending ?? 0),
-      paidAt: row.paid_at ?? null,
-      dueDate: row.due_date ?? null,
-      notes: row.notes ?? '',
+      paidAt: row.paid_at,
       serviceName: apt?.serviceName ?? 'Atendimento no estúdio',
-      serviceCategory: apt?.serviceCategory ?? null,
       scheduledDate: apt?.scheduledDate ?? '',
       startTime: apt?.startTime ?? '',
       bookingCode: apt?.bookingCode ?? '',
     };
   });
 
-  const receipts = allMapped.filter(
-    (p) => p.status === 'paid' || (p.paidAt !== null && p.amountPaid > 0),
-  );
-  const pendingPayments = allMapped.filter(
-    (p) => p.status === 'pending' && p.amountPending > 0,
-  );
-
   res.status(200).json({
     ok: true,
     receipts,
-    pendingPayments,
   });
 }
 

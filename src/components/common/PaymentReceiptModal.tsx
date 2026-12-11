@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -15,17 +16,21 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
-  buildServiceThankYouMessage,
+  buildThankYouForReceipt,
+  classifyThankYouServiceDomain,
   dispatchThankYouWithReceiptInstagram,
   dispatchThankYouWithReceiptWhatsapp,
+  getInstagramDirectUrl,
+  triggerReceiptBlobDownload,
+  type ThankYouServiceDomain,
 } from '../../services/messageDispatchService';
 import {
   generateReceiptPngBlob,
   issueOfficialPaymentReceipt,
   type GeneratedReceiptImage,
 } from '../../services/receiptImageGenerator';
-import { resolveInstagramDirectHref } from '../../services/whatsappService';
 import { buildPaymentReceiptPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -38,26 +43,25 @@ export interface PaymentReceiptModalProps {
   readonly open: boolean;
   readonly paymentId: string | null;
   readonly fallback: ReceiptFallbackInput | null;
+  readonly serviceCategory?: string | null;
   readonly sessionToken?: string | null;
   readonly audience?: 'admin' | 'client';
   readonly onClose: () => void;
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-}
+const DOMAIN_BADGE_LABELS: Record<ThankYouServiceDomain, string> = {
+  manicure: 'Unhas / Manicure',
+  pedicure: 'Pedicure',
+  trancas: 'Tranças',
+  cabelo: 'Cabelo',
+  generic: 'Atendimento',
+};
 
 export function PaymentReceiptModal({
   open,
   paymentId,
   fallback,
+  serviceCategory = null,
   sessionToken = null,
   audience = 'admin',
   onClose,
@@ -66,17 +70,21 @@ export function PaymentReceiptModal({
   const [error, setError] = useState<string | null>(null);
   const [receiptData, setReceiptData] = useState<PaymentReceiptData | null>(null);
   const [image, setImage] = useState<GeneratedReceiptImage | null>(null);
+  const [thankYouMessage, setThankYouMessage] = useState<string>('');
+  const [copiedText, setCopiedText] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [waFallbackUrl, setWaFallbackUrl] = useState<string | null>(null);
   const [igReadyToOpen, setIgReadyToOpen] = useState<boolean>(false);
 
-  useAutoDismiss(actionFeedback, () => setActionFeedback(null));
+  useAutoDismiss(actionFeedback, () => setActionFeedback(null), 5000);
+  useAutoDismiss(copiedText ? 'copied' : null, () => setCopiedText(false), 3000);
 
   useEffect(() => {
     if (!open || !paymentId || !fallback) {
       setReceiptData(null);
       setImage(null);
       setError(null);
+      setThankYouMessage('');
       setActionFeedback(null);
       setWaFallbackUrl(null);
       setIgReadyToOpen(false);
@@ -97,6 +105,11 @@ export function PaymentReceiptModal({
       .then(async (issued) => {
         if (!active) return;
         setReceiptData(issued);
+        setThankYouMessage(
+          audience === 'admin'
+            ? buildThankYouForReceipt(issued, serviceCategory)
+            : buildReceiptShareCaption(issued),
+        );
         const generated = await generateReceiptPngBlob(issued);
         if (!active) return;
         setImage(generated);
@@ -116,69 +129,95 @@ export function PaymentReceiptModal({
     return () => {
       active = false;
     };
-  }, [open, paymentId, fallback, sessionToken, audience]);
+  }, [open, paymentId, fallback, serviceCategory, sessionToken, audience]);
 
-  const thankYouMessage = useMemo(() => {
-    if (!receiptData) return '';
-    return buildServiceThankYouMessage({
-      clientName: receiptData.clientName,
-      serviceName: receiptData.serviceName,
-      serviceCategory: receiptData.serviceCategory ?? fallback?.serviceCategory ?? null,
-      totalPaid: receiptData.amountPaid,
-      studioName: receiptData.studioName,
-    });
-  }, [receiptData, fallback?.serviceCategory]);
+  const detectedDomain = useMemo<ThankYouServiceDomain>(
+    () =>
+      receiptData
+        ? classifyThankYouServiceDomain(receiptData.serviceName, serviceCategory)
+        : 'generic',
+    [receiptData, serviceCategory],
+  );
 
-  const shareCaption = useMemo(() => {
+  const effectiveMessage = useMemo(() => {
+    const trimmed = thankYouMessage.trim();
+    if (trimmed) return trimmed;
     if (!receiptData) return '';
     return audience === 'admin'
-      ? thankYouMessage
+      ? buildThankYouForReceipt(receiptData, serviceCategory)
       : buildReceiptShareCaption(receiptData);
-  }, [audience, receiptData, thankYouMessage]);
+  }, [thankYouMessage, receiptData, audience, serviceCategory]);
 
   if (!open) return null;
+
+  const isAdmin = audience === 'admin';
+
+  const handleCopyMessage = async () => {
+    if (!effectiveMessage) return;
+    try {
+      await navigator.clipboard?.writeText(effectiveMessage);
+      setCopiedText(true);
+      setActionFeedback('Mensagem de agradecimento copiada!');
+    } catch {
+      setActionFeedback('Selecione o texto acima para copiar manualmente.');
+    }
+  };
 
   const handleSendWhatsapp = async () => {
     if (!image || !receiptData) return;
     setActionFeedback(null);
+
     const targetPhone =
       audience === 'client'
         ? receiptData.studioWhatsapp
         : receiptData.clientPhone;
 
-    const outcome = await dispatchThankYouWithReceiptWhatsapp({
-      message: shareCaption,
-      clientPhone: targetPhone,
-      receiptImage: image,
-      receiptTitle: `Recibo ${receiptData.receiptCode}`,
+    const result = await dispatchThankYouWithReceiptWhatsapp({
+      file: image.file,
+      blob: image.blob,
+      filename: image.filename,
+      receiptCode: receiptData.receiptCode,
+      message: effectiveMessage,
+      targetPhone,
     });
 
-    if (outcome.url) {
-      setWaFallbackUrl(outcome.url);
+    if (result.fallbackUrl) {
+      setWaFallbackUrl(result.fallbackUrl);
     }
-    setActionFeedback(outcome.feedback);
+    if (result.feedback) {
+      setActionFeedback(result.feedback);
+    }
   };
 
   const handleSendInstagram = async () => {
     if (!image || !receiptData) return;
     setActionFeedback(null);
 
-    const outcome = await dispatchThankYouWithReceiptInstagram({
-      message: shareCaption,
-      receiptImage: image,
-      receiptTitle: `Recibo ${receiptData.receiptCode}`,
+    const result = await dispatchThankYouWithReceiptInstagram({
+      file: image.file,
+      blob: image.blob,
+      filename: image.filename,
+      receiptCode: receiptData.receiptCode,
+      message: effectiveMessage,
     });
 
-    if (outcome.method === 'instagram_direct') {
+    if (!result.sharedNatively) {
       setIgReadyToOpen(true);
     }
-    setActionFeedback(outcome.feedback);
+    if (result.feedback) {
+      setActionFeedback(result.feedback);
+    }
   };
 
   const handleDownloadPng = () => {
     if (!image) return;
-    triggerBlobDownload(image.blob, image.filename);
-    setActionFeedback(`Arquivo ${image.filename} baixado com sucesso!`);
+    triggerReceiptBlobDownload(image.blob, image.filename);
+    setActionFeedback(`Recibo PNG baixado (${image.filename})!`);
+  };
+
+  const handlePrint = () => {
+    if (!image) return;
+    window.print();
   };
 
   const handleDownloadPdf = () => {
@@ -186,11 +225,6 @@ export function PaymentReceiptModal({
     const spec = buildPaymentReceiptPdfSpec(receiptData);
     const result = downloadStudioPdf(spec);
     setActionFeedback(`Recibo oficial em PDF baixado (${result.filename})!`);
-  };
-
-  const handlePrintReceipt = () => {
-    if (typeof window === 'undefined' || !image) return;
-    window.print();
   };
 
   return (
@@ -205,7 +239,11 @@ export function PaymentReceiptModal({
           if (event.target === event.currentTarget) onClose();
         }}
       >
-        <div className="flex max-h-[94dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+        <div
+          className={`flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+            isAdmin ? 'max-w-4xl' : 'max-w-2xl'
+          }`}
+        >
           {/* Cabeçalho compacto */}
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -214,7 +252,9 @@ export function PaymentReceiptModal({
               </span>
               <div className="min-w-0">
                 <h2 className="truncate font-display text-base font-semibold text-mq-white">
-                  Recibo Oficial de Pagamento
+                  {isAdmin
+                    ? 'Agradecimento e Recibo Oficial'
+                    : 'Recibo Oficial de Pagamento'}
                 </h2>
                 <p className="truncate font-mono text-[11px] text-mq-gold tabular-nums">
                   {receiptData
@@ -233,8 +273,14 @@ export function PaymentReceiptModal({
             </button>
           </header>
 
-          {/* Corpo 100dvh-safe com prévia nítida + mensagem de agradecimento + ações */}
-          <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 gap-3 p-3.5 sm:grid-cols-[1fr_270px] sm:overflow-hidden sm:p-4">
+          {/* Corpo 100dvh-safe com prévia PNG nítida + agradecimento inteligente + ações */}
+          <div
+            className={`mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 gap-3.5 p-3.5 sm:overflow-hidden sm:p-4 ${
+              isAdmin
+                ? 'lg:grid-cols-[minmax(0,1fr)_350px]'
+                : 'sm:grid-cols-[1fr_230px]'
+            }`}
+          >
             {/* Prévia real da imagem PNG 1080x1520 */}
             <div className="flex min-h-[240px] items-center justify-center overflow-hidden rounded-xl border border-mq-border bg-mq-black p-2.5">
               {loading ? (
@@ -252,31 +298,69 @@ export function PaymentReceiptModal({
                   src={image.dataUrl}
                   alt={`Recibo oficial ${receiptData?.receiptCode ?? ''}`}
                   data-testid="receipt-png-preview"
-                  className="max-h-[52dvh] w-auto rounded-lg object-contain shadow-lg sm:max-h-[72dvh]"
+                  className="max-h-[50dvh] w-auto rounded-lg object-contain shadow-lg lg:max-h-[72dvh]"
                 />
               ) : null}
             </div>
 
-            {/* Coluna de Agradecimento + Ações */}
-            <div className="mq-scroll-isolated flex min-h-0 flex-col justify-between gap-2.5 overflow-y-auto pr-0.5">
-              <div className="space-y-2.5">
-                {audience === 'admin' && thankYouMessage && (
-                  <div className="rounded-lg border border-mq-gold/35 bg-mq-black/80 p-2.5">
-                    <p className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
-                      <Sparkles size={12} aria-hidden="true" />
-                      <span>Mensagem de Agradecimento</span>
-                    </p>
-                    <p
-                      data-testid="receipt-thank-you-preview"
-                      className="max-h-32 overflow-y-auto whitespace-pre-line text-[11px] leading-relaxed text-mq-white/90"
+            {/* Coluna direita: Mensagem de Agradecimento (Admin) + Botões de Envio/Exportação */}
+            <div className="mq-scroll-isolated flex min-h-0 flex-col justify-start gap-2.5">
+              {isAdmin && (
+                <div className="space-y-1.5 rounded-xl border border-mq-border bg-mq-black p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Sparkles
+                        size={13}
+                        className="shrink-0 text-mq-gold"
+                        aria-hidden="true"
+                      />
+                      <label
+                        htmlFor="receipt-thankyou-editor"
+                        className="truncate text-[11px] font-semibold uppercase tracking-wide text-mq-gold"
+                      >
+                        Mensagem de Agradecimento
+                      </label>
+                    </div>
+                    <span
+                      data-testid="receipt-service-domain-badge"
+                      className="shrink-0 rounded border border-mq-gold/40 bg-mq-charcoal px-1.5 py-0.5 text-[10px] font-medium text-mq-gold"
                     >
-                      {thankYouMessage}
-                    </p>
+                      {DOMAIN_BADGE_LABELS[detectedDomain]}
+                    </span>
                   </div>
-                )}
 
+                  <textarea
+                    id="receipt-thankyou-editor"
+                    data-testid="receipt-thankyou-textarea"
+                    rows={7}
+                    value={thankYouMessage}
+                    onChange={(e) => setThankYouMessage(e.target.value)}
+                    placeholder="Carregando mensagem personalizada..."
+                    className="w-full resize-none rounded-lg border border-mq-border bg-mq-charcoal p-2 text-[11px] leading-relaxed text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="receipt-copy-thankyou-btn"
+                      disabled={!effectiveMessage}
+                      onClick={() => {
+                        void handleCopyMessage();
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-mq-border bg-mq-charcoal px-2 text-[10px] font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
+                    >
+                      {copiedText ? <Check size={11} /> : <Copy size={11} />}
+                      <span>{copiedText ? 'Copiada!' : 'Copiar texto'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
-                  Enviar ou Salvar Recibo
+                  {isAdmin
+                    ? 'Enviar Agradecimento e Recibo'
+                    : 'Enviar ou Salvar Recibo'}
                 </p>
 
                 <button
@@ -286,11 +370,11 @@ export function PaymentReceiptModal({
                   onClick={() => {
                     void handleSendWhatsapp();
                   }}
-                  className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-center text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
                 >
-                  <MessageCircle size={15} className="shrink-0" aria-hidden="true" />
+                  <MessageCircle size={15} aria-hidden="true" />
                   <span>
-                    {audience === 'admin'
+                    {isAdmin
                       ? 'Enviar Agradecimento + Recibo no WhatsApp'
                       : 'Enviar no WhatsApp'}
                   </span>
@@ -316,11 +400,11 @@ export function PaymentReceiptModal({
                   onClick={() => {
                     void handleSendInstagram();
                   }}
-                  className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 py-2 text-center text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
                 >
-                  <Instagram size={15} className="shrink-0" aria-hidden="true" />
+                  <Instagram size={15} aria-hidden="true" />
                   <span>
-                    {audience === 'admin'
+                    {isAdmin
                       ? 'Enviar Agradecimento + Recibo no Instagram'
                       : 'Enviar no Instagram'}
                   </span>
@@ -328,7 +412,7 @@ export function PaymentReceiptModal({
 
                 {igReadyToOpen && (
                   <a
-                    href={resolveInstagramDirectHref()}
+                    href={getInstagramDirectUrl()}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="receipt-instagram-open-link"
@@ -345,7 +429,7 @@ export function PaymentReceiptModal({
                     disabled={!image}
                     data-testid="receipt-download-btn"
                     onClick={handleDownloadPng}
-                    className="flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
                   >
                     <Download size={14} aria-hidden="true" />
                     <span>Baixar PNG</span>
@@ -355,8 +439,8 @@ export function PaymentReceiptModal({
                     type="button"
                     disabled={!image}
                     data-testid="receipt-print-btn"
-                    onClick={handlePrintReceipt}
-                    className="flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
+                    onClick={handlePrint}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold disabled:opacity-45"
                   >
                     <Printer size={14} aria-hidden="true" />
                     <span>Imprimir</span>
@@ -371,7 +455,7 @@ export function PaymentReceiptModal({
                   className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
                 >
                   <FileText size={15} aria-hidden="true" />
-                  <span>Imprimir / Baixar Recibo (PDF)</span>
+                  <span>Baixar Recibo Oficial (PDF)</span>
                 </button>
               </div>
 
@@ -392,7 +476,7 @@ export function PaymentReceiptModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="flex h-9 w-full shrink-0 items-center justify-center rounded-lg border border-mq-border text-xs font-medium text-mq-muted hover:text-mq-white"
+                className="mt-auto flex h-9 w-full shrink-0 items-center justify-center rounded-lg border border-mq-border text-xs font-medium text-mq-muted hover:text-mq-white"
               >
                 Fechar
               </button>

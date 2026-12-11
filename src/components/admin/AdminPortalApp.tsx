@@ -8,13 +8,13 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAdminPendencies } from '../../hooks/useAdminPendencies';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from '../../layouts/MobileShell';
-import { useAdminPendencies, type DirectPendencyTarget } from '../../hooks/useAdminPendencies';
 import { ADMIN_SESSION_EXPIRED_EVENT } from '../../lib/safeSupabaseCall';
 import { supabase } from '../../lib/supabase';
 import { getSlotsForRole } from '../../routes/slots';
@@ -266,6 +266,32 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   useAutoDismiss(feedback, () => setFeedback(null));
 
+  const pendencies = useAdminPendencies({
+    enabled: Boolean(adminUser),
+    sessionToken,
+    autoOpenModal: true,
+  });
+
+  // Redirecionamento limpo ao login administrativo quando qualquer escrita detectar sessão expirada
+  useEffect(() => {
+    const handleExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      setAdminUser(null);
+      setSessionToken(null);
+      setAuthStep('credentials');
+      setFeedback({
+        type: 'error',
+        message:
+          detail?.message ??
+          'Sua sessão administrativa expirou. Faça login novamente para continuar salvando.',
+      });
+    };
+    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    return () => {
+      window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    };
+  }, []);
+
   // Tenta restaurar sessão ativa via Cookie HttpOnly
   useEffect(() => {
     if (subroute === 'aceitar-convite') {
@@ -328,64 +354,6 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       window.clearInterval(timer);
     };
   }, [authStep, secondsLeft]);
-
-  const pendencies = useAdminPendencies({
-    enabled: Boolean(adminUser) && subroute !== 'aceitar-convite',
-    sessionToken,
-    onDataChanged: () => {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('mq:finance-updated'));
-      }
-    },
-  });
-
-  // Escuta expiração de sessão administrativa para redirecionar limpamente ao login
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onExpired = (event: Event) => {
-      const detail = (event as CustomEvent<{ message?: string }>).detail;
-      const msg =
-        detail?.message ??
-        'Sua sessão administrativa expirou. Faça login novamente antes de salvar.';
-      void fetch('/api/admin/session', {
-        method: 'DELETE',
-        credentials: 'same-origin',
-      }).finally(() => {
-        setAdminUser(null);
-        setSessionToken(null);
-        setAuthStep('credentials');
-        setFeedback({ type: 'error', message: msg });
-      });
-    };
-    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, onExpired);
-    return () => {
-      window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, onExpired);
-    };
-  }, []);
-
-  // Permite abrir o modal de pendências (geral ou alvo direto) a partir do Livro Caixa/Dashboard
-  useEffect(() => {
-    if (typeof window === 'undefined' || !adminUser) return undefined;
-    const onOpenPendencyModal = (event: Event) => {
-      const detail = (event as CustomEvent<DirectPendencyTarget | null | undefined>)
-        .detail;
-      if (detail) {
-        pendencies.openDirectTarget(detail);
-      } else {
-        void pendencies.refreshPendencies({ force: true, openIfDue: false });
-        pendencies.openAlertsModal();
-      }
-    };
-    const onRefreshPendencies = () => {
-      void pendencies.refreshPendencies({ force: true, openIfDue: false });
-    };
-    window.addEventListener('mq:open-pendency-modal', onOpenPendencyModal);
-    window.addEventListener('mq:refresh-pendencies', onRefreshPendencies);
-    return () => {
-      window.removeEventListener('mq:open-pendency-modal', onOpenPendencyModal);
-      window.removeEventListener('mq:refresh-pendencies', onRefreshPendencies);
-    };
-  }, [adminUser, pendencies]);
 
   const navigateAdminSubroute = (next: AdminPortalSubroute) => {
     setSubroute(next);
@@ -702,26 +670,22 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         <AdminPendenciesModal
           open={pendencies.modalOpen}
           summary={pendencies.summary}
-          directTarget={pendencies.directTarget}
+          focusedPendencyId={pendencies.focusedPendencyId}
           sessionToken={sessionToken}
           onClose={pendencies.closeModal}
-          onSnooze={pendencies.handleSnooze}
-          onResolveService={pendencies.handleResolveService}
-          onSettleDeferred={pendencies.handleSettleDeferred}
+          onSnoozed={(message) => pendencies.setSnoozeToast(message)}
+          onResolved={() => {
+            void pendencies.refresh({ silent: true });
+          }}
         />
-
-        {pendencies.toastMessage && (
+        {pendencies.snoozeToast && (
           <div
             role="status"
-            data-testid="admin-pendency-toast"
-            className="fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-mq-gold/65 bg-mq-black px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
+            data-testid="pendencies-snooze-toast"
+            className="fixed right-4 bottom-4 z-[60] flex max-w-sm items-center gap-2 rounded-xl border border-mq-gold/60 bg-mq-charcoal px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
           >
-            <CheckCircle2
-              size={16}
-              className="shrink-0 text-mq-gold"
-              aria-hidden="true"
-            />
-            <span>{pendencies.toastMessage}</span>
+            <Clock size={15} className="shrink-0 text-mq-gold" aria-hidden="true" />
+            <span>{pendencies.snoozeToast}</span>
           </div>
         )}
       </>

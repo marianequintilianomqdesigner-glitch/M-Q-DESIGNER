@@ -166,7 +166,7 @@ export function AdminPaymentModal({
       amountPending: recordedPayment.amountPending,
       totalServiceValue: totalNumeric || target.totalPrice,
       notes: recordedPayment.notes,
-      paidAt: recordedPayment.paidAt,
+      paidAt: recordedPayment.paidAt ?? new Date().toISOString(),
     };
   }, [recordedPayment, target, totalNumeric]);
 
@@ -373,6 +373,7 @@ export function AdminPaymentModal({
         open={true}
         paymentId={recordedPayment.id}
         fallback={receiptFallback}
+        serviceCategory={target.serviceCategory ?? null}
         sessionToken={sessionToken}
         audience="admin"
         onClose={onClose}
