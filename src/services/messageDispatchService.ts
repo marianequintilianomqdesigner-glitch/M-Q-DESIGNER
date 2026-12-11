@@ -3,7 +3,9 @@ import type { PaymentReceiptData } from '../utils/receiptFormatting';
 import { formatDateBR } from '../utils/scheduling';
 import {
   buildWhatsappUrl,
+  openExternalMessengerLink,
   resolveInstagramDirectHref,
+  resolveStudioWhatsappPhone,
 } from '../utils/whatsapp';
 
 export type ThankYouServiceDomain =
@@ -161,12 +163,18 @@ export function buildDeferredPaymentThankYouMessage(
 export function buildThankYouWhatsappUrl(
   phone: string | null | undefined,
   message: string,
+  options?: { readonly fallbackToStudio?: boolean },
 ): string | null {
-  return buildWhatsappUrl(phone ?? '', message);
+  const resolvedPhone = options?.fallbackToStudio
+    ? resolveStudioWhatsappPhone(phone)
+    : phone ?? '';
+  return buildWhatsappUrl(resolvedPhone, message);
 }
 
-export function getInstagramDirectUrl(): string {
-  return resolveInstagramDirectHref();
+export function getInstagramDirectUrl(
+  target: 'studio' | 'inbox' = 'inbox',
+): string {
+  return resolveInstagramDirectHref(undefined, target);
 }
 
 export function buildThankYouForReceipt(
@@ -225,6 +233,7 @@ export function supportsNativeFileShare(file: File): boolean {
 
 export interface DispatchReceiptResult {
   readonly sharedNatively: boolean;
+  readonly autoOpened?: boolean;
   readonly copiedImage?: boolean;
   readonly copiedText?: boolean;
   readonly fallbackUrl?: string | null;
@@ -238,6 +247,8 @@ export async function dispatchThankYouWithReceiptWhatsapp(options: {
   readonly receiptCode: string;
   readonly message: string;
   readonly targetPhone: string | null | undefined;
+  readonly fallbackToStudio?: boolean;
+  readonly autoOpen?: boolean;
 }): Promise<DispatchReceiptResult> {
   if (supportsNativeFileShare(options.file)) {
     try {
@@ -248,11 +259,12 @@ export async function dispatchThankYouWithReceiptWhatsapp(options: {
       });
       return {
         sharedNatively: true,
-        feedback: 'Agradecimento e recibo PNG compartilhados com sucesso!',
+        autoOpened: true,
+        feedback: 'Agradecimento e foto do recibo compartilhados diretamente!',
       };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        return { sharedNatively: false, feedback: '' };
+        return { sharedNatively: false, autoOpened: false, feedback: '' };
       }
     }
   }
@@ -262,15 +274,23 @@ export async function dispatchThankYouWithReceiptWhatsapp(options: {
   const fallbackUrl = buildThankYouWhatsappUrl(
     options.targetPhone,
     options.message,
+    { fallbackToStudio: options.fallbackToStudio },
   );
+  const autoOpened =
+    options.autoOpen !== false && fallbackUrl
+      ? openExternalMessengerLink(fallbackUrl)
+      : false;
 
   return {
     sharedNatively: false,
+    autoOpened,
     copiedImage,
     fallbackUrl,
-    feedback: copiedImage
-      ? 'Recibo PNG copiado e salvo! Abra o WhatsApp para enviar a mensagem de agradecimento e colar/anexar o recibo.'
-      : 'Recibo PNG salvo! Abra o WhatsApp para enviar a mensagem de agradecimento e anexar o recibo.',
+    feedback: fallbackUrl
+      ? copiedImage
+        ? 'WhatsApp aberto com a mensagem pronta e recibo PNG copiado/salvo para colar ou anexar!'
+        : 'WhatsApp aberto com a mensagem pronta e recibo PNG baixado para anexar!'
+      : 'Recibo PNG salvo! Informe um telefone válido para abrir o WhatsApp direto.',
   };
 }
 
@@ -280,6 +300,8 @@ export async function dispatchThankYouWithReceiptInstagram(options: {
   readonly filename: string;
   readonly receiptCode: string;
   readonly message: string;
+  readonly target?: 'studio' | 'inbox';
+  readonly autoOpen?: boolean;
 }): Promise<DispatchReceiptResult> {
   if (supportsNativeFileShare(options.file)) {
     try {
@@ -290,11 +312,12 @@ export async function dispatchThankYouWithReceiptInstagram(options: {
       });
       return {
         sharedNatively: true,
-        feedback: 'Agradecimento e recibo PNG compartilhados!',
+        autoOpened: true,
+        feedback: 'Agradecimento e foto do recibo compartilhados diretamente!',
       };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        return { sharedNatively: false, feedback: '' };
+        return { sharedNatively: false, autoOpened: false, feedback: '' };
       }
     }
   }
@@ -310,23 +333,30 @@ export async function dispatchThankYouWithReceiptInstagram(options: {
     copiedText = false;
   }
 
+  const directUrl = getInstagramDirectUrl(options.target ?? 'inbox');
+  const autoOpened =
+    options.autoOpen !== false ? openExternalMessengerLink(directUrl) : false;
+
   return {
     sharedNatively: false,
+    autoOpened,
     copiedText,
-    fallbackUrl: getInstagramDirectUrl(),
+    fallbackUrl: directUrl,
     feedback: copiedText
-      ? 'Recibo PNG salvo e mensagem de agradecimento copiada! Abra o Direct do Instagram para enviar.'
-      : 'Recibo PNG salvo! Abra o Direct do Instagram e envie com a mensagem de agradecimento.',
+      ? 'Instagram Direct aberto, mensagem copiada e recibo PNG baixado — basta colar e anexar a foto!'
+      : 'Instagram Direct aberto e recibo PNG baixado — envie junto com a mensagem pronta!',
   };
 }
 
 /**
  * Envia agradecimento pós-atendimento com pagamento combinado em outra data via WhatsApp
- * (somente texto, SEM emissão de recibo marcado como "PAGO").
+ * (somente texto, SEM emissão de recibo marcado como "PAGO") e abre o WhatsApp automaticamente.
  */
 export async function dispatchDeferredThankYouWhatsapp(options: {
   readonly message: string;
   readonly targetPhone: string | null | undefined;
+  readonly fallbackToStudio?: boolean;
+  readonly autoOpen?: boolean;
 }): Promise<DispatchReceiptResult> {
   let copiedText = false;
   try {
@@ -341,14 +371,20 @@ export async function dispatchDeferredThankYouWhatsapp(options: {
   const fallbackUrl = buildThankYouWhatsappUrl(
     options.targetPhone,
     options.message,
+    { fallbackToStudio: options.fallbackToStudio },
   );
+  const autoOpened =
+    options.autoOpen !== false && fallbackUrl
+      ? openExternalMessengerLink(fallbackUrl)
+      : false;
 
   return {
     sharedNatively: false,
+    autoOpened,
     copiedText,
     fallbackUrl,
     feedback: fallbackUrl
-      ? 'Mensagem pronta! Clique no botão abaixo para abrir a conversa no WhatsApp (sem recibo pago).'
+      ? 'WhatsApp aberto com a mensagem pronta (sem marcação de pago).'
       : copiedText
         ? 'Mensagem copiada! Telefone não informado — cole no WhatsApp da cliente.'
         : 'Telefone não informado para abrir o WhatsApp automaticamente.',
@@ -357,10 +393,12 @@ export async function dispatchDeferredThankYouWhatsapp(options: {
 
 /**
  * Copia agradecimento pós-atendimento com pagamento combinado em outra data
- * e fornece link para o Direct do Instagram (somente texto, SEM recibo "PAGO").
+ * e abre diretamente o Direct do Instagram (somente texto, SEM recibo "PAGO").
  */
 export async function dispatchDeferredThankYouInstagram(options: {
   readonly message: string;
+  readonly target?: 'studio' | 'inbox';
+  readonly autoOpen?: boolean;
 }): Promise<DispatchReceiptResult> {
   let copiedText = false;
   try {
@@ -372,12 +410,17 @@ export async function dispatchDeferredThankYouInstagram(options: {
     copiedText = false;
   }
 
+  const directUrl = getInstagramDirectUrl(options.target ?? 'inbox');
+  const autoOpened =
+    options.autoOpen !== false ? openExternalMessengerLink(directUrl) : false;
+
   return {
     sharedNatively: false,
+    autoOpened,
     copiedText,
-    fallbackUrl: getInstagramDirectUrl(),
+    fallbackUrl: directUrl,
     feedback: copiedText
-      ? 'Mensagem copiada! Abra o Direct do Instagram e cole para a cliente.'
-      : 'Abra o Direct do Instagram para enviar a mensagem de agradecimento.',
+      ? 'Instagram Direct aberto e mensagem copiada — basta colar na conversa!'
+      : 'Instagram Direct aberto para enviar a mensagem de agradecimento.',
   };
 }

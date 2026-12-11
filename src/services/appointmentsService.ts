@@ -575,7 +575,7 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
 
 let previewSettingsStore: BusinessSettingsData = {
   ...DEFAULT_BUSINESS_SETTINGS,
-  phoneWhatsapp: '5569999990000',
+  phoneWhatsapp: '5569993626777',
   whatsappMode: 'wa_me_business',
   lateToleranceMinutes: 15,
 };

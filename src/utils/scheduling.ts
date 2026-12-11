@@ -170,7 +170,7 @@ export interface MergedShiftSpan {
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettingsData = {
   studioName: 'Mariane Quintiliano | Nail Designer',
-  phoneWhatsapp: '',
+  phoneWhatsapp: '5569993626777',
   whatsappMode: 'wa_me_business',
   lateToleranceMinutes: 15,
   cancellationLimitHours: 24,

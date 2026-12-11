@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck,
   CalendarPlus,
-  Clock,
+  Instagram,
+  Mail,
   MessageCircle,
   ReceiptText,
   Sparkles,
@@ -44,7 +45,11 @@ import {
   toStudioIsoDate,
   type AppointmentRecord,
 } from '../../utils/scheduling';
-import { buildWhatsappUrl } from '../../utils/whatsapp';
+import {
+  buildWhatsappUrl,
+  resolveInstagramDirectHref,
+  resolveStudioWhatsappPhone,
+} from '../../utils/whatsapp';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import { LoyaltyStampCard } from './LoyaltyStampCard';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
@@ -201,10 +206,14 @@ export function ClientDashboardView({
   const studioWhatsappUrl = useMemo(
     () =>
       buildWhatsappUrl(
-        studioPhone,
+        resolveStudioWhatsappPhone(studioPhone),
         `Olá, Mariane! Sou ${clientName} e gostaria de falar com o estúdio.`,
       ),
     [studioPhone, clientName],
+  );
+  const studioInstagramUrl = useMemo(
+    () => resolveInstagramDirectHref(undefined, 'studio'),
+    [],
   );
 
   const handleCloseReviewModal = () => {
@@ -338,7 +347,7 @@ export function ClientDashboardView({
       {/* Atalhos Rápidos */}
       <section
         aria-label="Atalhos rápidos"
-        className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4"
+        className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-5"
       >
         <button
           type="button"
@@ -360,11 +369,12 @@ export function ClientDashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigateSlot('servicos')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          data-testid="client-dashboard-open-messages"
+          onClick={() => onNavigateSlot('mensagens')}
+          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
         >
-          <Sparkles size={15} className="shrink-0 text-mq-gold" />
-          <span className="truncate">Ver serviços</span>
+          <Mail size={15} className="shrink-0" />
+          <span className="truncate">Mensagens e Recibos</span>
         </button>
 
         {studioWhatsappUrl ? (
@@ -372,7 +382,7 @@ export function ClientDashboardView({
             href={studioWhatsappUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-emerald-400/45 bg-mq-black px-3 text-left text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500 hover:text-mq-black"
           >
             <MessageCircle size={15} className="shrink-0" />
             <span className="truncate">WhatsApp Estúdio</span>
@@ -380,13 +390,24 @@ export function ClientDashboardView({
         ) : (
           <button
             type="button"
-            onClick={() => onNavigateSlot('perfil')}
+            onClick={() => onNavigateSlot('servicos')}
             className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
           >
-            <Clock size={15} className="shrink-0 text-mq-gold" />
-            <span className="truncate">Minha conta</span>
+            <Sparkles size={15} className="shrink-0 text-mq-gold" />
+            <span className="truncate">Ver serviços</span>
           </button>
         )}
+
+        <a
+          href={studioInstagramUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="client-dashboard-instagram-link"
+          className="col-span-2 flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black sm:col-span-1 sm:justify-start"
+        >
+          <Instagram size={15} className="shrink-0" />
+          <span className="truncate">Instagram Direct</span>
+        </a>
       </section>
 
       {/* Alternador Mobile: Fidelidade vs Histórico vs Recibos Pagos */}

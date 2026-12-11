@@ -11,6 +11,8 @@ import {
   CreditCard,
   ExternalLink,
   Instagram,
+  Loader2,
+  Mail,
   MessageCircle,
   QrCode,
   ReceiptText,
@@ -20,10 +22,11 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../hooks/useAutoDismiss';
+import { sendStudioDirectMessageToClient } from '../services/clientMessagesService';
 import {
   buildDeferredPaymentThankYouMessage,
-  buildThankYouWhatsappUrl,
-  getInstagramDirectUrl,
+  dispatchDeferredThankYouInstagram,
+  dispatchDeferredThankYouWhatsapp,
 } from '../services/messageDispatchService';
 import {
   resolveServicePendency,
@@ -37,6 +40,7 @@ import {
   type AdminPendencyRecord,
 } from '../utils/adminPendencies';
 import { formatPriceBRL } from '../utils/catalog';
+import { classifyClientAccount } from '../utils/clientAccountClassification';
 import {
   parseLocalizedNumber,
   sanitizeDecimalInput,
@@ -67,6 +71,13 @@ type ExpandedAction =
   | { readonly pendencyId: string; readonly kind: 'reschedule_due' };
 
 interface DeferredConfirmationState {
+  readonly clientId: string | null;
+  readonly preClientId: string | null;
+  readonly appointmentId: string;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly bookingCode: string;
+  readonly serviceCategory: string | null;
   readonly clientName: string;
   readonly clientPhone: string | null;
   readonly contactChannel: 'whatsapp' | 'instagram';
@@ -141,9 +152,12 @@ export function AdminPendenciesModal({
   const [deferredConfirmation, setDeferredConfirmation] =
     useState<DeferredConfirmationState | null>(null);
   const [copiedDeferredMsg, setCopiedDeferredMsg] = useState<boolean>(false);
+  const [portalSending, setPortalSending] = useState<boolean>(false);
+  const [portalNotice, setPortalNotice] = useState<string | null>(null);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
   useAutoDismiss(copiedDeferredMsg ? 'copied' : null, () => setCopiedDeferredMsg(false), 3000);
+  useAutoDismiss(portalNotice, () => setPortalNotice(null), 5000);
 
   // Limpa estados transitórios ao abrir/fechar
   useEffect(() => {
@@ -152,6 +166,7 @@ export function AdminPendenciesModal({
       setHiddenIds([]);
       setErrorMsg(null);
       setDeferredConfirmation(null);
+      setPortalNotice(null);
       setReceiptTarget(null);
     }
   }, [open]);
@@ -318,6 +333,13 @@ export function AdminPendenciesModal({
           amountPending: result.amountPending || total,
         });
         setDeferredConfirmation({
+          clientId: item.clientId,
+          preClientId: item.preRegisteredClientId,
+          appointmentId: item.appointmentId,
+          scheduledDate: item.scheduledDate,
+          startTime: item.startTime,
+          bookingCode: item.bookingCode,
+          serviceCategory: result.serviceCategory ?? item.serviceCategory ?? null,
           clientName: result.clientName,
           clientPhone: result.clientPhone,
           contactChannel: result.contactChannel,
@@ -383,6 +405,8 @@ export function AdminPendenciesModal({
             paymentId: result.paymentId,
             appointmentId: result.appointmentId,
             clientId: item.clientId,
+            preClientId: item.preRegisteredClientId,
+            contactChannel: item.contactChannel,
             clientName: result.clientName,
             clientPhone: result.clientPhone ?? '',
             serviceName: result.serviceName,
@@ -463,6 +487,8 @@ export function AdminPendenciesModal({
           paymentId: result.paymentId,
           appointmentId: result.appointmentId,
           clientId: item.clientId,
+          preClientId: item.preRegisteredClientId,
+          contactChannel: item.contactChannel,
           clientName: result.clientName,
           clientPhone: result.clientPhone ?? '',
           serviceName: result.serviceName,
@@ -654,50 +680,122 @@ export function AdminPendenciesModal({
                 />
               </div>
 
+              {portalNotice && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-lg border border-emerald-400/45 bg-emerald-950/35 px-3 py-2 text-xs text-emerald-100"
+                >
+                  <CheckCircle2 size={14} className="shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span>{portalNotice}</span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  {deferredConfirmation.clientPhone &&
-                    buildThankYouWhatsappUrl(
-                      deferredConfirmation.clientPhone,
-                      deferredConfirmation.message,
-                    ) && (
-                      <a
-                        href={
-                          buildThankYouWhatsappUrl(
-                            deferredConfirmation.clientPhone,
-                            deferredConfirmation.message,
-                          ) ?? '#'
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
+                  {classifyClientAccount({
+                    clientId: deferredConfirmation.clientId,
+                    preClientId: deferredConfirmation.preClientId,
+                    contactChannel: deferredConfirmation.contactChannel,
+                    clientPhone: deferredConfirmation.clientPhone,
+                  }).canSendInAppToClientPortal &&
+                    deferredConfirmation.clientId && (
+                      <button
+                        type="button"
+                        data-testid="pendency-deferred-send-portal-btn"
+                        disabled={portalSending}
+                        onClick={() => {
+                          if (!deferredConfirmation.clientId) return;
+                          setPortalSending(true);
+                          setErrorMsg(null);
+                          void sendStudioDirectMessageToClient(
+                            {
+                              clientId: deferredConfirmation.clientId,
+                              clientName: deferredConfirmation.clientName,
+                              kind: 'deferred_thank_you',
+                              title: `Agradecimento — ${deferredConfirmation.serviceName}`,
+                              message: deferredConfirmation.message,
+                              serviceName: deferredConfirmation.serviceName,
+                              serviceCategory: deferredConfirmation.serviceCategory,
+                              scheduledDate: deferredConfirmation.scheduledDate,
+                              startTime: deferredConfirmation.startTime,
+                              bookingCode: deferredConfirmation.bookingCode,
+                              appointmentId: deferredConfirmation.appointmentId,
+                              amountPaid: 0,
+                              amountPending: deferredConfirmation.amountPending,
+                              totalServiceValue: deferredConfirmation.amountPending,
+                              dueDate: deferredConfirmation.dueDateIso,
+                            },
+                            sessionToken,
+                          )
+                            .then(() => {
+                              setPortalNotice(
+                                'Mensagem enviada direto para o Portal da Cliente (Mensagens e Recibos)!',
+                              );
+                            })
+                            .catch((err) => {
+                              setErrorMsg(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Não foi possível enviar no Portal da Cliente.',
+                              );
+                            })
+                            .finally(() => {
+                              setPortalSending(false);
+                            });
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
                       >
-                        <MessageCircle size={14} aria-hidden="true" />
-                        <span>Enviar no WhatsApp</span>
-                        <ExternalLink size={12} aria-hidden="true" />
-                      </a>
+                        {portalSending ? (
+                          <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Mail size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {portalSending ? 'Enviando...' : 'Enviar no Portal da Cliente'}
+                        </span>
+                      </button>
                     )}
 
-                  <a
-                    href={getInstagramDirectUrl()}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  {deferredConfirmation.clientPhone && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void dispatchDeferredThankYouWhatsapp({
+                          targetPhone: deferredConfirmation.clientPhone ?? '',
+                          message: deferredConfirmation.message,
+                        }).then((res) => {
+                          setPortalNotice(res.feedback);
+                        });
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
+                    >
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>Enviar no WhatsApp</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
                     onClick={() => {
-                      void navigator.clipboard
-                        ?.writeText(deferredConfirmation.message)
-                        .catch(() => undefined);
+                      void dispatchDeferredThankYouInstagram({
+                        message: deferredConfirmation.message,
+                      }).then((res) => {
+                        setPortalNotice(res.feedback);
+                      });
                     }}
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
                   >
                     <Instagram size={14} aria-hidden="true" />
                     <span>Enviar no Instagram</span>
-                  </a>
+                  </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => {
                     setDeferredConfirmation(null);
+                    setPortalNotice(null);
                     if (visibleItems.length === 0) {
                       onClose();
                     }

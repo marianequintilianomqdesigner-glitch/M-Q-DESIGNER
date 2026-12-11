@@ -261,7 +261,7 @@ export function normalizeIssueReceiptPayload(
     studioWhatsapp:
       typeof snapshot.studio_whatsapp === 'string' && snapshot.studio_whatsapp.trim()
         ? snapshot.studio_whatsapp.trim()
-        : (fallback.studioWhatsapp ?? ''),
+        : (fallback.studioWhatsapp?.trim() || '(69) 99362-6777'),
     clientName:
       typeof snapshot.client_name === 'string' && snapshot.client_name.trim()
         ? snapshot.client_name.trim()

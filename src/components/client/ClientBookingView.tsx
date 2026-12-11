@@ -331,6 +331,7 @@ export function ClientBookingView({
           <WhatsappConfirmationCard
             result={whatsappResult}
             bookingCode={confirmedAppointment.bookingCode}
+            instagramTarget="studio"
             primaryActionLabel="Ver minhas reservas"
             onPrimaryAction={onOpenReservations}
             secondaryActionLabel="Novo agendamento"

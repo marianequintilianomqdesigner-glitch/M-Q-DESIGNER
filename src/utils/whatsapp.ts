@@ -1,15 +1,44 @@
 import { formatPriceBRL, SERVICE_PERIOD_LABELS, type ServicePeriod } from './catalog.ts';
 import { derivePeriodFromTime, formatDateBR, formatTimeShort } from './scheduling.ts';
 
+export const STUDIO_OFFICIAL_WHATSAPP_RAW = '69 99362-6777';
+export const STUDIO_OFFICIAL_WHATSAPP_DISPLAY = '(69) 99362-6777';
+export const STUDIO_OFFICIAL_WHATSAPP_DIGITS = '5569993626777';
+
+export const STUDIO_OFFICIAL_INSTAGRAM_HANDLE = 'mari_naildesigner16';
+export const STUDIO_OFFICIAL_INSTAGRAM_PROFILE_URL =
+  'https://www.instagram.com/mari_naildesigner16?evlk=NGRzbnp6ZGI2MDBl';
+export const STUDIO_OFFICIAL_INSTAGRAM_DM_URL =
+  'https://ig.me/m/mari_naildesigner16';
+
 export const INSTAGRAM_DIRECT_URL = 'https://www.instagram.com/direct/inbox/';
 
 /**
- * Resolve o melhor destino para abrir o Direct do Instagram sem custo:
- * - Android: Intent nativa com fallback automático para a web do Instagram.
- * - iOS (iPhone/iPad): Deep link `instagram://direct-inbox`.
- * - Desktop / outros: `https://www.instagram.com/direct/inbox/`.
+ * Resolve o número oficial do WhatsApp Business do estúdio com fallback seguro
+ * para o número configurado da Mariane Quintiliano: (69) 99362-6777.
  */
-export function resolveInstagramDirectHref(userAgent?: string): string {
+export function resolveStudioWhatsappPhone(
+  configuredPhone?: string | null,
+): string {
+  const normalized = normalizeWhatsappPhone(configuredPhone);
+  return normalized || STUDIO_OFFICIAL_WHATSAPP_DIGITS;
+}
+
+/**
+ * Resolve o melhor destino para abrir o Direct do Instagram sem custo:
+ * - `target === 'studio'` (cliente falando com o estúdio): abre diretamente a conversa
+ *   com `@mari_naildesigner16` via `https://ig.me/m/mari_naildesigner16` (funciona no app e web).
+ * - `target === 'inbox'` (estúdio enviando para cliente): abre a caixa de mensagens Direct
+ *   (Intent no Android, `instagram://direct-inbox` no iOS, `instagram.com/direct/inbox/` no desktop).
+ */
+export function resolveInstagramDirectHref(
+  userAgent?: string,
+  target: 'studio' | 'inbox' = 'inbox',
+): string {
+  if (target === 'studio') {
+    return STUDIO_OFFICIAL_INSTAGRAM_DM_URL;
+  }
+
   const ua = (
     userAgent ??
     (typeof navigator !== 'undefined' ? navigator.userAgent : '')
@@ -22,6 +51,35 @@ export function resolveInstagramDirectHref(userAgent?: string): string {
     return 'instagram://direct-inbox';
   }
   return INSTAGRAM_DIRECT_URL;
+}
+
+/**
+ * Abre com segurança um link externo de mensageria (WhatsApp `https://wa.me/...`,
+ * Instagram `https://ig.me/...`, `https://www.instagram.com/...`, `instagram://`, `intent://`)
+ * usando âncora sintética `<a target="_blank" rel="noopener noreferrer">` (nunca `window.open`).
+ */
+export function openExternalMessengerLink(rawUrl: string | null | undefined): boolean {
+  if (typeof document === 'undefined' || !rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  const isSafeProtocol =
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('instagram://') ||
+    trimmed.startsWith('intent://');
+  if (!isSafeProtocol) return false;
+
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = trimmed;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export type WhatsappFlowType =

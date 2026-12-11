@@ -520,7 +520,7 @@ function buildReceiptFromOutcome(
     studioPhone:
       typeof (raw?.studio_phone ?? raw?.studioPhone) === 'string'
         ? String(raw?.studio_phone ?? raw?.studioPhone)
-        : '(69) 99999-0000',
+        : '(69) 99362-6777',
     clientName: fallback.clientName,
     clientCpfMasked:
       typeof (raw?.client_cpf_masked ?? raw?.clientCpfMasked) === 'string'
@@ -585,7 +585,7 @@ export async function resolveServicePendency(
         amountPaid: 0,
         amountPending: 0,
         dueDate: null,
-        studioWhatsapp: '5569999990000',
+        studioWhatsapp: '5569993626777',
       };
     }
 
@@ -628,7 +628,7 @@ export async function resolveServicePendency(
         amountPaid: 0,
         amountPending: total,
         dueDate,
-        studioWhatsapp: '5569999990000',
+        studioWhatsapp: '5569993626777',
       };
     }
 
@@ -695,7 +695,7 @@ export async function resolveServicePendency(
       amountPaid: paid,
       amountPending: remaining,
       dueDate: remaining > 0 ? (input.dueDate ?? null) : null,
-      studioWhatsapp: '5569999990000',
+      studioWhatsapp: '5569993626777',
     };
   }
 
@@ -940,7 +940,7 @@ export async function settleDeferredPayment(
         serviceCategory: target.serviceCategory || null,
         appointmentDate: target.scheduledDate,
         startTime: target.startTime,
-        studioWhatsapp: '5569999990000',
+        studioWhatsapp: '5569993626777',
       };
     }
 
@@ -1014,7 +1014,7 @@ export async function settleDeferredPayment(
       serviceCategory: target.serviceCategory || null,
       appointmentDate: target.scheduledDate,
       startTime: target.startTime,
-      studioWhatsapp: '5569999990000',
+      studioWhatsapp: '5569993626777',
     };
   }
 

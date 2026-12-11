@@ -17,6 +17,10 @@ import {
   type ReceiptFallbackInput,
 } from '../utils/receiptFormatting';
 import { formatDateBR } from '../utils/scheduling';
+import {
+  STUDIO_OFFICIAL_INSTAGRAM_HANDLE,
+  STUDIO_OFFICIAL_WHATSAPP_DISPLAY,
+} from '../utils/whatsapp';
 import { getLiveWhatsappConfig } from './whatsappService';
 
 export interface GeneratedReceiptImage {
@@ -593,15 +597,27 @@ export async function generateReceiptPngBlob(
     footerY + 38,
   );
 
-  if (receipt.studioWhatsapp) {
-    ctx.fillStyle = '#57534E';
-    ctx.font = '600 18px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(
-      `WhatsApp do Estúdio: ${receipt.studioWhatsapp}`,
-      RECEIPT_WIDTH / 2,
-      footerY + 68,
-    );
-  }
+  const formattedStudioPhone = (() => {
+    const raw = (receipt.studioWhatsapp || '').trim();
+    const digits = raw.replace(/\D/g, '');
+    const local =
+      digits.length === 13 && digits.startsWith('55') ? digits.slice(2) : digits;
+    if (local.length === 11) {
+      return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+    }
+    if (local.length === 10) {
+      return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+    }
+    return raw || STUDIO_OFFICIAL_WHATSAPP_DISPLAY;
+  })();
+
+  ctx.fillStyle = '#57534E';
+  ctx.font = '600 18px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(
+    `WhatsApp: ${formattedStudioPhone} · Instagram: @${STUDIO_OFFICIAL_INSTAGRAM_HANDLE}`,
+    RECEIPT_WIDTH / 2,
+    footerY + 68,
+  );
 
   ctx.fillStyle = '#78716C';
   ctx.font = '500 16px "JetBrains Mono", ui-monospace, monospace';

@@ -53,6 +53,7 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import type { StudioDirectPortalMessagePayload } from '../../utils/clientAccountClassification';
 import { computeForecastRevenueSummary } from '../../utils/crmFinance';
 import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
@@ -209,6 +210,7 @@ export function AdminAppointmentsManager({
   const [whatsappModal, setWhatsappModal] = useState<{
     readonly result: WhatsappMessageResult;
     readonly bookingCode?: string;
+    readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
   } | null>(null);
 
   // Modal de pré-cadastro rápido (WhatsApp ou Instagram)
@@ -830,10 +832,27 @@ export function AdminAppointmentsManager({
         setWhatsappModal({
           result: waResult,
           bookingCode: createdApt.bookingCode,
+          portalDelivery: form.clientId
+            ? {
+                clientId: form.clientId,
+                clientName:
+                  selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
+                kind: 'booking_confirmation',
+                title: `Agendamento Confirmado — ${createdApt.serviceName}`,
+                message: waResult.message,
+                serviceName: createdApt.serviceName,
+                scheduledDate: createdApt.scheduledDate,
+                startTime: createdApt.startTime,
+                bookingCode: createdApt.bookingCode,
+                appointmentId: createdApt.id,
+                totalServiceValue: createdApt.price,
+              }
+            : null,
         });
         setFeedback({
           type: 'success',
-          message: 'Novo agendamento criado na agenda com confirmação pronta no WhatsApp.',
+          message:
+            'Novo agendamento criado na agenda com envio pronto no Portal da Cliente, WhatsApp ou Instagram.',
         });
       }
 
@@ -1696,8 +1715,10 @@ export function AdminAppointmentsManager({
                                   setPaymentModalTarget({
                                     appointmentId: item.id,
                                     clientId: item.clientId,
+                                    preClientId: item.preRegisteredClientId ?? null,
                                     clientName: item.clientName ?? 'Cliente',
                                     clientPhone: item.clientPhone,
+                                    contactChannel: item.clientContactChannel ?? null,
                                     serviceName: item.serviceName,
                                     scheduledDate: item.scheduledDate,
                                     startTime: item.startTime,
@@ -1867,8 +1888,10 @@ export function AdminAppointmentsManager({
                               setPaymentModalTarget({
                                 appointmentId: item.id,
                                 clientId: item.clientId,
+                                preClientId: item.preRegisteredClientId ?? null,
                                 clientName: item.clientName ?? 'Cliente',
                                 clientPhone: item.clientPhone,
+                                contactChannel: item.clientContactChannel ?? null,
                                 serviceName: item.serviceName,
                                 scheduledDate: item.scheduledDate,
                                 startTime: item.startTime,
@@ -2789,6 +2812,8 @@ export function AdminAppointmentsManager({
         <WhatsappConfirmationModal
           result={whatsappModal.result}
           bookingCode={whatsappModal.bookingCode}
+          portalDelivery={whatsappModal.portalDelivery ?? null}
+          sessionToken={sessionToken}
           onClose={() => setWhatsappModal(null)}
         />
       )}

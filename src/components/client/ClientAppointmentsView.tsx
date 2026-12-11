@@ -1441,6 +1441,7 @@ export function ClientAppointmentsView({
         <WhatsappConfirmationModal
           result={whatsappModal.result}
           bookingCode={whatsappModal.bookingCode}
+          instagramTarget="studio"
           onClose={() => setWhatsappModal(null)}
         />
       )}

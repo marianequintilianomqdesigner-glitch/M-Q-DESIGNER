@@ -30,6 +30,7 @@ import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { ClientAppointmentsView } from '../client/ClientAppointmentsView';
 import { ClientBookingView } from '../client/ClientBookingView';
 import { ClientDashboardView } from '../client/ClientDashboardView';
+import { ClientMessagesReceiptsView } from '../client/ClientMessagesReceiptsView';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
 interface CleanModuleCanvasProps {
@@ -302,6 +303,16 @@ export function CleanModuleCanvas({
         clientName={user?.fullName}
         refreshKey={appointmentsRefreshKey}
         onNewBooking={() => onNavigateSlot('agendar')}
+      />
+    );
+  }
+
+  // Tela Mensagens e Recibos (Agradecimentos do Estúdio, Serviços, Valores, Horários e Recibos)
+  if (user && !staff && activeSlotId === 'mensagens') {
+    return (
+      <ClientMessagesReceiptsView
+        clientId={user.id}
+        clientName={user.fullName}
       />
     );
   }

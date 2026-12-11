@@ -164,7 +164,7 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
           ? 'mariane@mqdesigner.com'
           : 'admin@mqdesigner.com',
       cpf: '12345678909',
-      phone: '69999990000',
+      phone: '69993626777',
     };
   }
   if (param === 'client') {

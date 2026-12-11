@@ -5,14 +5,24 @@ import {
   Copy,
   ExternalLink,
   Instagram,
+  Loader2,
+  Mail,
   MessageCircle,
   X,
 } from 'lucide-react';
-import type { WhatsappMessageResult } from '../../utils/whatsapp';
+import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
+import type { StudioDirectPortalMessagePayload } from '../../utils/clientAccountClassification';
+import {
+  resolveInstagramDirectHref,
+  type WhatsappMessageResult,
+} from '../../utils/whatsapp';
 
 interface WhatsappConfirmationCardProps {
   readonly result: WhatsappMessageResult;
   readonly bookingCode?: string;
+  readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
+  readonly sessionToken?: string | null;
+  readonly instagramTarget?: 'studio' | 'inbox';
   readonly primaryActionLabel?: string;
   readonly onPrimaryAction?: () => void;
   readonly secondaryActionLabel?: string;
@@ -21,13 +31,16 @@ interface WhatsappConfirmationCardProps {
 }
 
 /**
- * Painel limpo e luxuoso de conclusão para os fluxos de confirmação via WhatsApp Business (`wa.me`)
- * e Instagram Direct (cópia automática + abertura segura de instagram.com/direct/inbox/).
+ * Painel limpo e luxuoso de conclusão para os fluxos de confirmação via WhatsApp Business (`wa.me`),
+ * Instagram Direct e entrega direta no Portal da Cliente Cadastrada.
  * Usa âncora nativa `<a target="_blank" rel="noopener noreferrer">` (nunca `window.open`).
  */
 export function WhatsappConfirmationCard({
   result,
   bookingCode,
+  portalDelivery = null,
+  sessionToken = null,
+  instagramTarget = 'inbox',
   primaryActionLabel,
   onPrimaryAction,
   secondaryActionLabel,
@@ -37,6 +50,9 @@ export function WhatsappConfirmationCard({
   const isInstagram = result.channel === 'instagram';
   const [copied, setCopied] = useState(false);
   const [autoCopied, setAutoCopied] = useState(false);
+  const [sendingPortal, setSendingPortal] = useState(false);
+  const [sentPortal, setSentPortal] = useState(false);
+  const [portalFeedback, setPortalFeedback] = useState<string | null>(null);
 
   const handleCopy = useCallback(async () => {
     try {
@@ -71,6 +87,32 @@ export function WhatsappConfirmationCard({
       active = false;
     };
   }, [isInstagram, result.message]);
+
+  const handleSendPortal = async () => {
+    if (!portalDelivery) return;
+    setSendingPortal(true);
+    setPortalFeedback(null);
+    try {
+      await sendStudioDirectMessageToClient(portalDelivery, sessionToken);
+      setSentPortal(true);
+      setPortalFeedback(
+        'Mensagem com detalhes do serviço, valor e horário enviada direto para o Portal da Cliente!',
+      );
+    } catch (err) {
+      setPortalFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar para o portal da cliente.',
+      );
+    } finally {
+      setSendingPortal(false);
+    }
+  };
+
+  const instagramDirectHref = resolveInstagramDirectHref(
+    undefined,
+    instagramTarget,
+  );
 
   return (
     <div
@@ -108,7 +150,7 @@ export function WhatsappConfirmationCard({
           <span className="truncate text-[11px] font-semibold text-mq-muted">
             {isInstagram
               ? 'Mensagem pronta para o Direct do Instagram'
-              : 'Mensagem pronta para o WhatsApp'}
+              : 'Mensagem pronta para envio'}
           </span>
           <button
             type="button"
@@ -133,7 +175,7 @@ export function WhatsappConfirmationCard({
         </div>
         <pre
           data-testid="confirmation-message-preview"
-          className="mq-scroll-isolated max-h-60 whitespace-pre-wrap break-words px-3 py-2.5 font-sans text-xs leading-relaxed text-mq-white/90"
+          className="mq-scroll-isolated max-h-56 whitespace-pre-wrap break-words px-3 py-2.5 font-sans text-xs leading-relaxed text-mq-white/90"
         >
           {result.message}
         </pre>
@@ -151,7 +193,48 @@ export function WhatsappConfirmationCard({
         </p>
       )}
 
-      <div className="mt-4 flex flex-col gap-2.5">
+      {portalFeedback && (
+        <p
+          role="status"
+          data-testid="confirmation-portal-feedback"
+          className="mt-2 rounded-lg border border-emerald-400/45 bg-emerald-950/35 px-3 py-2 text-[11px] text-emerald-200"
+        >
+          {portalFeedback}
+        </p>
+      )}
+
+      <div className="mt-4 flex flex-col gap-2">
+        {portalDelivery && (
+          <button
+            type="button"
+            disabled={sendingPortal}
+            data-testid="confirmation-send-portal-btn"
+            onClick={() => {
+              void handleSendPortal();
+            }}
+            className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-4 text-center text-xs font-bold transition-opacity hover:opacity-90 disabled:opacity-50 ${
+              sentPortal
+                ? 'border border-emerald-400/60 bg-emerald-950/45 text-emerald-200'
+                : 'bg-mq-gold text-mq-black'
+            }`}
+          >
+            {sendingPortal ? (
+              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+            ) : sentPortal ? (
+              <CheckCircle2 size={16} aria-hidden="true" />
+            ) : (
+              <Mail size={16} aria-hidden="true" />
+            )}
+            <span>
+              {sendingPortal
+                ? 'Enviando ao Portal da Cliente...'
+                : sentPortal
+                  ? 'Enviado no Portal da Cliente!'
+                  : 'Enviar no Portal da Cliente (Sem Link)'}
+            </span>
+          </button>
+        )}
+
         {result.url ? (
           <a
             href={result.url}
@@ -167,7 +250,7 @@ export function WhatsappConfirmationCard({
                 void handleCopy();
               }
             }}
-            className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg px-4 text-center text-xs font-bold transition-opacity hover:opacity-90 ${
+            className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-4 text-center text-xs font-bold transition-opacity hover:opacity-90 ${
               isInstagram
                 ? 'bg-mq-gold text-mq-black'
                 : 'bg-[#25D366] text-[#111111]'
@@ -183,9 +266,26 @@ export function WhatsappConfirmationCard({
           </a>
         ) : (
           <div className="w-full rounded-lg border border-mq-gold/40 bg-mq-black px-3 py-2.5 text-xs text-mq-muted">
-            Telefone do WhatsApp do estúdio ainda não configurado nas configurações.
-            Use o botão <strong className="text-mq-white">Copiar texto</strong> acima.
+            Telefone não informado. Use o botão{' '}
+            <strong className="text-mq-white">Copiar texto</strong> acima ou envie pelo Instagram Direct.
           </div>
+        )}
+
+        {!isInstagram && (
+          <a
+            href={instagramDirectHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="confirmation-instagram-secondary-link"
+            onClick={() => {
+              void handleCopy();
+            }}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-4 text-center text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+          >
+            <Instagram size={15} className="shrink-0" aria-hidden="true" />
+            <span>Copiar e Abrir Instagram Direct</span>
+            <ExternalLink size={13} className="shrink-0" aria-hidden="true" />
+          </a>
         )}
 
         {((primaryActionLabel && onPrimaryAction) ||
@@ -195,7 +295,7 @@ export function WhatsappConfirmationCard({
               <button
                 type="button"
                 onClick={onPrimaryAction}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
               >
                 {primaryActionLabel}
               </button>
@@ -205,7 +305,7 @@ export function WhatsappConfirmationCard({
               <button
                 type="button"
                 onClick={onSecondaryAction}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60"
               >
                 {secondaryActionLabel}
               </button>
@@ -220,12 +320,18 @@ export function WhatsappConfirmationCard({
 interface WhatsappConfirmationModalProps {
   readonly result: WhatsappMessageResult;
   readonly bookingCode?: string;
+  readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
+  readonly sessionToken?: string | null;
+  readonly instagramTarget?: 'studio' | 'inbox';
   readonly onClose: () => void;
 }
 
 export function WhatsappConfirmationModal({
   result,
   bookingCode,
+  portalDelivery = null,
+  sessionToken = null,
+  instagramTarget = 'inbox',
   onClose,
 }: WhatsappConfirmationModalProps) {
   return (
@@ -251,6 +357,9 @@ export function WhatsappConfirmationModal({
         <WhatsappConfirmationCard
           result={result}
           bookingCode={bookingCode}
+          portalDelivery={portalDelivery}
+          sessionToken={sessionToken}
+          instagramTarget={instagramTarget}
           secondaryActionLabel="Concluir"
           onSecondaryAction={onClose}
         />

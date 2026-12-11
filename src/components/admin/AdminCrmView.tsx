@@ -2,8 +2,12 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   CalendarClock,
+  CheckCircle2,
   FileText,
+  Instagram,
+  Loader2,
   Lock,
+  Mail,
   MessageCircle,
   Phone,
   Pin,
@@ -22,6 +26,7 @@ import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
+import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
 import {
   createAdminClientNote,
   deleteAdminClientNote,
@@ -54,6 +59,11 @@ import {
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import {
+  openExternalMessengerLink,
+  resolveInstagramDirectHref,
+  STUDIO_OFFICIAL_INSTAGRAM_HANDLE,
+} from '../../utils/whatsapp';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPreRegistrationModal,
@@ -113,6 +123,12 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(
     null,
   );
+
+  // Mensagem direta para o Portal da Cliente (clientes cadastradas — sem link de pré-cadastro)
+  const [portalMessageText, setPortalMessageText] = useState<string>('');
+  const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
+  const [portalMessageNotice, setPortalMessageNotice] = useState<string | null>(null);
+  useAutoDismiss(portalMessageNotice, () => setPortalMessageNotice(null), 5000);
 
   const loadCrm = useCallback(
     async (force = false) => {
@@ -1090,8 +1106,91 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   </div>
                 </div>
               ) : (
-                /* ABA 4: CONTATO 1 TOQUE (LIGAÇÃO TELEFÔNICA + 3 TEMPLATES WHATSAPP BUSINESS) */
+                /* ABA 4: CONTATO 1 TOQUE (PORTAL DA CLIENTE + LIGAÇÃO + WHATSAPP BUSINESS + INSTAGRAM DIRECT) */
                 <div className="flex flex-col gap-3">
+                  {/* Envio direto no Portal da Cliente (clientes cadastradas — sem link de pré-cadastro) */}
+                  <div className="space-y-2 rounded-lg border border-mq-gold/55 bg-mq-black p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                        <Mail size={13} aria-hidden="true" />
+                        <span>Enviar direto no Portal da Cliente</span>
+                      </p>
+                      <span className="rounded border border-emerald-400/45 bg-emerald-950/35 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+                        Cliente Cadastrada
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-mq-muted">
+                      Entrega instantânea na aba <strong className="text-mq-white">Mensagens e Recibos</strong> do sistema da cliente (sem link de cadastro).
+                    </p>
+                    <textarea
+                      rows={3}
+                      value={portalMessageText}
+                      onChange={(e) => setPortalMessageText(e.target.value)}
+                      placeholder={`Olá, ${selectedClient.fullName.split(' ')[0]}! Passando para agradecer pela confiança e lembrar que seu próximo horário pode ser agendado pelo seu portal.`}
+                      className="w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                    {portalMessageNotice && (
+                      <div className="flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-950/35 px-2.5 py-1.5 text-[11px] text-emerald-100">
+                        <CheckCircle2 size={13} className="shrink-0 text-emerald-300" aria-hidden="true" />
+                        <span>{portalMessageNotice}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="crm-send-portal-msg-btn"
+                        disabled={sendingPortalMessage}
+                        onClick={() => {
+                          const firstName = selectedClient.fullName.split(' ')[0] || 'Cliente';
+                          const content =
+                            portalMessageText.trim() ||
+                            `Olá, ${firstName}! Obrigada pelo carinho e preferência. Sempre que precisar, seus recibos e horários ficam disponíveis aqui no seu Portal da Cliente. — Mariane Quintiliano Studio`;
+                          setSendingPortalMessage(true);
+                          setDetailError(null);
+                          void sendStudioDirectMessageToClient(
+                            {
+                              clientId: selectedClient.id,
+                              clientName: selectedClient.fullName,
+                              kind: 'general_thank_you',
+                              title: 'Mensagem do Studio Mariane Quintiliano',
+                              message: content,
+                              serviceName: 'Atendimento Studio',
+                            },
+                            sessionToken,
+                          )
+                            .then(() => {
+                              setPortalMessageText('');
+                              setPortalMessageNotice(
+                                'Mensagem enviada direto para o Portal da Cliente (Mensagens e Recibos)!',
+                              );
+                            })
+                            .catch((err) => {
+                              setDetailError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Não foi possível enviar no Portal da Cliente.',
+                              );
+                            })
+                            .finally(() => {
+                              setSendingPortalMessage(false);
+                            });
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
+                      >
+                        {sendingPortalMessage ? (
+                          <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Send size={13} aria-hidden="true" />
+                        )}
+                        <span>
+                          {sendingPortalMessage
+                            ? 'Enviando...'
+                            : 'Enviar no Portal da Cliente'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-mq-gold/45 bg-mq-black p-3">
                     <div className="min-w-0">
                       <p className="text-[11px] text-mq-muted">
@@ -1119,14 +1218,14 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
 
                   <div className="space-y-2">
                     <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                      Templates WhatsApp Business (1 toque)
+                      WhatsApp Business & Instagram Direct (1 toque)
                     </p>
                     {whatsappTemplates.map((tpl) => (
                       <div
                         key={tpl.id}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black p-3"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black p-3"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-xs font-semibold text-mq-white">
                             {tpl.label}
                           </p>
@@ -1134,22 +1233,46 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                             {tpl.description}
                           </p>
                         </div>
-                        {tpl.url ? (
-                          <a
-                            href={tpl.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-testid={`crm-whatsapp-${tpl.id}`}
-                            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {tpl.url ? (
+                            <a
+                              href={tpl.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`crm-whatsapp-${tpl.id}`}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                            >
+                              <MessageCircle size={14} aria-hidden="true" />
+                              <span>WhatsApp</span>
+                            </a>
+                          ) : (
+                            <span className="text-[11px] text-mq-muted">
+                              Sem número
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`crm-instagram-${tpl.id}`}
+                            onClick={() => {
+                              const decodedMsg = tpl.url
+                                ? decodeURIComponent(tpl.url.split('text=')[1] ?? '')
+                                : `Olá, ${selectedClient.fullName.split(' ')[0]}!`;
+                              void navigator.clipboard
+                                ?.writeText(decodedMsg)
+                                .catch(() => undefined);
+                              openExternalMessengerLink(
+                                resolveInstagramDirectHref(undefined, 'inbox'),
+                              );
+                              setPortalMessageNotice(
+                                `Mensagem copiada! Abrindo Instagram Direct (@${STUDIO_OFFICIAL_INSTAGRAM_HANDLE}).`,
+                              );
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap"
                           >
-                            <MessageCircle size={14} aria-hidden="true" />
-                            <span>Enviar</span>
-                          </a>
-                        ) : (
-                          <span className="text-[11px] text-mq-muted">
-                            Sem número
-                          </span>
-                        )}
+                            <Instagram size={13} aria-hidden="true" />
+                            <span>Instagram</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

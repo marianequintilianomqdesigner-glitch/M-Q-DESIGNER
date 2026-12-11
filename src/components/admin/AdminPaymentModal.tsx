@@ -3,14 +3,18 @@ import {
   AlertCircle,
   Banknote,
   CalendarClock,
+  CheckCircle2,
   CreditCard,
   ExternalLink,
   Instagram,
+  Loader2,
+  Mail,
   MessageCircle,
   QrCode,
   ReceiptText,
   X,
 } from 'lucide-react';
+import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
 import { createAdminPayment } from '../../services/financeService';
 import {
   buildDeferredPaymentThankYouMessage,
@@ -20,6 +24,7 @@ import {
 import { dispatchPushNotification } from '../../services/pushService';
 import type { PaymentMethod, PaymentType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
+import { classifyClientAccount } from '../../utils/clientAccountClassification';
 import {
   computePaymentAmounts,
   type PaymentRecord,
@@ -104,6 +109,9 @@ export function AdminPaymentModal({
   );
   const [deferredWaUrl, setDeferredWaUrl] = useState<string | null>(null);
   const [deferredFeedback, setDeferredFeedback] = useState<string | null>(null);
+  const [sendingDeferredPortal, setSendingDeferredPortal] =
+    useState<boolean>(false);
+  const [sentDeferredPortal, setSentDeferredPortal] = useState<boolean>(false);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
@@ -124,6 +132,8 @@ export function AdminPaymentModal({
     setRecordedPayment(null);
     setDeferredWaUrl(null);
     setDeferredFeedback(null);
+    setSendingDeferredPortal(false);
+    setSentDeferredPortal(false);
   }, [open, target]);
 
   const totalNumeric = useMemo(() => parseMoneyInput(totalInput), [totalInput]);
@@ -262,6 +272,59 @@ export function AdminPaymentModal({
       dueDateIso: recordedPayment.dueDate ?? dueDate,
     });
     const effectiveDueDate = recordedPayment.dueDate ?? dueDate;
+    const targetClassification = classifyClientAccount({
+      clientId: recordedPayment.clientId ?? target.clientId ?? null,
+      preClientId: recordedPayment.preClientId ?? target.preClientId ?? null,
+      contactChannel: target.contactChannel ?? null,
+      clientPhone: target.clientPhone ?? null,
+    });
+
+    const handleSendDeferredToPortal = async () => {
+      const targetClientId = recordedPayment.clientId ?? target.clientId ?? null;
+      if (!targetClientId) return;
+      setSendingDeferredPortal(true);
+      setDeferredFeedback(null);
+      try {
+        await sendStudioDirectMessageToClient(
+          {
+            clientId: targetClientId,
+            clientName: target.clientName,
+            kind: 'deferred_thank_you',
+            title: `Agradecimento e Pagamento Combinado — ${target.serviceName}`,
+            message: deferredMessage,
+            serviceName: target.serviceName,
+            serviceCategory: target.serviceCategory ?? null,
+            scheduledDate: target.scheduledDate ?? null,
+            startTime: target.startTime ?? null,
+            bookingCode: target.bookingCode ?? null,
+            appointmentId: recordedPayment.appointmentId ?? target.appointmentId ?? null,
+            paymentId: null,
+            receiptCode: null,
+            amountPaid: 0,
+            amountPending: recordedPayment.amountPending,
+            totalServiceValue: totalNumeric || target.totalPrice,
+            paymentMethod: null,
+            paymentType: 'deferred',
+            paymentStatus: 'pending',
+            dueDate: effectiveDueDate || null,
+            notes: recordedPayment.notes || null,
+          },
+          sessionToken,
+        );
+        setSentDeferredPortal(true);
+        setDeferredFeedback(
+          'Agradecimento e detalhes do pagamento combinado enviados no Portal da Cliente!',
+        );
+      } catch (err) {
+        setDeferredFeedback(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível enviar para o portal da cliente.',
+        );
+      } finally {
+        setSendingDeferredPortal(false);
+      }
+    };
 
     return (
       <div
@@ -303,6 +366,37 @@ export function AdminPaymentModal({
               </p>
             </div>
 
+            {targetClassification.canSendInAppToClientPortal && (
+              <button
+                type="button"
+                disabled={sendingDeferredPortal}
+                data-testid="deferred-send-portal-btn"
+                onClick={() => {
+                  void handleSendDeferredToPortal();
+                }}
+                className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg px-3 text-xs font-bold transition-opacity hover:opacity-90 disabled:opacity-50 ${
+                  sentDeferredPortal
+                    ? 'border border-emerald-400/60 bg-emerald-950/45 text-emerald-200'
+                    : 'bg-mq-gold text-mq-black'
+                }`}
+              >
+                {sendingDeferredPortal ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                ) : sentDeferredPortal ? (
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                ) : (
+                  <Mail size={15} aria-hidden="true" />
+                )}
+                <span>
+                  {sendingDeferredPortal
+                    ? 'Enviando ao Portal...'
+                    : sentDeferredPortal
+                      ? 'Enviado no Portal da Cliente!'
+                      : 'Enviar no Portal da Cliente'}
+                </span>
+              </button>
+            )}
+
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
@@ -310,6 +404,7 @@ export function AdminPaymentModal({
                   void dispatchDeferredThankYouWhatsapp({
                     message: deferredMessage,
                     targetPhone: target.clientPhone,
+                    autoOpen: true,
                   }).then((outcome) => {
                     if (outcome.fallbackUrl) setDeferredWaUrl(outcome.fallbackUrl);
                     setDeferredFeedback(outcome.feedback);
@@ -325,6 +420,8 @@ export function AdminPaymentModal({
                 onClick={() => {
                   void dispatchDeferredThankYouInstagram({
                     message: deferredMessage,
+                    target: 'inbox',
+                    autoOpen: true,
                   }).then((outcome) => {
                     setDeferredFeedback(outcome.feedback);
                   });

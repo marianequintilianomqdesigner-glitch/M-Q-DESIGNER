@@ -10,13 +10,17 @@ import {
   FileText,
   Instagram,
   Loader2,
+  Mail,
   MessageCircle,
   Printer,
   ReceiptText,
   Sparkles,
+  UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
 import {
   buildThankYouForReceipt,
   classifyThankYouServiceDomain,
@@ -31,6 +35,10 @@ import {
   issueOfficialPaymentReceipt,
   type GeneratedReceiptImage,
 } from '../../services/receiptImageGenerator';
+import {
+  buildDirectPortalMessageFromReceipt,
+  classifyClientAccount,
+} from '../../utils/clientAccountClassification';
 import { buildPaymentReceiptPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -75,6 +83,8 @@ export function PaymentReceiptModal({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [waFallbackUrl, setWaFallbackUrl] = useState<string | null>(null);
   const [igReadyToOpen, setIgReadyToOpen] = useState<boolean>(false);
+  const [sendingToPortal, setSendingToPortal] = useState<boolean>(false);
+  const [sentToPortal, setSentToPortal] = useState<boolean>(false);
 
   useAutoDismiss(actionFeedback, () => setActionFeedback(null), 5000);
   useAutoDismiss(copiedText ? 'copied' : null, () => setCopiedText(false), 3000);
@@ -88,6 +98,8 @@ export function PaymentReceiptModal({
       setActionFeedback(null);
       setWaFallbackUrl(null);
       setIgReadyToOpen(false);
+      setSendingToPortal(false);
+      setSentToPortal(false);
       return;
     }
 
@@ -97,6 +109,8 @@ export function PaymentReceiptModal({
     setActionFeedback(null);
     setWaFallbackUrl(null);
     setIgReadyToOpen(false);
+    setSendingToPortal(false);
+    setSentToPortal(false);
 
     void issueOfficialPaymentReceipt(paymentId, fallback, {
       sessionToken,
@@ -148,9 +162,22 @@ export function PaymentReceiptModal({
       : buildReceiptShareCaption(receiptData);
   }, [thankYouMessage, receiptData, audience, serviceCategory]);
 
+  const clientClassification = useMemo(
+    () =>
+      classifyClientAccount({
+        clientId: receiptData?.clientId ?? fallback?.clientId ?? null,
+        preClientId: receiptData?.preClientId ?? fallback?.preClientId ?? null,
+        contactChannel:
+          receiptData?.contactChannel ?? fallback?.contactChannel ?? null,
+        clientPhone: receiptData?.clientPhone ?? fallback?.clientPhone ?? null,
+      }),
+    [receiptData, fallback],
+  );
+
   if (!open) return null;
 
   const isAdmin = audience === 'admin';
+  const instagramTarget: 'studio' | 'inbox' = isAdmin ? 'inbox' : 'studio';
 
   const handleCopyMessage = async () => {
     if (!effectiveMessage) return;
@@ -160,6 +187,34 @@ export function PaymentReceiptModal({
       setActionFeedback('Mensagem de agradecimento copiada!');
     } catch {
       setActionFeedback('Selecione o texto acima para copiar manualmente.');
+    }
+  };
+
+  const handleSendToClientPortal = async () => {
+    if (!receiptData || !clientClassification.canSendInAppToClientPortal) return;
+    const payload = buildDirectPortalMessageFromReceipt({
+      receipt: receiptData,
+      thankYouMessage: effectiveMessage,
+      serviceCategory,
+    });
+    if (!payload) return;
+
+    setSendingToPortal(true);
+    setActionFeedback(null);
+    try {
+      await sendStudioDirectMessageToClient(payload, sessionToken);
+      setSentToPortal(true);
+      setActionFeedback(
+        'Agradecimento, detalhes do serviço, valores, horários e recibo enviados direto para o Portal da Cliente (Mensagens e Recibos)!',
+      );
+    } catch (err) {
+      setActionFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar para o portal da cliente.',
+      );
+    } finally {
+      setSendingToPortal(false);
     }
   };
 
@@ -179,6 +234,8 @@ export function PaymentReceiptModal({
       receiptCode: receiptData.receiptCode,
       message: effectiveMessage,
       targetPhone,
+      fallbackToStudio: audience === 'client',
+      autoOpen: true,
     });
 
     if (result.fallbackUrl) {
@@ -199,6 +256,8 @@ export function PaymentReceiptModal({
       filename: image.filename,
       receiptCode: receiptData.receiptCode,
       message: effectiveMessage,
+      target: instagramTarget,
+      autoOpen: true,
     });
 
     if (!result.sharedNatively) {
@@ -357,11 +416,70 @@ export function PaymentReceiptModal({
               )}
 
               <div className="space-y-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
-                  {isAdmin
-                    ? 'Enviar Agradecimento e Recibo'
-                    : 'Enviar ou Salvar Recibo'}
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                    {isAdmin
+                      ? 'Enviar Agradecimento e Recibo'
+                      : 'Enviar ou Salvar Recibo'}
+                  </p>
+                  {isAdmin && (
+                    <span
+                      data-testid="receipt-client-account-badge"
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        clientClassification.isRegistered
+                          ? 'border-emerald-400/50 bg-emerald-950/35 text-emerald-200'
+                          : 'border-amber-400/50 bg-amber-950/35 text-amber-200'
+                      }`}
+                    >
+                      {clientClassification.isRegistered ? (
+                        <UserCheck size={10} aria-hidden="true" />
+                      ) : (
+                        <UserPlus size={10} aria-hidden="true" />
+                      )}
+                      <span>{clientClassification.statusLabel}</span>
+                    </span>
+                  )}
+                </div>
+
+                {isAdmin && clientClassification.canSendInAppToClientPortal && (
+                  <button
+                    type="button"
+                    disabled={!receiptData || sendingToPortal}
+                    data-testid="receipt-send-portal-btn"
+                    onClick={() => {
+                      void handleSendToClientPortal();
+                    }}
+                    className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg px-3 text-xs font-bold transition-opacity hover:opacity-90 disabled:opacity-45 ${
+                      sentToPortal
+                        ? 'border border-emerald-400/60 bg-emerald-950/45 text-emerald-200'
+                        : 'bg-mq-gold text-mq-black'
+                    }`}
+                  >
+                    {sendingToPortal ? (
+                      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                    ) : sentToPortal ? (
+                      <CheckCircle2 size={15} aria-hidden="true" />
+                    ) : (
+                      <Mail size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {sendingToPortal
+                        ? 'Enviando ao Portal...'
+                        : sentToPortal
+                          ? 'Enviado no Portal da Cliente!'
+                          : 'Enviar no Portal da Cliente'}
+                    </span>
+                  </button>
+                )}
+
+                {isAdmin && clientClassification.isPreRegistered && (
+                  <p
+                    data-testid="receipt-prereg-portal-hint"
+                    className="rounded-lg border border-amber-400/35 bg-amber-950/20 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-200"
+                  >
+                    Cliente em pré-cadastro: envie o recibo pelo WhatsApp ou Instagram. Assim que ela concluir o cadastro pelo link, todo o histórico migra automaticamente.
+                  </p>
+                )}
 
                 <button
                   type="button"
@@ -375,8 +493,8 @@ export function PaymentReceiptModal({
                   <MessageCircle size={15} aria-hidden="true" />
                   <span>
                     {isAdmin
-                      ? 'Enviar Agradecimento + Recibo no WhatsApp'
-                      : 'Enviar no WhatsApp'}
+                      ? 'WhatsApp (Mensagem + Foto do Recibo)'
+                      : 'Enviar no WhatsApp do Estúdio'}
                   </span>
                 </button>
 
@@ -405,20 +523,24 @@ export function PaymentReceiptModal({
                   <Instagram size={15} aria-hidden="true" />
                   <span>
                     {isAdmin
-                      ? 'Enviar Agradecimento + Recibo no Instagram'
-                      : 'Enviar no Instagram'}
+                      ? 'Instagram Direct (Mensagem + Foto)'
+                      : 'Instagram Direct @mari_naildesigner16'}
                   </span>
                 </button>
 
                 {igReadyToOpen && (
                   <a
-                    href={getInstagramDirectUrl()}
+                    href={getInstagramDirectUrl(instagramTarget)}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="receipt-instagram-open-link"
                     className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
                   >
-                    <span>Abrir Direct do Instagram</span>
+                    <span>
+                      {isAdmin
+                        ? 'Abrir Direct do Instagram'
+                        : 'Abrir Direct com @mari_naildesigner16'}
+                    </span>
                     <ExternalLink size={12} aria-hidden="true" />
                   </a>
                 )}
