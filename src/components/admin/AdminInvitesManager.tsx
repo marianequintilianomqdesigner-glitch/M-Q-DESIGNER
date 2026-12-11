@@ -378,9 +378,9 @@ export function AdminInvitesManager({
               void handleCreateInvite(event);
             }}
             noValidate
-            className="flex min-h-0 flex-1 flex-col justify-between gap-2.5 overflow-hidden px-4 py-3"
+            className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-4 py-3"
           >
-            <div className="space-y-2.5">
+            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pr-0.5">
               {feedback && (
                 <div
                   role="alert"

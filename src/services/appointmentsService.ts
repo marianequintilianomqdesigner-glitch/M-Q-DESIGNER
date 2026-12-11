@@ -86,8 +86,11 @@ export function peekCachedClientAppointments(): ClientAppointmentsPayload | unde
 function invalidateSchedulingCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
-  invalidateQueryCache('finance:crm');
-  invalidateQueryCache('finance:dashboard');
+  invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
 }
 
 function isLocalPreviewOnly(
@@ -2075,6 +2078,7 @@ export async function createAdminAppointment(
       rescheduledFromId: null,
     };
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    invalidateSchedulingCaches();
     return created;
   }
 
@@ -2212,6 +2216,24 @@ export function markPreviewAppointmentCompleted(
   return matched;
 }
 
+/**
+ * Retorna um snapshot atualizado dos agendamentos em modo preview local para
+ * manter Caixa (Receita Prevista) sincronizado com Gestão de Agenda.
+ */
+export function getPreviewAppointmentsSnapshot(): AppointmentRecord[] {
+  return [...previewAppointmentsStore];
+}
+
+/**
+ * Remove um agendamento do store de preview local após exclusão lógica.
+ */
+export function removePreviewAppointment(appointmentId: string): void {
+  previewAppointmentsStore = previewAppointmentsStore.filter(
+    (item) => item.id !== appointmentId,
+  );
+  invalidateSchedulingCaches();
+}
+
 export async function deleteAdminAppointment(
   sessionToken: string | null,
   appointmentId: string,
@@ -2221,6 +2243,7 @@ export async function deleteAdminAppointment(
     previewAppointmentsStore = previewAppointmentsStore.filter(
       (item) => item.id !== appointmentId,
     );
+    invalidateSchedulingCaches();
     return;
   }
 
@@ -2440,6 +2463,7 @@ export async function adminRescheduleAppointment(
       'Agendamento reagendado pelo estúdio',
       `${target.clientName ?? 'Cliente'} · ${target.serviceName} alterado para ${input.newDate} às ${input.newStartTime} (${newCode}).`,
     );
+    invalidateSchedulingCaches();
 
     let registrationLink: string | null = null;
     if (isPreReg && target.preRegisteredClientId) {
@@ -2656,6 +2680,7 @@ export async function adminCancelAppointment(
         : 'Agendamento cancelado pelo estúdio',
       `${target.clientName ?? 'Cliente'} · ${target.serviceName} (${target.scheduledDate} às ${target.startTime}).`,
     );
+    invalidateSchedulingCaches();
 
     const isPreReg = Boolean(!target.clientId && target.preRegisteredClientId);
     const channel: PreRegistrationContactChannel =

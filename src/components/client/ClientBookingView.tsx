@@ -451,33 +451,33 @@ export function ClientBookingView({
           ) : (
             <>
               {activeService && (
-                <div className="mb-3 shrink-0 rounded-xl border border-mq-gold/55 bg-mq-black p-3.5 sm:p-4">
-                  <div className="flex items-start justify-between gap-3">
+                <div className="mb-2.5 shrink-0 rounded-xl border border-mq-gold/55 bg-mq-black p-2.5 sm:mb-3 sm:p-4">
+                  <div className="flex items-start justify-between gap-2.5 sm:gap-3">
                     <div className="min-w-0">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                        <Sparkles size={12} aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wider text-mq-gold uppercase sm:text-[11px]">
+                        <Sparkles size={11} aria-hidden="true" />
                         Serviço selecionado
                       </span>
-                      <h2 className="mt-1 truncate font-display text-lg font-semibold text-mq-white sm:text-xl">
+                      <h2 className="mt-0.5 truncate font-display text-base font-semibold text-mq-white sm:mt-1 sm:text-xl">
                         {activeService.name}
                       </h2>
                       {activeService.description && (
-                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-mq-muted">
+                        <p className="mt-1 hidden line-clamp-2 text-xs leading-relaxed text-mq-muted sm:block">
                           {activeService.description}
                         </p>
                       )}
                     </div>
                     <div className="shrink-0 text-right">
-                      <p className="font-mono text-base font-bold text-mq-gold tabular-nums sm:text-lg">
+                      <p className="font-mono text-sm font-bold text-mq-gold tabular-nums sm:text-lg">
                         {formatPriceBRL(activeService.price)}
                       </p>
-                      <p className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-mq-muted tabular-nums">
+                      <p className="mt-0.5 inline-flex items-center gap-1 font-mono text-[10px] text-mq-muted tabular-nums sm:text-[11px]">
                         <Clock size={11} aria-hidden="true" />
                         {formatDuration(activeService.durationMinutes)}
                       </p>
                     </div>
                   </div>
-                  <p className="mt-2.5 text-[11px] text-mq-muted">
+                  <p className="mt-1.5 text-[10px] text-mq-muted sm:mt-2.5 sm:text-[11px]">
                     Turnos permitidos:{' '}
                     <span className="font-medium text-mq-white">
                       {activeService.allowedPeriods

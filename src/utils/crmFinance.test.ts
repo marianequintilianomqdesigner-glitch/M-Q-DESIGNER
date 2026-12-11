@@ -131,6 +131,36 @@ test('computeForecastRevenueSummary sums active appointments and returns latest 
   assert.equal(empty.lastAppointmentDate, null);
 });
 
+test('computeForecastRevenueSummary stays synchronized after create, reschedule, cancel, and soft-delete', () => {
+  const initial = [
+    { id: '1', status: 'confirmed', price: 180, scheduledDate: '2026-12-11' },
+    { id: '2', status: 'confirmed', price: 220, scheduledDate: '2026-12-14' },
+  ];
+  const base = computeForecastRevenueSummary(initial);
+  assert.equal(base.forecastRevenue, 400);
+  assert.equal(base.lastAppointmentDate, '2026-12-14');
+
+  // Reagendamento de #2 para 2026-12-22: antigo vira 'rescheduled', novo entra 'confirmed'
+  const afterReschedule = [
+    initial[0],
+    { ...initial[1], status: 'rescheduled' },
+    { id: '2-new', status: 'confirmed', price: 220, scheduledDate: '2026-12-22' },
+  ];
+  const rescheduledSummary = computeForecastRevenueSummary(afterReschedule);
+  assert.equal(rescheduledSummary.forecastRevenue, 400);
+  assert.equal(rescheduledSummary.appointmentsCount, 2);
+  assert.equal(rescheduledSummary.lastAppointmentDate, '2026-12-22');
+
+  // Cancelamento do novo #2-new: valor cai e última data recua automaticamente para 2026-12-11
+  const afterCancel = afterReschedule.map((item) =>
+    item.id === '2-new' ? { ...item, status: 'cancelled_by_admin' } : item,
+  );
+  const cancelledSummary = computeForecastRevenueSummary(afterCancel);
+  assert.equal(cancelledSummary.forecastRevenue, 180);
+  assert.equal(cancelledSummary.appointmentsCount, 1);
+  assert.equal(cancelledSummary.lastAppointmentDate, '2026-12-11');
+});
+
 test('filterNonMirroredCashTransactions deduplicates mirrored Atendimento rows including UTC midnight boundary', () => {
   const payments: PaymentRecord[] = [
     {

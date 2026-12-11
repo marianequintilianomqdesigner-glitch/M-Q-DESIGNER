@@ -53,6 +53,7 @@ import {
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import { computeForecastRevenueSummary } from '../../utils/crmFinance';
 import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -347,23 +348,27 @@ export function AdminAppointmentsManager({
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
-    let activeRevenue = 0;
 
     for (const item of appointments) {
       if (item.status === 'pending') pendingCount += 1;
       if (item.status === 'confirmed') confirmedCount += 1;
       if (
         item.scheduledDate === today &&
-        ['pending', 'confirmed', 'completed'].includes(item.status)
+        ['pending', 'confirmed', 'in_progress', 'completed'].includes(item.status)
       ) {
         todayCount += 1;
       }
-      if (['pending', 'confirmed', 'completed'].includes(item.status)) {
-        activeRevenue += item.price;
-      }
     }
 
-    return { pendingCount, confirmedCount, todayCount, activeRevenue };
+    const forecast = computeForecastRevenueSummary(appointments);
+
+    return {
+      pendingCount,
+      confirmedCount,
+      todayCount,
+      activeRevenue: forecast.forecastRevenue,
+      lastAppointmentDate: forecast.lastAppointmentDate,
+    };
   }, [appointments, clock.todayIso]);
 
   const activeAgendaCount = useMemo(

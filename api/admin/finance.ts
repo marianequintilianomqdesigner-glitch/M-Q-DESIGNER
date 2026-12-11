@@ -24,6 +24,7 @@ import type {
 } from '../../src/types/database.ts';
 import {
   computeDailyCashSummary,
+  computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
   getCurrentWeekRangeIso,
@@ -746,8 +747,8 @@ async function handleAdminFinance(
               'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
             .order('paid_at', { ascending: false, nullsFirst: false })
-            .limit(200),
-          fetchAppointmentsResilient(supabaseAdmin, { limit: 150 }),
+            .limit(300),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 1000 }),
           supabaseAdmin
             .from('profiles')
             .select('*')
@@ -829,10 +830,19 @@ async function handleAdminFinance(
         targetDate,
       );
 
+      const forecastSummary = computeForecastRevenueSummary(
+        appointments.map((apt) => ({
+          scheduledDate: apt.scheduled_date,
+          status: apt.status,
+          price: apt.price,
+        })),
+      );
+
       res.status(200).json({
         ok: true,
         date: targetDate,
         dailySummary,
+        forecastSummary,
         transactions,
         payments,
         appointments,

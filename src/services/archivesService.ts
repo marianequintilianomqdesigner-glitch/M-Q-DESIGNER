@@ -2,6 +2,7 @@ import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { invalidateQueryCache } from '../utils/queryCache';
+import { removePreviewAppointment } from './appointmentsService';
 
 /**
  * Camada das RPCs de arquivo e LGPD do contrato:
@@ -623,6 +624,7 @@ export async function softDeleteAppointment(
         slot_released: true,
       },
     });
+    removePreviewAppointment(appointmentId);
     invalidateQueryCache('appointments:');
     invalidateQueryCache('slots:');
     invalidateQueryCache('finance:');

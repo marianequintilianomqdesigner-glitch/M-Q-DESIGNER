@@ -13,6 +13,7 @@ import type {
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   computeDailyCashSummary,
+  computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
   getCurrentWeekRangeIso,
@@ -22,6 +23,7 @@ import {
   type ClientNoteRecord,
   type CrmClientSummary,
   type DailyCashSummary,
+  type ForecastRevenueSummary,
   type PaymentRecord,
 } from '../utils/crmFinance';
 import {
@@ -37,7 +39,10 @@ import {
   type NotificationEventRecord,
   type PreRegisteredClientRecord,
 } from '../utils/scheduling';
-import { markPreviewAppointmentCompleted } from './appointmentsService';
+import {
+  getPreviewAppointmentsSnapshot,
+  markPreviewAppointmentCompleted,
+} from './appointmentsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 
 const CACHE_DASHBOARD = 'finance:dashboard';
@@ -104,6 +109,7 @@ export interface AdminClientDetailPayload {
 export interface AdminCashFlowPayload {
   readonly date: string;
   readonly dailySummary: DailyCashSummary;
+  readonly forecastSummary: ForecastRevenueSummary;
   readonly transactions: CashTransactionRecord[];
   readonly payments: PaymentRecord[];
   readonly appointments: AppointmentRecord[];
@@ -148,6 +154,9 @@ export interface ClientPaymentsOverview {
 
 export function invalidateFinanceCaches(): void {
   invalidateQueryCache('finance:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
 }
 
 export function peekCachedAdminDashboard(): AdminDashboardPayload | undefined {
@@ -767,6 +776,8 @@ function buildPreviewClientDetail(clientId: string): AdminClientDetailPayload {
 
 function buildPreviewCashFlow(dateIso: string): AdminCashFlowPayload {
   const st = ensurePreviewState();
+  const liveAppointments = getPreviewAppointmentsSnapshot();
+  const appointments = liveAppointments.length > 0 ? liveAppointments : [...st.appointments];
   return {
     date: dateIso,
     dailySummary: computeDailyCashSummary(
@@ -774,9 +785,10 @@ function buildPreviewCashFlow(dateIso: string): AdminCashFlowPayload {
       st.payments,
       dateIso,
     ),
+    forecastSummary: computeForecastRevenueSummary(appointments),
     transactions: [...st.transactions],
     payments: [...st.payments],
-    appointments: [...st.appointments],
+    appointments,
   };
 }
 
@@ -1192,6 +1204,7 @@ export async function fetchAdminCashFlow(
         ok?: boolean;
         date?: string;
         dailySummary?: DailyCashSummary;
+        forecastSummary?: ForecastRevenueSummary;
         transactions?: CashTransactionRecord[];
         payments?: PaymentRecord[];
         appointments?: RawApiAppointment[];
@@ -1202,12 +1215,15 @@ export async function fetchAdminCashFlow(
           extractApiErrorMessage(data, 'Falha ao carregar fluxo de caixa.'),
         );
       }
+      const mappedAppointments = (data.appointments ?? []).map(mapRawAppointment);
       return {
         date: data.date ?? dateIso,
         dailySummary: data.dailySummary,
+        forecastSummary:
+          data.forecastSummary ?? computeForecastRevenueSummary(mappedAppointments),
         transactions: data.transactions ?? [],
         payments: data.payments ?? [],
-        appointments: (data.appointments ?? []).map(mapRawAppointment),
+        appointments: mappedAppointments,
       };
     },
     { ttlMs: 15_000, forceRefresh: options?.force },
