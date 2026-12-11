@@ -17,6 +17,70 @@ export const INSTALL_TARGET_LABELS: Record<InstallTargetPlatform, string> = {
 
 export const PWA_INSTALLED_AT_KEY = 'mq_pwa_installed_at';
 export const PWA_INSTALLED_VERSION_KEY = 'mq_pwa_installed_version';
+export const PWA_INSTALL_SOURCE_KEY = 'mq_pwa_install_source';
+
+export type PwaInstallSource = 'native' | 'standalone' | 'manual' | 'related_apps';
+
+export interface PwaInstallStateSignals {
+  readonly isStandalone: boolean;
+  readonly hasDeferredPrompt: boolean;
+  readonly hasStoredInstall: boolean;
+  readonly storedSource: PwaInstallSource | null;
+  /**
+   * null = navigator.getInstalledRelatedApps indisponível ou ainda não consultado;
+   * 0 = navegador confirmou que não há app relacionado instalado;
+   * >=1 = navegador confirmou que o PWA está instalado neste dispositivo.
+   */
+  readonly relatedAppsCount: number | null;
+}
+
+export interface EffectivePwaInstallState {
+  readonly isInstalled: boolean;
+  readonly shouldClearStored: boolean;
+}
+
+/**
+ * Resolve de forma pura se o PWA está realmente instalado neste dispositivo ou se
+ * um registro obsoleto no localStorage precisa ser limpo após o usuário desinstalar o app.
+ */
+export function resolveEffectivePwaInstallState(
+  signals: PwaInstallStateSignals,
+): EffectivePwaInstallState {
+  // 1. Executando diretamente em modo instalado (standalone / WebAPK / Tela de Início)
+  if (signals.isStandalone) {
+    return { isInstalled: true, shouldClearStored: false };
+  }
+
+  // 2. Se o navegador disparou `beforeinstallprompt`, ele garante que o app NÃO está instalado
+  //    (nunca instalado ou desinstalado). Limpa imediatamente qualquer flag obsoleta.
+  if (signals.hasDeferredPrompt) {
+    return {
+      isInstalled: false,
+      shouldClearStored: signals.hasStoredInstall,
+    };
+  }
+
+  // 3. Se `getInstalledRelatedApps()` confirmou presença ativa do WebAPK/PWA
+  if (signals.relatedAppsCount !== null && signals.relatedAppsCount > 0) {
+    return { isInstalled: true, shouldClearStored: false };
+  }
+
+  // 4. Se `getInstalledRelatedApps()` retornou 0 fora do modo standalone e o registro
+  //    não é uma confirmação manual (ex.: instalação anterior ou legado), o app foi desinstalado.
+  if (
+    signals.relatedAppsCount === 0 &&
+    signals.hasStoredInstall &&
+    signals.storedSource !== 'manual'
+  ) {
+    return { isInstalled: false, shouldClearStored: true };
+  }
+
+  // 5. Fallback para iOS Safari (sem getInstalledRelatedApps) ou confirmação manual explícita
+  return {
+    isInstalled: signals.hasStoredInstall,
+    shouldClearStored: false,
+  };
+}
 
 /**
  * Detecta o sistema operacional real do dispositivo a partir do userAgent e

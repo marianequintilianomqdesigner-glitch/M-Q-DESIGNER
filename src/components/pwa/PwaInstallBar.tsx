@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   PlusSquare,
+  RefreshCw,
   Share,
   X,
 } from 'lucide-react';
@@ -87,6 +88,8 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
     iosGuideOpen,
     installedStatusModalOpen,
     handleInstallClick,
+    resetInstallStateAndReinstall,
+    reloadToPromptInstall,
     confirmManualInstall,
     dismissMismatch,
     closeIosGuide,
@@ -186,12 +189,21 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
                 <span>{mismatchWarning ?? installFeedback}</span>
               </div>
               {!mismatchWarning && installFeedback && (
-                <div className="pl-5">
+                <div className="flex flex-wrap items-center gap-2 pl-5">
+                  <button
+                    type="button"
+                    data-testid="pwa-reload-to-install"
+                    onClick={reloadToPromptInstall}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-mq-gold bg-mq-gold px-3 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90"
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>Recarregar e instalar</span>
+                  </button>
                   <button
                     type="button"
                     data-testid="pwa-confirm-manual-install"
                     onClick={confirmManualInstall}
-                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-mq-gold bg-mq-gold px-3 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90"
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-mq-gold/60 bg-mq-charcoal px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15"
                   >
                     <CheckCircle2 size={13} aria-hidden="true" />
                     <span>Já instalei o aplicativo</span>
@@ -286,9 +298,35 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
                   </dd>
                 </div>
               </dl>
+              {!isStandalone && (
+                <p className="rounded-lg border border-mq-border bg-mq-black/80 px-3 py-2 text-[11px] leading-relaxed text-mq-muted">
+                  Desinstalou o aplicativo deste aparelho? Toque em{' '}
+                  <span className="font-semibold text-mq-gold">
+                    Reinstalar aplicativo
+                  </span>{' '}
+                  para instalar novamente com o ícone oficial atualizado.
+                </p>
+              )}
             </div>
 
-            <footer className="flex justify-end border-t border-mq-border bg-mq-black px-5 py-3.5">
+            <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-5 py-3.5">
+              {!isStandalone ? (
+                <button
+                  type="button"
+                  data-testid="pwa-reinstall-btn"
+                  onClick={() => {
+                    void resetInstallStateAndReinstall(
+                      installedPlatform ?? undefined,
+                    );
+                  }}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15"
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Reinstalar aplicativo</span>
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
                 data-testid="pwa-installed-modal-close"

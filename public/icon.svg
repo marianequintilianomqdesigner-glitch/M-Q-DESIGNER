@@ -5,5 +5,5 @@
     </clipPath>
   </defs>
   <rect width="512" height="512" fill="#1C1C1C" />
-  <image href="/pwa-512x512.png?v=3" width="512" height="512" clip-path="url(#mqCircle)" preserveAspectRatio="xMidYMid slice" />
+  <image href="/mq-logo-512-v4.png" width="512" height="512" clip-path="url(#mqCircle)" preserveAspectRatio="xMidYMid slice" />
 </svg>

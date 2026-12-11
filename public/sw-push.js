@@ -13,8 +13,8 @@ self.addEventListener('push', (event) => {
     body: 'Você tem uma atualização na agenda.',
     url: '/',
     sound_enabled: true,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: '/mq-logo-192-v4.png',
+    badge: '/mq-logo-192-v4.png',
     tag: 'mq-notification',
   };
 
@@ -57,11 +57,11 @@ self.addEventListener('push', (event) => {
           icon:
             typeof parsed.icon === 'string' && parsed.icon.startsWith('/')
               ? parsed.icon
-              : '/pwa-192x192.png',
+              : '/mq-logo-192-v4.png',
           badge:
             typeof parsed.badge === 'string' && parsed.badge.startsWith('/')
               ? parsed.badge
-              : '/pwa-192x192.png',
+              : '/mq-logo-192-v4.png',
           tag:
             typeof parsed.tag === 'string' && parsed.tag.trim()
               ? parsed.tag.trim()

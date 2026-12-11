@@ -60,9 +60,13 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         manifest: false,
         includeAssets: [
-          'manifest.webmanifest',
           'sw-push.js',
           'icon.svg',
+          'mq-favicon-64-v4.png',
+          'mq-apple-touch-180-v4.png',
+          'mq-logo-192-v4.png',
+          'mq-logo-512-v4.png',
+          'mq-logo-maskable-512-v4.png',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -72,7 +76,7 @@ export default defineConfig(() => {
         workbox: {
           importScripts: ['/sw-push.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
@@ -81,6 +85,14 @@ export default defineConfig(() => {
             {
               urlPattern: ({ url }) => url.pathname === '/version.json',
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url }) => url.pathname === '/manifest.webmanifest',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'mq-manifest-cache',
+                networkTimeoutSeconds: 3,
+              },
             },
             {
               urlPattern: ({ request }) => request.mode === 'navigate',

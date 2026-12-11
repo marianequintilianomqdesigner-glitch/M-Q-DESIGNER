@@ -375,8 +375,8 @@ export default async function handler(
         category,
         event_type: eventType,
         sound_enabled: Boolean(sub.sound_enabled),
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        icon: '/mq-logo-192-v4.png',
+        badge: '/mq-logo-192-v4.png',
         tag: `mq-${category}-${Date.now()}`,
       });
 
