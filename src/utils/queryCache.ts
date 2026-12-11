@@ -45,7 +45,7 @@ export async function fetchWithCache<T>(
   fetcher: () => Promise<T>,
   options: { readonly ttlMs?: number; readonly forceRefresh?: boolean } = {},
 ): Promise<T> {
-  const ttlMs = options.ttlMs ?? 20_000;
+  const ttlMs = options.ttlMs ?? 45_000;
 
   if (!options.forceRefresh) {
     const fresh = readCachedValue<T>(key, ttlMs);

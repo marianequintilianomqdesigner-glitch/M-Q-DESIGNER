@@ -1,37 +1,133 @@
-import { useState } from 'react';
-import { CalendarClock, LogIn, Sparkles, User } from 'lucide-react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
+import { CalendarClock, Loader2, LogIn, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
-import { ArchivesPage } from '../../pages/ArchivesPage';
-import { NotificationDetailPage } from '../../pages/NotificationDetailPage';
-import {
-  DEFAULT_NOTIFICATIONS_PAGE_FILTERS,
-  NotificationsPage,
-  type NotificationsPageFilters,
-} from '../../pages/NotificationsPage';
+import type { NotificationsPageFilters } from '../../pages/NotificationsPage';
 import type { AppNavId } from '../../types/layout';
 import type {
   CatalogServiceItem,
   PendingBookingIntent,
 } from '../../utils/catalog';
 import { isStaffRole } from '../../utils/scheduling';
-import { AccountProfileView } from '../account/AccountProfileView';
-import { AdminAppointmentsManager } from '../admin/AdminAppointmentsManager';
-import { AdminCashFlowView } from '../admin/AdminCashFlowView';
-import { AdminCrmView } from '../admin/AdminCrmView';
-import { AdminDashboardView } from '../admin/AdminDashboardView';
-import { AdminInventoryView } from '../admin/AdminInventoryView';
-import { AdminInvitesManager } from '../admin/AdminInvitesManager';
-import { AdminReportsView } from '../admin/AdminReportsView';
-import { AdminScheduleSettingsManager } from '../admin/AdminScheduleSettingsManager';
-import { AdminServicesManager } from '../admin/AdminServicesManager';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
-import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
-import { ClientAppointmentsView } from '../client/ClientAppointmentsView';
-import { ClientBookingView } from '../client/ClientBookingView';
-import { ClientDashboardView } from '../client/ClientDashboardView';
-import { ClientMessagesReceiptsView } from '../client/ClientMessagesReceiptsView';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
+
+const ArchivesPage = lazy(() =>
+  import('../../pages/ArchivesPage').then((m) => ({ default: m.ArchivesPage })),
+);
+const NotificationDetailPage = lazy(() =>
+  import('../../pages/NotificationDetailPage').then((m) => ({
+    default: m.NotificationDetailPage,
+  })),
+);
+const NotificationsPage = lazy(() =>
+  import('../../pages/NotificationsPage').then((m) => ({
+    default: m.NotificationsPage,
+  })),
+);
+const AccountProfileView = lazy(() =>
+  import('../account/AccountProfileView').then((m) => ({
+    default: m.AccountProfileView,
+  })),
+);
+const AdminAppointmentsManager = lazy(() =>
+  import('../admin/AdminAppointmentsManager').then((m) => ({
+    default: m.AdminAppointmentsManager,
+  })),
+);
+const AdminCashFlowView = lazy(() =>
+  import('../admin/AdminCashFlowView').then((m) => ({
+    default: m.AdminCashFlowView,
+  })),
+);
+const AdminCrmView = lazy(() =>
+  import('../admin/AdminCrmView').then((m) => ({ default: m.AdminCrmView })),
+);
+const AdminDashboardView = lazy(() =>
+  import('../admin/AdminDashboardView').then((m) => ({
+    default: m.AdminDashboardView,
+  })),
+);
+const AdminInventoryView = lazy(() =>
+  import('../admin/AdminInventoryView').then((m) => ({
+    default: m.AdminInventoryView,
+  })),
+);
+const AdminInvitesManager = lazy(() =>
+  import('../admin/AdminInvitesManager').then((m) => ({
+    default: m.AdminInvitesManager,
+  })),
+);
+const AdminReportsView = lazy(() =>
+  import('../admin/AdminReportsView').then((m) => ({
+    default: m.AdminReportsView,
+  })),
+);
+const AdminScheduleSettingsManager = lazy(() =>
+  import('../admin/AdminScheduleSettingsManager').then((m) => ({
+    default: m.AdminScheduleSettingsManager,
+  })),
+);
+const AdminServicesManager = lazy(() =>
+  import('../admin/AdminServicesManager').then((m) => ({
+    default: m.AdminServicesManager,
+  })),
+);
+const PublicServicesShowcase = lazy(() =>
+  import('../catalog/PublicServicesShowcase').then((m) => ({
+    default: m.PublicServicesShowcase,
+  })),
+);
+const ClientAppointmentsView = lazy(() =>
+  import('../client/ClientAppointmentsView').then((m) => ({
+    default: m.ClientAppointmentsView,
+  })),
+);
+const ClientBookingView = lazy(() =>
+  import('../client/ClientBookingView').then((m) => ({
+    default: m.ClientBookingView,
+  })),
+);
+const ClientDashboardView = lazy(() =>
+  import('../client/ClientDashboardView').then((m) => ({
+    default: m.ClientDashboardView,
+  })),
+);
+const ClientMessagesReceiptsView = lazy(() =>
+  import('../client/ClientMessagesReceiptsView').then((m) => ({
+    default: m.ClientMessagesReceiptsView,
+  })),
+);
+
+const INITIAL_NOTIFICATIONS_FILTERS: NotificationsPageFilters = {
+  filter: 'all',
+  category: 'all',
+  search: '',
+};
+
+function ModuleSuspense({ children }: { readonly children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div
+          aria-live="polite"
+          className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-mq-black px-6"
+        >
+          <div className="flex items-center gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-2.5 text-xs font-medium text-mq-muted">
+            <Loader2
+              size={15}
+              className="animate-spin text-mq-gold"
+              aria-hidden="true"
+            />
+            <span>Carregando módulo...</span>
+          </div>
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 interface CleanModuleCanvasProps {
   readonly activeSlotId: AppNavId;
@@ -76,39 +172,40 @@ export function CleanModuleCanvas({
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
   const [notificationsFilters, setNotificationsFilters] =
-    useState<NotificationsPageFilters>(DEFAULT_NOTIFICATIONS_PAGE_FILTERS);
+    useState<NotificationsPageFilters>(INITIAL_NOTIFICATIONS_FILTERS);
   const staff = user ? isStaffRole(user.role) : false;
 
-  // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
-  if (user && activeNotificationId) {
-    return (
-      <NotificationDetailPage
-        isStaff={staff}
-        sessionToken={adminSessionToken}
-        notificationId={activeNotificationId}
-        backLabel={notificationBackLabel}
-        onBack={() => {
-          if (onCloseNotificationDetail) {
-            onCloseNotificationDetail();
-          } else {
-            onNavigateSlot('notificacoes');
-          }
-        }}
-        onNavigateSlot={(targetSlot) => {
-          onCloseNotificationDetail?.();
-          onNavigateSlot(targetSlot);
-        }}
-        onOpenArchiveRecord={(archiveId) => {
-          if (onOpenArchiveRecord) {
-            onOpenArchiveRecord(archiveId);
-          } else {
+  const renderSlotContent = (): ReactNode => {
+    // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
+    if (user && activeNotificationId) {
+      return (
+        <NotificationDetailPage
+          isStaff={staff}
+          sessionToken={adminSessionToken}
+          notificationId={activeNotificationId}
+          backLabel={notificationBackLabel}
+          onBack={() => {
+            if (onCloseNotificationDetail) {
+              onCloseNotificationDetail();
+            } else {
+              onNavigateSlot('notificacoes');
+            }
+          }}
+          onNavigateSlot={(targetSlot) => {
             onCloseNotificationDetail?.();
-            onNavigateSlot('arquivos');
-          }
-        }}
-      />
-    );
-  }
+            onNavigateSlot(targetSlot);
+          }}
+          onOpenArchiveRecord={(archiveId) => {
+            if (onOpenArchiveRecord) {
+              onOpenArchiveRecord(archiveId);
+            } else {
+              onCloseNotificationDetail?.();
+              onNavigateSlot('arquivos');
+            }
+          }}
+        />
+      );
+    }
 
   // Tela completa de Notificações (Admin e Cliente, 100dvh)
   if (user && activeSlotId === 'notificacoes') {
@@ -351,22 +448,25 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela Conta (Identifica Cliente vs Administradora/Proprietária)
-  return (
-    <AccountProfileView
-      user={user}
-      terms={terms}
-      termsLoading={termsLoading}
-      adminSessionToken={adminSessionToken}
-      onSignOut={onSignOut}
-      onOpenReservations={
-        !staff ? () => onNavigateSlot('reservas') : undefined
-      }
-      onOpenTeamInvites={
-        user.role === 'owner'
-          ? () => onNavigateSlot('admin-equipe')
-          : undefined
-      }
-    />
-  );
+    // Tela Conta (Identifica Cliente vs Administradora/Proprietária)
+    return (
+      <AccountProfileView
+        user={user}
+        terms={terms}
+        termsLoading={termsLoading}
+        adminSessionToken={adminSessionToken}
+        onSignOut={onSignOut}
+        onOpenReservations={
+          !staff ? () => onNavigateSlot('reservas') : undefined
+        }
+        onOpenTeamInvites={
+          user.role === 'owner'
+            ? () => onNavigateSlot('admin-equipe')
+            : undefined
+        }
+      />
+    );
+  };
+
+  return <ModuleSuspense>{renderSlotContent()}</ModuleSuspense>;
 }

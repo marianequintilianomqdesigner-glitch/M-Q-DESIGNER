@@ -168,13 +168,18 @@ export function AdminCashFlowView({
     readonly fallback: ReceiptFallbackInput;
   } | null>(null);
 
+  const hasPayloadRef = useRef<boolean>(false);
+  const lastFetchAtRef = useRef<number>(0);
+
   const loadCash = useCallback(
     async (dateIso: string, force = false) => {
       if (force) setRefreshing(true);
-      else if (!payload) setLoading(true);
+      else if (!hasPayloadRef.current) setLoading(true);
       setErrorMsg(null);
       try {
         const next = await fetchAdminCashFlow(dateIso, sessionToken, { force });
+        hasPayloadRef.current = true;
+        lastFetchAtRef.current = Date.now();
         setPayload(next);
       } catch (err) {
         setErrorMsg(
@@ -187,13 +192,12 @@ export function AdminCashFlowView({
         setRefreshing(false);
       }
     },
-    [sessionToken, payload],
+    [sessionToken],
   );
 
   useEffect(() => {
     void loadCash(selectedDate, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate, sessionToken]);
+  }, [loadCash, selectedDate]);
 
   // Sincronização automática sempre que agendamentos, pagamentos ou lançamentos mudarem
   useEffect(() => {
@@ -201,7 +205,8 @@ export function AdminCashFlowView({
       void loadCash(selectedDate, true);
     };
     const onWindowFocus = () => {
-      void loadCash(selectedDate, true);
+      if (Date.now() - lastFetchAtRef.current < 45_000) return;
+      void loadCash(selectedDate, false);
     };
     window.addEventListener('mq:finance-updated', onFinanceUpdated);
     window.addEventListener('focus', onWindowFocus);
@@ -1298,23 +1303,25 @@ export function AdminCashFlowView({
         )}
       </div>
 
-      {/* MODAL EXPANSÍVEL DAS SUBTELAS DO CAIXA (padrão visual amplo igual Lançar Pagamento) */}
+      {/* MODAL EXPANSÍVEL DAS SUBTELAS DO CAIXA (tela cheia no mobile e ampla no desktop, padrão Lançar Pagamento) */}
       {expandedView && expandedMeta && (
         <div
           data-testid="cash-expanded-subview-modal"
           role="dialog"
           aria-modal="true"
           aria-labelledby="cash-subview-modal-title"
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-            isDesktop ? 'p-6' : 'p-2.5'
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/85 ${
+            isDesktop ? 'p-6' : 'p-0'
           }`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setExpandedView(null);
           }}
         >
           <div
-            className={`flex h-[92dvh] max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
-              isDesktop ? 'max-w-5xl' : 'max-w-lg'
+            className={`flex w-full flex-col overflow-hidden bg-mq-charcoal shadow-2xl ${
+              isDesktop
+                ? 'h-[92dvh] max-h-[92dvh] max-w-5xl rounded-xl border border-mq-gold/55'
+                : 'h-[100dvh] max-h-[100dvh] rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
             }`}
           >
             {/* Cabeçalho fixo */}
@@ -1377,9 +1384,9 @@ export function AdminCashFlowView({
               </div>
             </header>
 
-            {/* Navegação rápida entre subtelas dentro do modal expandido */}
+            {/* Navegação rápida em faixa única horizontal sem ocupar múltiplas linhas no mobile */}
             <div className="shrink-0 border-b border-mq-border bg-mq-black/50 px-3 py-2 sm:px-5">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {(
                   [
                     { id: 'statement', label: 'Extrato Geral' },
@@ -1405,7 +1412,7 @@ export function AdminCashFlowView({
                         setExpandedView(item.id);
                         setConfirmDeleteKey(null);
                       }}
-                      className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      className={`inline-flex h-8 shrink-0 items-center rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                         active
                           ? 'border-mq-gold bg-mq-gold text-mq-black'
                           : item.id === 'pendencies' && pendCount > 0
@@ -1421,7 +1428,7 @@ export function AdminCashFlowView({
             </div>
 
             {/* Barra de busca + filtro contextual */}
-            <div className="flex shrink-0 flex-col gap-2 border-b border-mq-border/70 px-3 py-2.5 sm:flex-row sm:items-center sm:px-5">
+            <div className="flex shrink-0 flex-col gap-2 border-b border-mq-border/70 px-3 py-2 sm:flex-row sm:items-center sm:px-5 sm:py-2.5">
               <div className="relative flex-1">
                 <Search
                   size={14}
@@ -1711,19 +1718,19 @@ export function AdminCashFlowView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="cash-modal-title"
-          className={`fixed inset-0 z-[55] flex items-center justify-center bg-black/80 ${
-            isDesktop ? 'p-6' : 'p-3'
+          className={`fixed inset-0 z-[55] flex items-center justify-center bg-black/85 ${
+            isDesktop ? 'p-6' : 'p-2.5'
           }`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCashModalOpen(false);
           }}
         >
           <div
-            className={`w-full overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
-              isDesktop ? 'max-w-2xl' : 'max-w-md'
+            className={`flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-2xl' : 'max-w-lg'
             }`}
           >
-            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
+            <header className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black px-5 py-3.5">
               <div>
                 <p className="text-[11px] font-semibold text-mq-gold">
                   Livro Caixa · Escrituração
@@ -1749,7 +1756,7 @@ export function AdminCashFlowView({
               onSubmit={(e) => {
                 void handleSaveCash(e);
               }}
-              className={`space-y-3.5 ${isDesktop ? 'p-5' : 'p-4'}`}
+              className={`mq-scroll-isolated min-h-0 flex-1 space-y-3.5 ${isDesktop ? 'p-5' : 'p-4'}`}
             >
               {cashFormError && (
                 <div

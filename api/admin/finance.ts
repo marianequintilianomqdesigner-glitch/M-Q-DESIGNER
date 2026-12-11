@@ -247,7 +247,6 @@ async function handleAdminFinance(
     if (resource === 'dashboard' || resource === '') {
       const [
         todayAppointmentsRows,
-        allAppointments,
         paymentsRes,
         cashRes,
         notificationsRes,
@@ -259,7 +258,6 @@ async function handleAdminFinance(
           dateIso: todayIso,
           limit: 200,
         }),
-        fetchAppointmentsResilient(supabaseAdmin, { limit: 400 }),
         supabaseAdmin
           .from('payments')
           .select(
@@ -270,7 +268,7 @@ async function handleAdminFinance(
             `paid_at.gte.${weekRange.startIso}T00:00:00.000Z,and(paid_at.is.null,status.eq.pending)`,
           )
           .order('paid_at', { ascending: false, nullsFirst: false })
-          .limit(300),
+          .limit(250),
         supabaseAdmin
           .from('cash_transactions')
           .select(
@@ -278,14 +276,14 @@ async function handleAdminFinance(
           )
           .gte('transaction_date', weekRange.startIso)
           .order('transaction_date', { ascending: false })
-          .limit(300),
+          .limit(250),
         supabaseAdmin
           .from('notification_events')
           .select(
             'id, recipient_role, event_type, title, message, metadata, is_read, created_at',
           )
           .order('created_at', { ascending: false })
-          .limit(30),
+          .limit(25),
         supabaseAdmin
           .from('appointment_renewal_requests')
           .select('id, status')
@@ -293,30 +291,19 @@ async function handleAdminFinance(
           .limit(50),
         supabaseAdmin
           .from('profiles')
-          .select('*')
+          .select('id, full_name, phone')
           .limit(500),
         supabaseAdmin
           .from('pre_registered_clients')
-          .select('*')
+          .select('id, first_name, phone, contact_channel, claimed_user_id')
           .is('claimed_user_id', null)
           .limit(200),
       ]);
 
-      // Mescla consulta dedicada de hoje + histórico da semana sem duplicação
-      const mergedById = new Map<string, (typeof allAppointments)[number]>();
-      for (const row of allAppointments) {
-        mergedById.set(row.id, row);
-      }
-      for (const row of todayAppointmentsRows) {
-        mergedById.set(row.id, row);
-      }
-
-      const normalizedAppointments = Array.from(mergedById.values())
-        .filter((row) => row.scheduled_date >= weekRange.startIso)
-        .sort((a, b) => {
-          const cmp = a.scheduled_date.localeCompare(b.scheduled_date);
-          return cmp !== 0 ? cmp : a.start_time.localeCompare(b.start_time);
-        });
+      const normalizedAppointments = [...todayAppointmentsRows].sort((a, b) => {
+        const cmp = a.scheduled_date.localeCompare(b.scheduled_date);
+        return cmp !== 0 ? cmp : a.start_time.localeCompare(b.start_time);
+      });
       const profiles = (profilesRes.data ?? []) as Record<string, unknown>[];
       const profileMap = new Map(
         profiles.map((p) => [
@@ -748,14 +735,14 @@ async function handleAdminFinance(
             )
             .order('paid_at', { ascending: false, nullsFirst: false })
             .limit(300),
-          fetchAppointmentsResilient(supabaseAdmin, { limit: 1000 }),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 500 }),
           supabaseAdmin
             .from('profiles')
-            .select('*')
+            .select('id, full_name, phone')
             .limit(500),
           supabaseAdmin
             .from('pre_registered_clients')
-            .select('*')
+            .select('id, first_name, phone, contact_channel, claimed_user_id')
             .limit(150),
         ]);
 

@@ -42,8 +42,8 @@ test('computeSplashProgress progride suavemente até 100% e segura em 92% enquan
 test('resolveEntrySplashDurationMs mantém entrada rápida e adapta para movimento reduzido', () => {
   const normal = resolveEntrySplashDurationMs(false);
   const reduced = resolveEntrySplashDurationMs(true);
-  assert.ok(normal >= 1800 && normal <= 2800);
-  assert.ok(reduced < normal && reduced <= 1000);
+  assert.ok(normal >= 900 && normal <= 1600);
+  assert.ok(reduced < normal && reduced <= 600);
 });
 
 test('computeEntryLayoutGeometry adapta proporções do medalhão e do carregamento entre mobile, tablet e desktop', () => {
