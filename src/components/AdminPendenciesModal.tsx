@@ -33,7 +33,6 @@ import {
 import type { PaymentMethod } from '../types/database';
 import {
   isDeferredPaymentOverdue,
-  isPendencyAlertDueNow,
   type AdminPendenciesSummary,
   type AdminPendencyRecord,
 } from '../utils/adminPendencies';
@@ -626,7 +625,7 @@ export function AdminPendenciesModal({
                     htmlFor="deferred-thankyou-textarea"
                     className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold"
                   >
-                    Mensagem opcional de agradecimento (sem recibo pago)
+                    Enviar agradecimento pelo atendimento (sem recibo pago)
                   </label>
                   <button
                     type="button"
@@ -724,7 +723,6 @@ export function AdminPendenciesModal({
               const isServiceClosure = item.pendencyType === 'service_closure';
               const isOverdue = isDeferredPaymentOverdue(item, todayIso);
               const overdueDays = computeOverdueDays(item.dueDate, todayIso);
-              const isDueNow = isPendencyAlertDueNow(item, { todayIso });
               const isBusy = busyId === item.id;
               const isExpandedHere = expanded?.pendencyId === item.id;
 
@@ -802,9 +800,17 @@ export function AdminPendenciesModal({
                         )}
                       </p>
 
+                      <p className="mt-1 text-xs leading-relaxed text-mq-white/90">
+                        {isServiceClosure
+                          ? 'O horário deste atendimento já passou. Informe o status e finalize o pagamento:'
+                          : isOverdue
+                            ? `Pagamento pendente vencido — Cliente ${item.clientName} • ${item.serviceName} • Data informada: ${item.dueDate ? formatDateBR(item.dueDate) : 'A definir'} • Valor pendente: ${formatPriceBRL(item.amountPending)}. Este pagamento já foi realizado?`
+                            : `Pagamento combinado — Cliente ${item.clientName} • ${item.serviceName} • Data informada: ${item.dueDate ? formatDateBR(item.dueDate) : 'A definir'} • Valor pendente: ${formatPriceBRL(item.amountPending)}.`}
+                      </p>
+
                       {item.notes && (
                         <p className="text-[11px] leading-snug text-mq-muted">
-                          {item.notes}
+                          Obs.: {item.notes}
                         </p>
                       )}
                     </div>
@@ -890,20 +896,18 @@ export function AdminPendenciesModal({
                         </div>
                       )}
 
-                      {isDueNow && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          data-testid={`pendency-snooze-btn-${item.id}`}
-                          onClick={() => {
-                            void handleSnooze(item);
-                          }}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white disabled:opacity-50"
-                        >
-                          <Clock size={13} aria-hidden="true" />
-                          <span>Resolver depois</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        data-testid={`pendency-snooze-btn-${item.id}`}
+                        onClick={() => {
+                          void handleSnooze(item);
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white disabled:opacity-50"
+                      >
+                        <Clock size={13} aria-hidden="true" />
+                        <span>Resolver depois</span>
+                      </button>
                     </div>
                   )}
 

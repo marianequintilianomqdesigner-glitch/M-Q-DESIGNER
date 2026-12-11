@@ -59,7 +59,7 @@ export type AdminPendencyType =
   | 'service_closure'
   | 'deferred_payment_due'
   | 'partial_payment_due';
-export type AdminPendencyStatus = 'open' | 'resolved';
+export type AdminPendencyStatus = 'open' | 'snoozed' | 'resolved' | 'cancelled';
 export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'

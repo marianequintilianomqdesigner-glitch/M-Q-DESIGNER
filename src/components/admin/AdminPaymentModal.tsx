@@ -14,8 +14,8 @@ import {
 import { createAdminPayment } from '../../services/financeService';
 import {
   buildDeferredPaymentThankYouMessage,
-  dispatchThankYouWithReceiptInstagram,
-  dispatchThankYouWithReceiptWhatsapp,
+  dispatchDeferredThankYouInstagram,
+  dispatchDeferredThankYouWhatsapp,
 } from '../../services/messageDispatchService';
 import { dispatchPushNotification } from '../../services/pushService';
 import type { PaymentMethod, PaymentType } from '../../types/database';
@@ -307,11 +307,11 @@ export function AdminPaymentModal({
               <button
                 type="button"
                 onClick={() => {
-                  void dispatchThankYouWithReceiptWhatsapp({
+                  void dispatchDeferredThankYouWhatsapp({
                     message: deferredMessage,
-                    clientPhone: target.clientPhone,
+                    targetPhone: target.clientPhone,
                   }).then((outcome) => {
-                    if (outcome.url) setDeferredWaUrl(outcome.url);
+                    if (outcome.fallbackUrl) setDeferredWaUrl(outcome.fallbackUrl);
                     setDeferredFeedback(outcome.feedback);
                   });
                 }}
@@ -323,7 +323,7 @@ export function AdminPaymentModal({
               <button
                 type="button"
                 onClick={() => {
-                  void dispatchThankYouWithReceiptInstagram({
+                  void dispatchDeferredThankYouInstagram({
                     message: deferredMessage,
                   }).then((outcome) => {
                     setDeferredFeedback(outcome.feedback);

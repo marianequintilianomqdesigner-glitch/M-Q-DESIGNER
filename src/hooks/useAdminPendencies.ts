@@ -103,8 +103,22 @@ export function useAdminPendencies({
     const handleFocus = () => {
       void refresh({ silent: true });
     };
+    const handleRefreshEvent = () => {
+      void refresh({ silent: true });
+    };
+    const handleOpenPendencyModalEvent = (event: Event) => {
+      const customEvent = event as CustomEvent<{ pendencyId?: string | null }>;
+      setFocusedPendencyId(customEvent.detail?.pendencyId ?? null);
+      setModalOpen(true);
+      void refresh({ silent: true });
+    };
 
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('mq:refresh-pendencies', handleRefreshEvent);
+    window.addEventListener(
+      'mq:open-pendency-modal',
+      handleOpenPendencyModalEvent,
+    );
     document.addEventListener('visibilitychange', handleVisibility);
     const unsubscribe = subscribePendenciesUpdated(() => {
       void refresh({ silent: true });
@@ -112,6 +126,11 @@ export function useAdminPendencies({
 
     return () => {
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('mq:refresh-pendencies', handleRefreshEvent);
+      window.removeEventListener(
+        'mq:open-pendency-modal',
+        handleOpenPendencyModalEvent,
+      );
       document.removeEventListener('visibilitychange', handleVisibility);
       unsubscribe();
     };

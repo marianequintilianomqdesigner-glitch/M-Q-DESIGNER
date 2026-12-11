@@ -319,3 +319,65 @@ export async function dispatchThankYouWithReceiptInstagram(options: {
       : 'Recibo PNG salvo! Abra o Direct do Instagram e envie com a mensagem de agradecimento.',
   };
 }
+
+/**
+ * Envia agradecimento pós-atendimento com pagamento combinado em outra data via WhatsApp
+ * (somente texto, SEM emissão de recibo marcado como "PAGO").
+ */
+export async function dispatchDeferredThankYouWhatsapp(options: {
+  readonly message: string;
+  readonly targetPhone: string | null | undefined;
+}): Promise<DispatchReceiptResult> {
+  let copiedText = false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(options.message);
+      copiedText = true;
+    }
+  } catch {
+    copiedText = false;
+  }
+
+  const fallbackUrl = buildThankYouWhatsappUrl(
+    options.targetPhone,
+    options.message,
+  );
+
+  return {
+    sharedNatively: false,
+    copiedText,
+    fallbackUrl,
+    feedback: fallbackUrl
+      ? 'Mensagem pronta! Clique no botão abaixo para abrir a conversa no WhatsApp (sem recibo pago).'
+      : copiedText
+        ? 'Mensagem copiada! Telefone não informado — cole no WhatsApp da cliente.'
+        : 'Telefone não informado para abrir o WhatsApp automaticamente.',
+  };
+}
+
+/**
+ * Copia agradecimento pós-atendimento com pagamento combinado em outra data
+ * e fornece link para o Direct do Instagram (somente texto, SEM recibo "PAGO").
+ */
+export async function dispatchDeferredThankYouInstagram(options: {
+  readonly message: string;
+}): Promise<DispatchReceiptResult> {
+  let copiedText = false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(options.message);
+      copiedText = true;
+    }
+  } catch {
+    copiedText = false;
+  }
+
+  return {
+    sharedNatively: false,
+    copiedText,
+    fallbackUrl: getInstagramDirectUrl(),
+    feedback: copiedText
+      ? 'Mensagem copiada! Abra o Direct do Instagram e cole para a cliente.'
+      : 'Abra o Direct do Instagram para enviar a mensagem de agradecimento.',
+  };
+}

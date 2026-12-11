@@ -544,7 +544,7 @@ async function handleAdminFinance(
         const clientId = pay.client_id;
         if (!clientId) continue;
         const curr = spendByClient.get(clientId) ?? { paid: 0, pending: 0 };
-        if (pay.status === 'paid') {
+        if (pay.status !== 'refunded' && Number(pay.amount_paid) > 0) {
           curr.paid = roundMoney(curr.paid + (Number(pay.amount_paid) || 0));
         }
         if (pay.status === 'paid' || pay.status === 'pending') {
@@ -641,10 +641,10 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('payments')
             .select(
-              'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+              'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
             )
             .eq('client_id', clientId)
-            .order('paid_at', { ascending: false })
+            .order('paid_at', { ascending: false, nullsFirst: false })
             .limit(150),
           supabaseAdmin
             .from('client_notes')
@@ -680,16 +680,18 @@ async function handleAdminFinance(
           id: p.id,
           appointmentId: p.appointment_id,
           clientId: p.client_id,
+          preClientId: p.pre_client_id ?? null,
           clientName: profileFullName,
           serviceName: linked?.service_name ?? 'Atendimento',
           bookingCode: linked?.booking_code ?? null,
-          method: p.method as PaymentMethod,
+          method: (p.method as PaymentMethod | null) ?? null,
           paymentType: p.payment_type as PaymentType,
           status: p.status as PaymentStatus,
           amountPaid: Number(p.amount_paid) || 0,
           amountPending: Number(p.amount_pending) || 0,
           notes: p.notes ?? '',
           paidAt: p.paid_at,
+          dueDate: p.due_date ?? null,
         };
       });
 
@@ -1147,7 +1149,7 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('admin_pendencies')
             .select('*')
-            .eq('status', 'open')
+            .in('status', ['open', 'snoozed'])
             .limit(300),
           supabaseAdmin
             .from('payments')
@@ -1280,7 +1282,7 @@ async function handleAdminFinance(
           ? await supabaseAdmin
               .from('admin_pendencies')
               .select('*')
-              .eq('status', 'open')
+              .in('status', ['open', 'snoozed'])
               .order('due_date', { ascending: true })
               .limit(300)
           : existingPendRes;
@@ -1480,22 +1482,42 @@ async function handleAdminFinance(
         ? body.appointmentId.trim()
         : null;
       let clientId = isUuid(body.clientId) ? body.clientId.trim() : null;
-      const paymentMethod =
-        typeof body.method === 'string' &&
-        ALLOWED_METHODS.includes(body.method as PaymentMethod)
-          ? (body.method as PaymentMethod)
-          : null;
+      let preClientId = isUuid(body.preClientId) ? body.preClientId.trim() : null;
       const paymentType =
         typeof body.paymentType === 'string' &&
         ALLOWED_PAYMENT_TYPES.includes(body.paymentType as PaymentType)
           ? (body.paymentType as PaymentType)
           : null;
+      const paymentMethod =
+        paymentType === 'deferred'
+          ? null
+          : typeof body.method === 'string' &&
+              ALLOWED_METHODS.includes(body.method as PaymentMethod)
+            ? (body.method as PaymentMethod)
+            : null;
+      const rawDueDate =
+        typeof body.dueDate === 'string' ? body.dueDate.trim() : '';
+      const dueDate = rawDueDate && isValidIsoDate(rawDueDate) ? rawDueDate : null;
       const notes =
         typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
 
-      if (!paymentMethod || !paymentType) {
+      if (!paymentType) {
         res.status(400).json({
-          error: 'Selecione forma de pagamento (Dinheiro, Pix ou Cartão) e modalidade.',
+          error: 'Selecione a modalidade do pagamento.',
+        });
+        return;
+      }
+
+      if (paymentType !== 'deferred' && !paymentMethod) {
+        res.status(400).json({
+          error: 'Selecione forma de pagamento (Dinheiro, Pix ou Cartão).',
+        });
+        return;
+      }
+
+      if (paymentType === 'deferred' && !dueDate) {
+        res.status(400).json({
+          error: 'Informe a data combinada para o pagamento em outra data.',
         });
         return;
       }
@@ -1519,6 +1541,9 @@ async function handleAdminFinance(
           if (!clientId && normApt.client_id) {
             clientId = normApt.client_id;
           }
+          if (!preClientId && normApt.pre_registered_client_id) {
+            preClientId = normApt.pre_registered_client_id;
+          }
           if (!Number.isFinite(resolvedTotalPrice) || resolvedTotalPrice <= 0) {
             resolvedTotalPrice = normApt.price;
           }
@@ -1528,7 +1553,11 @@ async function handleAdminFinance(
       }
 
       const paidInput =
-        body.amountPaid !== undefined ? Number(body.amountPaid) : undefined;
+        paymentType === 'deferred'
+          ? 0
+          : body.amountPaid !== undefined
+            ? Number(body.amountPaid)
+            : undefined;
 
       const calc = computePaymentAmounts({
         totalPrice: Number.isFinite(resolvedTotalPrice) ? resolvedTotalPrice : 0,
@@ -1541,20 +1570,27 @@ async function handleAdminFinance(
         return;
       }
 
+      const isDeferred = paymentType === 'deferred';
+      const nowIso = new Date().toISOString();
+      const effectiveDueDate = calc.amountPending > 0 ? dueDate : null;
+
       const { data: created, error } = await supabaseAdmin
         .from('payments')
         .insert({
           appointment_id: appointmentId,
           client_id: clientId,
+          pre_client_id: preClientId,
           method: paymentMethod,
           payment_type: paymentType,
           status: calc.status,
           amount_paid: calc.amountPaid,
           amount_pending: calc.amountPending,
+          paid_at: isDeferred ? null : nowIso,
+          due_date: effectiveDueDate,
           notes: notes || null,
         })
         .select(
-          'id, appointment_id, client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at',
+          'id, appointment_id, client_id, pre_client_id, method, payment_type, status, amount_paid, amount_pending, notes, paid_at, due_date',
         )
         .single();
 
@@ -1565,13 +1601,70 @@ async function handleAdminFinance(
 
       let appointmentCompleted = false;
       if (appointmentId) {
-        appointmentCompleted = await completeAppointmentOnPaymentOrReceipt(
-          supabaseAdmin,
-          appointmentId,
-          actorId,
-          ipHash,
-          { source: 'payment', paymentId: created.id },
-        );
+        const nextPaymentStatus = isDeferred
+          ? 'deferred'
+          : calc.amountPending > 0
+            ? 'partial'
+            : 'paid';
+
+        if (isDeferred) {
+          const { error: aptUpdateErr } = await supabaseAdmin
+            .from('appointments')
+            .update({
+              status: 'completed',
+              payment_status: nextPaymentStatus,
+              payment_due_date: effectiveDueDate,
+            })
+            .eq('id', appointmentId);
+          appointmentCompleted = !aptUpdateErr;
+        } else {
+          appointmentCompleted = await completeAppointmentOnPaymentOrReceipt(
+            supabaseAdmin,
+            appointmentId,
+            actorId,
+            ipHash,
+            { source: 'payment', paymentId: created.id },
+          );
+          await supabaseAdmin
+            .from('appointments')
+            .update({
+              payment_status: nextPaymentStatus,
+              payment_due_date: effectiveDueDate,
+            })
+            .eq('id', appointmentId)
+            .then(undefined, () => undefined);
+        }
+
+        // Marca pendência de baixa do atendimento como resolvida se existir
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({ status: 'resolved', resolved_at: nowIso })
+          .eq('appointment_id', appointmentId)
+          .eq('pendency_type', 'service_closure')
+          .in('status', ['open', 'snoozed'])
+          .then(undefined, () => undefined);
+      }
+
+      // Se houver saldo pendente com vencimento <= hoje, já registra pendência financeira
+      const todayIsoNow = getLocalIsoDate(new Date());
+      if (calc.amountPending > 0 && effectiveDueDate && effectiveDueDate <= todayIsoNow) {
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .insert({
+            pendency_type: isDeferred ? 'deferred_payment_due' : 'partial_payment_due',
+            appointment_id: appointmentId,
+            payment_id: created.id,
+            client_id: clientId,
+            pre_client_id: preClientId,
+            title: isDeferred
+              ? `Pagamento agendado: ${linkedServiceName}`
+              : `Saldo restante: ${linkedServiceName}`,
+            description: notes || `Pagamento combinado com vencimento em ${effectiveDueDate}.`,
+            amount_due: calc.amountPending,
+            due_date: effectiveDueDate,
+            status: 'open',
+          })
+          .then(undefined, () => undefined);
       }
 
       await supabaseAdmin.from('audit_logs').insert({
@@ -1581,10 +1674,12 @@ async function handleAdminFinance(
         details: {
           payment_id: created.id,
           appointment_id: appointmentId,
+          pre_client_id: preClientId,
           method: paymentMethod,
           payment_type: paymentType,
           amount_paid: calc.amountPaid,
           amount_pending: calc.amountPending,
+          due_date: effectiveDueDate,
           appointment_completed: appointmentCompleted,
         },
         ip_address: ipHash,
@@ -1598,15 +1693,17 @@ async function handleAdminFinance(
           id: created.id,
           appointmentId: created.appointment_id,
           clientId: created.client_id,
+          preClientId: created.pre_client_id ?? null,
           serviceName: linkedServiceName,
           bookingCode: linkedBookingCode,
-          method: created.method as PaymentMethod,
+          method: (created.method as PaymentMethod | null) ?? null,
           paymentType: created.payment_type as PaymentType,
           status: created.status as PaymentStatus,
           amountPaid: Number(created.amount_paid) || 0,
           amountPending: Number(created.amount_pending) || 0,
           notes: created.notes ?? '',
           paidAt: created.paid_at,
+          dueDate: created.due_date ?? null,
         },
       });
       return;

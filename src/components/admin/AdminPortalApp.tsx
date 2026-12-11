@@ -16,7 +16,11 @@ import {
   type AuthenticatedUserSummary,
 } from '../../layouts/MobileShell';
 import { ADMIN_SESSION_EXPIRED_EVENT } from '../../lib/safeSupabaseCall';
-import { supabase } from '../../lib/supabase';
+import {
+  bootstrapSupabaseClient,
+  getSupabaseClient,
+  supabase,
+} from '../../lib/supabase';
 import { getSlotsForRole } from '../../routes/slots';
 import type { AppNavId } from '../../types/layout';
 import {
@@ -412,6 +416,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       // Quando o envio de e-mail ainda não está configurado no servidor, a
       // sessão já verificada é liberada e entra direto no portal.
       if (response.ok && data.ok && data.admin) {
+        const sbClient = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+        if (sbClient && password) {
+          await sbClient.auth
+            .signInWithPassword({ email: normalizedEmail, password })
+            .catch(() => undefined);
+        }
         setSessionToken(data.sessionToken ?? null);
         setAdminUser(data.admin);
         setPassword('');
@@ -515,6 +525,14 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         return;
       }
 
+      const normalizedAdminEmail = email.trim().toLowerCase();
+      const sbClient = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+      if (sbClient && normalizedAdminEmail && password) {
+        await sbClient.auth
+          .signInWithPassword({ email: normalizedAdminEmail, password })
+          .catch(() => undefined);
+      }
+
       setSessionToken(data.sessionToken ?? null);
       setAdminUser(data.admin);
       setPassword('');
@@ -572,6 +590,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         method: 'DELETE',
         credentials: 'same-origin',
       });
+      const sbClient = getSupabaseClient();
+      if (sbClient) {
+        await sbClient.auth.signOut().catch(() => undefined);
+      }
     } finally {
       setAdminUser(null);
       setSessionToken(null);

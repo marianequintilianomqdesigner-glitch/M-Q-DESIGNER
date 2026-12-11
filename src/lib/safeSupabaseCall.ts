@@ -146,6 +146,8 @@ export function translateSupabaseError(
   return fallback;
 }
 
+export const normalizePayload = normalizeSupabasePayload;
+
 export function notifyAdminSessionExpired(message?: string): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
@@ -158,6 +160,8 @@ export function notifyAdminSessionExpired(message?: string): void {
     }),
   );
 }
+
+export const emitAdminSessionExpired = notifyAdminSessionExpired;
 
 /**
  * Garante sessão Supabase Auth ativa antes de escritas diretas no banco.
@@ -210,6 +214,42 @@ export async function ensureActiveSupabaseSession(
   }
 
   return client;
+}
+
+/**
+ * Valida se há sessão autenticada (seja via token administrativo do portal oculto
+ * ou via sessão Supabase Auth no navegador, com refresh automático).
+ * Retorna `{ ok, error }` sem lançar exceção para fluxos que preferem validação explícita.
+ */
+export async function ensureAuthenticatedSupabaseSession(
+  options: {
+    readonly requireAdminSession?: boolean;
+    readonly adminSessionToken?: string | null;
+    readonly emitExpiredEvent?: boolean;
+  } = {},
+): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  if (
+    typeof options.adminSessionToken === 'string' &&
+    options.adminSessionToken.trim().length > 0
+  ) {
+    return { ok: true };
+  }
+
+  try {
+    await ensureActiveSupabaseSession({
+      emitExpiredEvent:
+        options.emitExpiredEvent ?? Boolean(options.requireAdminSession),
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Sua sessão expirou. Faça login novamente para salvar alterações.',
+    };
+  }
 }
 
 export interface SafeSupabaseCallOptions {
