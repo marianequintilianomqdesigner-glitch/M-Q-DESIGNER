@@ -25,7 +25,20 @@ import {
   type PendingBookingIntent,
 } from '../../utils/catalog';
 import { BrandLogo } from '../brand/BrandLogo';
-import { TermsModal, type ActiveTermsVersion } from './TermsModal';
+import {
+  LegalDocumentsModal,
+  type LegalDocumentTab,
+} from '../legal/LegalDocumentsModal';
+import { IdentityRestrictionCard } from './IdentityRestrictionCard';
+import type { ActiveTermsVersion } from './TermsModal';
+import {
+  fetchLegalDocumentsBundle,
+  type LegalDocumentsBundle,
+} from '../../services/legalDocumentsService';
+import {
+  checkIdentityAccess,
+  type IdentityAccessCheckResult,
+} from '../../services/moderationService';
 
 type ClientAuthMode = 'login' | 'signup' | 'verify' | 'reset';
 
@@ -39,16 +52,19 @@ interface AuthClientViewProps {
   readonly isMobile: boolean;
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
+  readonly initialRestriction?: IdentityAccessCheckResult | null;
   readonly pendingBooking?: PendingBookingIntent | null;
   readonly backLabel?: string;
   readonly onBack?: () => void;
   readonly onAuthenticated: () => void;
 }
 
-async function persistLgpdConsent(
+async function persistDualLegalConsents(
   accessToken: string | undefined,
   userId: string | undefined,
   termsVersionId: string | null,
+  lgpdDocumentId: string | null,
+  privacyDocumentId: string | null,
 ): Promise<boolean> {
   if (accessToken) {
     try {
@@ -60,6 +76,8 @@ async function persistLgpdConsent(
         },
         body: JSON.stringify({
           termsVersionId,
+          lgpdDocumentId,
+          privacyDocumentId,
           consentGiven: true,
         }),
       });
@@ -72,13 +90,33 @@ async function persistLgpdConsent(
   }
 
   if (supabase && userId) {
-    const { error } = await supabase.from('consent_records').insert({
+    const rows = [
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        document_type: 'lgpd_terms',
+        document_id: lgpdDocumentId,
+        consent_given: true,
+        ip_hash: null,
+      },
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        document_type: 'privacy_policy',
+        document_id: privacyDocumentId,
+        consent_given: true,
+        ip_hash: null,
+      },
+    ];
+    const { error } = await supabase.from('consent_records').insert(rows);
+    if (!error) return true;
+    const { error: legacyErr } = await supabase.from('consent_records').insert({
       user_id: userId,
       terms_version_id: termsVersionId,
       consent_given: true,
       ip_hash: null,
     });
-    return !error;
+    return !legacyErr;
   }
 
   return false;
@@ -89,6 +127,7 @@ export function AuthClientView({
   isMobile,
   terms,
   termsLoading,
+  initialRestriction = null,
   pendingBooking = null,
   backLabel = 'Voltar à vitrine',
   onBack,
@@ -96,7 +135,13 @@ export function AuthClientView({
 }: AuthClientViewProps) {
   const [mode, setMode] = useState<ClientAuthMode>(initialMode);
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
-  const [isTermsModalOpen, setIsTermsModalOpen] = useState<boolean>(false);
+  const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
+  const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(
+    null,
+  );
+  const [identityRestriction, setIdentityRestriction] =
+    useState<IdentityAccessCheckResult | null>(initialRestriction);
 
   // Campos de Login
   const [loginEmail, setLoginEmail] = useState<string>('');
@@ -111,6 +156,7 @@ export function AuthClientView({
   const [signupPassword, setSignupPassword] = useState<string>('');
   const [showSignupPassword, setShowSignupPassword] = useState<boolean>(false);
   const [lgpdAccepted, setLgpdAccepted] = useState<boolean>(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState<boolean>(false);
   const [cpfTouched, setCpfTouched] = useState<boolean>(false);
 
   // Verificação de E-mail (código OTP de 6 dígitos)
@@ -128,6 +174,16 @@ export function AuthClientView({
   useAutoDismiss(feedback, () => setFeedback(null));
 
   useEffect(() => {
+    void fetchLegalDocumentsBundle()
+      .then((bundle) => setLegalBundle(bundle))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    setIdentityRestriction(initialRestriction);
+  }, [initialRestriction]);
+
+  useEffect(() => {
     setMode(initialMode);
     setMobileSignupStep(1);
     setFeedback(null);
@@ -142,6 +198,12 @@ export function AuthClientView({
     setMode(nextMode);
     setMobileSignupStep(1);
     setFeedback(null);
+    setIdentityRestriction(null);
+  };
+
+  const openLegalDoc = (tab: LegalDocumentTab) => {
+    setLegalModalTab(tab);
+    setLegalModalOpen(true);
   };
 
   const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -166,7 +228,17 @@ export function AuthClientView({
     }
 
     setSubmitting(true);
+    setIdentityRestriction(null);
     try {
+      const accessCheck = await checkIdentityAccess({
+        mode: 'login',
+        email: normalizedEmail,
+      });
+      if (!accessCheck.allowed) {
+        setIdentityRestriction(accessCheck);
+        return;
+      }
+
       const { error } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
         password: loginPassword,
@@ -262,11 +334,11 @@ export function AuthClientView({
       return;
     }
 
-    if (!lgpdAccepted) {
+    if (!lgpdAccepted || !privacyAccepted) {
       setFeedback({
         type: 'error',
         message:
-          'O consentimento LGPD é obrigatório para concluir o cadastro.',
+          'Aceite o Termo de Consentimento LGPD e a Política de Privacidade para concluir o cadastro.',
       });
       return;
     }
@@ -281,13 +353,24 @@ export function AuthClientView({
     }
 
     setSubmitting(true);
+    setIdentityRestriction(null);
     try {
       const normalizedCpf = formatCpf(stripDigits(cpf));
       const normalizedPhone = formatPhone(phone);
 
-      // Cadastro executado no servidor (/api/client/signup): a conta já nasce
-      // com o e-mail confirmado e o consentimento LGPD registrado, sem
-      // depender do envio de e-mails do Supabase Auth.
+      const accessCheck = await checkIdentityAccess({
+        mode: 'signup',
+        email: normalizedEmail,
+        cpf: normalizedCpf,
+        phone: normalizedPhone,
+      });
+      if (!accessCheck.allowed) {
+        setIdentityRestriction(accessCheck);
+        return;
+      }
+
+      // Cadastro executado no servidor (/api/client/signup): persiste consentimento duplo
+      // (LGPD + Política de Privacidade) e valida restrições de identidade.
       const signupResponse = await fetch('/api/client/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -298,16 +381,27 @@ export function AuthClientView({
           email: normalizedEmail,
           password: signupPassword,
           termsVersionId: terms.id,
+          lgpdAccepted: true,
+          privacyAccepted: true,
+          lgpdDocumentId: legalBundle?.lgpdDocument.id ?? null,
+          privacyDocumentId: legalBundle?.privacyDocument.id ?? null,
         }),
       });
 
       const signupData = (await signupResponse.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
+        code?: string;
+        restriction?: IdentityAccessCheckResult;
         consentRecorded?: boolean;
         emailConfirmationSent?: boolean;
         emailConfirmationRequired?: boolean;
       };
+
+      if (signupData.restriction && signupData.restriction.allowed === false) {
+        setIdentityRestriction(signupData.restriction);
+        return;
+      }
 
       if (!signupResponse.ok || !signupData.ok) {
         setFeedback({
@@ -319,8 +413,6 @@ export function AuthClientView({
         return;
       }
 
-      // A conta é criada pendente de confirmação: sem o código recebido por
-      // e-mail a cliente não entra, então conduzimos direto à verificação.
       setPendingConsentRecorded(Boolean(signupData.consentRecorded));
       setVerifyEmail(normalizedEmail);
       setOtpCode('');
@@ -388,10 +480,12 @@ export function AuthClientView({
         data.session?.access_token &&
         data.user?.id
       ) {
-        await persistLgpdConsent(
+        await persistDualLegalConsents(
           data.session.access_token,
           data.user.id,
           terms.id,
+          legalBundle?.lgpdDocument.id ?? null,
+          legalBundle?.privacyDocument.id ?? null,
         );
         setPendingConsentRecorded(true);
       }
@@ -597,6 +691,20 @@ export function AuthClientView({
               >
                 Criar conta
               </button>
+            </div>
+          )}
+
+          {/* Aviso de restrição inteligente (Bloqueio / Banimento / Conta existente) */}
+          {identityRestriction && !identityRestriction.allowed && (
+            <div className="mt-3.5">
+              <IdentityRestrictionCard
+                restriction={identityRestriction}
+                onSwitchToLogin={() => {
+                  setLoginEmail(signupEmail || loginEmail);
+                  switchMode('login');
+                }}
+                onDismiss={() => setIdentityRestriction(null)}
+              />
             </div>
           )}
 
@@ -900,31 +1008,63 @@ export function AuthClientView({
                     </div>
                   </div>
 
-                  {/* Aceite obrigatório LGPD */}
-                  <div className="rounded-lg border border-mq-border bg-mq-black p-3">
+                  {/* Duplo Aceite Obrigatório: Termo LGPD + Política de Privacidade */}
+                  <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
                     <div className="flex items-start gap-2.5">
                       <input
                         id="client-lgpd-consent"
+                        data-testid="signup-lgpd-checkbox"
                         type="checkbox"
                         checked={lgpdAccepted}
                         onChange={(event) =>
                           setLgpdAccepted(event.target.checked)
                         }
-                        className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer accent-[#D4AF55]"
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#D4AF55]"
                       />
-                      <p className="min-w-0 text-left text-xs leading-relaxed text-mq-white/90">
+                      <p className="min-w-0 text-left text-xs leading-snug text-mq-white/90">
                         <label
                           htmlFor="client-lgpd-consent"
                           className="cursor-pointer"
                         >
-                          Li e aceito os{' '}
+                          Li e aceito o{' '}
                         </label>
                         <button
                           type="button"
-                          onClick={() => setIsTermsModalOpen(true)}
+                          data-testid="signup-open-lgpd-btn"
+                          onClick={() => openLegalDoc('lgpd')}
                           className="inline text-left font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
                         >
-                          Termos de Uso e Política de Privacidade LGPD
+                          Termo de Consentimento da LGPD
+                        </button>
+                        .
+                      </p>
+                    </div>
+
+                    <div className="flex items-start gap-2.5 border-t border-mq-border/60 pt-2">
+                      <input
+                        id="client-privacy-consent"
+                        data-testid="signup-privacy-checkbox"
+                        type="checkbox"
+                        checked={privacyAccepted}
+                        onChange={(event) =>
+                          setPrivacyAccepted(event.target.checked)
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#D4AF55]"
+                      />
+                      <p className="min-w-0 text-left text-xs leading-snug text-mq-white/90">
+                        <label
+                          htmlFor="client-privacy-consent"
+                          className="cursor-pointer"
+                        >
+                          Li e aceito a{' '}
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="signup-open-privacy-btn"
+                          onClick={() => openLegalDoc('privacy')}
+                          className="inline text-left font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
+                        >
+                          Política de Privacidade e Termos de Uso
                         </button>
                         .
                       </p>
@@ -959,8 +1099,9 @@ export function AuthClientView({
 
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    data-testid="signup-submit-btn"
+                    disabled={submitting || !lgpdAccepted || !privacyAccepted}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                   >
                     {submitting ? 'Cadastrando...' : 'Criar conta'}
                   </button>
@@ -1118,15 +1259,36 @@ export function AuthClientView({
               </div>
             </form>
           )}
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-mq-border/60 pt-2.5 text-[11px] text-mq-muted">
+            <button
+              type="button"
+              onClick={() => openLegalDoc('lgpd')}
+              className="hover:text-mq-gold hover:underline"
+            >
+              Termos LGPD
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openLegalDoc('privacy')}
+              className="hover:text-mq-gold hover:underline"
+            >
+              Política de Privacidade
+            </button>
+          </div>
         </div>
       </main>
 
-      <TermsModal
-        isOpen={isTermsModalOpen}
-        terms={terms}
-        loading={termsLoading}
-        onClose={() => setIsTermsModalOpen(false)}
-        onAccept={() => setLgpdAccepted(true)}
+      <LegalDocumentsModal
+        isOpen={legalModalOpen}
+        initialTab={legalModalTab}
+        legacyTerms={terms}
+        legacyLoading={termsLoading}
+        onClose={() => setLegalModalOpen(false)}
+        onAcceptCurrentTab={(tab) => {
+          if (tab === 'lgpd') setLgpdAccepted(true);
+          if (tab === 'privacy') setPrivacyAccepted(true);
+        }}
       />
     </div>
   );

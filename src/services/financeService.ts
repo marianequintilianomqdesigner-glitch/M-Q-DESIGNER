@@ -99,6 +99,11 @@ export interface AdminClientDetailPayload {
     readonly phone: string;
     readonly email: string;
     readonly isActiveAccount: boolean;
+    readonly accountStatus?: 'active' | 'blocked_temporary' | 'blocked_indefinite';
+    readonly blockedUntil?: string | null;
+    readonly blockedClauseCode?: string | null;
+    readonly blockedReasonNote?: string | null;
+    readonly blockedAt?: string | null;
     readonly createdAt: string;
   };
   readonly appointments: AppointmentRecord[];

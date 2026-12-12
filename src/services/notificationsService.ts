@@ -915,3 +915,102 @@ export async function loadNotificationDetail(
   emitNotificationsSync();
   return mapNotificationDetail(data);
 }
+
+let realtimeNotificationsConnected = false;
+
+export function getRealtimeNotificationsStatus(): 'connected' | 'local' {
+  return realtimeNotificationsConnected ? 'connected' : 'local';
+}
+
+/**
+ * Canal unificado Supabase Realtime para `notification_events` e `notification_user_states`
+ * com debounce de 300ms, evitando rajadas de requisições e disparando toast flutuante
+ * ao receber novas notificações em tempo real.
+ */
+export function subscribeNotificationsRealtime(params: {
+  readonly userId: string;
+  readonly isStaff: boolean;
+  readonly onIncomingToast?: (payload: {
+    readonly title: string;
+    readonly body: string;
+  }) => void;
+}): () => void {
+  const client = getSupabaseClient();
+  if (!client || !params.userId) {
+    realtimeNotificationsConnected = false;
+    return () => undefined;
+  }
+
+  let debounceTimer: number | null = null;
+  const scheduleSync = () => {
+    if (typeof window === 'undefined') return;
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+    }
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      emitNotificationsSync();
+    }, 300);
+  };
+
+  const channel = client
+    .channel(`mq-notif-realtime-${params.userId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'notification_events',
+      },
+      (payload) => {
+        const row = (payload.new ?? {}) as Record<string, unknown>;
+        const targetRole = String(row.target_role ?? '').toLowerCase();
+        const recipientUserId = row.recipient_user_id
+          ? String(row.recipient_user_id)
+          : null;
+
+        const isRelevant = params.isStaff
+          ? targetRole === 'admin' ||
+            targetRole === 'all' ||
+            recipientUserId === params.userId
+          : recipientUserId === params.userId || targetRole === 'all';
+
+        if (!isRelevant) return;
+        scheduleSync();
+        const title =
+          typeof row.title === 'string' && row.title.trim()
+            ? row.title.trim()
+            : 'Nova notificação';
+        const body =
+          typeof row.body === 'string' && row.body.trim()
+            ? row.body.trim()
+            : '';
+        params.onIncomingToast?.({ title, body });
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'notification_user_states',
+        filter: `user_id=eq.${params.userId}`,
+      },
+      () => {
+        scheduleSync();
+      },
+    )
+    .subscribe((status) => {
+      realtimeNotificationsConnected = status === 'SUBSCRIBED';
+    });
+
+  return () => {
+    if (debounceTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    realtimeNotificationsConnected = false;
+    void client.removeChannel(channel);
+  };
+}
+

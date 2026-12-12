@@ -29,6 +29,8 @@ import {
   parseNotificationIdFromPath,
 } from '../../utils/archivesNotifications';
 import { isValidEmail, stripDigits } from '../../utils/validators';
+import { subscribeNotificationsRealtime } from '../../services/notificationsService';
+import { toast } from '../../utils/toastBus';
 import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
@@ -41,6 +43,8 @@ export type AdminPortalSubroute =
   | 'dashboard'
   | 'agenda'
   | 'crm'
+  | 'mensagens'
+  | 'moderacao'
   | 'caixa'
   | 'relatorios'
   | 'estoque'
@@ -57,6 +61,21 @@ interface AdminPortalAppProps {
 
 type AdminAuthStep = 'credentials' | 'otp' | 'forgot';
 
+function extractAdminConversationId(urlStr?: string): string | null {
+  try {
+    const base =
+      typeof window !== 'undefined' ? window.location.origin : 'https://local';
+    const parsed = new URL(
+      urlStr ?? (typeof window !== 'undefined' ? window.location.href : '/'),
+      base,
+    );
+    const id = parsed.searchParams.get('conversa');
+    return id && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function derivePortalBasePath(pathname: string): string {
   const cleaned = pathname.replace(/\/+$/, '');
   const notifDetailMatch = /^(.*)\/notificacoes\/[^/]+$/i.exec(cleaned);
@@ -66,6 +85,8 @@ function derivePortalBasePath(pathname: string): string {
   for (const suffix of [
     '/aceitar-convite',
     '/notificacoes',
+    '/mensagens',
+    '/moderacao',
     '/arquivos',
     '/convites',
     '/relatorios',
@@ -89,7 +110,10 @@ function mapSubrouteToSlot(subroute: AdminPortalSubroute): AppNavId {
     case 'agenda':
       return 'admin-agenda';
     case 'crm':
+    case 'moderacao':
       return 'admin-crm';
+    case 'mensagens':
+      return 'mensagens';
     case 'caixa':
       return 'admin-caixa';
     case 'relatorios':
@@ -119,6 +143,8 @@ function mapSlotToSubroute(slotId: AppNavId): AdminPortalSubroute {
       return 'agenda';
     case 'admin-crm':
       return 'crm';
+    case 'mensagens':
+      return 'mensagens';
     case 'admin-caixa':
       return 'caixa';
     case 'admin-relatorios':
@@ -166,6 +192,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     readonly label: string;
   } | null>(null);
   const [focusArchiveId, setFocusArchiveId] = useState<string | null>(null);
+  const [focusConversationId, setFocusConversationId] = useState<string | null>(
+    () => extractAdminConversationId(),
+  );
+  const [focusChatClientId, setFocusChatClientId] = useState<string | null>(
+    null,
+  );
 
   const portalBasePath = useMemo(() => {
     if (typeof window === 'undefined') return '/';
@@ -193,6 +225,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       const notifId =
         (typeof data.notificationId === 'string' && data.notificationId) ||
         parseNotificationIdFromPath(targetUrl);
+      const convId = extractAdminConversationId(targetUrl);
       if (notifId) {
         setReturnAfterNotification({
           slotId: activeSlotId,
@@ -200,6 +233,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         });
         setActiveSlotId('notificacoes');
         setActiveNotificationId(notifId);
+      } else if (targetUrl.includes('/mensagens') || convId) {
+        setActiveNotificationId(null);
+        if (convId) setFocusConversationId(convId);
+        setActiveSlotId('mensagens');
       } else if (isNotificationsPathname(targetUrl)) {
         setActiveNotificationId(null);
         setActiveSlotId('notificacoes');
@@ -275,6 +312,19 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     sessionToken,
     autoOpenModal: true,
   });
+
+  useEffect(() => {
+    if (!adminUser) return;
+    return subscribeNotificationsRealtime({
+      userId: adminUser.id,
+      isStaff: true,
+      onIncomingToast: ({ title, body }) => {
+        toast.info(body ? `${title} — ${body}` : title, {
+          durationMs: 5000,
+        });
+      },
+    });
+  }, [adminUser]);
 
   // Redirecionamento limpo ao login administrativo quando qualquer escrita detectar sessão expirada
   useEffect(() => {
@@ -660,6 +710,18 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       navigateAdminSubroute('arquivos');
     };
 
+    const handleOpenAdminConversation = (params: {
+      readonly conversationId?: string | null;
+      readonly clientId?: string | null;
+    }) => {
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
+      setFocusConversationId(params.conversationId ?? null);
+      setFocusChatClientId(params.clientId ?? null);
+      setActiveSlotId('mensagens');
+      navigateAdminSubroute('mensagens');
+    };
+
     const workspace = (
       <CleanModuleCanvas
         activeSlotId={activeSlotId}
@@ -668,6 +730,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           returnAfterNotification?.label ?? 'Voltar para Notificações'
         }
         focusArchiveId={focusArchiveId}
+        focusConversationId={focusConversationId}
+        focusChatClientId={focusChatClientId}
         user={adminSummary}
         adminSessionToken={sessionToken}
         terms={FALLBACK_LGPD_TERMS}
@@ -678,6 +742,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         onOpenNotificationDetail={handleOpenAdminNotificationDetail}
         onCloseNotificationDetail={handleCloseAdminNotificationDetail}
         onOpenArchiveRecord={handleOpenAdminArchiveRecord}
+        onOpenConversation={handleOpenAdminConversation}
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={() => undefined}
         onOpenAuth={() => undefined}

@@ -93,9 +93,14 @@ const ClientDashboardView = lazy(() =>
     default: m.ClientDashboardView,
   })),
 );
-const ClientMessagesReceiptsView = lazy(() =>
-  import('../client/ClientMessagesReceiptsView').then((m) => ({
-    default: m.ClientMessagesReceiptsView,
+const AdminMessagesCenter = lazy(() =>
+  import('../messages/AdminMessagesCenter').then((m) => ({
+    default: m.AdminMessagesCenter,
+  })),
+);
+const ClientMessagesCenter = lazy(() =>
+  import('../messages/ClientMessagesCenter').then((m) => ({
+    default: m.ClientMessagesCenter,
   })),
 );
 
@@ -134,6 +139,8 @@ interface CleanModuleCanvasProps {
   readonly activeNotificationId?: string | null;
   readonly notificationBackLabel?: string;
   readonly focusArchiveId?: string | null;
+  readonly focusConversationId?: string | null;
+  readonly focusChatClientId?: string | null;
   readonly user: AuthenticatedUserSummary | null;
   readonly adminSessionToken?: string | null;
   readonly terms: ActiveTermsVersion;
@@ -144,6 +151,10 @@ interface CleanModuleCanvasProps {
   readonly onOpenNotificationDetail?: (notificationId: string) => void;
   readonly onCloseNotificationDetail?: () => void;
   readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onOpenConversation?: (params: {
+    readonly conversationId?: string | null;
+    readonly clientId?: string | null;
+  }) => void;
   readonly onConsumeFocusArchiveId?: () => void;
   readonly onClearBookingIntent: () => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
@@ -155,6 +166,8 @@ export function CleanModuleCanvas({
   activeNotificationId = null,
   notificationBackLabel = 'Voltar',
   focusArchiveId = null,
+  focusConversationId = null,
+  focusChatClientId = null,
   user,
   adminSessionToken = null,
   terms,
@@ -165,6 +178,7 @@ export function CleanModuleCanvas({
   onOpenNotificationDetail,
   onCloseNotificationDetail,
   onOpenArchiveRecord,
+  onOpenConversation,
   onConsumeFocusArchiveId,
   onClearBookingIntent,
   onOpenAuth,
@@ -201,6 +215,14 @@ export function CleanModuleCanvas({
             } else {
               onCloseNotificationDetail?.();
               onNavigateSlot('arquivos');
+            }
+          }}
+          onOpenConversation={(conversationId) => {
+            if (onOpenConversation) {
+              onOpenConversation({ conversationId });
+            } else {
+              onCloseNotificationDetail?.();
+              onNavigateSlot('mensagens');
             }
           }}
         />
@@ -250,7 +272,22 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-crm') {
-      return <AdminCrmView sessionToken={adminSessionToken} />;
+      return (
+        <AdminCrmView
+          sessionToken={adminSessionToken}
+          onOpenConversation={onOpenConversation}
+        />
+      );
+    }
+
+    if (activeSlotId === 'mensagens') {
+      return (
+        <AdminMessagesCenter
+          sessionToken={adminSessionToken}
+          initialConversationId={focusConversationId}
+          initialClientId={focusChatClientId}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-caixa') {
@@ -404,12 +441,13 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela Mensagens e Recibos (Agradecimentos do Estúdio, Serviços, Valores, Horários e Recibos)
+  // Tela Mensagens (Chat direto com o Estúdio + Recibos e Agradecimentos)
   if (user && !staff && activeSlotId === 'mensagens') {
     return (
-      <ClientMessagesReceiptsView
+      <ClientMessagesCenter
         clientId={user.id}
         clientName={user.fullName}
+        initialConversationId={focusConversationId}
       />
     );
   }

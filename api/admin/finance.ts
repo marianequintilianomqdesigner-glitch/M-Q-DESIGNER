@@ -483,6 +483,7 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('profiles')
             .select('*')
+            .eq('role', 'client')
             .order('full_name', { ascending: true })
             .limit(500),
           fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
@@ -560,7 +561,7 @@ async function handleAdminFinance(
       const rawProfiles = (profilesRes.data ?? []) as Record<string, unknown>[];
       const clientProfiles = rawProfiles.filter((p) => {
         const role = safeProfileString(p, 'role').toLowerCase();
-        return role !== 'owner' && role !== 'admin';
+        return role === 'client';
       });
 
       const clients = clientProfiles.map((p) => {
@@ -575,6 +576,12 @@ async function handleAdminFinance(
 
         const spend = spendByClient.get(id) ?? { paid: 0, pending: 0 };
         const active = isClientActiveLast30Days(apts, todayDate);
+        const rawAccountStatus = safeProfileString(p, 'account_status');
+        const accountStatus =
+          rawAccountStatus === 'blocked_temporary' ||
+          rawAccountStatus === 'blocked_indefinite'
+            ? rawAccountStatus
+            : 'active';
 
         return {
           id,
@@ -583,6 +590,11 @@ async function handleAdminFinance(
           phone: safeProfileString(p, 'phone'),
           email: safeProfileString(p, 'email'),
           isActiveAccount: p.is_active !== false,
+          accountStatus,
+          blockedUntil: safeProfileString(p, 'blocked_until') || null,
+          blockedClauseCode: safeProfileString(p, 'blocked_clause_code') || null,
+          blockedReasonNote: safeProfileString(p, 'blocked_reason_note') || null,
+          blockedAt: safeProfileString(p, 'blocked_at') || null,
           createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
@@ -648,13 +660,23 @@ async function handleAdminFinance(
             .limit(50),
         ]);
 
-      if (!profileRes.data) {
+      if (
+        !profileRes.data ||
+        safeProfileString(profileRes.data as Record<string, unknown>, 'role').toLowerCase() !==
+          'client'
+      ) {
         res.status(404).json({ error: 'Cliente não encontrada.' });
         return;
       }
 
       const profileRow = profileRes.data as Record<string, unknown>;
       const profileFullName = safeProfileString(profileRow, 'full_name') || 'Cliente';
+      const rawAccountStatus = safeProfileString(profileRow, 'account_status');
+      const accountStatus =
+        rawAccountStatus === 'blocked_temporary' ||
+        rawAccountStatus === 'blocked_indefinite'
+          ? rawAccountStatus
+          : 'active';
 
       const staffMap = new Map(
         (staffProfilesRes.data ?? []).map((s) => [s.id, s.full_name]),
@@ -702,6 +724,11 @@ async function handleAdminFinance(
           phone: safeProfileString(profileRow, 'phone'),
           email: safeProfileString(profileRow, 'email'),
           isActiveAccount: profileRow.is_active !== false,
+          accountStatus,
+          blockedUntil: safeProfileString(profileRow, 'blocked_until') || null,
+          blockedClauseCode: safeProfileString(profileRow, 'blocked_clause_code') || null,
+          blockedReasonNote: safeProfileString(profileRow, 'blocked_reason_note') || null,
+          blockedAt: safeProfileString(profileRow, 'blocked_at') || null,
           createdAt:
             safeProfileString(profileRow, 'created_at') ||
             new Date().toISOString(),

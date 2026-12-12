@@ -165,6 +165,16 @@ export interface Database {
           phone: string;
           email: string;
           is_active: boolean;
+          account_status:
+            | 'active'
+            | 'blocked_temporary'
+            | 'blocked_indefinite'
+            | 'banned';
+          blocked_until: string | null;
+          blocked_clause_code: string | null;
+          blocked_reason_note: string | null;
+          blocked_at: string | null;
+          blocked_by: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -176,6 +186,16 @@ export interface Database {
           phone: string;
           email: string;
           is_active?: boolean;
+          account_status?:
+            | 'active'
+            | 'blocked_temporary'
+            | 'blocked_indefinite'
+            | 'banned';
+          blocked_until?: string | null;
+          blocked_clause_code?: string | null;
+          blocked_reason_note?: string | null;
+          blocked_at?: string | null;
+          blocked_by?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -185,6 +205,8 @@ export interface Database {
           id: string;
           user_id: string | null;
           terms_version_id: string | null;
+          document_type: 'lgpd_terms' | 'privacy_policy' | string | null;
+          document_id: string | null;
           consent_given: boolean;
           ip_hash: string | null;
           consented_at: string;
@@ -193,6 +215,8 @@ export interface Database {
           id?: string;
           user_id?: string | null;
           terms_version_id?: string | null;
+          document_type?: 'lgpd_terms' | 'privacy_policy' | string | null;
+          document_id?: string | null;
           consent_given?: boolean;
           ip_hash?: string | null;
           consented_at?: string;
@@ -810,6 +834,146 @@ export interface Database {
           updated_at?: string;
         }
       >;
+      legal_documents: TableSchema<
+        {
+          id: string;
+          doc_type: 'lgpd_terms' | 'privacy_policy' | string;
+          version: string;
+          title: string;
+          content: string;
+          is_current: boolean;
+          published_at: string;
+          created_at: string;
+        },
+        {
+          id?: string;
+          doc_type: string;
+          version: string;
+          title: string;
+          content: string;
+          is_current?: boolean;
+          published_at?: string;
+          created_at?: string;
+        }
+      >;
+      privacy_policy_clauses: TableSchema<
+        {
+          id: string;
+          clause_code: string;
+          clause_number: number;
+          title: string;
+          summary: string;
+          full_text: string;
+          is_active: boolean;
+          created_at: string;
+        },
+        {
+          id?: string;
+          clause_code: string;
+          clause_number: number;
+          title: string;
+          summary: string;
+          full_text: string;
+          is_active?: boolean;
+          created_at?: string;
+        }
+      >;
+      direct_conversations: TableSchema<
+        {
+          id: string;
+          client_id: string | null;
+          admin_id: string;
+          client_name_snapshot: string;
+          client_account_deleted: boolean;
+          client_deleted_at: string | null;
+          last_message_preview: string | null;
+          last_message_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          client_id?: string | null;
+          admin_id: string;
+          client_name_snapshot?: string;
+          client_account_deleted?: boolean;
+          client_deleted_at?: string | null;
+          last_message_preview?: string | null;
+          last_message_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      direct_messages: TableSchema<
+        {
+          id: string;
+          conversation_id: string;
+          sender_id: string | null;
+          sender_role: 'client' | 'admin' | 'owner' | string;
+          sender_name_snapshot: string;
+          content: string;
+          is_read_by_recipient: boolean;
+          read_at: string | null;
+          read_by_client_at: string | null;
+          read_by_admin_at: string | null;
+          deleted_for_client_at: string | null;
+          deleted_for_admin_at: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          conversation_id: string;
+          sender_id?: string | null;
+          sender_role: string;
+          sender_name_snapshot?: string;
+          content: string;
+          is_read_by_recipient?: boolean;
+          read_at?: string | null;
+          read_by_client_at?: string | null;
+          read_by_admin_at?: string | null;
+          deleted_for_client_at?: string | null;
+          deleted_for_admin_at?: string | null;
+          created_at?: string;
+        }
+      >;
+      identity_restrictions: TableSchema<
+        {
+          id: string;
+          restriction_type: 'banned' | 'blocked_temporary' | 'blocked_indefinite' | string;
+          cpf_hash: string | null;
+          phone_hash: string | null;
+          email_hash: string | null;
+          violated_clause_code: string | null;
+          violated_clause_title: string | null;
+          violated_clause_summary: string | null;
+          clause_title_snapshot: string | null;
+          clause_summary_snapshot: string | null;
+          admin_note: string | null;
+          created_by: string | null;
+          restricted_by: string | null;
+          source_profile_id: string | null;
+          expires_at: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          restriction_type: string;
+          cpf_hash?: string | null;
+          phone_hash?: string | null;
+          email_hash?: string | null;
+          violated_clause_code?: string | null;
+          violated_clause_title?: string | null;
+          violated_clause_summary?: string | null;
+          clause_title_snapshot?: string | null;
+          clause_summary_snapshot?: string | null;
+          admin_note?: string | null;
+          created_by?: string | null;
+          restricted_by?: string | null;
+          source_profile_id?: string | null;
+          expires_at?: string | null;
+          created_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {
@@ -1173,6 +1337,79 @@ export interface Database {
           p_amount_paid?: number | null;
           p_new_due_date?: string | null;
           p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_list_selectable_clients: {
+        Args: {
+          p_search?: string | null;
+          p_include_blocked?: boolean;
+        };
+        Returns: Json;
+      };
+      list_available_admins_for_client: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      send_direct_message: {
+        Args: {
+          p_client_id?: string | null;
+          p_admin_id?: string | null;
+          p_conversation_id?: string | null;
+          p_content: string;
+        };
+        Returns: Json;
+      };
+      list_my_conversations: {
+        Args: {
+          p_search?: string | null;
+        };
+        Returns: Json;
+      };
+      get_conversation_messages: {
+        Args: {
+          p_conversation_id: string;
+          p_limit?: number;
+        };
+        Returns: Json;
+      };
+      delete_message_for_me: {
+        Args: {
+          p_message_id: string;
+        };
+        Returns: Json;
+      };
+      check_identity_access: {
+        Args: {
+          p_email?: string | null;
+          p_cpf?: string | null;
+          p_phone?: string | null;
+          p_mode?: string;
+        };
+        Returns: Json;
+      };
+      admin_block_client: {
+        Args: {
+          p_client_id: string;
+          p_block_type: string;
+          p_violated_clause_code: string;
+          p_days?: number | null;
+          p_admin_note?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_unblock_client: {
+        Args: {
+          p_client_id: string;
+          p_admin_note?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_ban_and_erase_client: {
+        Args: {
+          p_client_id: string;
+          p_violated_clause_code: string;
+          p_admin_note?: string | null;
         };
         Returns: Json;
       };

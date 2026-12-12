@@ -50,6 +50,7 @@ export type NavIconKey =
   | 'scissors'
   | 'sliders'
   | 'mail'
+  | 'message-square'
   | 'bell'
   | 'archive'
   | 'users'

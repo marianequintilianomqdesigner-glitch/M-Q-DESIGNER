@@ -57,10 +57,12 @@ export default defineConfig(() => {
         },
       },
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
         manifest: false,
         includeAssets: [
-          'sw-push.js',
           'icon.svg',
           'mq-favicon-64-v4.png',
           'mq-apple-touch-180-v4.png',
@@ -73,64 +75,9 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
         ],
-        workbox: {
-          importScripts: ['/sw-push.js'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          navigateFallback: null,
-          runtimeCaching: [
-            {
-              urlPattern: ({ url }) => url.pathname === '/version.json',
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: ({ url }) => url.pathname === '/manifest.webmanifest',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'mq-manifest-cache',
-                networkTimeoutSeconds: 3,
-              },
-            },
-            {
-              urlPattern: ({ request }) => request.mode === 'navigate',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'mq-pages-cache',
-                networkTimeoutSeconds: 4,
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         },
         devOptions: {
           enabled: false,

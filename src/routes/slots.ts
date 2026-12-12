@@ -87,10 +87,10 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     id: 'mensagens',
     label: 'Mensagens',
     path: '#mensagens',
-    icon: 'mail',
+    icon: 'message-square',
     showInMobileBottomBar: false,
-    stageLabel: 'Mensagens e Recibos',
-    summary: 'Agradecimentos do estúdio, detalhes dos serviços, valores, horários e recibos oficiais.',
+    stageLabel: 'Mensagens',
+    summary: 'Converse direto com o estúdio e acesse agradecimentos e recibos oficiais.',
   },
   {
     id: 'notificacoes',
@@ -198,6 +198,15 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Configure turnos, intervalos e regras de cancelamento.',
   },
   {
+    id: 'mensagens',
+    label: 'Mensagens',
+    path: '#mensagens',
+    icon: 'message-square',
+    showInMobileBottomBar: false,
+    stageLabel: 'Central de Mensagens',
+    summary: 'Chat direto somente texto com clientes cadastradas e envio rápido para pré-cadastros.',
+  },
+  {
     id: 'notificacoes',
     label: 'Notificações',
     path: '#notificacoes',
@@ -269,5 +278,7 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
   if (normalized === '#conta') return 'perfil';
   if (normalized === '#admin-notificacoes') return 'notificacoes';
   if (normalized === '#admin-arquivos') return 'arquivos';
+  if (normalized === '#admin-mensagens' || normalized === '#mensagens') return 'mensagens';
+  if (normalized === '#admin-moderacao') return 'admin-crm';
   return getDefaultSlotForRole(role);
 }

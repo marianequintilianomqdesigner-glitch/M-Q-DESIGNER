@@ -13,6 +13,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
   Package,
   Scissors,
   ShieldCheck,
@@ -71,6 +72,7 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   scissors: Scissors,
   sliders: SlidersHorizontal,
   mail: Mail,
+  'message-square': MessageSquare,
   bell: Bell,
   archive: Archive,
   users: Users,
@@ -94,7 +96,10 @@ export function MobileShell({
     user,
     adminSessionToken,
   );
-  const unreadClientMessages = useUnreadClientMessagesCount(user);
+  const unreadClientMessages = useUnreadClientMessagesCount(
+    user,
+    adminSessionToken,
+  );
 
   useEffect(() => {
     if (!drawerOpen) return;

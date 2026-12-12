@@ -30,10 +30,14 @@ import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
-  TermsModal,
   type ActiveTermsVersion,
 } from '../auth/TermsModal';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import {
+  LegalDocumentsModal,
+  type LegalDocumentTab,
+} from '../legal/LegalDocumentsModal';
+import { toast } from '../../utils/toastBus';
 
 interface AccountProfileViewProps {
   readonly user: AuthenticatedUserSummary;
@@ -79,8 +83,14 @@ export function AccountProfileView({
 }: AccountProfileViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
-  const [termsModalOpen, setTermsModalOpen] = useState(false);
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
   const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
+
+  const openLegalDoc = (tab: LegalDocumentTab) => {
+    setLegalModalTab(tab);
+    setLegalModalOpen(true);
+  };
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [deleteReason, setDeleteReason] = useState('');
@@ -155,15 +165,16 @@ export function AccountProfileView({
 
       const spec = buildClientLgpdPdfSpec(payload);
       const result = downloadStudioPdf(spec);
-      setPrivacyNotice(
-        `Dossiê LGPD com seus dados pessoais, consentimentos e histórico baixado em PDF (${result.filename}).`,
-      );
+      const msg = `Dossiê LGPD com seus dados pessoais, consentimentos e histórico baixado em PDF (${result.filename}).`;
+      setPrivacyNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setPrivacyError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o PDF dos seus dados agora.',
-      );
+          : 'Não foi possível gerar o PDF dos seus dados agora.';
+      setPrivacyError(msg);
+      toast.error(msg);
     }
   };
 
@@ -184,15 +195,16 @@ export function AccountProfileView({
         exportedAt: backup.exportedAt,
         totalRecords,
       });
-      setPrivacyNotice(
-        `Salvaguarda concluída (${totalRecords} registros operacionais emitidos em PDF: ${result.filename}).`,
-      );
+      const msg = `Salvaguarda concluída (${totalRecords} registros operacionais emitidos em PDF: ${result.filename}).`;
+      setPrivacyNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setPrivacyError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o PDF de salvaguarda operacional.',
-      );
+          : 'Não foi possível gerar o PDF de salvaguarda operacional.';
+      setPrivacyError(msg);
+      toast.error(msg);
     } finally {
       setBackupBusy(false);
     }
@@ -451,14 +463,23 @@ export function AccountProfileView({
                       </button>
                     </div>
 
-                    <div className="mt-3 flex justify-end">
+                    <div className="mt-3 flex flex-wrap justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setTermsModalOpen(true)}
+                        onClick={() => openLegalDoc('lgpd')}
                         className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
                       >
                         <ShieldCheck size={14} aria-hidden="true" />
-                        <span>Consultar Termos LGPD Vigentes</span>
+                        <span>Termos LGPD Vigentes</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="owner-open-privacy-policy-btn"
+                        onClick={() => openLegalDoc('privacy')}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/60 hover:text-mq-gold"
+                      >
+                        <FileText size={14} aria-hidden="true" />
+                        <span>Política de Privacidade</span>
                       </button>
                     </div>
                   </section>
@@ -474,21 +495,32 @@ export function AccountProfileView({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
-                            Consentimentos Aceitos (LGPD)
+                            Consentimentos Aceitos (LGPD e Privacidade)
                           </h2>
                           <p className="mt-0.5 text-xs text-mq-muted">
-                            Registro transparente das versões dos termos aceitas
-                            pela sua conta.
+                            Registro transparente das versões dos termos e da
+                            Política de Privacidade aceitas pela sua conta.
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setTermsModalOpen(true)}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
-                        >
-                          <ShieldCheck size={13} aria-hidden="true" />
-                          <span>Ler Termos</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openLegalDoc('lgpd')}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                          >
+                            <ShieldCheck size={13} aria-hidden="true" />
+                            <span>Termos LGPD</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="privacy-tab-open-policy-btn"
+                            onClick={() => openLegalDoc('privacy')}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/60 hover:text-mq-gold"
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>Política de Privacidade</span>
+                          </button>
+                        </div>
                       </div>
 
                       <div className="mt-3 space-y-2">
@@ -749,11 +781,21 @@ export function AccountProfileView({
 
                     <button
                       type="button"
-                      onClick={() => setTermsModalOpen(true)}
+                      onClick={() => openLegalDoc('lgpd')}
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
                     >
                       <ShieldCheck size={14} aria-hidden="true" />
                       <span>Termos LGPD</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="account-open-privacy-policy-btn"
+                      onClick={() => openLegalDoc('privacy')}
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                    >
+                      <FileText size={14} aria-hidden="true" />
+                      <span>Política de Privacidade</span>
                     </button>
                   </div>
                 </div>
@@ -831,7 +873,12 @@ export function AccountProfileView({
                   <p className="text-mq-white/90">
                     Ao confirmar a exclusão definitiva, todos os seus dados
                     pessoais identificáveis (nome, e-mail, CPF, telefone e
-                    credenciais de acesso) serão apagados de forma irreversível.
+                    credenciais de acesso) e{' '}
+                    <strong className="text-red-200">
+                      todo o histórico de mensagens trocadas com a administração
+                      também será excluído
+                    </strong>{' '}
+                    de forma irreversível.
                   </p>
                   <p className="rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-2 text-mq-white/90">
                     Para fins fiscais e operacionais previstos na LGPD, o
@@ -860,8 +907,13 @@ export function AccountProfileView({
                 <>
                   <p className="text-mq-white/90">
                     Esta ação não pode ser desfeita. Sua sessão será encerrada
-                    imediatamente e será necessário criar uma nova conta caso
-                    deseje agendar novamente no futuro.
+                    imediatamente,{' '}
+                    <strong className="text-red-200">
+                      todo o histórico de mensagens com a administração será
+                      excluído definitivamente
+                    </strong>{' '}
+                    e será necessário criar uma nova conta caso deseje agendar
+                    novamente no futuro.
                   </p>
                   <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
                     <input
@@ -874,8 +926,9 @@ export function AccountProfileView({
                       className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
                     />
                     <span className="text-xs text-mq-white">
-                      Confirmo que desejo excluir definitivamente minha conta e
-                      apagar todos os meus dados pessoais.
+                      Confirmo que desejo excluir definitivamente minha conta,
+                      apagar todos os meus dados pessoais e excluir todo o meu
+                      histórico de mensagens com a administração.
                     </span>
                   </label>
                 </>
@@ -930,12 +983,12 @@ export function AccountProfileView({
         </div>
       )}
 
-      <TermsModal
-        isOpen={termsModalOpen}
-        terms={terms ?? FALLBACK_LGPD_TERMS}
-        loading={termsLoading}
-        onClose={() => setTermsModalOpen(false)}
-        onAccept={() => setTermsModalOpen(false)}
+      <LegalDocumentsModal
+        isOpen={legalModalOpen}
+        initialTab={legalModalTab}
+        legacyTerms={terms ?? FALLBACK_LGPD_TERMS}
+        legacyLoading={termsLoading}
+        onClose={() => setLegalModalOpen(false)}
       />
     </div>
   );

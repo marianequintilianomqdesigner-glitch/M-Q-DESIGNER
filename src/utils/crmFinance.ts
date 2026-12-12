@@ -114,6 +114,11 @@ export interface CashTransactionRecord {
   readonly createdAt: string;
 }
 
+export type ClientAccountStatus =
+  | 'active'
+  | 'blocked_temporary'
+  | 'blocked_indefinite';
+
 export interface CrmClientSummary {
   readonly id: string;
   readonly fullName: string;
@@ -121,6 +126,11 @@ export interface CrmClientSummary {
   readonly phone: string;
   readonly email: string;
   readonly isActiveAccount: boolean;
+  readonly accountStatus?: ClientAccountStatus;
+  readonly blockedUntil?: string | null;
+  readonly blockedClauseCode?: string | null;
+  readonly blockedReasonNote?: string | null;
+  readonly blockedAt?: string | null;
   readonly createdAt: string;
   readonly totalAppointments: number;
   readonly completedAppointments: number;

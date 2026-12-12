@@ -11,6 +11,8 @@ export type AdminSubroute =
   | 'horarios'
   | 'arquivos'
   | 'notificacoes'
+  | 'mensagens'
+  | 'moderacao'
   | 'convites'
   | 'aceitar-convite';
 
@@ -131,6 +133,15 @@ export function resolveAdminPortalRoute(pathname: string): {
     normalized.startsWith(`${basePath}/notificacoes/`)
   ) {
     return { isAdminPortal: true, subroute: 'notificacoes' };
+  }
+  if (
+    normalized === `${basePath}/mensagens` ||
+    normalized.startsWith(`${basePath}/mensagens/`)
+  ) {
+    return { isAdminPortal: true, subroute: 'mensagens' };
+  }
+  if (normalized === `${basePath}/moderacao`) {
+    return { isAdminPortal: true, subroute: 'moderacao' };
   }
   if (normalized === `${basePath}/convites`) {
     return { isAdminPortal: true, subroute: 'convites' };

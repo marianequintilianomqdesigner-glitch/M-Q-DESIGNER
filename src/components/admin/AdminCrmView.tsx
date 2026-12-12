@@ -16,6 +16,9 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   UserCheck,
   UserPlus,
@@ -26,7 +29,7 @@ import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
-import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
+import { sendDirectMessage } from '../../services/directMessagesService';
 import {
   createAdminClientNote,
   deleteAdminClientNote,
@@ -37,6 +40,16 @@ import {
   type AdminClientDetailPayload,
   type AdminCrmPayload,
 } from '../../services/financeService';
+import {
+  FALLBACK_PRIVACY_CLAUSES,
+  fetchLegalDocumentsBundle,
+  type PrivacyPolicyClauseRecord,
+} from '../../services/legalDocumentsService';
+import {
+  banAndEraseClientAccount,
+  blockClientAccount,
+  unblockClientAccount,
+} from '../../services/moderationService';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
   buildCrmWhatsappTemplates,
@@ -46,6 +59,7 @@ import {
   formatMaskedPhone,
   type CrmClientSummary,
 } from '../../utils/crmFinance';
+import { hasAtLeastOneLetter } from '../../utils/messaging';
 import {
   buildCrmClientDossierPdfSpec,
   buildCrmDirectoryPdfSpec,
@@ -55,10 +69,12 @@ import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
+  STUDIO_TIMEZONE,
   toStudioIsoDate,
   type PreRegisteredClientRecord,
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
+import { toast } from '../../utils/toastBus';
 import {
   openExternalMessengerLink,
   resolveInstagramDirectHref,
@@ -72,11 +88,55 @@ import {
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
+  readonly onOpenConversation?: (params: {
+    readonly conversationId?: string | null;
+    readonly clientId?: string | null;
+  }) => void;
 }
 
-type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato';
+type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato' | 'seguranca';
 
-export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
+function formatManausReleaseDate(days: number): string {
+  const safeDays = Math.max(1, Math.min(365, Math.floor(days || 1)));
+  const release = new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000);
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: STUDIO_TIMEZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(release);
+  } catch {
+    return release.toLocaleString('pt-BR');
+  }
+}
+
+function formatIsoManaus(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: STUDIO_TIMEZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(ts));
+  } catch {
+    return iso;
+  }
+}
+
+export function AdminCrmView({
+  sessionToken = null,
+  onOpenConversation,
+}: AdminCrmViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
   const cached = peekCachedAdminCrm();
@@ -88,18 +148,17 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros)
+  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros e Bloqueadas)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'inactive' | 'prereg'
+    'all' | 'active' | 'inactive' | 'blocked' | 'prereg'
   >('all');
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
   >([]);
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
-  const [crmNotice, setCrmNotice] = useState<string | null>(null);
 
-  // Ficha Individual da Cliente (Drawer / Modal em 4 abas)
+  // Ficha Individual da Cliente (Drawer em 5 abas)
   const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
     null,
   );
@@ -108,7 +167,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  useAutoDismiss(crmNotice, () => setCrmNotice(null));
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
   useAutoDismiss(detailError, () => setDetailError(null), 6000);
   const [receiptTarget, setReceiptTarget] = useState<{
@@ -124,11 +182,24 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     null,
   );
 
-  // Mensagem direta para o Portal da Cliente (clientes cadastradas — sem link de pré-cadastro)
+  // Mensagem direta para o Portal da Cliente (sincronizada com Central de Mensagens)
   const [portalMessageText, setPortalMessageText] = useState<string>('');
   const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
-  const [portalMessageNotice, setPortalMessageNotice] = useState<string | null>(null);
-  useAutoDismiss(portalMessageNotice, () => setPortalMessageNotice(null), 5000);
+  const [lastConversationId, setLastConversationId] = useState<string | null>(null);
+
+  // Moderação (Bloquear / Desbloquear / Banir e Excluir)
+  const [policyClauses, setPolicyClauses] = useState<
+    readonly PrivacyPolicyClauseRecord[]
+  >(FALLBACK_PRIVACY_CLAUSES);
+  const [blockType, setBlockType] = useState<'temporary' | 'indefinite'>('temporary');
+  const [blockDays, setBlockDays] = useState<number>(7);
+  const [blockClauseCode, setBlockClauseCode] = useState<string>('CL-03');
+  const [blockReasonNote, setBlockReasonNote] = useState<string>('');
+  const [moderationBusy, setModerationBusy] = useState<boolean>(false);
+  const [banModalStep, setBanModalStep] = useState<0 | 1 | 2>(0);
+  const [banClauseCode, setBanClauseCode] = useState<string>('CL-05');
+  const [banReasonNote, setBanReasonNote] = useState<string>('');
+  const [banConfirmChecked, setBanConfirmChecked] = useState<boolean>(false);
 
   const loadCrm = useCallback(
     async (force = false) => {
@@ -169,6 +240,13 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
 
   useEffect(() => {
     void loadCrm(false);
+    void fetchLegalDocumentsBundle()
+      .then((bundle) => {
+        if (bundle.clauses.length > 0) {
+          setPolicyClauses(bundle.clauses);
+        }
+      })
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionToken]);
 
@@ -178,6 +256,15 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     setNewNoteText('');
     setNewNotePinned(false);
     setConfirmDeleteNoteId(null);
+    setPortalMessageText('');
+    setLastConversationId(null);
+    setBanModalStep(0);
+    setBanConfirmChecked(false);
+    setBanReasonNote('');
+    setBlockReasonNote(client.blockedReasonNote ?? '');
+    if (client.blockedClauseCode) {
+      setBlockClauseCode(client.blockedClauseCode);
+    }
     setDetailError(null);
     setDetailLoading(true);
     try {
@@ -228,6 +315,13 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     const base = crmPayload?.clients ?? [];
     const byQuery = filterClientsPredictive(base, searchQuery);
     if (statusFilter === 'all' || statusFilter === 'prereg') return byQuery;
+    if (statusFilter === 'blocked') {
+      return byQuery.filter(
+        (c) =>
+          c.accountStatus === 'blocked_temporary' ||
+          c.accountStatus === 'blocked_indefinite',
+      );
+    }
     return byQuery.filter((c) => c.activityStatus === statusFilter);
   }, [crmPayload?.clients, searchQuery, statusFilter]);
 
@@ -256,6 +350,15 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     () =>
       (crmPayload?.clients ?? []).filter((c) => c.activityStatus === 'inactive')
         .length,
+    [crmPayload?.clients],
+  );
+  const blockedCount = useMemo(
+    () =>
+      (crmPayload?.clients ?? []).filter(
+        (c) =>
+          c.accountStatus === 'blocked_temporary' ||
+          c.accountStatus === 'blocked_indefinite',
+      ).length,
     [crmPayload?.clients],
   );
 
@@ -309,11 +412,12 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
       );
       setNewNoteText('');
       setNewNotePinned(false);
+      toast.success('Anotação salva na ficha da cliente.');
       await refreshSelectedDossier();
     } catch (err) {
-      setDetailError(
-        err instanceof Error ? err.message : 'Erro ao salvar anotação.',
-      );
+      const msg = err instanceof Error ? err.message : 'Erro ao salvar anotação.';
+      setDetailError(msg);
+      toast.error(msg);
     } finally {
       setSavingNote(false);
     }
@@ -323,11 +427,15 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     setDetailError(null);
     try {
       await toggleAdminClientNotePin(noteId, !currentPinned, sessionToken);
+      toast.success(currentPinned ? 'Anotação desafixada.' : 'Anotação fixada no topo.');
       await refreshSelectedDossier();
     } catch (err) {
-      setDetailError(
-        translateSupabaseError(err, 'Não foi possível fixar/desafixar a anotação.'),
+      const msg = translateSupabaseError(
+        err,
+        'Não foi possível fixar/desafixar a anotação.',
       );
+      setDetailError(msg);
+      toast.error(msg);
     }
   };
 
@@ -336,11 +444,159 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
     try {
       await deleteAdminClientNote(noteId, sessionToken);
       setConfirmDeleteNoteId(null);
+      toast.success('Anotação excluída.');
       await refreshSelectedDossier();
     } catch (err) {
-      setDetailError(
-        translateSupabaseError(err, 'Não foi possível excluir a anotação.'),
+      const msg = translateSupabaseError(err, 'Não foi possível excluir a anotação.');
+      setDetailError(msg);
+      toast.error(msg);
+    }
+  };
+
+  const patchClientModerationLocal = (
+    clientId: string,
+    patch: Partial<CrmClientSummary>,
+  ) => {
+    setCrmPayload((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        clients: prev.clients.map((item) =>
+          item.id === clientId ? { ...item, ...patch } : item,
+        ),
+      };
+    });
+    setSelectedClient((prev) =>
+      prev && prev.id === clientId ? { ...prev, ...patch } : prev,
+    );
+    setDetail((prev) =>
+      prev && prev.client.id === clientId
+        ? {
+            ...prev,
+            client: {
+              ...prev.client,
+              accountStatus: patch.accountStatus ?? prev.client.accountStatus,
+              blockedUntil:
+                patch.blockedUntil !== undefined
+                  ? patch.blockedUntil
+                  : prev.client.blockedUntil,
+              blockedClauseCode:
+                patch.blockedClauseCode !== undefined
+                  ? patch.blockedClauseCode
+                  : prev.client.blockedClauseCode,
+              blockedReasonNote:
+                patch.blockedReasonNote !== undefined
+                  ? patch.blockedReasonNote
+                  : prev.client.blockedReasonNote,
+            },
+          }
+        : prev,
+    );
+  };
+
+  const handleBlockClientSubmit = async () => {
+    if (!selectedClient) return;
+    if (!blockClauseCode) {
+      toast.error('Selecione a cláusula da Política de Privacidade violada.');
+      return;
+    }
+    setModerationBusy(true);
+    setDetailError(null);
+    try {
+      const res = await blockClientAccount(
+        {
+          clientId: selectedClient.id,
+          blockType,
+          days: blockType === 'temporary' ? blockDays : null,
+          violatedClauseCode: blockClauseCode,
+          adminNote: blockReasonNote.trim() || null,
+        },
+        sessionToken,
       );
+      patchClientModerationLocal(selectedClient.id, {
+        accountStatus:
+          blockType === 'temporary' ? 'blocked_temporary' : 'blocked_indefinite',
+        blockedUntil: res.blockedUntil ?? null,
+        blockedClauseCode: blockClauseCode,
+        blockedReasonNote: blockReasonNote.trim() || null,
+        blockedAt: new Date().toISOString(),
+      });
+      toast.success(
+        blockType === 'temporary'
+          ? `Conta bloqueada por ${blockDays} dia(s) (${blockClauseCode}).`
+          : `Conta bloqueada por tempo indeterminado (${blockClauseCode}).`,
+      );
+    } catch (err) {
+      const msg = translateSupabaseError(err, 'Não foi possível bloquear a conta.');
+      setDetailError(msg);
+      toast.error(msg);
+    } finally {
+      setModerationBusy(false);
+    }
+  };
+
+  const handleUnblockClient = async () => {
+    if (!selectedClient) return;
+    setModerationBusy(true);
+    setDetailError(null);
+    try {
+      await unblockClientAccount({ clientId: selectedClient.id }, sessionToken);
+      patchClientModerationLocal(selectedClient.id, {
+        accountStatus: 'active',
+        blockedUntil: null,
+        blockedClauseCode: null,
+        blockedReasonNote: null,
+        blockedAt: null,
+      });
+      setBlockReasonNote('');
+      toast.success('Conta desbloqueada. A cliente já pode acessar novamente.');
+    } catch (err) {
+      const msg = translateSupabaseError(err, 'Não foi possível desbloquear a conta.');
+      setDetailError(msg);
+      toast.error(msg);
+    } finally {
+      setModerationBusy(false);
+    }
+  };
+
+  const handleBanAndEraseClient = async () => {
+    if (!selectedClient) return;
+    if (!banClauseCode || !banConfirmChecked) return;
+    setModerationBusy(true);
+    setDetailError(null);
+    try {
+      await banAndEraseClientAccount(
+        {
+          clientId: selectedClient.id,
+          violatedClauseCode: banClauseCode,
+          adminNote: banReasonNote.trim() || null,
+        },
+        sessionToken,
+      );
+      const removedId = selectedClient.id;
+      setCrmPayload((prev) =>
+        prev
+          ? {
+              ...prev,
+              clients: prev.clients.filter((c) => c.id !== removedId),
+            }
+          : prev,
+      );
+      setBanModalStep(0);
+      setSelectedClient(null);
+      setDetail(null);
+      toast.success(
+        `Conta banida e dados apagados conforme LGPD (${banClauseCode}). Histórico anonimizado preservado em Arquivos.`,
+      );
+    } catch (err) {
+      const msg = translateSupabaseError(
+        err,
+        'Não foi possível banir e excluir esta conta.',
+      );
+      setDetailError(msg);
+      toast.error(msg);
+    } finally {
+      setModerationBusy(false);
     }
   };
 
@@ -381,16 +637,18 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                     ? 'Clientes ativas (últimos 30 dias)'
                     : statusFilter === 'inactive'
                       ? 'Clientes inativas'
-                      : statusFilter === 'prereg'
-                        ? 'Pré-cadastros pendentes'
-                        : 'Base completa de clientes';
+                      : statusFilter === 'blocked'
+                        ? 'Clientes bloqueadas'
+                        : statusFilter === 'prereg'
+                          ? 'Pré-cadastros pendentes'
+                          : 'Base completa de clientes';
                 const spec = buildCrmDirectoryPdfSpec(
                   filteredClients,
                   filteredPreRegistered,
                   filterLabel,
                 );
                 const result = downloadStudioPdf(spec);
-                setCrmNotice(`Relatório CRM emitido em PDF (${result.filename}).`);
+                toast.success(`Relatório CRM emitido em PDF (${result.filename}).`);
               }}
               disabled={loading}
               aria-label="Exportar relatório de clientes em PDF"
@@ -450,7 +708,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             />
           </div>
 
-          <div className="grid shrink-0 grid-cols-4 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+          <div className="grid shrink-0 grid-cols-5 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
@@ -486,6 +744,18 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
             </button>
             <button
               type="button"
+              data-testid="crm-filter-blocked-btn"
+              onClick={() => setStatusFilter('blocked')}
+              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'blocked'
+                  ? 'bg-amber-400 text-mq-black'
+                  : 'text-mq-muted hover:text-amber-300'
+              }`}
+            >
+              Bloq. ({blockedCount})
+            </button>
+            <button
+              type="button"
               data-testid="crm-filter-prereg-btn"
               onClick={() => setStatusFilter('prereg')}
               className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
@@ -499,23 +769,6 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           </div>
         </div>
       </header>
-
-      {crmNotice && (
-        <div
-          role="status"
-          className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
-        >
-          <span className="truncate">{crmNotice}</span>
-          <button
-            type="button"
-            onClick={() => setCrmNotice(null)}
-            aria-label="Fechar aviso"
-            className="shrink-0 text-mq-muted hover:text-mq-white"
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
       {errorMsg && (
         <div
@@ -592,6 +845,9 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
           ) : (
             filteredClients.map((client) => {
               const isActive = client.activityStatus === 'active';
+              const isBlocked =
+                client.accountStatus === 'blocked_temporary' ||
+                client.accountStatus === 'blocked_indefinite';
               return (
                 <div
                   key={client.id}
@@ -599,25 +855,39 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate text-xs font-semibold text-mq-white sm:text-sm">
                         {client.fullName}
                       </p>
-                      <span
-                        data-testid={`crm-status-${client.id}`}
-                        className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                          isActive
-                            ? 'border-emerald-500/45 bg-emerald-950/40 text-emerald-300'
-                            : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
-                        }`}
-                      >
-                        {isActive ? (
-                          <UserCheck size={11} aria-hidden="true" />
-                        ) : (
-                          <UserX size={11} aria-hidden="true" />
-                        )}
-                        <span>{isActive ? 'Cliente Ativa' : 'Inativa'}</span>
-                      </span>
+                      {isBlocked ? (
+                        <span
+                          data-testid={`crm-status-${client.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-red-400/50 bg-red-950/45 px-1.5 py-0.5 text-[10px] font-semibold text-red-200"
+                        >
+                          <ShieldOff size={11} aria-hidden="true" />
+                          <span>
+                            {client.accountStatus === 'blocked_temporary'
+                              ? 'Bloqueada (Temp.)'
+                              : 'Bloqueada'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          data-testid={`crm-status-${client.id}`}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isActive
+                              ? 'border-emerald-500/45 bg-emerald-950/40 text-emerald-300'
+                              : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
+                          }`}
+                        >
+                          {isActive ? (
+                            <UserCheck size={11} aria-hidden="true" />
+                          ) : (
+                            <UserX size={11} aria-hidden="true" />
+                          )}
+                          <span>{isActive ? 'Cliente Ativa' : 'Inativa'}</span>
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-mq-muted">
@@ -712,7 +982,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       detail,
                     );
                     const result = downloadStudioPdf(spec);
-                    setCrmNotice(`Ficha da cliente emitida em PDF (${result.filename}).`);
+                    toast.success(`Ficha da cliente emitida em PDF (${result.filename}).`);
                   }}
                   aria-label="Baixar ficha da cliente em PDF"
                   className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
@@ -733,10 +1003,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
               </div>
             </header>
 
-            {/* 4 Abas fixas da Ficha */}
+            {/* 5 Abas fixas da Ficha */}
             <nav
               aria-label="Abas da ficha da cliente"
-              className="grid shrink-0 grid-cols-4 gap-1 border-b border-mq-border bg-mq-black/70 p-1.5"
+              className="grid shrink-0 grid-cols-5 gap-1 border-b border-mq-border bg-mq-black/70 p-1.5"
             >
               {(
                 [
@@ -744,6 +1014,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   { id: 'historico', label: 'Histórico' },
                   { id: 'anotacoes', label: 'Anotações' },
                   { id: 'contato', label: 'Contato' },
+                  { id: 'seguranca', label: 'Segurança' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -751,10 +1022,14 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                   type="button"
                   data-testid={`crm-tab-${tab.id}`}
                   onClick={() => setDossierTab(tab.id)}
-                  className={`min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
+                  className={`min-h-[38px] rounded-md px-1 text-[11px] font-semibold transition-colors sm:text-xs ${
                     dossierTab === tab.id
-                      ? 'bg-mq-gold text-mq-black'
-                      : 'text-mq-muted hover:bg-mq-charcoal hover:text-mq-white'
+                      ? tab.id === 'seguranca'
+                        ? 'bg-red-500/90 text-white'
+                        : 'bg-mq-gold text-mq-black'
+                      : tab.id === 'seguranca'
+                        ? 'text-red-300 hover:bg-red-950/40'
+                        : 'text-mq-muted hover:bg-mq-charcoal hover:text-mq-white'
                   }`}
                 >
                   {tab.label}
@@ -1105,10 +1380,10 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                     </div>
                   </div>
                 </div>
-              ) : (
-                /* ABA 4: CONTATO 1 TOQUE (PORTAL DA CLIENTE + LIGAÇÃO + WHATSAPP BUSINESS + INSTAGRAM DIRECT) */
-                <div className="flex flex-col gap-3">
-                  {/* Envio direto no Portal da Cliente (clientes cadastradas — sem link de pré-cadastro) */}
+              ) : dossierTab === 'contato' ? (
+                /* ABA 4: CONTATO 1 TOQUE (PORTAL DA CLIENTE / CENTRAL DE MENSAGENS + LIGAÇÃO + WHATSAPP + INSTAGRAM) */
+                <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 pr-0.5">
+                  {/* Envio direto na Central de Mensagens da Cliente */}
                   <div className="space-y-2 rounded-lg border border-mq-gold/55 bg-mq-black p-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
@@ -1120,56 +1395,82 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       </span>
                     </div>
                     <p className="text-[11px] text-mq-muted">
-                      Entrega instantânea na aba <strong className="text-mq-white">Mensagens e Recibos</strong> do sistema da cliente (sem link de cadastro).
+                      Entrega instantânea na <strong className="text-mq-white">Central de Mensagens</strong> da cliente com notificação em tempo real (sem link de pré-cadastro).
                     </p>
                     <textarea
                       rows={3}
+                      data-testid="crm-portal-message-input"
                       value={portalMessageText}
                       onChange={(e) => setPortalMessageText(e.target.value)}
                       placeholder={`Olá, ${selectedClient.fullName.split(' ')[0]}! Passando para agradecer pela confiança e lembrar que seu próximo horário pode ser agendado pelo seu portal.`}
                       className="w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                     />
-                    {portalMessageNotice && (
-                      <div className="flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-950/35 px-2.5 py-1.5 text-[11px] text-emerald-100">
-                        <CheckCircle2 size={13} className="shrink-0 text-emerald-300" aria-hidden="true" />
-                        <span>{portalMessageNotice}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {onOpenConversation ? (
+                        <button
+                          type="button"
+                          data-testid="crm-open-chat-center-btn"
+                          onClick={() => {
+                            const targetId = selectedClient.id;
+                            const convId = lastConversationId;
+                            setSelectedClient(null);
+                            onOpenConversation({
+                              conversationId: convId,
+                              clientId: targetId,
+                            });
+                          }}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                        >
+                          <MessageCircle size={13} aria-hidden="true" />
+                          <span>Abrir na Central de Mensagens</span>
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
                       <button
                         type="button"
                         data-testid="crm-send-portal-msg-btn"
-                        disabled={sendingPortalMessage}
+                        disabled={
+                          sendingPortalMessage ||
+                          (portalMessageText.trim().length > 0 &&
+                            !hasAtLeastOneLetter(portalMessageText))
+                        }
                         onClick={() => {
                           const firstName = selectedClient.fullName.split(' ')[0] || 'Cliente';
                           const content =
                             portalMessageText.trim() ||
                             `Olá, ${firstName}! Obrigada pelo carinho e preferência. Sempre que precisar, seus recibos e horários ficam disponíveis aqui no seu Portal da Cliente. — Mariane Quintiliano Studio`;
+                          if (!hasAtLeastOneLetter(content)) {
+                            toast.error(
+                              'A mensagem precisa conter pelo menos uma letra.',
+                            );
+                            return;
+                          }
                           setSendingPortalMessage(true);
                           setDetailError(null);
-                          void sendStudioDirectMessageToClient(
+                          void sendDirectMessage(
                             {
-                              clientId: selectedClient.id,
-                              clientName: selectedClient.fullName,
-                              kind: 'general_thank_you',
-                              title: 'Mensagem do Studio Mariane Quintiliano',
-                              message: content,
-                              serviceName: 'Atendimento Studio',
+                              targetClientId: selectedClient.id,
+                              content,
+                              senderRoleHint: 'admin',
                             },
                             sessionToken,
                           )
-                            .then(() => {
+                            .then((res) => {
                               setPortalMessageText('');
-                              setPortalMessageNotice(
-                                'Mensagem enviada direto para o Portal da Cliente (Mensagens e Recibos)!',
+                              setLastConversationId(res.conversationId);
+                              toast.success(
+                                'Mensagem enviada direto na Central de Mensagens da cliente!',
                               );
                             })
                             .catch((err) => {
-                              setDetailError(
+                              const msg =
                                 err instanceof Error
                                   ? err.message
-                                  : 'Não foi possível enviar no Portal da Cliente.',
-                              );
+                                  : 'Não foi possível enviar no Portal da Cliente.';
+                              setDetailError(msg);
+                              toast.error(msg);
                             })
                             .finally(() => {
                               setSendingPortalMessage(false);
@@ -1263,7 +1564,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                               openExternalMessengerLink(
                                 resolveInstagramDirectHref(undefined, 'inbox'),
                               );
-                              setPortalMessageNotice(
+                              toast.info(
                                 `Mensagem copiada! Abrindo Instagram Direct (@${STUDIO_OFFICIAL_INSTAGRAM_HANDLE}).`,
                               );
                             }}
@@ -1276,6 +1577,407 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
                       </div>
                     ))}
                   </div>
+                </div>
+              ) : (
+                /* ABA 5: SEGURANÇA / MODERAÇÃO (BLOQUEAR, DESBLOQUEAR, BANIR E EXCLUIR) */
+                <div
+                  data-testid="crm-security-tab-panel"
+                  className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 pr-0.5"
+                >
+                  {/* Status atual da conta */}
+                  {(() => {
+                    const status =
+                      detail?.client.accountStatus ??
+                      selectedClient.accountStatus ??
+                      'active';
+                    const blockedUntil =
+                      detail?.client.blockedUntil ??
+                      selectedClient.blockedUntil ??
+                      null;
+                    const blockedClause =
+                      detail?.client.blockedClauseCode ??
+                      selectedClient.blockedClauseCode ??
+                      null;
+                    const blockedNote =
+                      detail?.client.blockedReasonNote ??
+                      selectedClient.blockedReasonNote ??
+                      null;
+                    const isBlocked =
+                      status === 'blocked_temporary' ||
+                      status === 'blocked_indefinite';
+
+                    return (
+                      <>
+                        <div
+                          className={`rounded-xl border p-3.5 ${
+                            isBlocked
+                              ? 'border-red-400/50 bg-red-950/25'
+                              : 'border-emerald-500/40 bg-emerald-950/20'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {isBlocked ? (
+                                <ShieldOff
+                                  size={16}
+                                  className="text-red-300"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ShieldCheck
+                                  size={16}
+                                  className="text-emerald-300"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div>
+                                <p className="text-xs font-semibold text-mq-white">
+                                  {status === 'blocked_temporary'
+                                    ? 'Conta bloqueada temporariamente'
+                                    : status === 'blocked_indefinite'
+                                      ? 'Conta bloqueada por tempo indeterminado'
+                                      : 'Conta ativa e regular'}
+                                </p>
+                                {status === 'blocked_temporary' && blockedUntil && (
+                                  <p className="text-[11px] text-amber-200">
+                                    Liberação automática prevista:{' '}
+                                    <span className="font-mono tabular-nums">
+                                      {formatIsoManaus(blockedUntil)}
+                                    </span>
+                                  </p>
+                                )}
+                                {blockedClause && (
+                                  <p className="mt-0.5 text-[11px] text-mq-muted">
+                                    Cláusula registrada:{' '}
+                                    <strong className="text-mq-gold">
+                                      {blockedClause}
+                                    </strong>
+                                    {blockedNote ? ` — ${blockedNote}` : ''}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {isBlocked && (
+                              <button
+                                type="button"
+                                data-testid="crm-unblock-client-btn"
+                                disabled={moderationBusy}
+                                onClick={() => {
+                                  void handleUnblockClient();
+                                }}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                              >
+                                <CheckCircle2 size={14} aria-hidden="true" />
+                                <span>
+                                  {moderationBusy
+                                    ? 'Desbloqueando...'
+                                    : 'Desbloquear cliente'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Bloqueio Temporário ou Indeterminado */}
+                        <div className="space-y-3 rounded-xl border border-mq-gold/45 bg-mq-black p-3.5">
+                          <div className="flex items-center gap-2">
+                            <ShieldAlert
+                              size={15}
+                              className="text-mq-gold"
+                              aria-hidden="true"
+                            />
+                            <h3 className="text-xs font-semibold uppercase tracking-wide text-mq-gold">
+                              Bloquear Acesso da Cliente
+                            </h3>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+                            <button
+                              type="button"
+                              data-testid="crm-block-type-temporary"
+                              onClick={() => setBlockType('temporary')}
+                              className={`min-h-[34px] rounded-md text-xs font-semibold transition-colors ${
+                                blockType === 'temporary'
+                                  ? 'bg-mq-gold text-mq-black'
+                                  : 'text-mq-muted hover:text-mq-white'
+                              }`}
+                            >
+                              Temporário (em dias)
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="crm-block-type-indefinite"
+                              onClick={() => setBlockType('indefinite')}
+                              className={`min-h-[34px] rounded-md text-xs font-semibold transition-colors ${
+                                blockType === 'indefinite'
+                                  ? 'bg-amber-400 text-mq-black'
+                                  : 'text-mq-muted hover:text-mq-white'
+                              }`}
+                            >
+                              Indeterminado
+                            </button>
+                          </div>
+
+                          {blockType === 'temporary' && (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div>
+                                <label
+                                  htmlFor="crm-block-days"
+                                  className="block text-[11px] font-medium text-mq-white"
+                                >
+                                  Duração do bloqueio (dias)
+                                </label>
+                                <input
+                                  id="crm-block-days"
+                                  data-testid="crm-block-days-input"
+                                  type="number"
+                                  min={1}
+                                  max={365}
+                                  value={blockDays}
+                                  onChange={(e) =>
+                                    setBlockDays(
+                                      Math.max(
+                                        1,
+                                        Math.min(365, Number(e.target.value) || 1),
+                                      ),
+                                    )
+                                  }
+                                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none tabular-nums"
+                                />
+                              </div>
+                              <div className="flex flex-col justify-center rounded-lg border border-mq-gold/30 bg-mq-charcoal px-3 py-2">
+                                <span className="text-[10px] text-mq-muted">
+                                  Liberação automática prevista
+                                </span>
+                                <span
+                                  data-testid="crm-block-release-preview"
+                                  className="mt-0.5 font-mono text-xs font-semibold text-mq-gold tabular-nums"
+                                >
+                                  {formatManausReleaseDate(blockDays)}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          <div>
+                            <label
+                              htmlFor="crm-block-clause"
+                              className="block text-[11px] font-medium text-mq-white"
+                            >
+                              Cláusula da Política de Privacidade violada
+                            </label>
+                            <select
+                              id="crm-block-clause"
+                              data-testid="crm-block-clause-select"
+                              value={blockClauseCode}
+                              onChange={(e) => setBlockClauseCode(e.target.value)}
+                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                            >
+                              {policyClauses.map((clause) => (
+                                <option
+                                  key={clause.clauseCode}
+                                  value={clause.clauseCode}
+                                >
+                                  {clause.clauseCode} — {clause.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="crm-block-note"
+                              className="block text-[11px] font-medium text-mq-white"
+                            >
+                              Observação interna (opcional)
+                            </label>
+                            <textarea
+                              id="crm-block-note"
+                              rows={2}
+                              maxLength={400}
+                              value={blockReasonNote}
+                              onChange={(e) => setBlockReasonNote(e.target.value)}
+                              placeholder="Descreva brevemente o ocorrido para registro administrativo..."
+                              className="mt-1 w-full resize-none rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              data-testid="crm-confirm-block-btn"
+                              disabled={moderationBusy}
+                              onClick={() => {
+                                void handleBlockClientSubmit();
+                              }}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-400 px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <ShieldOff size={14} aria-hidden="true" />
+                              <span>
+                                {moderationBusy
+                                  ? 'Aplicando bloqueio...'
+                                  : blockType === 'temporary'
+                                    ? `Bloquear por ${blockDays} dia(s)`
+                                    : 'Bloquear por tempo indeterminado'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Banimento Permanente e Exclusão Definitiva LGPD */}
+                        <div className="space-y-2.5 rounded-xl border border-red-500/45 bg-red-950/20 p-3.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-xs font-semibold uppercase tracking-wide text-red-300">
+                                Banir e Excluir Conta Definitivamente
+                              </h3>
+                              <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
+                                Apaga permanentemente os dados pessoais (nome, e-mail,
+                                CPF, telefone e mensagens), preserva histórico
+                                operacional anonimizado em Arquivos (LGPD) e impede
+                                novo cadastro com as mesmas credenciais via hash
+                                criptográfico SHA-256.
+                              </p>
+                            </div>
+                          </div>
+
+                          {banModalStep === 0 ? (
+                            <button
+                              type="button"
+                              data-testid="crm-open-ban-step1-btn"
+                              disabled={moderationBusy}
+                              onClick={() => {
+                                setBanModalStep(1);
+                                setBanConfirmChecked(false);
+                              }}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-400/60 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/70"
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                              <span>Iniciar banimento definitivo</span>
+                            </button>
+                          ) : banModalStep === 1 ? (
+                            <div className="space-y-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
+                              <p className="text-[11px] font-semibold text-red-300">
+                                Etapa 1 de 2 · Informe a cláusula violada
+                              </p>
+                              <div>
+                                <label
+                                  htmlFor="crm-ban-clause"
+                                  className="block text-[11px] font-medium text-mq-white"
+                                >
+                                  Cláusula violada (obrigatória)
+                                </label>
+                                <select
+                                  id="crm-ban-clause"
+                                  data-testid="crm-ban-clause-select"
+                                  value={banClauseCode}
+                                  onChange={(e) => setBanClauseCode(e.target.value)}
+                                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-red-400 focus:outline-none"
+                                >
+                                  {policyClauses.map((clause) => (
+                                    <option
+                                      key={clause.clauseCode}
+                                      value={clause.clauseCode}
+                                    >
+                                      {clause.clauseCode} — {clause.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label
+                                  htmlFor="crm-ban-note"
+                                  className="block text-[11px] font-medium text-mq-white"
+                                >
+                                  Registro administrativo (opcional)
+                                </label>
+                                <textarea
+                                  id="crm-ban-note"
+                                  rows={2}
+                                  maxLength={400}
+                                  value={banReasonNote}
+                                  onChange={(e) => setBanReasonNote(e.target.value)}
+                                  placeholder="Detalhes internos para auditoria do banimento..."
+                                  className="mt-1 w-full resize-none rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-red-400 focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setBanModalStep(0)}
+                                  className="inline-flex h-9 items-center rounded-lg border border-mq-border px-3 text-xs text-mq-muted hover:text-mq-white"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="crm-ban-next-step2-btn"
+                                  onClick={() => setBanModalStep(2)}
+                                  className="inline-flex h-9 items-center rounded-lg bg-red-600 px-3.5 text-xs font-semibold text-white hover:opacity-90"
+                                >
+                                  Avançar para confirmação
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5 rounded-lg border border-red-400/60 bg-mq-black p-3">
+                              <p className="text-[11px] font-semibold text-red-300">
+                                Etapa 2 de 2 · Confirmação irreversível ({banClauseCode})
+                              </p>
+                              <p className="text-xs leading-relaxed text-mq-white/90">
+                                Todos os dados identificáveis de{' '}
+                                <strong>{selectedClient.fullName}</strong> serão
+                                excluídos permanentemente (LGPD), e o e-mail/CPF/telefone
+                                ficarão impedidos de criar nova conta via hash SHA-256.
+                              </p>
+                              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-red-400/40 bg-red-950/30 p-2.5 text-xs text-mq-white">
+                                <input
+                                  type="checkbox"
+                                  data-testid="crm-ban-confirm-checkbox"
+                                  checked={banConfirmChecked}
+                                  onChange={(e) =>
+                                    setBanConfirmChecked(e.target.checked)
+                                  }
+                                  className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
+                                />
+                                <span>
+                                  Confirmo o banimento permanente e a exclusão definitiva
+                                  dos dados pessoais desta conta.
+                                </span>
+                              </label>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={moderationBusy}
+                                  onClick={() => setBanModalStep(1)}
+                                  className="inline-flex h-9 items-center rounded-lg border border-mq-border px-3 text-xs text-mq-muted hover:text-mq-white"
+                                >
+                                  Voltar
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="crm-confirm-ban-final-btn"
+                                  disabled={moderationBusy || !banConfirmChecked}
+                                  onClick={() => {
+                                    void handleBanAndEraseClient();
+                                  }}
+                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-bold text-white hover:opacity-90 disabled:opacity-45"
+                                >
+                                  <Trash2 size={13} aria-hidden="true" />
+                                  <span>
+                                    {moderationBusy
+                                      ? 'Banindo e apagando...'
+                                      : 'Confirmar Banimento e Exclusão'}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -1290,7 +1992,7 @@ export function AdminCrmView({ sessionToken = null }: AdminCrmViewProps) {
         onChanged={(nextList, feedbackMessage) => {
           setPreRegisteredClients(nextList);
           if (feedbackMessage) {
-            setCrmNotice(feedbackMessage);
+            toast.success(feedbackMessage);
           }
           void loadCrm(true);
         }}

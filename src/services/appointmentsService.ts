@@ -1541,13 +1541,15 @@ export async function fetchAdminAppointments(
 
       return {
         appointments: (data.appointments ?? []).map(mapAppointment),
-        clients: (data.clients ?? []).map((c) => ({
-          id: c.id,
-          fullName: c.full_name,
-          email: c.email,
-          phone: c.phone,
-          role: c.role,
-        })),
+        clients: (data.clients ?? [])
+          .filter((c) => String(c.role ?? '').toLowerCase() === 'client')
+          .map((c) => ({
+            id: c.id,
+            fullName: c.full_name,
+            email: c.email,
+            phone: c.phone,
+            role: c.role,
+          })),
         preRegisteredClients: (data.preRegisteredClients ?? []).map(
           mapPreRegisteredClient,
         ),

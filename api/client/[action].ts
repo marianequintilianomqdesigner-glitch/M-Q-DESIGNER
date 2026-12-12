@@ -79,11 +79,19 @@ interface SignupBody {
   email?: string;
   password?: string;
   termsVersionId?: string | null;
+  lgpdAccepted?: boolean;
+  privacyAccepted?: boolean;
+  lgpdDocumentId?: string | null;
+  privacyDocumentId?: string | null;
 }
 
 interface RecordConsentBody {
   termsVersionId?: string | null;
   consentGiven?: boolean;
+  lgpdAccepted?: boolean;
+  privacyAccepted?: boolean;
+  lgpdDocumentId?: string | null;
+  privacyDocumentId?: string | null;
 }
 
 const UUID_PATTERN =
@@ -412,6 +420,32 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const normalizedCpf = formatCpf(stripDigits(rawCpf));
   const normalizedPhone = formatPhone(rawPhone);
 
+  // Guarda inteligente de identidade (banidos, bloqueados ou já cadastrados)
+  const { data: identityCheckRaw } = await supabaseAdmin.rpc(
+    'check_identity_access',
+    {
+      p_mode: 'signup',
+      p_email: email,
+      p_cpf: normalizedCpf,
+      p_phone: normalizedPhone,
+    },
+  );
+  const identityCheck = toEnginePayload(identityCheckRaw);
+  if (identityCheck.allowed === false) {
+    const status = String(identityCheck.status ?? 'already_exists');
+    const httpCode = status === 'already_exists' ? 409 : 403;
+    res.status(httpCode).json({
+      error:
+        status === 'banned'
+          ? 'Não é possível realizar cadastro com os dados informados.'
+          : status === 'blocked_temporary' || status === 'blocked_indefinite'
+            ? 'Estes dados possuem uma conta com restrição ativa.'
+            : 'Já existe uma conta cadastrada com este e-mail, CPF ou telefone.',
+      restriction: identityCheck,
+    });
+    return;
+  }
+
   const { data: cpfOwner } = await supabaseAdmin
     .from('profiles')
     .select('id')
@@ -509,14 +543,46 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     termsVersionId = currentTerms?.id ?? null;
   }
 
+  const ipHashValue = hashClientIp(extractRequestIp(req.headers ?? {}));
+  const { data: legalDocs } = await supabaseAdmin
+    .from('legal_documents')
+    .select('id, doc_type')
+    .eq('is_current', true);
+
+  const lgpdDocId =
+    (typeof body.lgpdDocumentId === 'string' && UUID_PATTERN.test(body.lgpdDocumentId)
+      ? body.lgpdDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'lgpd_terms')?.id ??
+    null;
+  const privacyDocId =
+    (typeof body.privacyDocumentId === 'string' &&
+    UUID_PATTERN.test(body.privacyDocumentId)
+      ? body.privacyDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'privacy_policy')?.id ??
+    null;
+
   const { error: consentError } = await supabaseAdmin
     .from('consent_records')
-    .insert({
-      user_id: userId,
-      terms_version_id: termsVersionId,
-      consent_given: true,
-      ip_hash: hashClientIp(extractRequestIp(req.headers ?? {})),
-    });
+    .insert([
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        doc_type: 'lgpd_terms',
+        legal_document_id: lgpdDocId,
+        consent_given: true,
+        ip_hash: ipHashValue,
+      },
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        doc_type: 'privacy_policy',
+        legal_document_id: privacyDocId,
+        consent_given: true,
+        ip_hash: ipHashValue,
+      },
+    ]);
 
   await supabaseAdmin.from('audit_logs').insert({
     user_id: userId,

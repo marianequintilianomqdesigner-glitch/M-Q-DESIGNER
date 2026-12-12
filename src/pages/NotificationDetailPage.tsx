@@ -11,11 +11,13 @@ import {
   Clock,
   ClockAlert,
   MessageCircle,
+  MessageSquare,
   Package,
   ReceiptText,
   ShieldAlert,
   Sparkles,
   Star,
+  UserCheck,
   Wallet,
   XCircle,
 } from 'lucide-react';
@@ -55,6 +57,7 @@ export interface NotificationDetailPageProps {
   readonly onBack: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onOpenConversation?: (conversationId?: string | null) => void;
 }
 
 function asObj(value: unknown): Record<string, unknown> {
@@ -122,6 +125,14 @@ function parsePaymentStatus(raw: string | null): PaymentStatus {
 
 function renderKindHeroIcon(kind: NotificationDetailKind) {
   switch (kind) {
+    case 'direct_message':
+      return <MessageSquare size={20} className="text-mq-gold" aria-hidden="true" />;
+    case 'account_moderation':
+      return <ShieldAlert size={20} className="text-amber-300" aria-hidden="true" />;
+    case 'preregistration':
+      return <UserCheck size={20} className="text-emerald-300" aria-hidden="true" />;
+    case 'pendency':
+      return <ClockAlert size={20} className="text-amber-300" aria-hidden="true" />;
     case 'new_booking':
       return <CalendarCheck size={20} className="text-emerald-300" aria-hidden="true" />;
     case 'cancellation':
@@ -173,6 +184,7 @@ export function NotificationDetailPage({
   onBack,
   onNavigateSlot,
   onOpenArchiveRecord,
+  onOpenConversation,
 }: NotificationDetailPageProps) {
   const [detail, setDetail] = useState<NotificationDetailResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -974,6 +986,128 @@ export function NotificationDetailPage({
                 </div>
               )}
 
+              {/* 8B. Mensagem Direta */}
+              {kind === 'direct_message' && (
+                <div className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Remetente"
+                      value={
+                        readStr(sources, 'sender_name', 'client_name', 'full_name') ??
+                        (isStaff ? 'Cliente' : 'Equipe Mariane Quintiliano')
+                      }
+                    />
+                    <DetailTile
+                      label="Canal"
+                      value="Central de Mensagens"
+                      gold
+                    />
+                  </div>
+                  {(readStr(sources, 'message_preview', 'content') ||
+                    notification.message) && (
+                    <div className="mt-3 rounded-lg border border-mq-border bg-mq-black p-3.5 text-sm leading-relaxed text-mq-white/95">
+                      {readStr(sources, 'message_preview', 'content') ??
+                        notification.message}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 8C. Segurança e Moderação de Conta */}
+              {kind === 'account_moderation' && (
+                <div className="rounded-xl border border-amber-400/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name', 'anonymized_label') ??
+                        'Conta de cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="Cláusula da Política"
+                      value={
+                        readStr(sources, 'clause_code', 'violated_clause_code') ??
+                        'Política de Privacidade'
+                      }
+                      mono
+                      gold
+                    />
+                    {readStr(sources, 'blocked_until') && (
+                      <DetailTile
+                        label="Liberação prevista"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'blocked_until'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'clause_title', 'reason') && (
+                      <DetailTile
+                        label="Motivo registrado"
+                        value={readStr(sources, 'clause_title', 'reason')!}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 8D. Pré-Cadastro Concluído */}
+              {kind === 'preregistration' && (
+                <div className="rounded-xl border border-emerald-400/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente cadastrada"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                      gold
+                    />
+                    <DetailTile
+                      label="Situação"
+                      value="Pré-cadastro migrado para conta oficial"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* 8E. Pendências (Serviço ou Pagamento Posterior) */}
+              {kind === 'pendency' && (
+                <div className="rounded-xl border border-amber-400/50 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="Serviço"
+                      value={
+                        readStr(sources, 'service_name', 'service_snapshot_name') ??
+                        'Atendimento'
+                      }
+                    />
+                    {readNum(sources, 'amount', 'remaining_amount', 'total_price') !==
+                      null && (
+                      <DetailTile
+                        label="Valor pendente"
+                        value={formatPriceBRL(
+                          readNum(
+                            sources,
+                            'amount',
+                            'remaining_amount',
+                            'total_price',
+                          )!,
+                        )}
+                        mono
+                        gold
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* 9. Geral / Convite / Segurança / Informações Complementares traduzidas */}
               {extraHumanEntries.length > 0 && (
                 <div className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5">
@@ -1002,6 +1136,49 @@ export function NotificationDetailPage({
       {notification && !loading && (
         <footer className="shrink-0 border-t border-mq-border bg-mq-charcoal px-3 py-3 sm:px-5">
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-end gap-2">
+            {/* Ação: Abrir Conversa */}
+            {(kind === 'direct_message' ||
+              actionsSet.has('open_conversation') ||
+              Boolean(readStr(sources, 'conversation_id'))) && (
+              <button
+                type="button"
+                data-testid="notification-open-conversation-btn"
+                onClick={() => {
+                  const convId = readStr(sources, 'conversation_id');
+                  if (onOpenConversation) {
+                    onOpenConversation(convId);
+                  } else {
+                    onNavigateSlot('mensagens');
+                  }
+                }}
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+              >
+                <MessageSquare size={15} aria-hidden="true" />
+                <span>Abrir Conversa</span>
+              </button>
+            )}
+
+            {/* Ação: Resolver Pendência (Admin) */}
+            {isStaff &&
+              (kind === 'pendency' || actionsSet.has('resolve_pendency')) && (
+                <button
+                  type="button"
+                  data-testid="notification-resolve-pendency-btn"
+                  onClick={() => {
+                    const pendencyId = readStr(sources, 'pendency_id');
+                    window.dispatchEvent(
+                      new CustomEvent('mq:open-pendency-modal', {
+                        detail: { pendencyId },
+                      }),
+                    );
+                  }}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+                >
+                  <ClockAlert size={15} aria-hidden="true" />
+                  <span>Resolver Pendência</span>
+                </button>
+              )}
+
             {/* Ação: Abrir Recibo em Imagem (PNG) */}
             {receiptCandidate && (
               <button
