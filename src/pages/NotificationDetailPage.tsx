@@ -125,6 +125,8 @@ function parsePaymentStatus(raw: string | null): PaymentStatus {
 
 function renderKindHeroIcon(kind: NotificationDetailKind) {
   switch (kind) {
+    case 'whatsapp_login_code':
+      return <MessageCircle size={20} className="text-emerald-300" aria-hidden="true" />;
     case 'direct_message':
       return <MessageSquare size={20} className="text-mq-gold" aria-hidden="true" />;
     case 'account_moderation':
@@ -381,6 +383,14 @@ export function NotificationDetailPage({
             'archive_reason',
             'total_appointments',
             'total_financial',
+            'otp_code',
+            'request_ref',
+            'expires_at',
+            'expires_in_minutes',
+            'whatsapp_dispatch_url',
+            'whatsapp_message',
+            'client_phone',
+            'client_email',
           ];
     return formatPayloadEntries(notification.metadata, skipForStructured);
   }, [kind, notification]);
@@ -396,14 +406,33 @@ export function NotificationDetailPage({
   );
 
   const whatsappHref = useMemo(() => {
-    if (!isStaff || !clientPhoneForWhatsapp || !notification) return null;
+    if (!isStaff || !notification) return null;
+    const directDispatchUrl = readStr(sources, 'whatsapp_dispatch_url');
+    if (
+      kind === 'whatsapp_login_code' &&
+      directDispatchUrl &&
+      directDispatchUrl.startsWith('https://wa.me/')
+    ) {
+      return directDispatchUrl;
+    }
+    if (!clientPhoneForWhatsapp) return null;
     const clientName =
       readStr(sources, 'client_name', 'full_name', 'first_name') ?? 'cliente';
+    if (kind === 'whatsapp_login_code') {
+      const otpCodeMeta = readStr(sources, 'otp_code');
+      const requestRefMeta = readStr(sources, 'request_ref');
+      if (otpCodeMeta) {
+        return buildWhatsappUrl(
+          clientPhoneForWhatsapp,
+          `Olá, ${clientName}! Seu código de confirmação de login no app Mariane Quintiliano — Nail Designer é: *${otpCodeMeta}*${requestRefMeta ? ` (Ref. ${requestRefMeta})` : ''}. Válido por 10 minutos.`,
+        );
+      }
+    }
     return buildWhatsappUrl(
       clientPhoneForWhatsapp,
       `Olá ${clientName}, sobre a atualização "${notification.title}" no estúdio Mariane Quintiliano — Nail Designer.`,
     );
-  }, [clientPhoneForWhatsapp, isStaff, notification, sources]);
+  }, [clientPhoneForWhatsapp, isStaff, kind, notification, sources]);
 
   const archiveTargetId = useMemo(
     () =>
@@ -1108,6 +1137,64 @@ export function NotificationDetailPage({
                 </div>
               )}
 
+              {/* 8F. Código de Confirmação de Login via WhatsApp Business (Admin) */}
+              {isStaff && kind === 'whatsapp_login_code' && (
+                <div className="rounded-xl border border-emerald-500/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-300">
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>Confirmação de Login — WhatsApp Business</span>
+                    </h2>
+                    {readStr(sources, 'request_ref') && (
+                      <span className="font-mono text-xs font-semibold text-mq-gold">
+                        {readStr(sources, 'request_ref')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="WhatsApp cadastrado"
+                      value={
+                        readStr(sources, 'client_phone', 'phone') ??
+                        'Não informado'
+                      }
+                      mono
+                    />
+                    {readStr(sources, 'otp_code') && (
+                      <DetailTile
+                        label="Código de confirmação (6 dígitos)"
+                        value={readStr(sources, 'otp_code')!}
+                        mono
+                        gold
+                      />
+                    )}
+                    {readStr(sources, 'expires_at') && (
+                      <DetailTile
+                        label="Validade do código"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'expires_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                  </div>
+                  <p className="mt-3 text-xs leading-relaxed text-mq-muted">
+                    Toque em{' '}
+                    <strong className="text-emerald-300">
+                      Enviar código no WhatsApp Business
+                    </strong>{' '}
+                    abaixo para encaminhar a mensagem pronta diretamente para o
+                    WhatsApp da cliente.
+                  </p>
+                </div>
+              )}
+
               {/* 9. Geral / Convite / Segurança / Informações Complementares traduzidas */}
               {extraHumanEntries.length > 0 && (
                 <div className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5">
@@ -1266,7 +1353,7 @@ export function NotificationDetailPage({
                 </button>
               )}
 
-            {/* Ação: Avisar no WhatsApp (Admin com telefone) */}
+            {/* Ação: Avisar / Enviar Código no WhatsApp Business (Admin com telefone) */}
             {whatsappHref && (
               <a
                 href={whatsappHref}
@@ -1275,7 +1362,11 @@ export function NotificationDetailPage({
                 className="inline-flex h-10 items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-950/50 px-4 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-900/60"
               >
                 <MessageCircle size={15} aria-hidden="true" />
-                <span>Avisar no WhatsApp</span>
+                <span>
+                  {kind === 'whatsapp_login_code'
+                    ? 'Enviar código no WhatsApp Business'
+                    : 'Avisar no WhatsApp'}
+                </span>
               </a>
             )}
           </div>

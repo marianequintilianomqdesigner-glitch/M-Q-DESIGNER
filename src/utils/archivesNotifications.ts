@@ -29,6 +29,7 @@ export type NotificationDetailKind =
   | 'account_moderation'
   | 'preregistration'
   | 'pendency'
+  | 'whatsapp_login_code'
   | 'general';
 
 export interface ArchiveCategoryMeta {
@@ -240,6 +241,9 @@ export function classifyNotificationDetailKind(
   const evt = (eventType || '').toLowerCase();
   const cat = (category || '').toLowerCase();
 
+  if (evt.includes('whatsapp_login_code')) {
+    return 'whatsapp_login_code';
+  }
   if (
     evt.includes('direct_message') ||
     evt.includes('message_received') ||
@@ -501,6 +505,8 @@ export function getNotificationCategoryLabel(
 ): string {
   const kind = classifyNotificationDetailKind(eventType, category);
   switch (kind) {
+    case 'whatsapp_login_code':
+      return 'Código de Login (WhatsApp)';
     case 'direct_message':
       return 'Mensagem Direta';
     case 'account_moderation':
