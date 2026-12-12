@@ -411,17 +411,18 @@ export async function listMyConversations(options: {
   if (isPreviewEnvironment(client, sessionToken)) {
     const scope = roleHint;
     const mapped: DirectConversationSummary[] = previewConversationsStore
-      .map((conv) => {
+      .flatMap((conv): DirectConversationSummary[] => {
         const visibleMsgs = conv.messages.filter((m) =>
           scope === 'staff' ? !m.deletedForAdmin : !m.deletedForClient,
         );
+        if (visibleMsgs.length === 0) return [];
         const last = visibleMsgs[visibleMsgs.length - 1];
         const unread = visibleMsgs.filter((m) =>
           scope === 'staff'
             ? m.senderRole === 'client' && !m.isReadByRecipient
             : m.senderRole === 'admin' && !m.isReadByRecipient,
         ).length;
-        return {
+        const summary: DirectConversationSummary = {
           id: conv.id,
           clientId: conv.clientId,
           adminId: conv.adminId,
@@ -433,8 +434,10 @@ export async function listMyConversations(options: {
           lastMessageAt: last?.createdAt ?? null,
           unreadCount: unread,
         };
-      })
-      .filter((c) => !q || c.counterpartName.toLowerCase().includes(q));
+        return !q || summary.counterpartName.toLowerCase().includes(q)
+          ? [summary]
+          : [];
+      });
 
     const preRegs =
       scope === 'staff'
@@ -473,7 +476,7 @@ export async function listMyConversations(options: {
     }
     const scope = payload.scope === 'staff' ? 'staff' : 'client';
     const rawItems = Array.isArray(payload.items) ? payload.items : [];
-    const items: DirectConversationSummary[] = rawItems.map((raw) => {
+    const mappedItems: DirectConversationSummary[] = rawItems.map((raw) => {
       const row = asObj(raw);
       return {
         id: String(row.id ?? ''),
@@ -494,6 +497,48 @@ export async function listMyConversations(options: {
         unreadCount: Number(row.unread_count ?? 0) || 0,
       };
     });
+
+    // Filtra conversas cujas mensagens foram totalmente excluídas para este lado
+    // e sincroniza a prévia com a última mensagem ainda visível (consistente em todos os dispositivos).
+    let items = mappedItems;
+    const convIds = mappedItems.map((c) => c.id).filter(Boolean);
+    if (convIds.length > 0) {
+      const deletedCol =
+        scope === 'staff' ? 'deleted_for_admin_at' : 'deleted_for_client_at';
+      const { data: visibleRows, error: visibleErr } = await client
+        .from('direct_messages')
+        .select('conversation_id, content, created_at')
+        .in('conversation_id', convIds)
+        .is(deletedCol, null)
+        .order('created_at', { ascending: false });
+
+      if (!visibleErr && Array.isArray(visibleRows)) {
+        const latestVisible = new Map<
+          string,
+          { content: string; createdAt: string }
+        >();
+        for (const row of visibleRows) {
+          if (!latestVisible.has(row.conversation_id)) {
+            latestVisible.set(row.conversation_id, {
+              content: String(row.content ?? '').slice(0, 140),
+              createdAt: String(row.created_at ?? ''),
+            });
+          }
+        }
+        items = mappedItems
+          .filter((item) => latestVisible.has(item.id))
+          .map((item) => {
+            const latest = latestVisible.get(item.id);
+            return latest
+              ? {
+                  ...item,
+                  lastMessagePreview: latest.content,
+                  lastMessageAt: latest.createdAt || item.lastMessageAt,
+                }
+              : item;
+          });
+      }
+    }
 
     const rawPre = Array.isArray(payload.pre_registered_clients)
       ? payload.pre_registered_clients
@@ -928,19 +973,67 @@ export async function deleteMessageForMe(
     const { data, error } = await client.rpc('delete_message_for_me', {
       p_message_id: messageId,
     });
+    const payload = asObj(data);
+    if (!error && payload.ok !== false) {
+      emitDirectMessagesUpdated();
+      return;
+    }
+    // Se a RPC recusar (ex.: mensagem recebida do outro lado), usa o endpoint autenticado
+    // correspondente para ocultar unilateralmente sem apagar para a outra parte.
+    if (roleHint === 'client') {
+      const { data: sessionData } = await client.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (accessToken) {
+        const res = await fetch('/api/client/direct-messages', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            operation: 'delete-message-for-me',
+            messageId,
+          }),
+        });
+        const body = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(res);
+        if (res.ok && body?.ok) {
+          emitDirectMessagesUpdated();
+          return;
+        }
+        throw new Error(
+          extractApiErrorMessage(body, 'Não foi possível excluir a mensagem.'),
+        );
+      }
+    } else if (roleHint === 'staff') {
+      const headers = await buildAuthenticatedHeaders(sessionToken, true);
+      const res = await fetch('/api/admin/services', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          action: 'delete-direct-message-for-me',
+          messageId,
+        }),
+      });
+      const body = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(res);
+      if (res.ok && body?.ok) {
+        emitDirectMessagesUpdated();
+        return;
+      }
+      throw new Error(
+        extractApiErrorMessage(body, 'Não foi possível excluir a mensagem.'),
+      );
+    }
+
     if (error) {
       throw new Error(
         translateSupabaseError(error, 'Não foi possível excluir a mensagem.'),
       );
     }
-    const payload = asObj(data);
-    if (payload.ok === false) {
-      throw new Error(
-        String(payload.message ?? 'Não foi possível excluir a mensagem.'),
-      );
-    }
-    emitDirectMessagesUpdated();
-    return;
+    throw new Error(
+      String(payload.message ?? 'Não foi possível excluir a mensagem.'),
+    );
   }
 
   if (roleHint === 'staff') {
@@ -962,6 +1055,80 @@ export async function deleteMessageForMe(
     }
     emitDirectMessagesUpdated();
   }
+}
+
+export async function deleteConversationForMe(
+  conversationId: string,
+  options: {
+    readonly roleHint?: 'staff' | 'client';
+    readonly sessionToken?: string | null;
+  } = {},
+): Promise<void> {
+  const { roleHint = 'client', sessionToken = null } = options;
+  const client = await resolveActiveSupabase();
+
+  if (isPreviewEnvironment(client, sessionToken)) {
+    const conv = previewConversationsStore.find((c) => c.id === conversationId);
+    if (conv) {
+      for (const msg of conv.messages) {
+        if (roleHint === 'staff') msg.deletedForAdmin = true;
+        else msg.deletedForClient = true;
+      }
+    }
+    emitDirectMessagesUpdated();
+    return;
+  }
+
+  if (roleHint === 'staff') {
+    const headers = await buildAuthenticatedHeaders(sessionToken, true);
+    const res = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        action: 'delete-direct-conversation-for-me',
+        conversationId,
+      }),
+    });
+    const body = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(res);
+    if (!res.ok || !body?.ok) {
+      throw new Error(
+        extractApiErrorMessage(body, 'Não foi possível excluir a conversa.'),
+      );
+    }
+    emitDirectMessagesUpdated();
+    return;
+  }
+
+  if (client && (await hasSupabaseUserSession(client))) {
+    const { data: sessionData } = await client.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    if (!accessToken) {
+      throw new Error('Sessão expirada. Faça login novamente.');
+    }
+    const res = await fetch('/api/client/direct-messages', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        operation: 'delete-conversation-for-me',
+        conversationId,
+      }),
+    });
+    const body = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(res);
+    if (!res.ok || !body?.ok) {
+      throw new Error(
+        extractApiErrorMessage(body, 'Não foi possível excluir a conversa.'),
+      );
+    }
+    emitDirectMessagesUpdated();
+    return;
+  }
+
+  throw new Error('Sessão expirada. Faça login novamente.');
 }
 
 export async function generatePreRegistrationLink(

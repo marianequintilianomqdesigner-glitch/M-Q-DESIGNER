@@ -322,39 +322,51 @@ async function handleAdminServices(
       ]);
 
       const convIds = (convs ?? []).map((c) => c.id);
-      const { data: unreadRows } =
+      const { data: visibleMsgRows } =
         convIds.length > 0
           ? await supabaseAdmin
               .from('direct_messages')
-              .select('conversation_id')
+              .select('conversation_id, content, created_at, sender_role, is_read_by_recipient')
               .in('conversation_id', convIds)
-              .eq('sender_role', 'client')
-              .eq('is_read_by_recipient', false)
               .is('deleted_for_admin_at', null)
+              .order('created_at', { ascending: false })
           : { data: [] };
 
       const unreadByConv = new Map<string, number>();
-      for (const row of unreadRows ?? []) {
-        unreadByConv.set(
-          row.conversation_id,
-          (unreadByConv.get(row.conversation_id) ?? 0) + 1,
-        );
+      const latestByConv = new Map<string, { content: string; createdAt: string }>();
+      for (const row of visibleMsgRows ?? []) {
+        if (!latestByConv.has(row.conversation_id)) {
+          latestByConv.set(row.conversation_id, {
+            content: String(row.content ?? '').slice(0, 140),
+            createdAt: String(row.created_at ?? ''),
+          });
+        }
+        if (row.sender_role === 'client' && !row.is_read_by_recipient) {
+          unreadByConv.set(
+            row.conversation_id,
+            (unreadByConv.get(row.conversation_id) ?? 0) + 1,
+          );
+        }
       }
 
       const items = (convs ?? [])
-        .map((c) => ({
-          id: c.id,
-          clientId: c.client_id ?? null,
-          adminId: c.admin_id,
-          counterpartName: c.client_account_deleted
-            ? 'Conta excluída pelo cliente'
-            : c.client_name_snapshot || 'Cliente',
-          clientAccountDeleted: Boolean(c.client_account_deleted),
-          clientDeletedAt: c.client_deleted_at ?? null,
-          lastMessagePreview: c.last_message_preview ?? null,
-          lastMessageAt: c.last_message_at ?? null,
-          unreadCount: unreadByConv.get(c.id) ?? 0,
-        }))
+        .filter((c) => latestByConv.has(c.id))
+        .map((c) => {
+          const latest = latestByConv.get(c.id);
+          return {
+            id: c.id,
+            clientId: c.client_id ?? null,
+            adminId: c.admin_id,
+            counterpartName: c.client_account_deleted
+              ? 'Conta excluída pelo cliente'
+              : c.client_name_snapshot || 'Cliente',
+            clientAccountDeleted: Boolean(c.client_account_deleted),
+            clientDeletedAt: c.client_deleted_at ?? null,
+            lastMessagePreview: latest?.content ?? c.last_message_preview ?? null,
+            lastMessageAt: latest?.createdAt ?? c.last_message_at ?? null,
+            unreadCount: unreadByConv.get(c.id) ?? 0,
+          };
+        })
         .filter(
           (item) =>
             !search ||
@@ -2786,6 +2798,68 @@ async function handleAdminServices(
         return;
       }
       res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (action === 'delete-direct-conversation-for-me') {
+      const conversationId =
+        typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+      if (!isUuid(conversationId)) {
+        res.status(400).json({ error: 'Identificador da conversa inválido.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: conv } = await supabaseAdmin
+        .from('direct_conversations')
+        .select('id, client_account_deleted')
+        .eq('id', conversationId)
+        .maybeSingle();
+
+      if (!conv) {
+        res.status(200).json({ ok: true, deletedConversation: true });
+        return;
+      }
+
+      const { error: hideErr } = await supabaseAdmin
+        .from('direct_messages')
+        .update({
+          deleted_for_admin_at: nowIso,
+          is_read_by_recipient: true,
+          read_at: nowIso,
+        })
+        .eq('conversation_id', conversationId)
+        .is('deleted_for_admin_at', null);
+
+      if (hideErr) {
+        res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
+        return;
+      }
+
+      // Se a conta da cliente já foi excluída ou não restam mensagens visíveis para a cliente,
+      // remove também o cabeçalho vazio da conversa.
+      const { count: remainingForClient } = await supabaseAdmin
+        .from('direct_messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('conversation_id', conversationId)
+        .is('deleted_for_client_at', null);
+
+      if (conv.client_account_deleted || (remainingForClient ?? 0) === 0) {
+        await supabaseAdmin
+          .from('direct_conversations')
+          .delete()
+          .eq('id', conversationId);
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_direct_conversation_deleted_for_me',
+        resource: 'direct_conversations',
+        details: { conversation_id: conversationId },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, conversationId });
       return;
     }
 

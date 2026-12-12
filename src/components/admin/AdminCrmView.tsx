@@ -30,6 +30,8 @@ import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
+import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
+import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
 import {
   createAdminClientNote,
   deleteAdminClientNote,
@@ -186,6 +188,14 @@ export function AdminCrmView({
   const [portalMessageText, setPortalMessageText] = useState<string>('');
   const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
   const [lastConversationId, setLastConversationId] = useState<string | null>(null);
+  const {
+    typingMap: crmTypingMap,
+    notifyTyping: notifyCrmTyping,
+    stopTyping: stopCrmTyping,
+  } = useDirectTypingIndicator({
+    viewerRole: 'admin',
+    senderName: 'Administração',
+  });
 
   // Moderação (Bloquear / Desbloquear / Banir e Excluir)
   const [policyClauses, setPolicyClauses] = useState<
@@ -1401,10 +1411,42 @@ export function AdminCrmView({
                       rows={3}
                       data-testid="crm-portal-message-input"
                       value={portalMessageText}
-                      onChange={(e) => setPortalMessageText(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPortalMessageText(val);
+                        notifyCrmTyping(
+                          {
+                            conversationId: lastConversationId,
+                            clientId: selectedClient.id,
+                            adminId: null,
+                          },
+                          val.trim().length > 0,
+                        );
+                      }}
+                      onBlur={() =>
+                        stopCrmTyping({
+                          conversationId: lastConversationId,
+                          clientId: selectedClient.id,
+                          adminId: null,
+                        })
+                      }
                       placeholder={`Olá, ${selectedClient.fullName.split(' ')[0]}! Passando para agradecer pela confiança e lembrar que seu próximo horário pode ser agendado pelo seu portal.`}
                       className="w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                     />
+                    {findActiveTypingForChat(crmTypingMap, {
+                      conversationId: lastConversationId,
+                      clientId: selectedClient.id,
+                      expectedSenderRole: 'client',
+                    }) && (
+                      <p className="flex items-center gap-1.5 text-[11px] font-medium text-mq-gold">
+                        <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                          <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.2s]" />
+                          <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.1s]" />
+                          <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold" />
+                        </span>
+                        <span>{formatTypingShortLabel('client')}</span>
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {onOpenConversation ? (
                         <button
@@ -1447,6 +1489,11 @@ export function AdminCrmView({
                             );
                             return;
                           }
+                          stopCrmTyping({
+                            conversationId: lastConversationId,
+                            clientId: selectedClient.id,
+                            adminId: null,
+                          });
                           setSendingPortalMessage(true);
                           setDetailError(null);
                           void sendDirectMessage(

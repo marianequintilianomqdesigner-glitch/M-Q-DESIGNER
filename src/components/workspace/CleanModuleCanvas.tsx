@@ -284,6 +284,8 @@ export function CleanModuleCanvas({
       return (
         <AdminMessagesCenter
           sessionToken={adminSessionToken}
+          adminId={user.id}
+          adminName={user.fullName}
           initialConversationId={focusConversationId}
           initialClientId={focusChatClientId}
         />

@@ -16,10 +16,12 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { getSupabaseClient } from '../../lib/supabase';
 import {
+  deleteConversationForMe,
   deleteMessageForMe,
   getConversationMessages,
   listAvailableAdminsForClient,
@@ -31,11 +33,17 @@ import {
   type DirectConversationSummary,
   type DirectMessageItem,
 } from '../../services/directMessagesService';
+import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import {
   DIRECT_MESSAGE_MAX_LENGTH,
   formatMessageBubbleTime,
   hasAtLeastOneLetter,
 } from '../../utils/messaging';
+import {
+  findActiveTypingForChat,
+  formatTypingBubbleText,
+  formatTypingShortLabel,
+} from '../../utils/typingIndicator';
 import { toast } from '../../utils/toastBus';
 import { ClientMessagesReceiptsView } from '../client/ClientMessagesReceiptsView';
 
@@ -74,6 +82,16 @@ export function ClientMessagesCenter({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
+  const [deleteConvTarget, setDeleteConvTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [deletingConversation, setDeletingConversation] = useState(false);
+
+  const { typingMap, notifyTyping, stopTyping } = useDirectTypingIndicator({
+    viewerRole: 'client',
+    senderName: clientName || 'Cliente',
+  });
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -243,9 +261,40 @@ export function ClientMessagesCenter({
   const canSendText =
     hasAtLeastOneLetter(draft) && !sending && Boolean(activeAdmin);
 
+  const activeTypingTarget = useMemo(
+    () => ({
+      conversationId: activeConversationId,
+      clientId,
+      adminId: activeAdmin?.id ?? null,
+    }),
+    [activeConversationId, clientId, activeAdmin?.id],
+  );
+
+  const activeRemoteTyping = useMemo(
+    () =>
+      findActiveTypingForChat(typingMap, {
+        conversationId: activeConversationId,
+        clientId,
+        adminId: activeAdmin?.id ?? null,
+        expectedSenderRole: 'admin',
+      }),
+    [typingMap, activeConversationId, clientId, activeAdmin?.id],
+  );
+
+  useEffect(() => {
+    if (activeRemoteTyping) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeRemoteTyping]);
+
+  useEffect(() => {
+    stopTyping();
+  }, [activeConversationId, activeAdmin?.id, stopTyping]);
+
   const handleSend = async () => {
     if (!canSendText || !activeAdmin) return;
     const content = draft.trim();
+    stopTyping(activeTypingTarget);
     setSending(true);
     try {
       const result = await sendDirectMessage({
@@ -332,6 +381,32 @@ export function ClientMessagesCenter({
       );
     } finally {
       setDeletingMessageId(null);
+    }
+  };
+
+  const handleConfirmDeleteConversation = async () => {
+    if (!deleteConvTarget || deletingConversation) return;
+    const target = deleteConvTarget;
+    setDeletingConversation(true);
+    try {
+      await deleteConversationForMe(target.id, { roleHint: 'client' });
+      setConversations((prev) => prev.filter((c) => c.id !== target.id));
+      if (activeConversationId === target.id) {
+        stopTyping();
+        setActiveConversationId(null);
+        setThread(null);
+        setDraft('');
+      }
+      setDeleteConvTarget(null);
+      toast.info('Conversa excluída por inteiro da sua visualização.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir a conversa.',
+      );
+    } finally {
+      setDeletingConversation(false);
     }
   };
 
@@ -458,41 +533,87 @@ export function ClientMessagesCenter({
                       (c) => c.adminId === admin.id,
                     );
                     const isSelected = activeAdmin?.id === admin.id;
+                    const cardTyping = findActiveTypingForChat(typingMap, {
+                      conversationId: conv?.id ?? null,
+                      clientId,
+                      adminId: admin.id,
+                      expectedSenderRole: 'admin',
+                    });
                     return (
-                      <button
+                      <div
                         key={admin.id}
-                        type="button"
+                        role="group"
                         data-testid={`client-admin-option-${admin.id}`}
-                        onClick={() => selectAdmin(admin)}
-                        className={`flex w-full shrink-0 items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        className={`flex w-full shrink-0 items-center gap-1.5 rounded-xl border pr-1.5 transition-colors ${
                           isSelected
                             ? 'border-mq-gold bg-mq-black'
                             : 'border-mq-border bg-mq-black/55 hover:border-mq-gold/45'
                         }`}
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
-                            <ShieldCheck size={16} aria-hidden="true" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-mq-white">
-                              {admin.fullName}
-                            </p>
-                            <p className="truncate text-[11px] text-mq-muted">
-                              {conv?.lastMessagePreview ||
-                                (admin.role === 'owner'
-                                  ? 'Proprietária · Nail Designer'
-                                  : 'Administração do Estúdio')}
-                            </p>
+                        <button
+                          type="button"
+                          onClick={() => selectAdmin(admin)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-2.5 py-2.5 pr-1 pl-3 text-left"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
+                              <ShieldCheck size={16} aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-mq-white">
+                                {admin.fullName}
+                              </p>
+                              {cardTyping ? (
+                                <p
+                                  data-testid={`client-admin-typing-${admin.id}`}
+                                  className="flex items-center gap-1.5 truncate text-[11px] font-medium text-mq-gold"
+                                >
+                                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.2s]" />
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.1s]" />
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold" />
+                                  </span>
+                                  <span className="truncate">
+                                    {formatTypingShortLabel('admin')}
+                                  </span>
+                                </p>
+                              ) : (
+                                <p className="truncate text-[11px] text-mq-muted">
+                                  {conv?.lastMessagePreview ||
+                                    (admin.role === 'owner'
+                                      ? 'Proprietária · Nail Designer'
+                                      : 'Administração do Estúdio')}
+                                </p>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
-                        {conv && conv.unreadCount > 0 && (
-                          <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 text-[10px] font-bold text-mq-black">
-                            {conv.unreadCount}
-                          </span>
+                          {conv && conv.unreadCount > 0 && (
+                            <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 text-[10px] font-bold text-mq-black">
+                              {conv.unreadCount}
+                            </span>
+                          )}
+                        </button>
+
+                        {conv && (
+                          <button
+                            type="button"
+                            data-testid={`client-delete-conversation-${conv.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteConvTarget({
+                                id: conv.id,
+                                name: admin.fullName,
+                              });
+                            }}
+                            title="Excluir conversa por inteiro"
+                            aria-label={`Excluir conversa com ${admin.fullName}`}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-mq-muted transition-colors hover:bg-red-950/60 hover:text-red-300"
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                          </button>
                         )}
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -519,31 +640,71 @@ export function ClientMessagesCenter({
                 </div>
               ) : (
                 <>
-                  <header className="flex shrink-0 items-center gap-2.5 border-b border-mq-border bg-mq-charcoal px-3.5 py-2.5">
-                    {!isDesktop && admins.length > 1 && (
+                  <header className="flex shrink-0 items-center justify-between gap-2.5 border-b border-mq-border bg-mq-charcoal px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {!isDesktop && admins.length > 1 && (
+                        <button
+                          type="button"
+                          data-testid="client-messages-mobile-back"
+                          onClick={() => setMobileChatOpen(false)}
+                          aria-label="Voltar para escolha de atendimento"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white"
+                        >
+                          <ArrowLeft size={16} aria-hidden="true" />
+                        </button>
+                      )}
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold">
+                        <ShieldCheck size={16} aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <h2 className="truncate text-sm font-semibold text-mq-white">
+                          {activeAdmin.fullName}
+                        </h2>
+                        {activeRemoteTyping ? (
+                          <p
+                            data-testid="client-chat-header-typing"
+                            className="flex items-center gap-1.5 truncate text-[11px] font-medium text-mq-gold"
+                          >
+                            <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                              <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.2s]" />
+                              <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.1s]" />
+                              <span className="h-1 w-1 animate-bounce rounded-full bg-mq-gold" />
+                            </span>
+                            <span>
+                              {formatTypingBubbleText(
+                                'admin',
+                                activeRemoteTyping.senderName || activeAdmin.fullName,
+                              )}
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="truncate text-[11px] text-mq-muted">
+                            {activeAdmin.role === 'owner'
+                              ? 'Proprietária · Chat direto somente texto'
+                              : 'Administração · Chat direto somente texto'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {activeConversationId && (thread?.items.length ?? 0) > 0 && (
                       <button
                         type="button"
-                        data-testid="client-messages-mobile-back"
-                        onClick={() => setMobileChatOpen(false)}
-                        aria-label="Voltar para escolha de atendimento"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white"
+                        data-testid="client-header-delete-conversation-btn"
+                        onClick={() =>
+                          setDeleteConvTarget({
+                            id: activeConversationId,
+                            name: activeAdmin.fullName,
+                          })
+                        }
+                        title="Excluir conversa por inteiro"
+                        aria-label={`Excluir conversa inteira com ${activeAdmin.fullName}`}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-muted transition-colors hover:border-red-400/60 hover:text-red-300"
                       >
-                        <ArrowLeft size={16} aria-hidden="true" />
+                        <Trash2 size={13} aria-hidden="true" />
+                        <span className="hidden sm:inline">Excluir conversa</span>
                       </button>
                     )}
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold">
-                      <ShieldCheck size={16} aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <h2 className="truncate text-sm font-semibold text-mq-white">
-                        {activeAdmin.fullName}
-                      </h2>
-                      <p className="truncate text-[11px] text-mq-muted">
-                        {activeAdmin.role === 'owner'
-                          ? 'Proprietária · Chat direto somente texto'
-                          : 'Administração · Chat direto somente texto'}
-                      </p>
-                    </div>
                   </header>
 
                   <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2.5 p-3.5 sm:p-4">
@@ -630,6 +791,26 @@ export function ClientMessagesCenter({
                         );
                       })
                     )}
+                    {activeRemoteTyping && (
+                      <div
+                        data-testid="client-dm-typing-bubble"
+                        className="flex w-full justify-start"
+                      >
+                        <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-mq-gold/40 bg-mq-charcoal px-3.5 py-2 text-xs text-mq-gold">
+                          <span className="inline-flex items-center gap-1" aria-hidden="true">
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.25s]" />
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-mq-gold [animation-delay:-0.12s]" />
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-mq-gold" />
+                          </span>
+                          <span className="font-medium">
+                            {formatTypingBubbleText(
+                              'admin',
+                              activeRemoteTyping.senderName || activeAdmin.fullName,
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                     <div ref={messagesEndRef} />
                   </div>
 
@@ -646,7 +827,12 @@ export function ClientMessagesCenter({
                         data-testid="client-dm-input"
                         maxLength={DIRECT_MESSAGE_MAX_LENGTH}
                         value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft(val);
+                          notifyTyping(activeTypingTarget, val.trim().length > 0);
+                        }}
+                        onBlur={() => stopTyping(activeTypingTarget)}
                         onKeyDown={handleComposerKeyDown}
                         placeholder="Digite sua mensagem para o estúdio..."
                         className="max-h-28 min-h-[40px] flex-1 resize-none rounded-xl border border-mq-border bg-mq-black px-3 py-2.5 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
@@ -679,6 +865,78 @@ export function ClientMessagesCenter({
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {/* Modal de Confirmação: Excluir conversa por inteiro */}
+      {deleteConvTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="client-delete-conv-title"
+          data-testid="client-delete-conversation-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          onClick={() => {
+            if (!deletingConversation) setDeleteConvTarget(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-red-400/45 bg-mq-charcoal p-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-red-300">
+                <Trash2 size={16} aria-hidden="true" />
+                <h2
+                  id="client-delete-conv-title"
+                  className="font-display text-base font-semibold text-mq-white"
+                >
+                  Excluir conversa por inteiro?
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingConversation}
+                onClick={() => setDeleteConvTarget(null)}
+                aria-label="Cancelar"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:text-mq-white"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-2.5 text-xs leading-relaxed text-mq-muted">
+              Todas as mensagens da conversa com{' '}
+              <strong className="text-mq-white">{deleteConvTarget.name}</strong>{' '}
+              serão removidas de uma só vez da sua visualização. A equipe do estúdio
+              continuará vendo normalmente a própria cópia.
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingConversation}
+                onClick={() => setDeleteConvTarget(null)}
+                className="h-9 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white hover:border-mq-gold/50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="client-confirm-delete-conversation-btn"
+                disabled={deletingConversation}
+                onClick={() => {
+                  void handleConfirmDeleteConversation();
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-3.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {deletingConversation ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Trash2 size={13} aria-hidden="true" />
+                )}
+                <span>{deletingConversation ? 'Excluindo...' : 'Excluir conversa'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

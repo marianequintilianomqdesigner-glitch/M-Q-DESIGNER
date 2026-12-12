@@ -289,6 +289,11 @@ async function handleClientAction(
     return;
   }
 
+  if (action === 'direct-messages') {
+    await handleClientDirectMessages(req, res);
+    return;
+  }
+
   res.status(404).json({ error: 'Ação não encontrada para este recurso.' });
 }
 
@@ -3002,3 +3007,146 @@ async function handleClientPrivacyExport(
     exportData: exportPayload,
   });
 }
+
+async function handleClientDirectMessages(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para gerenciar suas conversas.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço de mensagens indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada. Entre novamente.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const body = readJsonBody<{
+    operation?: string;
+    conversationId?: string;
+    messageId?: string;
+  }>(req);
+  const operation = typeof body.operation === 'string' ? body.operation.trim() : '';
+  const nowIso = new Date().toISOString();
+
+  if (operation === 'delete-conversation-for-me') {
+    const conversationId =
+      typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+    if (!UUID_PATTERN.test(conversationId)) {
+      res.status(400).json({ error: 'Identificador da conversa inválido.' });
+      return;
+    }
+
+    const { data: conv } = await supabaseAdmin
+      .from('direct_conversations')
+      .select('id, client_id')
+      .eq('id', conversationId)
+      .maybeSingle();
+
+    if (!conv) {
+      res.status(200).json({ ok: true, conversationId });
+      return;
+    }
+
+    if (conv.client_id !== userId) {
+      res.status(403).json({ error: 'Você só pode excluir suas próprias conversas.' });
+      return;
+    }
+
+    const { error: hideErr } = await supabaseAdmin
+      .from('direct_messages')
+      .update({
+        deleted_for_client_at: nowIso,
+        is_read_by_recipient: true,
+        read_at: nowIso,
+      })
+      .eq('conversation_id', conversationId)
+      .is('deleted_for_client_at', null);
+
+    if (hideErr) {
+      res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
+      return;
+    }
+
+    const { count: remainingForAdmin } = await supabaseAdmin
+      .from('direct_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('conversation_id', conversationId)
+      .is('deleted_for_admin_at', null);
+
+    if ((remainingForAdmin ?? 0) === 0) {
+      await supabaseAdmin
+        .from('direct_conversations')
+        .delete()
+        .eq('id', conversationId);
+    }
+
+    res.status(200).json({ ok: true, conversationId });
+    return;
+  }
+
+  if (operation === 'delete-message-for-me') {
+    const messageId =
+      typeof body.messageId === 'string' ? body.messageId.trim() : '';
+    if (!UUID_PATTERN.test(messageId)) {
+      res.status(400).json({ error: 'Identificador da mensagem inválido.' });
+      return;
+    }
+
+    const { data: msg } = await supabaseAdmin
+      .from('direct_messages')
+      .select('id, conversation_id')
+      .eq('id', messageId)
+      .maybeSingle();
+
+    if (!msg) {
+      res.status(200).json({ ok: true, messageId });
+      return;
+    }
+
+    const { data: conv } = await supabaseAdmin
+      .from('direct_conversations')
+      .select('id, client_id')
+      .eq('id', msg.conversation_id)
+      .maybeSingle();
+
+    if (!conv || conv.client_id !== userId) {
+      res.status(403).json({ error: 'Você só pode excluir mensagens da sua conversa.' });
+      return;
+    }
+
+    const { error: delErr } = await supabaseAdmin
+      .from('direct_messages')
+      .update({ deleted_for_client_at: nowIso })
+      .eq('id', messageId);
+
+    if (delErr) {
+      res.status(500).json({ error: 'Não foi possível excluir a mensagem.' });
+      return;
+    }
+
+    res.status(200).json({ ok: true, messageId });
+    return;
+  }
+
+  res.status(400).json({ error: 'Operação de mensagem inválida.' });
+}
+
