@@ -18,16 +18,28 @@ import {
   type ClientReviewRecord,
   type LoyaltyProgressSummary,
 } from '../utils/loyaltyPrivacy';
+import {
+  buildPublicClientLoyaltyAndPromotions,
+  type PublicClientPromotion,
+} from '../utils/loyaltyCampaigns';
 import type { AppointmentRecord } from '../utils/scheduling';
 import { fetchClientAppointments } from './appointmentsService';
 import { fetchClientPaidReceipts } from './financeService';
 import { fetchInventory } from './inventoryService';
+import {
+  loadPreviewLoyaltyConfig,
+  loadPreviewPromotions,
+  loadPreviewRedemptions,
+} from './loyaltyAdminService';
 import { fetchAdminReportsData } from './reportsService';
 
 const PREVIEW_REVIEWS_KEY = 'mq:preview:client-reviews:v1';
 
 export interface ClientLoyaltyPayload {
-  readonly progress: LoyaltyProgressSummary;
+  readonly loyaltyAuthorized: boolean;
+  readonly programTitle: string | null;
+  readonly progress: LoyaltyProgressSummary | null;
+  readonly promotions: readonly PublicClientPromotion[];
   readonly reviews: ClientReviewRecord[];
 }
 
@@ -84,7 +96,6 @@ export async function fetchClientLoyaltyAndReviews(
       knownAppointments ?? (await fetchClientAppointments()).appointments;
     const reviews = loadPreviewReviews();
     const completed = apts.filter((a) => a.status === 'completed');
-    // Em modo preview, garante histórico visual de 4 carimbos se houver menos de 2 concluídos
     const previewInputs =
       completed.length >= 2
         ? completed
@@ -109,8 +120,31 @@ export async function fetchClientLoyaltyAndReviews(
               status: 'completed' as const,
             },
           ];
+
+    const config = loadPreviewLoyaltyConfig();
+    const campaigns = loadPreviewPromotions();
+    const redemptions = loadPreviewRedemptions().filter(
+      (r) => r.clientId === 'preview-client-1',
+    );
+    const totalSpent = completed.reduce(
+      (acc, a) => acc + Math.max(0, Number(a.price) || 0),
+      680,
+    );
+
+    const publicPayload = buildPublicClientLoyaltyAndPromotions({
+      config,
+      campaigns,
+      clientId: 'preview-client-1',
+      completedAppointments: previewInputs,
+      totalSpent,
+      redeemedCount: redemptions.length,
+    });
+
     return {
-      progress: computeLoyaltyProgress(previewInputs),
+      loyaltyAuthorized: publicPayload.loyaltyAuthorized,
+      programTitle: publicPayload.programTitle,
+      progress: publicPayload.progress,
+      promotions: publicPayload.promotions,
       reviews,
     };
   }
@@ -123,22 +157,29 @@ export async function fetchClientLoyaltyAndReviews(
   });
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
-    readonly progress?: LoyaltyProgressSummary;
+    readonly loyaltyAuthorized?: boolean;
+    readonly programTitle?: string | null;
+    readonly progress?: LoyaltyProgressSummary | null;
+    readonly promotions?: PublicClientPromotion[];
     readonly reviews?: ClientReviewRecord[];
     readonly error?: unknown;
   }>(response);
 
-  if (!response.ok || !payload?.ok || !payload.progress) {
+  if (!response.ok || !payload?.ok) {
     throw new Error(
       extractApiErrorMessage(
         payload,
-        'Não foi possível carregar seu cartão fidelidade.',
+        'Não foi possível carregar suas informações de benefícios e avaliações.',
       ),
     );
   }
 
+  const authorized = Boolean(payload.loyaltyAuthorized && payload.progress);
   return {
-    progress: payload.progress,
+    loyaltyAuthorized: authorized,
+    programTitle: authorized ? (payload.programTitle ?? 'Cartão Fidelidade Digital') : null,
+    progress: authorized ? (payload.progress ?? null) : null,
+    promotions: Array.isArray(payload.promotions) ? payload.promotions : [],
     reviews: payload.reviews ?? [],
   };
 }

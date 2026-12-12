@@ -63,6 +63,21 @@ const AdminReportsView = lazy(() =>
     default: m.AdminReportsView,
   })),
 );
+const AdminLoyaltyPromotionsView = lazy(() =>
+  import('../admin/AdminLoyaltyPromotionsView').then((m) => ({
+    default: m.AdminLoyaltyPromotionsView,
+  })),
+);
+const AdminReviewsView = lazy(() =>
+  import('../admin/AdminReviewsView').then((m) => ({
+    default: m.AdminReviewsView,
+  })),
+);
+const AdminGoalsView = lazy(() =>
+  import('../admin/AdminGoalsView').then((m) => ({
+    default: m.AdminGoalsView,
+  })),
+);
 const AdminScheduleSettingsManager = lazy(() =>
   import('../admin/AdminScheduleSettingsManager').then((m) => ({
     default: m.AdminScheduleSettingsManager,
@@ -307,6 +322,18 @@ export function CleanModuleCanvas({
           actorName={user.fullName}
         />
       );
+    }
+
+    if (activeSlotId === 'admin-fidelizacao') {
+      return <AdminLoyaltyPromotionsView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-avaliacoes') {
+      return <AdminReviewsView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-metas') {
+      return <AdminGoalsView sessionToken={adminSessionToken} />;
     }
 
     if (activeSlotId === 'admin-servicos') {

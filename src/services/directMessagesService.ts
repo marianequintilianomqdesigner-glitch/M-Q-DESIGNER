@@ -574,10 +574,8 @@ export async function listMyConversations(options: {
     return {
       scope,
       items,
-      total: Number(payload.total ?? items.length) || items.length,
-      unreadCount:
-        Number(payload.unread_count ?? 0) ||
-        items.reduce((acc, item) => acc + item.unreadCount, 0),
+      total: items.length,
+      unreadCount: items.reduce((acc, item) => acc + item.unreadCount, 0),
       preRegisteredClients,
     };
   }

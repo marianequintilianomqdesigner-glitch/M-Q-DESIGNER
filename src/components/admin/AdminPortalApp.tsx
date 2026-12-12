@@ -48,6 +48,9 @@ export type AdminPortalSubroute =
   | 'caixa'
   | 'relatorios'
   | 'estoque'
+  | 'fidelizacao'
+  | 'avaliacoes'
+  | 'metas'
   | 'servicos'
   | 'horarios'
   | 'notificacoes'
@@ -91,6 +94,9 @@ function derivePortalBasePath(pathname: string): string {
     '/convites',
     '/relatorios',
     '/estoque',
+    '/fidelizacao',
+    '/avaliacoes',
+    '/metas',
     '/servicos',
     '/dashboard',
     '/agenda',
@@ -120,6 +126,12 @@ function mapSubrouteToSlot(subroute: AdminPortalSubroute): AppNavId {
       return 'admin-relatorios';
     case 'estoque':
       return 'admin-estoque';
+    case 'fidelizacao':
+      return 'admin-fidelizacao';
+    case 'avaliacoes':
+      return 'admin-avaliacoes';
+    case 'metas':
+      return 'admin-metas';
     case 'servicos':
       return 'admin-servicos';
     case 'horarios':
@@ -151,6 +163,12 @@ function mapSlotToSubroute(slotId: AppNavId): AdminPortalSubroute {
       return 'relatorios';
     case 'admin-estoque':
       return 'estoque';
+    case 'admin-fidelizacao':
+      return 'fidelizacao';
+    case 'admin-avaliacoes':
+      return 'avaliacoes';
+    case 'admin-metas':
+      return 'metas';
     case 'admin-servicos':
       return 'servicos';
     case 'admin-horarios':

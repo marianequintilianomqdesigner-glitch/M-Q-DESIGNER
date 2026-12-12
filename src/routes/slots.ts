@@ -180,6 +180,34 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
   },
   {
+    id: 'admin-fidelizacao',
+    label: 'Fidelização',
+    path: '#admin-fidelizacao',
+    icon: 'award',
+    showInMobileBottomBar: false,
+    stageLabel: 'Fidelização e Promoções',
+    summary:
+      'Autorize cartão fidelidade, campanhas promocionais e segmentação exclusiva.',
+  },
+  {
+    id: 'admin-avaliacoes',
+    label: 'Avaliações',
+    path: '#admin-avaliacoes',
+    icon: 'star',
+    showInMobileBottomBar: false,
+    stageLabel: 'Avaliações Pós-Atendimento',
+    summary: 'Média de satisfação, depoimentos e controle de publicação.',
+  },
+  {
+    id: 'admin-metas',
+    label: 'Metas',
+    path: '#admin-metas',
+    icon: 'target',
+    showInMobileBottomBar: false,
+    stageLabel: 'Metas Mensais',
+    summary: 'Metas de faturamento e atendimentos com comparativo mensal.',
+  },
+  {
     id: 'admin-servicos',
     label: 'Serviços',
     path: '#admin-servicos',
@@ -236,7 +264,7 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
 ] as const;
 
 export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
-  ...ADMIN_NAV_SLOTS.slice(0, 8),
+  ...ADMIN_NAV_SLOTS.slice(0, 11),
   {
     id: 'admin-equipe',
     label: 'Equipe',
@@ -246,7 +274,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     stageLabel: 'Equipe e Convites',
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
-  ...ADMIN_NAV_SLOTS.slice(8),
+  ...ADMIN_NAV_SLOTS.slice(11),
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';

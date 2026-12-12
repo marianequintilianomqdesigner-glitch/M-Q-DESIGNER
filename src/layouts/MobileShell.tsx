@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Archive,
+  Award,
   BarChart3,
   Bell,
   CalendarCheck,
@@ -19,6 +20,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
+  Target,
   User,
   Users,
   Wallet,
@@ -69,6 +72,9 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   wallet: Wallet,
   'bar-chart': BarChart3,
   package: Package,
+  award: Award,
+  star: Star,
+  target: Target,
   scissors: Scissors,
   sliders: SlidersHorizontal,
   mail: Mail,

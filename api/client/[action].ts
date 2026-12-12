@@ -35,6 +35,14 @@ import {
   stripSensitiveFieldsDeep,
   validateClientReviewInput,
 } from '../../src/utils/loyaltyPrivacy.ts';
+import { buildPublicClientLoyaltyAndPromotions } from '../../src/utils/loyaltyCampaigns.ts';
+import {
+  loadClientReviewsMerged,
+  loadLoyaltyConfig,
+  loadLoyaltyRedemptions,
+  loadPromotionalCampaigns,
+  recordClientReviewFallback,
+} from '../../server/lib/studioConfigStore.ts';
 import {
   addMinutesToTime,
   canClientCancelAppointment,
@@ -2674,21 +2682,26 @@ async function handleClientLoyalty(
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
 
   if (method === 'GET') {
-    const [aptRes, revRes] = await Promise.all([
-      supabaseAdmin
-        .from('appointments')
-        .select('*')
-        .eq('client_id', userId)
-        .eq('status', 'completed')
-        .order('scheduled_date', { ascending: false })
-        .limit(120),
-      supabaseAdmin
-        .from('appointment_reviews' as never)
-        .select('*')
-        .eq('client_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(120),
-    ]);
+    const [aptRes, paymentsRes, reviews, config, campaigns, redemptions] =
+      await Promise.all([
+        supabaseAdmin
+          .from('appointments')
+          .select('*')
+          .eq('client_id', userId)
+          .eq('status', 'completed')
+          .order('scheduled_date', { ascending: false })
+          .limit(120),
+        supabaseAdmin
+          .from('payments')
+          .select('amount_paid, status')
+          .eq('client_id', userId)
+          .eq('status', 'paid')
+          .limit(300),
+        loadClientReviewsMerged(supabaseAdmin, userId),
+        loadLoyaltyConfig(supabaseAdmin),
+        loadPromotionalCampaigns(supabaseAdmin),
+        loadLoyaltyRedemptions(supabaseAdmin),
+      ]);
 
     const completedAppointments = (aptRes.data ?? []).map((raw) => {
       const row = normalizeAppointmentDbRow(raw as Record<string, unknown>);
@@ -2700,23 +2713,29 @@ async function handleClientLoyalty(
       };
     });
 
-    const reviews = revRes.error
-      ? []
-      : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
-          id: String(r.id ?? ''),
-          appointmentId: String(r.appointment_id ?? ''),
-          serviceName: String(r.service_name ?? 'Atendimento'),
-          scheduledDate: String(r.scheduled_date ?? ''),
-          rating: Number(r.rating) || 5,
-          testimonial: String(r.testimonial ?? ''),
-          createdAt: String(r.created_at ?? new Date().toISOString()),
-        }));
+    const totalSpent = ((paymentsRes.data ?? []) as Record<string, unknown>[]).reduce(
+      (acc, pay) => acc + Math.max(0, Number(pay.amount_paid) || 0),
+      0,
+    );
 
-    const progress = computeLoyaltyProgress(completedAppointments);
+    const redeemedCount = redemptions.filter((r) => r.clientId === userId).length;
+
+    const publicPayload = buildPublicClientLoyaltyAndPromotions({
+      config,
+      campaigns,
+      clientId: userId,
+      completedAppointments,
+      totalSpent,
+      redeemedCount,
+      todayIso: getManausIsoDate(),
+    });
 
     res.status(200).json({
       ok: true,
-      progress,
+      loyaltyAuthorized: publicPayload.loyaltyAuthorized,
+      programTitle: publicPayload.programTitle,
+      progress: publicPayload.progress,
+      promotions: publicPayload.promotions,
       reviews,
     });
     return;
@@ -2804,16 +2823,42 @@ async function handleClientLoyalty(
   });
 
   const savedRow = inserted as Record<string, unknown> | null;
+  const savedReviewId = savedRow
+    ? String(savedRow.id ?? `rev-${appointmentId}`)
+    : `rev-${appointmentId}`;
+  const savedCreatedAt = savedRow
+    ? String(savedRow.created_at ?? nowIso)
+    : nowIso;
+
+  // Garante espelhamento seguro caso a tabela appointment_reviews ainda não exista no banco
+  if (!persistedInTable) {
+    await recordClientReviewFallback(
+      supabaseAdmin,
+      {
+        id: savedReviewId,
+        appointmentId,
+        clientId: userId,
+        serviceName: apt.service_name,
+        scheduledDate: apt.scheduled_date,
+        rating: validation.rating,
+        testimonial: validation.testimonial,
+        createdAt: savedCreatedAt,
+      },
+      userId,
+      ipHash,
+    );
+  }
+
   res.status(201).json({
     ok: true,
     review: {
-      id: savedRow ? String(savedRow.id ?? `rev-${appointmentId}`) : `rev-${appointmentId}`,
+      id: savedReviewId,
       appointmentId,
       serviceName: apt.service_name,
       scheduledDate: apt.scheduled_date,
       rating: validation.rating,
       testimonial: validation.testimonial,
-      createdAt: savedRow ? String(savedRow.created_at ?? nowIso) : nowIso,
+      createdAt: savedCreatedAt,
     },
   });
 }
@@ -3075,8 +3120,6 @@ async function handleClientDirectMessages(
       .from('direct_messages')
       .update({
         deleted_for_client_at: nowIso,
-        is_read_by_recipient: true,
-        read_at: nowIso,
       })
       .eq('conversation_id', conversationId)
       .is('deleted_for_client_at', null);
@@ -3085,6 +3128,18 @@ async function handleClientDirectMessages(
       res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
       return;
     }
+
+    // Marca como lidas apenas mensagens enviadas pela administração (nunca altera o status de leitura do lado do admin)
+    await supabaseAdmin
+      .from('direct_messages')
+      .update({
+        is_read_by_recipient: true,
+        read_at: nowIso,
+        read_by_client_at: nowIso,
+      })
+      .eq('conversation_id', conversationId)
+      .in('sender_role', ['admin', 'owner'])
+      .eq('is_read_by_recipient', false);
 
     const { count: remainingForAdmin } = await supabaseAdmin
       .from('direct_messages')

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
+  Download,
   FileText,
   RefreshCw,
   TrendingUp,
@@ -19,6 +20,7 @@ import {
 import { formatPriceBRL } from '../../utils/catalog';
 import { buildConsolidatedReportPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import { buildConsolidatedReportCsv } from '../../utils/loyaltyCampaigns';
 import {
   aggregateConsolidatedReport,
   REPORT_PERIOD_LABELS,
@@ -124,6 +126,23 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
         prev?.includes(REPORT_PERIOD_LABELS[period]) ? null : prev,
       );
     }, 4500);
+  };
+
+  const handleExportCsv = () => {
+    const csvContent = buildConsolidatedReportCsv(report);
+    const filename = `relatorio-${period}-${report.startDate}-a-${report.endDate}.csv`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    setExportNotice(
+      `Relatório ${REPORT_PERIOD_LABELS[period]} exportado em CSV (${filename}).`,
+    );
   };
 
   // Cálculo de geometria SVG do gráfico principal (Receitas x Despesas)
@@ -280,6 +299,16 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
               className={loading ? 'animate-spin' : ''}
               aria-hidden="true"
             />
+          </button>
+
+          <button
+            type="button"
+            data-testid="export-report-csv-btn"
+            onClick={handleExportCsv}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap"
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>Exportar CSV</span>
           </button>
 
           <button

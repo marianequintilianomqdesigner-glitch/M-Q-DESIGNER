@@ -2825,8 +2825,6 @@ async function handleAdminServices(
         .from('direct_messages')
         .update({
           deleted_for_admin_at: nowIso,
-          is_read_by_recipient: true,
-          read_at: nowIso,
         })
         .eq('conversation_id', conversationId)
         .is('deleted_for_admin_at', null);
@@ -2835,6 +2833,18 @@ async function handleAdminServices(
         res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
         return;
       }
+
+      // Marca como lidas apenas mensagens enviadas pela cliente (nunca altera o status de leitura do lado da cliente)
+      await supabaseAdmin
+        .from('direct_messages')
+        .update({
+          is_read_by_recipient: true,
+          read_at: nowIso,
+          read_by_admin_at: nowIso,
+        })
+        .eq('conversation_id', conversationId)
+        .eq('sender_role', 'client')
+        .eq('is_read_by_recipient', false);
 
       // Se a conta da cliente já foi excluída ou não restam mensagens visíveis para a cliente,
       // remove também o cabeçalho vazio da conversa.

@@ -1,0 +1,315 @@
+﻿PLANO DE EXECUÇÃO EM ETAPAS E PROMPTS DE CONSTRUÇÃO
+Plataforma Mariane Quintiliano — Nail Designer
+Escopo: Vitrine Pública, Agendamentos Inteligentes, Portal Administrativo Oculto, CRM, Caixa/Financeiro, Estoque, Fidelização, Relatórios, Notificações e WhatsApp.
+
+
+Identidade Visual Oficial: Preto sofisticado (#1C1C1C), Chumbo (#2A2A2A), Dourado (#D4AF55), Branco suave (#F7F7F5) e gradiente dourado metálico sutil. Experiência PWA instalável (Mobile e Desktop), telas ajustadas à viewport sem rolagem geral desnecessária (rolagem interna apenas em listas, tabelas e históricos extensos).
+1. ARQUITETURA, DIVISÃO DE IAS E REGRAS DE SEGURANÇA
+1.1 Divisão de Trabalho entre as Ferramentas
+* IA 1 — Banco de Dados (Supabase) e Infraestrutura/Deploy (Vercel): Responsável por toda a modelagem PostgreSQL, tabelas, relacionamentos, índices, triggers, funções SQL/RPC, políticas RLS (Row Level Security), Buckets de Storage, configuração do Supabase Auth (e-mails, expiração, OTP/confirmação), Edge Functions/cron se aplicável, e configuração de Variáveis de Ambiente, domínios e deploy na Vercel.
+* IA 2 — Aplicação (Google AI Studio — Front-end e Back-end): Responsável pelo código-fonte em React + Vite + TypeScript (Front-end PWA responsivo) e rotas de Back-end (Vercel Serverless Functions em /api/* ou integração segura com Supabase RPC/Edge Functions), consumindo exclusivamente a estrutura criada no Supabase pela IA 1.
+1.2 Regra Absoluta de Segurança (Zero Chaves no Código)
+* Proibição total de chaves no código: NENHUMA chave sensível (SUPABASE_SERVICE_ROLE_KEY, senhas SMTP, tokens de API do WhatsApp, segredos de assinatura de convite ou chaves privadas) pode existir no código do Front-end, no código do Back-end ou no repositório GitHub.
+* Front-end (Variáveis Públicas): Utiliza APENAS VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY (chave pública protegida rigorosamente por políticas RLS no banco de dados).
+* Back-end (Serverless na Vercel / Edge Functions): Toda operação privilegiada (como envio de convite de administrador, validação de token expirável, auditoria e confirmação de login administrativo) lê credenciais exclusivamente via process.env (Variáveis de Ambiente da Vercel com escopo Server-side) ou Deno.env (Secrets do Supabase).
+* Proteção LGPD: CPF, telefone, observações privadas de clientes e registros financeiros são protegidos por RLS estrito; clientes só acessam seus próprios registros.
+1.3 Arquitetura do Portal Administrativo Oculto e Inteligente
+* Rota Reservada e Escondida: O portal da proprietária/administradora não possui nenhum link na vitrine pública nem no menu do cliente. É acessado apenas por rota reservada (ex.: /acesso-gestao-mq ou caminho definido por variável de ambiente), com meta tag robots noindex, nofollow para não aparecer em buscadores.
+* Tela de Login Inteligente e Restrita: Contém EXCLUSIVAMENTE as opções "Entrar" e "Esqueci minha senha". NÃO existe botão "Criar conta" ou "Cadastre-se".
+* Verificação de Login da Proprietária por E-mail: Após validar e-mail e senha no portal administrativo, o sistema envia automaticamente um e-mail de confirmação/código de verificação de login (2FA por e-mail / alerta com confirmação) para autorizar a sessão ativa no painel.
+* Cadastro Exclusivo de Novos Administradores por Convite Expirável:
+   1. Somente a Proprietária (perfil owner / super_admin) tem permissão para cadastrar um novo administrador.
+   2. No formulário interno do painel, a proprietária informa: Nome completo, CPF, E-mail e Telefone do novo administrador.
+   3. O sistema gera um registro de convite com token seguro de uso único e prazo de expiração (padrão: 24 horas) e dispara automaticamente um e-mail de convite.
+   4. Dentro do prazo, o convidado abre o link exclusivo, visualiza e confirma os dados previamente preenchidos pela proprietária (Nome completo, CPF, E-mail e Telefone), cria sua senha forte e conclui a ativação da conta.
+   5. Após o prazo de expiração (ou após o uso), o link é invalidado automaticamente; se expirar, somente a proprietária pode emitir um novo convite.
+2. CONFIGURAÇÕES DE E-MAIL E AUTENTICAÇÃO NO SUPABASE (COM MENSAGENS PRONTAS)
+Configure no painel do Supabase (Authentication > Email Templates e URL Configuration) usando remetente SMTP próprio ou configurado, mantendo a identidade visual escura e dourada da marca Mariane Quintiliano.
+2.1 E-mail 1 — Confirmação de Cadastro do Cliente
+* Assunto: Confirme seu cadastro — Mariane Quintiliano Nail Designer
+* Corpo da Mensagem:
+
+
+Olá, {{ .Data.full_name }}!
+
+
+Seja bem-vinda(o) à plataforma da Mariane Quintiliano — Nail Designer.Para ativar sua conta e realizar seus agendamentos com segurança, confirme seu e-mail utilizando o código ou botão abaixo:Código de verificação: {{ .Token }}Link de confirmação: {{ .ConfirmationURL }}
+
+
+Este código/link expira em breve. Se você não solicitou este cadastro, basta ignorar esta mensagem.Com carinho,
+Equipe Mariane Quintiliano — Nail Designer
+2.2 E-mail 2 — Redefinição de Senha ("Esqueci minha senha")
+* Assunto: Redefinição de senha — Mariane Quintiliano Nail Designer
+* Corpo da Mensagem:
+
+
+Olá!
+
+
+Recebemos uma solicitação para redefinir a senha da sua conta na plataforma Mariane Quintiliano — Nail Designer.Para criar uma nova senha, clique no link abaixo:Redefinir minha senha: {{ .ConfirmationURL }}
+
+
+Por segurança, este link é válido por tempo limitado e pode ser usado apenas uma vez. Se você não solicitou a alteração de senha, ignore este e-mail — sua conta permanece protegida.Atenciosamente,
+Mariane Quintiliano — Nail Designer
+2.3 E-mail 3 — Confirmação de Login Administrativo (Proprietária e Admins)
+* Assunto: Confirmação de acesso ao Portal Administrativo — Mariane Quintiliano
+* Corpo da Mensagem:
+
+
+Olá, {{ .Data.full_name }}!Detectamos uma tentativa de acesso ao Portal Administrativo da plataforma Mariane Quintiliano.Para confirmar que é você e liberar o acesso ao painel, utilize o código de verificação abaixo:Código de confirmação de login: {{ .Token }}
+Data/Hora da solicitação: {{ .Timestamp }}Se você não reconhece este acesso, não informe este código a ninguém e altere sua senha imediatamente.Segurança — Plataforma Mariane Quintiliano
+2.4 E-mail 4 — Convite para Novo Administrador (Com Prazo de Expiração)
+* Assunto: Convite exclusivo para acesso Administrativo — Mariane Quintiliano
+* Corpo da Mensagem:
+
+
+Olá, {{ nome_convidado }}!
+
+
+Você foi convidada(o) pela proprietária Mariane Quintiliano para atuar como Administradora(o) na plataforma de gestão.Para concluir seu cadastro, acesse o link exclusivo abaixo, confira e confirme os dados cadastrados pela proprietária (Nome completo, CPF, E-mail e Telefone) e defina sua senha pessoal de acesso:Concluir meu cadastro administrativo: {{ link_convite_unico }}Atenção: Por motivos de segurança, este convite é pessoal, intransferível e expira em {{ prazo_horas }} horas (válido até {{ data_hora_expiracao }}). Após esse prazo, será necessário solicitar um novo convite à proprietária.Atenciosamente,
+Mariane Quintiliano — Nail Designer
+3. CONFIGURAÇÕES DO SISTEMA, NOTIFICAÇÕES E MENSAGENS PRONTAS DE WHATSAPP
+3.1 Como o Fluxo Inteligente Funciona
+Todas as ações do cliente (reservar, cancelar dentro do prazo, reagendar ou perder o prazo e fazer novo agendamento) seguem este fluxo unificado:
+
+
+1. O cliente conclui a ação na plataforma.
+2. O banco de dados (Supabase) valida as regras em transação segura, grava o evento e cria automaticamente uma notificação em tempo real no Dashboard da proprietária (com badge de não lidas, tipo de evento e histórico).
+3. Na tela de confirmação exibida ao cliente, o sistema gera automaticamente um botão de destaque dourado ("Enviar confirmação pelo WhatsApp") contendo o link https://wa.me/{WHATSAPP_PROPRIETARIA}?text={MENSAGEM_CODIFICADA}, com a mensagem completa já preenchida com os dados reais do cliente e do agendamento. O cliente precisa apenas apertar o botão e clicar em enviar no WhatsApp.
+4. O número do WhatsApp da proprietária é armazenado nas configurações administrativas do sistema (tabela business_settings) e pode ser alterado a qualquer momento sem mexer no código. A tabela whatsapp_message_logs também fica preparada para integração futura com a WhatsApp Cloud API oficial da Meta, se desejado.
+3.2 Templates Prontos de Mensagens para WhatsApp
+Cenário / Evento
+	Ação no Sistema e Notificação
+	Mensagem Pronta Gerada no Botão do WhatsApp
+	1. Novo Agendamento (Reserva)
+	Grava reserva como confirmada/pendente, bloqueia horário e cria notificação "Novo Agendamento" no painel da proprietária.
+	Olá, Mariane! Acabei de realizar um agendamento pelo site. Seguem os dados da minha reserva: Cliente: {nome_cliente} | Serviço: {nome_servico} | Data: {data_formatada} | Horário: {hora_inicio} ({periodo}) | Valor estimado: R$ {valor} | Código: #{codigo_reserva}. Aguardo a confirmação!
+	2. Cancelamento dentro do Prazo
+	Verifica que está dentro do prazo configurado, altera status para cancelado_no_prazo, libera o horário imediatamente na agenda pública e cria notificação "Cancelamento no Prazo".
+	Olá, Mariane! Informo que realizei o cancelamento do meu agendamento dentro do prazo permitido pela plataforma. Dados do horário cancelado: Cliente: {nome_cliente} | Serviço: {nome_servico} | Data original: {data_original} às {hora_original} | Código: #{codigo_reserva}. O horário já foi liberado na agenda.
+	3. Novo Reagendamento (após cancelamento no prazo)
+	Sistema detecta automaticamente que o cliente possui cancelamento recente dentro do prazo (vínculo rescheduled_from_id), grava como Novo Reagendamento e cria notificação "Reagendamento Realizado".
+	Olá, Mariane! Fiz um novo reagendamento pelo sistema após o cancelamento dentro do prazo. Seguem os dados do meu novo horário: Cliente: {nome_cliente} | Serviço: {nome_servico} | Novo dia: {nova_data} | Novo horário: {nova_hora} ({novo_periodo}) | Agendamento anterior: #{codigo_anterior} | Novo código: #{codigo_novo}. Obrigada!
+	4. Perda de Agendamento (Fora do Prazo) + Novo Agendamento
+	Prazo de cancelamento expirou: sistema bloqueia cancelamento/reaproveitamento, marca o anterior como perdido_fora_do_prazo, direciona o cliente para a fila de novo agendamento e cria notificação "Agendamento Perdido + Novo Agendamento".
+	Olá, Mariane! Como o prazo de cancelamento expirou, perdi o meu agendamento anterior (#{codigo_anterior} — {data_anterior} às {hora_anterior}) e entrei na fila para realizar um novo agendamento pelo sistema. Seguem as informações do meu novo agendamento: Cliente: {nome_cliente} | Serviço: {nome_servico} | Nova data: {nova_data} | Novo horário: {nova_hora} ({novo_periodo}) | Valor: R$ {valor} | Novo código: #{codigo_novo}.
+	ETAPA 1 — FUNDAÇÃO, AUTENTICAÇÃO, LGPD, PORTAL ADMIN OCULTO E CONVITE DE ADMINISTRADORES
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+Copie e cole o prompt abaixo na IA responsável pelo Banco de Dados Supabase e Vercel:PROMPT IA 1 (ETAPA 1 — SUPABASE E VERCEL):
+
+
+Atue como Arquiteto de Banco de Dados Supabase (PostgreSQL) e Especialista em Infraestrutura Vercel. Estamos construindo a Etapa 1 da plataforma "Mariane Quintiliano — Nail Designer".Requisitos obrigatórios de segurança:
+
+
+1. Nenhuma chave secreta (service_role, SMTP, tokens) deve ficar exposta no front-end ou hardcoded no código. Liste exatamente quais variáveis de ambiente devem ser configuradas na Vercel (separando prefixo VITE_ para públicas e sem prefixo para server-side) e nos Secrets do Supabase.
+2. Ative RLS (Row Level Security) em TODAS as tabelas criadas.
+
+
+Entregas SQL desta Etapa 1 (em scripts versionados e comentados):
+
+
+1. Tabela profiles: id (UUID referenciando auth.users), full_name, cpf (único, validado), phone, email, role ('owner', 'admin', 'client'), is_active (boolean), created_at, updated_at. Trigger automática para criação/sincronização de perfil apenas como 'client' em cadastros públicos (nunca permitir escalonamento de privilégio pelo cliente).
+2. Tabelas de LGPD: terms_versions (id, type ['terms', 'privacy'], version, content, is_active, created_at) e consent_records (id, user_id, terms_version_id, accepted_at, ip_hash, purpose).
+3. Tabela admin_invites (Convite Exclusivo de Novos Administradores): id (UUID), full_name, cpf, email, phone, invited_by (UUID referenciando owner), token_hash (text único), status ('pending', 'accepted', 'expired', 'revoked'), expires_at (timestamptz, padrão +24h), accepted_at, created_at.
+   * Regra RLS: Somente usuários com role = 'owner' podem inserir, listar ou revogar convites.
+4. Tabela admin_login_verifications: id, user_id, code_hash, expires_at, verified_at, created_at — para suportar a confirmação de login por e-mail da proprietária e administradores.
+5. Tabela business_settings: id, business_name, owner_whatsapp, admin_portal_slug, cancellation_deadline_hours, default_slot_interval_minutes, updated_at.
+6. Funções SQL / RPCs seguras:
+   * Função para validar token de convite (retorna dados mascarados/conferíveis: full_name, cpf, email, phone se válido e não expirado; erro claro se expirado).
+   * Função para concluir ativação do novo administrador, marcando o convite como 'accepted' e atribuindo role = 'admin' com segurança.
+7. Configuração Supabase Auth & Templates de E-mail: Forneça o passo a passo exato de configuração no painel do Supabase para:
+   * Verificação de e-mail no cadastro do cliente (código/link).
+   * Redefinição de senha com o texto oficial da marca Mariane Quintiliano.
+   * Redirect URLs permitidas para localhost e domínio da Vercel.
+8. Checklist Vercel: Liste todas as Environment Variables necessárias na Vercel para esta Etapa 1 e o arquivo vercel.json básico para SPA React + Vite + rotas /api/*.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+Copie e cole o prompt abaixo no Google AI Studio:PROMPT IA 2 (ETAPA 1 — GOOGLE AI STUDIO: FRONT-END + BACK-END):
+
+
+Atue como Engenheiro Full-Stack Sênior (React + Vite + TypeScript + Tailwind CSS + Vercel Serverless API Routes). Estamos construindo a Etapa 1 da plataforma "Mariane Quintiliano — Nail Designer", conectada ao banco de dados Supabase já modelado.Identidade Visual Obrigatória:
+
+
+* Paleta: Preto sofisticado (#1C1C1C), Chumbo (#2A2A2A), Dourado (#D4AF55), Branco suave (#F7F7F5), detalhes pontuais em gradiente dourado metálico.
+* Layout elegante, responsivo (mobile-first estilo app e desktop bem aproveitado), mantendo telas organizadas na altura da tela sem rolagem geral desnecessária.
+
+
+Regras de Segurança Obrigatórias:
+
+
+* NUNCA coloque chaves secretas (SUPABASE_SERVICE_ROLE_KEY, SMTP, etc.) no código Front-end nem hardcoded no Back-end.
+* Front-end usa apenas import.meta.env.VITE_SUPABASE_URL e import.meta.env.VITE_SUPABASE_ANON_KEY.
+* Back-end (pasta /api/*.ts para Vercel Functions) usa exclusivamente process.env.
+
+
+Funcionalidades para implementar nesta Etapa 1:
+
+
+1. Autenticação do Cliente (Área Pública/Cliente):
+   * Telas de Entrar, Criar Conta (campos: Nome completo, CPF com máscara e validação, Telefone com máscara, E-mail e Senha), Confirmação de E-mail por código/link, Esqueci minha senha e Redefinir senha.
+   * Aceite explícito de Termos de Uso e Política de Privacidade (LGPD), gravando em consent_records.
+2. Portal Administrativo Oculto e Inteligente:
+   * Rota reservada configurável (ex.: /acesso-gestao-mq), SEM nenhum link na vitrine pública ou no menu do cliente, com meta tag noindex, nofollow.
+   * Tela de Login do Portal Admin deve ser limpa e inteligente: exibir APENAS "Entrar" e "Esqueci minha senha". É proibido exibir opção de "Criar conta".
+   * Fluxo de Confirmação de Login por E-mail: Após o login com e-mail e senha da proprietária/admin, acionar endpoint de back-end (/api/admin/send-login-code) que gera código de verificação, salva hash no Supabase e envia por e-mail; exibir tela para digitar o código e liberar a sessão administrativa.
+3. Gestão de Convite de Novos Administradores (Exclusivo da Proprietária / Owner):
+   * Tela interna acessível somente para role = 'owner' para cadastrar novo administrador informando: Nome completo, CPF, E-mail e Telefone.
+   * Endpoint de back-end (/api/admin/invite) que valida se o solicitante é 'owner', cria o registro em admin_invites com expiração (24h) e envia o e-mail de convite com link único.
+   * Página de aceitação de convite (/convite-admin?token=...) que valida o token no back-end, mostra os dados preenchidos pela proprietária para o convidado confirmar (Nome, CPF, E-mail, Telefone), permite definir a senha e conclui o cadastro. Se o link estiver expirado, exibe mensagem clara orientando solicitar novo convite à proprietária.
+4. Estrutura de Navegação Base: Layout do Portal do Cliente e Layout do Painel Administrativo (menu com os 12 módulos previstos na especificação, com controle de rotas protegidas por perfil).
+ETAPA 2 — VITRINE PÚBLICA, CATEGORIAS, SERVIÇOS E MÍDIAS (FOTOS E VÍDEOS)
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+PROMPT IA 1 (ETAPA 2 — SUPABASE E VERCEL):
+
+
+Continue a modelagem do banco Supabase da plataforma "Mariane Quintiliano — Nail Designer" para a Etapa 2 (Vitrine Pública e Serviços).Entregas SQL e Storage desta Etapa 2:
+
+
+1. Tabela service_categories: id, name (pré-popular com: Manicure, Pedicure, Tranças, Cabelo), slug, display_order, is_active, created_at.
+2. Tabela services: id, category_id (FK), name, description, price (numeric(10,2) — nunca float), duration_minutes (integer), is_published (boolean), is_featured (boolean), allowed_periods (text[] com valores 'morning', 'afternoon', 'night'), created_at, updated_at.
+3. Tabela service_media e portfolio_posts: id, service_id (nullable FK), category_id (FK), media_type ('image', 'video'), storage_path, public_url, caption, is_featured, display_order, is_published, created_at.
+4. Supabase Storage: Criar bucket público de leitura controlada (ex.: portfolio-media) com políticas RLS de Storage permitindo leitura pública (SELECT) apenas de mídias publicadas e escrita/exclusão (INSERT/UPDATE/DELETE) EXCLUSIVAMENTE para roles 'owner' e 'admin'. Definir limites recomendados de tamanho e tipos MIME permitidos (jpg, png, webp, mp4).
+5. Políticas RLS das Tabelas: Visitantes anônimos e clientes podem apenas ler (SELECT) categorias, serviços e mídias onde is_published = true. Apenas 'owner' e 'admin' podem criar, editar, ocultar e excluir.
+6. Vercel: Verificar se há necessidade de ajustes de cache/headers de imagem ou limites de payload no vercel.json.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+PROMPT IA 2 (ETAPA 2 — GOOGLE AI STUDIO: FRONT-END + BACK-END):
+
+
+Implemente a Etapa 2 da plataforma "Mariane Quintiliano — Nail Designer": Vitrine Pública e Gestão Administrativa de Serviços e Mídias.Requisitos Front-end e Back-end:
+
+
+1. Vitrine Pública (Acesso sem Login):
+   * Cabeçalho elegante com a logo Mariane Quintiliano, navegação limpa por categorias (Manicure, Pedicure, Tranças, Cabelo), destaques de trabalhos (fotos e vídeos) e catálogo de serviços com descrição, duração, preço e botão "Agendar".
+   * Ao clicar em "Agendar" sem estar logado, direcionar para login/cadastro do cliente preservando o serviço escolhido para retorno automático após autenticação.
+   * Garantir que NENHUM link para o portal administrativo apareça na vitrine.
+2. Módulo Administrativo "04. Vitrine e Serviços":
+   * CRUD completo de categorias e serviços (nome, descrição, preço em R$, duração em minutos, períodos permitidos: manhã/tarde/noite, destaque e toggle publicar/ocultar).
+   * Upload de fotos e vídeos diretamente para o Supabase Storage (bucket portfolio-media) com pré-visualização, ordenação e exclusão segura.
+3. Usabilidade: Respeitar rigorosamente a paleta preto/chumbo/dourado/branco, design responsivo mobile e desktop, com carregamento otimizado de imagens e vídeos.
+ETAPA 3 — AGENDA INTELIGENTE, BLOQUEIOS, CANCELAMENTO/REAGENDAMENTO, FILA DE PERDA DE PRAZO, NOTIFICAÇÕES E WHATSAPP
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+PROMPT IA 1 (ETAPA 3 — SUPABASE E VERCEL):
+
+
+Continue a modelagem do banco Supabase da plataforma "Mariane Quintiliano — Nail Designer" para a Etapa 3 (Agenda, Regras de Cancelamento/Reagendamento, Notificações e WhatsApp).Entregas SQL desta Etapa 3:
+
+
+1. Tabelas de Disponibilidade e Bloqueios:
+   * business_hours / availability_periods: configuração por dia da semana e pelos 3 períodos obrigatórios ('morning' Manhã, 'afternoon' Tarde, 'night' Noite) com hora de início, hora de término e flag ativo/inativo.
+   * blocked_times: bloqueio de dia inteiro, bloqueio apenas de manhã, apenas de tarde, apenas de noite ou faixa horária específica (start_datetime, end_datetime, block_type, reason). Regra: criar um bloqueio NUNCA cancela automaticamente agendamentos já confirmados.
+2. Tabela appointments e appointment_status_history:
+   * Campos de appointments: id, booking_code (código curto legível ex.: MQ-2026-0042), client_id (FK profiles), service_id (FK services), start_datetime, end_datetime, period ('morning', 'afternoon', 'night'), price_snapshot (numeric(10,2)), status ('confirmed', 'cancelled_in_time', 'missed_deadline', 'rescheduled', 'completed', 'no_show'), booking_origin ('new', 'reschedule_after_cancel', 'new_after_missed_deadline'), related_appointment_id (FK opcional para vincular reagendamento ou substituição de agendamento perdido), notes, created_at, updated_at.
+   * Integridade Anti-Conflito (Obrigatório no Banco): Criar constraint de exclusão (EXCLUSION CONSTRAINT com btree_gist) ou função transacional com lock (pg_advisory_xact_lock) impedindo duas reservas ativas sobrepostas no mesmo horário, mesmo em cliques simultâneos.
+3. Funções SQL / RPCs de Negócio:
+   * get_available_slots(p_service_id, p_date): calcula horários livres considerando períodos configurados, duração do serviço, intervalo entre atendimentos, bloqueios e reservas existentes.
+   * create_appointment(...): valida disponibilidade, detecta automaticamente se o cliente possui um cancelamento recente dentro do prazo (definindo booking_origin = 'reschedule_after_cancel') ou uma perda fora do prazo (booking_origin = 'new_after_missed_deadline'), grava o agendamento e dispara notificação interna.
+   * cancel_appointment(p_appointment_id): verifica o prazo configurado em business_settings.cancellation_deadline_hours. Se dentro do prazo -> muda status para 'cancelled_in_time', libera horário e gera notificação. Se fora do prazo -> bloqueia cancelamento simples, marca como 'missed_deadline', gera notificação e retorna flag indicando que o cliente perdeu o agendamento e deve entrar na fila para um novo agendamento.
+4. Tabelas de Notificações e WhatsApp:
+   * notification_events (id, target_role, target_user_id, event_type, title, message, reference_id, is_read, created_at) com Supabase Realtime habilitado para o painel da proprietária.
+   * whatsapp_message_templates (event_type, template_body, is_active) pré-populada com os 4 templates oficiais (Novo Agendamento, Cancelamento no Prazo, Novo Reagendamento, Perda de Agendamento + Novo Agendamento).
+   * whatsapp_message_logs (id, appointment_id, client_id, event_type, generated_message, channel ['wa_me_click', 'cloud_api'], status, created_at).
+5. Políticas RLS: Cliente só vê/cria/cancela os próprios agendamentos; 'owner' e 'admin' têm visão e gestão total.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+PROMPT IA 2 (ETAPA 3 — GOOGLE AI STUDIO: FRONT-END + BACK-END):
+
+
+Implemente a Etapa 3 da plataforma "Mariane Quintiliano — Nail Designer": Agenda Inteligente, Fluxos de Cancelamento/Reagendamento/Perda de Prazo, Central de Notificações e Botões Prontos de WhatsApp.Requisitos obrigatórios:
+
+
+1. Fluxo de Agendamento do Cliente (Logado):
+   * Seleciona serviço -> escolhe data -> visualiza apenas horários realmente livres separados por Manhã, Tarde e Noite (consumindo RPC get_available_slots).
+   * Ao confirmar, grava via RPC create_appointment -> registra no sistema e notifica a proprietária -> exibe tela de sucesso com o botão pronto de WhatsApp ("Enviar confirmação para a Mariane no WhatsApp") abrindo https://wa.me/{owner_whatsapp}?text=... com a mensagem completa já formatada.
+2. Fluxo Inteligente de Cancelamento e Reagendamento:
+   * Dentro do prazo: Cliente clica em cancelar -> sistema registra 'cancelled_in_time', libera o horário, gera notificação no painel da proprietária e exibe botão pronto para enviar a mensagem de cancelamento no WhatsApp da proprietária + botão "Fazer novo reagendamento".
+   * Novo Reagendamento: Quando o cliente escolhe o novo horário após cancelar no prazo, o sistema identifica automaticamente que se trata de um reagendamento, grava com vínculo ao anterior, gera notificação e apresenta o botão pronto de WhatsApp informando o novo reagendamento.
+   * Fora do prazo (Perda de Agendamento): Se o prazo expirou, o sistema avisa claramente que não é mais possível cancelar/reaproveitar o horário, registra a perda do agendamento, coloca o cliente no fluxo de fila para fazer um novo agendamento na agenda atualizada e, ao concluir, gera a notificação e exibe o botão pronto de WhatsApp com a mensagem já preparada informando que perdeu o agendamento anterior e está fazendo um novo agendamento, contendo todos os dados do novo horário.
+3. Painel Administrativo ("02. Agendamentos" e "08. Notificações"):
+   * Visão diária, semanal e mensal da agenda com filtros por período (manhã/tarde/noite) e status.
+   * Tela de configuração dos 3 períodos, intervalos, prazo de cancelamento e criação de bloqueios personalizados (dia inteiro, manhã, tarde, noite ou horário específico).
+   * Sino de notificações em tempo real (Supabase Realtime) no topo do painel administrativo alertando imediatamente sobre novas reservas, cancelamentos, reagendamentos e perdas de prazo.
+   * Configuração do número do WhatsApp da proprietária e edição dos textos-base das mensagens.
+ETAPA 4 — DASHBOARD EXECUTIVO, CRM DE CLIENTES, CAIXA MANUAL E PAGAMENTOS
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+PROMPT IA 1 (ETAPA 4 — SUPABASE E VERCEL):
+
+
+Continue a modelagem do banco Supabase da plataforma "Mariane Quintiliano — Nail Designer" para a Etapa 4 (CRM de Clientes, Caixa Manual e Pagamentos).Entregas SQL desta Etapa 4:
+
+
+1. CRM de Clientes:
+   * Tabela client_notes (id, client_id FK profiles, author_id FK profiles, note_text, created_at, updated_at). RLS estrito: NUNCA acessível por clientes; apenas 'owner' e 'admin'.
+   * View/Função SQL de resumo de clientes: última visita, próximo agendamento, total de atendimentos concluídos, total gasto (calculado dos pagamentos efetivados) e classificação automático Ativo/Inativo (baseado em dias sem retorno).
+2. Caixa e Financeiro Manual:
+   * Tabela cash_transactions: id, type ('income', 'expense'), category, description, amount (numeric(10,2)), transaction_date, payment_method ('cash', 'pix', 'credit_card', 'debit_card'), reference_payment_id (nullable FK), created_by, created_at.
+   * Tabela payments: id, appointment_id (nullable FK), client_id (FK), total_amount (numeric(10,2)), paid_amount (numeric(10,2)), pending_amount (gerado/calculado), payment_type ('full', 'partial', 'deposit_signal'), payment_method, status ('pending', 'partial', 'paid', 'refunded'), paid_at, created_at.
+   * Tabela refunds: id, payment_id (FK), amount (numeric(10,2)), reason, refunded_at, created_by.
+3. Views/RPCs do Dashboard: Função get_admin_dashboard_summary(p_start_date, p_end_date) retornando agendamentos do dia, entradas, despesas, lucro estimado, valores pendentes e notificações não lidas.
+4. Políticas RLS: Clientes consultam apenas seus próprios pagamentos e histórico; financeiro geral e caixa são exclusivos de 'owner' e 'admin'.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+PROMPT IA 2 (ETAPA 4 — GOOGLE AI STUDIO: FRONT-END + BACK-END):
+
+
+Implemente a Etapa 4 da plataforma "Mariane Quintiliano — Nail Designer": Dashboard Administrativo, Dashboard do Cliente, CRM de Clientes e Módulo Financeiro/Caixa.Requisitos obrigatórios:
+
+
+1. Dashboard Administrativo ("01. Dashboard"):
+   * Cards limpos e sem poluição visual (estilo preto/chumbo/dourado): Agendamentos do dia (cliente, serviço, horário), Resumo do caixa (entradas, despesas e resultado estimado), Notificações recentes e Atalhos rápidos para Agenda, Clientes e Caixa.
+2. Portal do Cliente (Dashboard e Histórico):
+   * Próximos agendamentos com ações (cancelar/reagendar conforme prazo), histórico de atendimentos realizados e extrato dos próprios pagamentos.
+3. CRM de Clientes ("03. Clientes"):
+   * Pesquisa rápida por nome, CPF ou telefone; perfil completo do cliente com histórico de serviços, total gasto, última visita, filtro de ativos/inativos, atalho direto para WhatsApp/ligação e aba de observações particulares (visíveis apenas para a gestão).
+4. Caixa e Pagamentos ("05. Caixa e Financeiro"):
+   * Lançamento manual rápido de entradas e despesas (data, valor, categoria, descrição, forma de pagamento).
+   * Registro de pagamentos de agendamentos (Dinheiro, Pix, Cartão), suporte a sinal antecipado, pagamento parcial, saldo pendente e estorno/reembolso.
+   * Resumos diário, semanal e mensal com separação clara entre valor recebido, valor pendente e faturamento estimado (deixando explícito que é controle gerencial, não contabilidade fiscal).
+ETAPA 5 — ESTOQUE, FIDELIZAÇÃO, AVALIAÇÕES, METAS, RELATÓRIOS GERENCIAIS E BACKUP/EXPORTAÇÃO
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+PROMPT IA 1 (ETAPA 5 — SUPABASE E VERCEL):
+
+
+Continue a modelagem do banco Supabase da plataforma "Mariane Quintiliano — Nail Designer" para a Etapa 5 (Estoque, Fidelização, Avaliações, Metas, Relatórios e Auditoria/Exportação).Entregas SQL desta Etapa 5:
+
+
+1. Estoque ("06. Estoque"): Tabelas inventory_items (nome, categoria, quantidade atual, unidade, estoque mínimo), inventory_movements (entrada/saída, quantidade, motivo, data), suppliers e purchases. Trigger para gerar alerta em notification_events quando um item atingir ou ficar abaixo do estoque mínimo.
+2. Fidelização ("07. Fidelização"): Tabelas loyalty_programs (ex.: a cada 5 atendimentos concluídos gera benefício/desconto configurável), loyalty_transactions, coupons (código, tipo desconto, validade, limite de uso) e reward_redemptions.
+3. Avaliações ("10. Avaliações"): Tabela reviews (appointment_id único, client_id, rating_service, rating_attendance, rating_organization, rating_overall, comment, created_at). RLS: cliente só avalia agendamentos próprios com status 'completed'.
+4. Metas ("11. Metas"): Tabela business_goals (mês/ano, meta de faturamento, meta de quantidade de atendimentos).
+5. Views/RPCs de Relatórios ("09. Relatórios"): Consultas otimizadas para faturamento por período, serviços mais realizados e mais rentáveis, clientes mais frequentes, clientes inativos, taxa de cancelamento/faltas e comparativo mês anterior.
+6. Auditoria e Backup: Tabela audit_logs (rastreando ações críticas como alterações financeiras, exclusões, convites de admin e exportações de dados). Orientação de configuração de backup automático no plano Supabase e RPC segura de exportação exclusiva para 'owner'.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+PROMPT IA 2 (ETAPA 5 — GOOGLE AI STUDIO: FRONT-END + BACK-END):
+
+
+Implemente a Etapa 5 da plataforma "Mariane Quintiliano — Nail Designer": Estoque, Fidelização, Avaliações, Metas, Relatórios Gerenciais e Exportação de Dados.Requisitos obrigatórios:
+
+
+1. Estoque ("06. Estoque"): Cadastro de produtos/materiais de manicure, pedicure, tranças e cabelo; registro de entradas, saídas e compras; destaque visual dourado/alerta para itens com estoque mínimo atingido.
+2. Fidelização ("07. Fidelização" + Área do Cliente): Cartão fidelidade digital no portal do cliente mostrando progresso (ex.: 3/5 atendimentos) e cupons/benefícios disponíveis; painel admin para configurar regras e validar resgates.
+3. Avaliações ("10. Avaliações"): Formulário elegante pós-atendimento concluído no portal do cliente (qualidade, atendimento, organização, geral e comentário opcional) e tela administrativa para consulta e média das notas.
+4. Metas ("11. Metas"): Cadastro de metas mensais (faturamento e quantidade de atendimentos), barras de progresso, comparativo com o mês anterior e estimativa baseada nos agendamentos futuros confirmados.
+5. Relatórios e Exportação ("09. Relatórios" e "12. Configurações"): Gráficos limpos e tabelas com rolagem interna para todos os indicadores gerenciais, além de exportação em CSV/PDF (registrando log em audit_logs) para clientes, agendamentos e caixa, respeitando permissões e LGPD.
+ETAPA 6 — PWA INSTALÁVEL, AUDITORIA FINAL DE SEGURANÇA RLS E DEPLOY EM PRODUÇÃO NA VERCEL
+Bloco A — Prompt Completo para IA 1 (Supabase + Vercel)
+PROMPT IA 1 (ETAPA 6 — AUDITORIA SUPABASE E DEPLOY VERCEL):
+
+
+Execute o checklist final de produção para a plataforma "Mariane Quintiliano — Nail Designer":
+
+
+1. Script de Auditoria RLS: Forneça consultas SQL para verificar se TODAS as tabelas do schema public possuem RLS habilitado, se nenhuma tabela privada está exposta para anon/authenticated indevidamente e testes simulados com 3 perfis (anônimo, cliente, admin e owner).
+2. Auditoria de Segurança de Chaves: Checklist confirmando que service_role, credenciais SMTP e quaisquer tokens estão apenas nos Secrets do Supabase e Environment Variables da Vercel (Production/Preview), nunca no repositório GitHub.
+3. Configuração Final Vercel + Domínio + HTTPS: Passo a passo para conectar o repositório GitHub na Vercel, configurar variáveis de ambiente de produção, ajustar Site URL e Redirect URLs no Supabase Auth para o domínio final e validar os webhooks/e-mails em produção.
+Bloco B — Prompt Completo para IA 2 (Google AI Studio — Front-end + Back-end)
+PROMPT IA 2 (ETAPA 6 — GOOGLE AI STUDIO: PWA E POLIMENTO FINAL):
+
+
+Execute a Etapa 6 (Polimento Final e PWA) da plataforma "Mariane Quintiliano — Nail Designer":
+
+
+1. PWA Instalável (Mobile e Desktop): Configurar manifest.webmanifest (nome, short_name, ícones gerados a partir da logo Mariane Quintiliano, theme_color #1C1C1C, background_color #1C1C1C, display standalone) e Service Worker (vite-plugin-pwa) com cache inteligente sem cachear dados sensíveis de clientes/financeiro.
+2. Auditoria de Interface e Responsividade: Revisar todas as telas em mobile (360px–430px) e desktop (1280px–1920px) garantindo zero cortes de texto, menus organizados, rolagem interna apenas em tabelas/listas longas e contraste legível em todo o tema preto/chumbo/dourado.
+3. Verificação Final de Código: Garantir que não existe nenhuma chave secreta, console.log com dados pessoais (CPF/telefone) ou link exposto para o portal administrativo oculto em nenhum componente do projeto.
+4. RESUMO DA ORDEM RECOMENDADA DE EXECUÇÃO
+1. Execute sempre primeiro o Bloco A (IA 1 — Supabase + Vercel) de cada etapa e valide as tabelas/políticas no painel do Supabase.
+2. Só depois execute o Bloco B (IA 2 — Google AI Studio) da mesma etapa, informando os nomes exatos das tabelas e RPCs criadas no passo anterior.
+3. Teste cada etapa no ambiente de Preview da Vercel (com um usuário Cliente e com o usuário Proprietária) antes de avançar para a etapa seguinte.
+4. Ao finalizar a Etapa 3, valide na prática todos os 4 botões de WhatsApp (Novo Agendamento, Cancelamento no Prazo, Novo Reagendamento e Perda de Prazo + Novo Agendamento) diretamente no celular com o novo chip/WhatsApp Business da proprietária.
