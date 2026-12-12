@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck,
   CalendarPlus,
-  Clock,
+  Instagram,
+  Mail,
   MessageCircle,
   ReceiptText,
   Sparkles,
@@ -15,9 +16,10 @@ import {
   peekCachedClientAppointments,
 } from '../../services/appointmentsService';
 import {
-  fetchClientPaidReceipts,
-  peekCachedClientPaidReceipts,
+  fetchClientPaymentsOverview,
+  peekCachedClientPaymentsOverview,
   type ClientPaidReceipt,
+  type ClientPendingPayment,
 } from '../../services/financeService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
 import { getLiveWhatsappConfig } from '../../services/whatsappService';
@@ -25,7 +27,7 @@ import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
 import {
   formatCountdownParts,
-  PAYMENT_METHOD_LABELS,
+  formatPaymentMethodLabel,
   PAYMENT_TYPE_LABELS,
 } from '../../utils/crmFinance';
 import {
@@ -43,7 +45,11 @@ import {
   toStudioIsoDate,
   type AppointmentRecord,
 } from '../../utils/scheduling';
-import { buildWhatsappUrl } from '../../utils/whatsapp';
+import {
+  buildWhatsappUrl,
+  resolveInstagramDirectHref,
+  resolveStudioWhatsappPhone,
+} from '../../utils/whatsapp';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import { LoyaltyStampCard } from './LoyaltyStampCard';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
@@ -61,13 +67,16 @@ export function ClientDashboardView({
   const isMobile = shellMode === 'mobile';
 
   const cachedApts = peekCachedClientAppointments();
-  const cachedReceipts = peekCachedClientPaidReceipts();
+  const cachedPayments = peekCachedClientPaymentsOverview();
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
     () => cachedApts?.appointments ?? [],
   );
   const [receipts, setReceipts] = useState<ClientPaidReceipt[]>(
-    () => cachedReceipts ?? [],
+    () => cachedPayments?.receipts ?? [],
+  );
+  const [pendingPayments, setPendingPayments] = useState<ClientPendingPayment[]>(
+    () => cachedPayments?.pendingPayments ?? [],
   );
   const [loyaltyProgress, setLoyaltyProgress] =
     useState<LoyaltyProgressSummary>(() =>
@@ -102,16 +111,17 @@ export function ClientDashboardView({
     let active = true;
     const loadAll = async () => {
       try {
-        const [aptRes, recRes] = await Promise.all([
+        const [aptRes, payOverview] = await Promise.all([
           fetchClientAppointments(),
-          fetchClientPaidReceipts(),
+          fetchClientPaymentsOverview(),
         ]);
         const loyaltyRes = await fetchClientLoyaltyAndReviews(
           aptRes.appointments,
         );
         if (!active) return;
         setAppointments(aptRes.appointments);
-        setReceipts(recRes);
+        setReceipts(payOverview.receipts);
+        setPendingPayments(payOverview.pendingPayments);
         setLoyaltyProgress(loyaltyRes.progress);
         setReviews(loyaltyRes.reviews);
         if (aptRes.settings.phoneWhatsapp) {
@@ -196,10 +206,14 @@ export function ClientDashboardView({
   const studioWhatsappUrl = useMemo(
     () =>
       buildWhatsappUrl(
-        studioPhone,
+        resolveStudioWhatsappPhone(studioPhone),
         `Olá, Mariane! Sou ${clientName} e gostaria de falar com o estúdio.`,
       ),
     [studioPhone, clientName],
+  );
+  const studioInstagramUrl = useMemo(
+    () => resolveInstagramDirectHref(undefined, 'studio'),
+    [],
   );
 
   const handleCloseReviewModal = () => {
@@ -275,6 +289,17 @@ export function ClientDashboardView({
                     </span>
                   )}
                 </p>
+                {(nextAppointment.paymentStatus === 'deferred' ||
+                  (nextAppointment.paymentDueDate &&
+                    nextAppointment.paymentStatus !== 'paid')) && (
+                  <p className="mt-1 inline-block rounded border border-amber-400/50 bg-amber-950/35 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                    Aguardando Pagamento (Data:{' '}
+                    {nextAppointment.paymentDueDate
+                      ? formatDateBR(nextAppointment.paymentDueDate)
+                      : 'A combinar'}
+                    )
+                  </p>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-gold/40 bg-mq-black px-3.5 py-2 sm:flex-col sm:items-end">
@@ -322,7 +347,7 @@ export function ClientDashboardView({
       {/* Atalhos Rápidos */}
       <section
         aria-label="Atalhos rápidos"
-        className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4"
+        className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-5"
       >
         <button
           type="button"
@@ -344,11 +369,12 @@ export function ClientDashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigateSlot('servicos')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          data-testid="client-dashboard-open-messages"
+          onClick={() => onNavigateSlot('mensagens')}
+          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
         >
-          <Sparkles size={15} className="shrink-0 text-mq-gold" />
-          <span className="truncate">Ver serviços</span>
+          <Mail size={15} className="shrink-0" />
+          <span className="truncate">Mensagens e Recibos</span>
         </button>
 
         {studioWhatsappUrl ? (
@@ -356,7 +382,7 @@ export function ClientDashboardView({
             href={studioWhatsappUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-emerald-400/45 bg-mq-black px-3 text-left text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500 hover:text-mq-black"
           >
             <MessageCircle size={15} className="shrink-0" />
             <span className="truncate">WhatsApp Estúdio</span>
@@ -364,13 +390,24 @@ export function ClientDashboardView({
         ) : (
           <button
             type="button"
-            onClick={() => onNavigateSlot('perfil')}
+            onClick={() => onNavigateSlot('servicos')}
             className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
           >
-            <Clock size={15} className="shrink-0 text-mq-gold" />
-            <span className="truncate">Minha conta</span>
+            <Sparkles size={15} className="shrink-0 text-mq-gold" />
+            <span className="truncate">Ver serviços</span>
           </button>
         )}
+
+        <a
+          href={studioInstagramUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="client-dashboard-instagram-link"
+          className="col-span-2 flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black sm:col-span-1 sm:justify-start"
+        >
+          <Instagram size={15} className="shrink-0" />
+          <span className="truncate">Instagram Direct</span>
+        </a>
       </section>
 
       {/* Alternador Mobile: Fidelidade vs Histórico vs Recibos Pagos */}
@@ -410,7 +447,7 @@ export function ClientDashboardView({
                 : 'text-mq-muted hover:text-mq-white'
             }`}
           >
-            Recibos ({receipts.length})
+            Recibos ({receipts.length + pendingPayments.length})
           </button>
         </div>
       )}
@@ -466,6 +503,16 @@ export function ClientDashboardView({
                             {formatTimeShort(item.startTime)} ·{' '}
                             {APPOINTMENT_STATUS_LABELS[item.status]}
                           </p>
+                          {(item.paymentStatus === 'deferred' ||
+                            (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
+                            <p className="mt-0.5 text-[10px] font-semibold text-amber-300">
+                              Aguardando Pagamento (Data:{' '}
+                              {item.paymentDueDate
+                                ? formatDateBR(item.paymentDueDate)
+                                : 'A combinar'}
+                              )
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2">
@@ -532,15 +579,52 @@ export function ClientDashboardView({
                 </div>
                 <span className="font-mono text-[11px] text-mq-muted tabular-nums">
                   {receipts.length === 1 ? '1 pago' : `${receipts.length} pagos`}
+                  {pendingPayments.length > 0
+                    ? ` · ${pendingPayments.length} a pagar`
+                    : ''}
                 </span>
               </div>
 
               <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-                {receipts.length === 0 ? (
+                {pendingPayments.length > 0 && (
+                  <div
+                    data-testid="client-pending-payments-list"
+                    className="space-y-1.5 rounded-lg border border-amber-400/45 bg-amber-950/20 p-2"
+                  >
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                      Pagamentos Combinados / Outra Data
+                    </p>
+                    {pendingPayments.map((pending) => (
+                      <div
+                        key={pending.id}
+                        data-testid={`client-pending-payment-${pending.id}`}
+                        className="flex items-center justify-between gap-2 rounded-md border border-amber-400/35 bg-mq-black px-2.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-mq-white">
+                            {pending.serviceName}
+                          </p>
+                          <p className="text-[10px] font-semibold text-amber-200">
+                            Aguardando Pagamento (Data:{' '}
+                            {pending.dueDate
+                              ? formatDateBR(pending.dueDate)
+                              : 'A combinar'}
+                            )
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-mono text-xs font-bold text-amber-300 tabular-nums">
+                          {formatPriceBRL(pending.amountPending)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {receipts.length === 0 && pendingPayments.length === 0 ? (
                   <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
                     Seus comprovantes de pagamento confirmados aparecerão aqui.
                   </div>
-                ) : (
+                ) : receipts.length === 0 ? null : (
                   receipts.map((rec) => (
                     <div
                       key={rec.id}
@@ -551,8 +635,12 @@ export function ClientDashboardView({
                           {rec.serviceName}
                         </p>
                         <p className="text-[11px] text-mq-muted">
-                          {formatDateBR(toStudioIsoDate(rec.paidAt))} ·{' '}
-                          {PAYMENT_METHOD_LABELS[rec.method]} (
+                          {rec.paidAt
+                            ? formatDateBR(toStudioIsoDate(rec.paidAt))
+                            : rec.scheduledDate
+                              ? formatDateBR(rec.scheduledDate)
+                              : '—'}{' '}
+                          · {formatPaymentMethodLabel(rec.method)} (
                           {PAYMENT_TYPE_LABELS[rec.paymentType]})
                         </p>
                       </div>
@@ -579,10 +667,11 @@ export function ClientDashboardView({
                                 studioWhatsapp: studioPhone,
                                 clientName,
                                 serviceName: rec.serviceName,
+                                serviceCategory: rec.serviceCategory ?? null,
                                 appointmentDate: rec.scheduledDate,
                                 appointmentTime: rec.startTime,
                                 bookingCode: rec.bookingCode,
-                                paymentMethod: rec.method,
+                                paymentMethod: rec.method ?? 'pix',
                                 paymentType: rec.paymentType,
                                 paymentStatus: rec.status,
                                 amountPaid: rec.amountPaid,
@@ -590,7 +679,7 @@ export function ClientDashboardView({
                                 totalServiceValue:
                                   rec.amountPaid + rec.amountPending,
                                 notes: null,
-                                paidAt: rec.paidAt,
+                                paidAt: rec.paidAt ?? rec.scheduledDate,
                               },
                             })
                           }

@@ -1,6 +1,8 @@
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { invalidateQueryCache } from '../utils/queryCache';
+import { removePreviewAppointment } from './appointmentsService';
 
 /**
  * Camada das RPCs de arquivo e LGPD do contrato:
@@ -622,6 +624,14 @@ export async function softDeleteAppointment(
         slot_released: true,
       },
     });
+    removePreviewAppointment(appointmentId);
+    invalidateQueryCache('appointments:');
+    invalidateQueryCache('slots:');
+    invalidateQueryCache('finance:');
+    invalidateQueryCache('reports:');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+    }
     return { archiveId, slotReleased: true };
   }
 
@@ -647,6 +657,14 @@ export async function softDeleteAppointment(
     throw new Error(
       extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
     );
+  }
+
+  invalidateQueryCache('appointments:');
+  invalidateQueryCache('slots:');
+  invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
   }
 
   return {

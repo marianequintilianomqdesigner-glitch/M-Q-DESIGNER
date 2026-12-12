@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -47,6 +47,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
   const [rawData, setRawData] = useState<ReportsRawPayload | null>(
     () => initialCached ?? null,
   );
+  const hasRawDataRef = useRef<boolean>(Boolean(initialCached));
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [error, setError] = useState<string | null>(null);
@@ -58,10 +59,11 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
-      if (!forceRefresh && !rawData) setLoading(true);
+      if (!forceRefresh && !hasRawDataRef.current) setLoading(true);
       setError(null);
       try {
         const res = await fetchAdminReportsData(sessionToken, { forceRefresh });
+        hasRawDataRef.current = true;
         setRawData(res);
       } catch (err) {
         setError(
@@ -73,13 +75,23 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
         setLoading(false);
       }
     },
-    [sessionToken, rawData],
+    [sessionToken],
   );
 
   useEffect(() => {
     void loadData(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken, clock.todayIso]);
+  }, [loadData, clock.todayIso]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onFinanceUpdated = () => {
+      void loadData(true);
+    };
+    window.addEventListener('mq:finance-updated', onFinanceUpdated);
+    return () => {
+      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
+    };
+  }, [loadData]);
 
   const report = useMemo(() => {
     return aggregateConsolidatedReport(

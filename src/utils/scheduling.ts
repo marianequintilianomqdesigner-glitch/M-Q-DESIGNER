@@ -114,6 +114,9 @@ export interface AppointmentRecord {
   readonly suspendedAt?: string | null;
   readonly cancelledAt?: string | null;
   readonly slotReleased?: boolean;
+  readonly paymentStatus?: string | null;
+  readonly paymentDueDate?: string | null;
+  readonly paymentPendingAmount?: number;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }
@@ -167,7 +170,7 @@ export interface MergedShiftSpan {
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettingsData = {
   studioName: 'Mariane Quintiliano | Nail Designer',
-  phoneWhatsapp: '',
+  phoneWhatsapp: '5569993626777',
   whatsappMode: 'wa_me_business',
   lateToleranceMinutes: 15,
   cancellationLimitHours: 24,
@@ -1193,3 +1196,61 @@ export function filterSlotsByBlocks(
     return true;
   });
 }
+
+/**
+ * Desloca uma data ISO (YYYY-MM-DD) em N dias (positivos ou negativos) sem risco de fuso/DST.
+ */
+export function shiftIsoDateByDays(isoDate: string, deltaDays: number): string {
+  if (!isValidIsoDate(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export interface WeekScheduleDayGroup {
+  readonly iso: string;
+  readonly weekday: string;
+  readonly shortDate: string;
+  readonly isToday: boolean;
+  readonly appointments: AppointmentRecord[];
+  readonly blocks: BlockedTimeRecord[];
+}
+
+/**
+ * Agrupa todos os 7 dias da semana (com agendamentos ordenados por horário e bloqueios)
+ * para garantir paridade completa entre Mobile e Desktop na visão Semanal da Agenda.
+ */
+export function buildWeekScheduleDays(input: {
+  readonly referenceIso: string;
+  readonly todayIso: string;
+  readonly appointments: readonly AppointmentRecord[];
+  readonly blocks: readonly BlockedTimeRecord[];
+  readonly weekOffsetDays?: number;
+}): WeekScheduleDayGroup[] {
+  const shiftedRef =
+    input.weekOffsetDays && input.weekOffsetDays !== 0
+      ? shiftIsoDateByDays(input.referenceIso, input.weekOffsetDays)
+      : input.referenceIso;
+  const weekDays = buildWeekDates(shiftedRef);
+
+  return weekDays.map((day) => {
+    const dayAppointments = input.appointments
+      .filter((apt) => apt.scheduledDate === day.iso)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const dayBlocks = input.blocks.filter(
+      (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
+    );
+    return {
+      iso: day.iso,
+      weekday: day.weekday,
+      shortDate: day.shortDate,
+      isToday: day.iso === input.todayIso,
+      appointments: dayAppointments,
+      blocks: dayBlocks,
+    };
+  });
+}
+

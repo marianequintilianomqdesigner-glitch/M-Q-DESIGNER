@@ -629,8 +629,8 @@ export function usePushNotifications({
         if (reg && typeof reg.showNotification === 'function') {
           await reg.showNotification('Mariane Quintiliano — Teste ativo', {
             body: 'Este dispositivo está configurado para receber alertas da agenda.',
-            icon: '/pwa-192x192.png',
-            badge: '/pwa-192x192.png',
+            icon: '/mq-logo-192-v4.png',
+            badge: '/mq-logo-192-v4.png',
             silent: !soundEnabled,
           });
           return true;
@@ -638,7 +638,7 @@ export function usePushNotifications({
       }
       new Notification('Mariane Quintiliano — Teste ativo', {
         body: 'Este dispositivo está configurado para receber alertas da agenda.',
-        icon: '/pwa-192x192.png',
+        icon: '/mq-logo-192-v4.png',
         silent: !soundEnabled,
       });
       return true;

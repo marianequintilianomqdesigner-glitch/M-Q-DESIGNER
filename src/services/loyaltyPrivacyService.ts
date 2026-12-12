@@ -1,6 +1,14 @@
+import {
+  ensureAuthenticatedSupabaseSession,
+  normalizePayload,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
 import { getSupabaseClient } from '../lib/supabase';
 import type { AuthenticatedUserSummary } from '../layouts/MobileShell';
-import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
+import {
+  buildAuthenticatedHeaders,
+  notifyIfAdminUnauthorized,
+} from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   computeLoyaltyProgress,
@@ -160,16 +168,27 @@ export async function submitClientAppointmentReview(input: {
     return created;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: false,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
+    );
+  }
+
   const headers = await getClientBearerHeaders(true);
   const response = await fetch('/api/client/loyalty', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      appointmentId: input.appointmentId,
-      rating: input.rating,
-      testimonial: input.testimonial,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        appointmentId: input.appointmentId,
+        rating: input.rating,
+        testimonial: input.testimonial,
+      }),
+    ),
   });
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
@@ -179,9 +198,11 @@ export async function submitClientAppointmentReview(input: {
 
   if (!response.ok || !payload?.ok || !payload.review) {
     throw new Error(
-      extractApiErrorMessage(
-        payload,
-        'Não foi possível enviar sua avaliação agora.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          payload,
+          'Não foi possível enviar sua avaliação agora.',
+        ),
       ),
     );
   }
@@ -317,12 +338,23 @@ export async function fetchOwnerOperationalBackup(
     }) as OwnerBackupPayload;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(
+      sessionCheck.error ?? 'Sessão administrativa expirada.',
+    );
+  }
+
   const headers = await getAdminBearerHeaders(sessionToken);
   const response = await fetch('/api/admin/finance?resource=backup', {
     method: 'GET',
     credentials: 'same-origin',
     headers,
   });
+  notifyIfAdminUnauthorized(response);
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
     readonly backup?: OwnerBackupPayload;
@@ -331,9 +363,11 @@ export async function fetchOwnerOperationalBackup(
 
   if (!response.ok || !payload?.ok || !payload.backup) {
     throw new Error(
-      extractApiErrorMessage(
-        payload,
-        'Não foi possível gerar o backup operacional seguro.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          payload,
+          'Não foi possível gerar o backup operacional seguro.',
+        ),
       ),
     );
   }

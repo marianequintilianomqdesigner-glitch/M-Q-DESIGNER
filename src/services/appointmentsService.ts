@@ -30,7 +30,13 @@ import {
   type PreRegistrationContactChannel,
   type RenewalDecisionType,
 } from '../utils/scheduling';
-import { formatPhone } from '../utils/validators';
+import { formatPhone, stripDigits } from '../utils/validators';
+import {
+  normalizeSupabasePayload,
+  notifyAdminSessionExpired,
+  SafeSupabaseCallError,
+  safeSupabaseRpc,
+} from '../lib/safeSupabaseCall';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
@@ -80,8 +86,11 @@ export function peekCachedClientAppointments(): ClientAppointmentsPayload | unde
 function invalidateSchedulingCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
-  invalidateQueryCache('finance:crm');
-  invalidateQueryCache('finance:dashboard');
+  invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
 }
 
 function isLocalPreviewOnly(
@@ -176,6 +185,9 @@ interface RawAppointmentRow {
   readonly booking_origin?: AppointmentBookingOrigin | null;
   readonly rescheduled_from_id?: string | null;
   readonly suspended_at?: string | null;
+  readonly payment_status?: string | null;
+  readonly payment_due_date?: string | null;
+  readonly payment_pending_amount?: number | string | null;
   readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
 }
@@ -328,6 +340,9 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     bookingOrigin: row.booking_origin ?? 'standard',
     rescheduledFromId: row.rescheduled_from_id ?? null,
     suspendedAt: row.suspended_at ?? null,
+    paymentStatus: row.payment_status ?? null,
+    paymentDueDate: row.payment_due_date ?? null,
+    paymentPendingAmount: Number(row.payment_pending_amount ?? 0) || 0,
     renewalRequest: row.renewal_request
       ? mapRenewalRequest(row.renewal_request)
       : null,
@@ -560,7 +575,7 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
 
 let previewSettingsStore: BusinessSettingsData = {
   ...DEFAULT_BUSINESS_SETTINGS,
-  phoneWhatsapp: '5569999990000',
+  phoneWhatsapp: '5569993626777',
   whatsappMode: 'wa_me_business',
   lateToleranceMinutes: 15,
 };
@@ -1599,9 +1614,17 @@ export async function createAdminPreRegisteredClient(
   const firstName = input.firstName.trim();
   const contactChannel: PreRegistrationContactChannel =
     input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
-  const formattedPhone =
+  const rawPhoneDigits =
     contactChannel === 'whatsapp' && input.phone
-      ? formatPhone(input.phone)
+      ? stripDigits(input.phone)
+      : '';
+  const phoneDigitsOrNull =
+    contactChannel === 'whatsapp' && rawPhoneDigits.length > 0
+      ? rawPhoneDigits
+      : null;
+  const formattedPhone =
+    contactChannel === 'whatsapp' && rawPhoneDigits.length > 0
+      ? formatPhone(rawPhoneDigits)
       : null;
 
   const client = await resolveActiveSupabase();
@@ -1622,18 +1645,92 @@ export async function createAdminPreRegisteredClient(
     return created;
   }
 
+  // Tenta RPC direta via Supabase Auth JWT quando sessão autenticada existe
+  if (client) {
+    const { data: sessData } = await client.auth.getSession();
+    if (sessData.session?.access_token) {
+      try {
+        const payload = await safeSupabaseRpc<Record<string, unknown>>(
+          'admin_create_pre_registered_client',
+          normalizeSupabasePayload({
+            p_first_name: firstName,
+            p_contact_channel: contactChannel,
+            p_phone: phoneDigitsOrNull,
+          }),
+          { requireSession: true, emitSessionExpiredOnFail: false },
+        );
+
+        if (payload && typeof payload === 'object') {
+          const id =
+            (typeof payload.id === 'string' && payload.id) ||
+            (typeof payload.pre_client_id === 'string' && payload.pre_client_id) ||
+            (typeof payload.pre_registered_client_id === 'string' &&
+              payload.pre_registered_client_id) ||
+            '';
+          if (id) {
+            invalidateSchedulingCaches();
+            return {
+              id,
+              firstName:
+                typeof payload.first_name === 'string' && payload.first_name.trim()
+                  ? payload.first_name.trim()
+                  : firstName,
+              phone:
+                contactChannel === 'whatsapp'
+                  ? formattedPhone ??
+                    (typeof payload.phone === 'string' ? payload.phone : null)
+                  : null,
+              contactChannel:
+                payload.contact_channel === 'instagram'
+                  ? 'instagram'
+                  : contactChannel,
+              claimedUserId: null,
+              claimedAt: null,
+              createdAt:
+                typeof payload.created_at === 'string'
+                  ? payload.created_at
+                  : new Date().toISOString(),
+            };
+          }
+        }
+      } catch (err) {
+        if (err instanceof SafeSupabaseCallError) {
+          if (err.sessionExpired) throw err;
+          if (
+            err.code &&
+            err.code !== '42883' &&
+            err.code !== 'PGRST202' &&
+            err.code !== '42501' &&
+            err.code !== 'forbidden' &&
+            err.code !== 'unauthorized'
+          ) {
+            throw err;
+          }
+        }
+      }
+    }
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-pre-registered-client',
-      firstName,
-      contactChannel,
-      phone: formattedPhone,
-    }),
+    body: JSON.stringify(
+      normalizeSupabasePayload({
+        action: 'create-pre-registered-client',
+        firstName,
+        contactChannel,
+        phone: phoneDigitsOrNull,
+      }),
+    ),
   });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente para salvar.',
+    );
+  }
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1704,6 +1801,12 @@ export async function updateAdminPreRegisteredClient(
       phone,
     }),
   });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
+  }
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -1975,6 +2078,7 @@ export async function createAdminAppointment(
       rescheduledFromId: null,
     };
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    invalidateSchedulingCaches();
     return created;
   }
 
@@ -1988,6 +2092,12 @@ export async function createAdminAppointment(
       ...payload,
     }),
   });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
+  }
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
@@ -2106,6 +2216,24 @@ export function markPreviewAppointmentCompleted(
   return matched;
 }
 
+/**
+ * Retorna um snapshot atualizado dos agendamentos em modo preview local para
+ * manter Caixa (Receita Prevista) sincronizado com Gestão de Agenda.
+ */
+export function getPreviewAppointmentsSnapshot(): AppointmentRecord[] {
+  return [...previewAppointmentsStore];
+}
+
+/**
+ * Remove um agendamento do store de preview local após exclusão lógica.
+ */
+export function removePreviewAppointment(appointmentId: string): void {
+  previewAppointmentsStore = previewAppointmentsStore.filter(
+    (item) => item.id !== appointmentId,
+  );
+  invalidateSchedulingCaches();
+}
+
 export async function deleteAdminAppointment(
   sessionToken: string | null,
   appointmentId: string,
@@ -2115,6 +2243,7 @@ export async function deleteAdminAppointment(
     previewAppointmentsStore = previewAppointmentsStore.filter(
       (item) => item.id !== appointmentId,
     );
+    invalidateSchedulingCaches();
     return;
   }
 
@@ -2334,6 +2463,7 @@ export async function adminRescheduleAppointment(
       'Agendamento reagendado pelo estúdio',
       `${target.clientName ?? 'Cliente'} · ${target.serviceName} alterado para ${input.newDate} às ${input.newStartTime} (${newCode}).`,
     );
+    invalidateSchedulingCaches();
 
     let registrationLink: string | null = null;
     if (isPreReg && target.preRegisteredClientId) {
@@ -2550,6 +2680,7 @@ export async function adminCancelAppointment(
         : 'Agendamento cancelado pelo estúdio',
       `${target.clientName ?? 'Cliente'} · ${target.serviceName} (${target.scheduledDate} às ${target.startTime}).`,
     );
+    invalidateSchedulingCaches();
 
     const isPreReg = Boolean(!target.clientId && target.preRegisteredClientId);
     const channel: PreRegistrationContactChannel =
@@ -2910,6 +3041,12 @@ export async function updateAdminBusinessSettings(
       ...settings,
     }),
   });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
+  }
 
   const data = await readApiJsonSafe<{
     ok?: boolean;

@@ -4,6 +4,7 @@ import {
   addMinutesToTime,
   buildMergedShiftSpans,
   buildWeekDates,
+  buildWeekScheduleDays,
   canClientCancelAppointment,
   computeDurationFromTimes,
   DEFAULT_BUSINESS_SETTINGS,
@@ -23,6 +24,7 @@ import {
   isStaffRole,
   isValidIsoDate,
   manausDateTimeToUtcMs,
+  shiftIsoDateByDays,
   STUDIO_TIMEZONE,
   validateBlockedTimeDraft,
   validateBusinessSettingsInput,
@@ -496,4 +498,104 @@ test('turnos contínuos (ex.: Manhã até 12:50 e Tarde a partir de 12:50, ou Ta
     true,
   );
 });
+
+test('shiftIsoDateByDays e buildWeekScheduleDays montam todos os 7 dias da semana ordenados com bloqueios e navegação', () => {
+  assert.equal(shiftIsoDateByDays('2026-12-11', 7), '2026-12-18');
+  assert.equal(shiftIsoDateByDays('2026-12-11', -7), '2026-12-04');
+  assert.equal(shiftIsoDateByDays('2026-12-30', 5), '2027-01-04');
+
+  const sampleAppointments: AppointmentRecord[] = [
+    {
+      id: 'w-2',
+      clientId: 'cli-1',
+      serviceId: 'svc-1',
+      serviceName: 'Gel na Tips',
+      price: 160,
+      durationMinutes: 90,
+      scheduledDate: '2026-12-11',
+      startTime: '14:00',
+      endTime: '15:30',
+      status: 'confirmed',
+      notes: '',
+      cancellationReason: '',
+      period: 'afternoon',
+    },
+    {
+      id: 'w-1',
+      clientId: 'cli-2',
+      serviceId: 'svc-2',
+      serviceName: 'Manicure',
+      price: 80,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-11',
+      startTime: '09:00',
+      endTime: '10:00',
+      status: 'confirmed',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+    {
+      id: 'w-3',
+      clientId: 'cli-3',
+      serviceId: 'svc-1',
+      serviceName: 'Banho de Gel',
+      price: 120,
+      durationMinutes: 60,
+      scheduledDate: '2026-12-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      status: 'pending',
+      notes: '',
+      cancellationReason: '',
+      period: 'morning',
+    },
+  ];
+
+  const days = buildWeekScheduleDays({
+    referenceIso: '2026-12-11',
+    todayIso: '2026-12-11',
+    appointments: sampleAppointments,
+    blocks: [
+      {
+        id: 'blk-w',
+        blockType: 'full_day',
+        startDate: '2026-12-13',
+        endDate: '2026-12-13',
+        periodName: null,
+        startTime: null,
+        endTime: null,
+        reason: 'Folga',
+      },
+    ],
+  });
+
+  assert.equal(days.length, 7);
+  const friday = days.find((d) => d.iso === '2026-12-11');
+  assert.ok(friday);
+  assert.equal(friday.isToday, true);
+  assert.deepEqual(
+    friday.appointments.map((a) => a.id),
+    ['w-1', 'w-2'],
+    'Agendamentos do dia devem vir ordenados por startTime',
+  );
+  const saturday = days.find((d) => d.iso === '2026-12-12');
+  assert.equal(saturday?.appointments.length, 1);
+  const sunday = days.find((d) => d.iso === '2026-12-13');
+  assert.equal(sunday?.blocks.length, 1);
+
+  const nextWeek = buildWeekScheduleDays({
+    referenceIso: '2026-12-11',
+    todayIso: '2026-12-11',
+    appointments: sampleAppointments,
+    blocks: [],
+    weekOffsetDays: 7,
+  });
+  assert.equal(nextWeek.length, 7);
+  assert.equal(
+    nextWeek.some((d) => d.iso === '2026-12-18'),
+    true,
+  );
+});
+
 

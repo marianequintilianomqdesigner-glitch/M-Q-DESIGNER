@@ -9,6 +9,8 @@ import {
   CalendarOff,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FileText,
   List,
@@ -19,6 +21,7 @@ import {
   ReceiptText,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sun,
   Sunset,
   Trash2,
@@ -41,23 +44,27 @@ import {
   type AdminServiceOption,
 } from '../../services/appointmentsService';
 import { softDeleteAppointment } from '../../services/archivesService';
+import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
+import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
 import {
   formatDuration,
   formatPriceBRL,
   SERVICE_PERIOD_LABELS,
   type ServicePeriod,
 } from '../../utils/catalog';
+import type { StudioDirectPortalMessagePayload } from '../../utils/clientAccountClassification';
+import { computeForecastRevenueSummary } from '../../utils/crmFinance';
 import { buildAgendaSchedulePdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   addMinutesToTime,
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_ORDER,
-  buildWeekDates,
+  buildWeekScheduleDays,
   computeDurationFromTimes,
   DEFAULT_BUSINESS_SETTINGS,
   derivePeriodFromTime,
@@ -194,9 +201,9 @@ export function AdminAppointmentsManager({
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedWeekIso, setSelectedWeekIso] = useState<string>(
-    () => getLocalIsoDate(),
-  );
+  const [weekOffsetDays, setWeekOffsetDays] = useState<number>(0);
+  const [mobileWeekFocusIso, setMobileWeekFocusIso] = useState<string | 'all'>('all');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false);
   const [activeShiftMobile, setActiveShiftMobile] =
     useState<ServicePeriod>('morning');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
@@ -206,6 +213,7 @@ export function AdminAppointmentsManager({
   const [whatsappModal, setWhatsappModal] = useState<{
     readonly result: WhatsappMessageResult;
     readonly bookingCode?: string;
+    readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
   } | null>(null);
 
   // Modal de pré-cadastro rápido (WhatsApp ou Instagram)
@@ -345,23 +353,27 @@ export function AdminAppointmentsManager({
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
-    let activeRevenue = 0;
 
     for (const item of appointments) {
       if (item.status === 'pending') pendingCount += 1;
       if (item.status === 'confirmed') confirmedCount += 1;
       if (
         item.scheduledDate === today &&
-        ['pending', 'confirmed', 'completed'].includes(item.status)
+        ['pending', 'confirmed', 'in_progress', 'completed'].includes(item.status)
       ) {
         todayCount += 1;
       }
-      if (['pending', 'confirmed', 'completed'].includes(item.status)) {
-        activeRevenue += item.price;
-      }
     }
 
-    return { pendingCount, confirmedCount, todayCount, activeRevenue };
+    const forecast = computeForecastRevenueSummary(appointments);
+
+    return {
+      pendingCount,
+      confirmedCount,
+      todayCount,
+      activeRevenue: forecast.forecastRevenue,
+      lastAppointmentDate: forecast.lastAppointmentDate,
+    };
   }, [appointments, clock.todayIso]);
 
   const activeAgendaCount = useMemo(
@@ -389,10 +401,36 @@ export function AdminAppointmentsManager({
     });
   }, [appointments, statusFilter, dateFilter, searchQuery, viewMode]);
 
-  const weekDays = useMemo(
-    () => buildWeekDates(dateFilter || clock.todayIso),
-    [dateFilter, clock.todayIso],
+  const weekScheduleDays = useMemo(
+    () =>
+      buildWeekScheduleDays({
+        referenceIso: dateFilter || clock.todayIso,
+        todayIso: clock.todayIso,
+        appointments: filteredAppointments,
+        blocks,
+        weekOffsetDays,
+      }),
+    [dateFilter, clock.todayIso, filteredAppointments, blocks, weekOffsetDays],
   );
+
+  const weekTotalAppointmentsCount = useMemo(
+    () => weekScheduleDays.reduce((acc, day) => acc + day.appointments.length, 0),
+    [weekScheduleDays],
+  );
+
+  const visibleMobileWeekDays = useMemo(() => {
+    if (mobileWeekFocusIso === 'all') return weekScheduleDays;
+    const focused = weekScheduleDays.filter((d) => d.iso === mobileWeekFocusIso);
+    return focused.length > 0 ? focused : weekScheduleDays;
+  }, [weekScheduleDays, mobileWeekFocusIso]);
+
+  const activeMobileFilterCount = useMemo(() => {
+    let count = 0;
+    if (statusFilter !== 'todos') count += 1;
+    if (dateFilter) count += 1;
+    if (searchQuery.trim()) count += 1;
+    return count;
+  }, [statusFilter, dateFilter, searchQuery]);
 
   const handleExportAgendaPdf = () => {
     const statusLabel =
@@ -414,12 +452,12 @@ export function AdminAppointmentsManager({
 
   useEffect(() => {
     if (
-      weekDays.length > 0 &&
-      !weekDays.some((day) => day.iso === selectedWeekIso)
+      mobileWeekFocusIso !== 'all' &&
+      !weekScheduleDays.some((day) => day.iso === mobileWeekFocusIso)
     ) {
-      setSelectedWeekIso(weekDays[0].iso);
+      setMobileWeekFocusIso('all');
     }
-  }, [weekDays, selectedWeekIso]);
+  }, [weekScheduleDays, mobileWeekFocusIso]);
 
   const appointmentsByShift = useMemo(() => {
     const grouped: Record<ServicePeriod, AppointmentRecord[]> = {
@@ -434,15 +472,7 @@ export function AdminAppointmentsManager({
     return grouped;
   }, [filteredAppointments]);
 
-  const selectedWeekDayAppointments = useMemo(
-    () =>
-      filteredAppointments
-        .filter((apt) => apt.scheduledDate === selectedWeekIso)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
-    [filteredAppointments, selectedWeekIso],
-  );
-
-  const openCreateModal = (presetPreRegisteredId?: string) => {
+  const openCreateModal = (presetPreRegisteredId?: string, presetDate?: string) => {
     const firstClient = clients[0];
     const firstUnclaimedPre = preRegisteredClients.find((p) => !p.claimedUserId);
     const firstService = services[0];
@@ -460,7 +490,7 @@ export function AdminAppointmentsManager({
       serviceName: firstService?.name ?? '',
       price: String(firstService?.price ?? 0),
       durationMinutes: String(dur),
-      scheduledDate: dateFilter || getLocalIsoDate(),
+      scheduledDate: presetDate || dateFilter || clock.todayIso,
       startTime: '09:00',
       endTime: addMinutesToTime('09:00', dur),
       status: 'confirmed',
@@ -823,10 +853,27 @@ export function AdminAppointmentsManager({
         setWhatsappModal({
           result: waResult,
           bookingCode: createdApt.bookingCode,
+          portalDelivery: form.clientId
+            ? {
+                clientId: form.clientId,
+                clientName:
+                  selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
+                kind: 'booking_confirmation',
+                title: `Agendamento Confirmado — ${createdApt.serviceName}`,
+                message: waResult.message,
+                serviceName: createdApt.serviceName,
+                scheduledDate: createdApt.scheduledDate,
+                startTime: createdApt.startTime,
+                bookingCode: createdApt.bookingCode,
+                appointmentId: createdApt.id,
+                totalServiceValue: createdApt.price,
+              }
+            : null,
         });
         setFeedback({
           type: 'success',
-          message: 'Novo agendamento criado na agenda com confirmação pronta no WhatsApp.',
+          message:
+            'Novo agendamento criado na agenda com envio pronto no Portal da Cliente, WhatsApp ou Instagram.',
         });
       }
 
@@ -932,115 +979,144 @@ export function AdminAppointmentsManager({
           </div>
         </div>
 
-        {/* Linha 2: Modo de visão + filtros compactos sem overflow */}
+        {/* Linha 2: Modo de visão + filtros compactos (retráteis no mobile para ampliar a agenda) */}
         <div
-          className={`flex gap-2 border-t border-mq-border/70 pt-2.5 ${
-            isDesktop ? 'flex-row items-center justify-between' : 'flex-col'
+          className={`flex gap-2 border-t border-mq-border/70 pt-2 ${
+            isDesktop ? 'flex-row items-center justify-between pt-2.5' : 'flex-col'
           }`}
         >
-          <div
-            role="group"
-            aria-label="Modo de visualização da agenda"
-            className={`items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 ${
-              isDesktop ? 'inline-flex' : 'grid grid-cols-4'
-            }`}
-          >
-            {(
-              [
-                { id: 'day', label: 'Diária', mobileLabel: 'Dia', icon: List },
-                { id: 'week', label: 'Semanal', mobileLabel: 'Semana', icon: CalendarDays },
-                { id: 'shifts', label: 'Turnos', mobileLabel: 'Turnos', icon: Sun },
-                { id: 'renewals', label: 'Renovações', mobileLabel: 'Renov.', icon: AlertTriangle },
-              ] as const
-            ).map((mode) => {
-              const Icon = mode.icon;
-              const active = viewMode === mode.id;
-              const showBadge =
-                mode.id === 'renewals' && pendingRenewalsCount > 0;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  data-testid={`agenda-view-${mode.id}`}
-                  onClick={() => setViewMode(mode.id)}
-                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                    isDesktop ? 'px-3' : 'px-1.5'
-                  } ${
-                    active
-                      ? 'bg-mq-gold text-mq-black'
-                      : 'text-mq-muted hover:text-mq-white'
-                  }`}
-                >
-                  {isDesktop && <Icon size={12} aria-hidden="true" />}
-                  <span>{isDesktop ? mode.label : mode.mobileLabel}</span>
-                  {showBadge && (
-                    <span
-                      className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
-                        active
-                          ? 'bg-mq-black text-mq-gold'
-                          : 'bg-amber-400 text-mq-black'
-                      }`}
-                    >
-                      {pendingRenewalsCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Modo de visualização da agenda"
+              className={`items-center gap-0.5 rounded-lg border border-mq-border bg-mq-black p-0.5 ${
+                isDesktop ? 'inline-flex' : 'grid flex-1 grid-cols-4'
+              }`}
+            >
+              {(
+                [
+                  { id: 'day', label: 'Diária', mobileLabel: 'Dia', icon: List },
+                  { id: 'week', label: 'Semanal', mobileLabel: 'Semana', icon: CalendarDays },
+                  { id: 'shifts', label: 'Turnos', mobileLabel: 'Turnos', icon: Sun },
+                  { id: 'renewals', label: 'Renovações', mobileLabel: 'Renov.', icon: AlertTriangle },
+                ] as const
+              ).map((mode) => {
+                const Icon = mode.icon;
+                const active = viewMode === mode.id;
+                const showBadge =
+                  mode.id === 'renewals' && pendingRenewalsCount > 0;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-testid={`agenda-view-${mode.id}`}
+                    onClick={() => setViewMode(mode.id)}
+                    className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      isDesktop ? 'px-3' : 'px-1.5'
+                    } ${
+                      active
+                        ? 'bg-mq-gold text-mq-black'
+                        : 'text-mq-muted hover:text-mq-white'
+                    }`}
+                  >
+                    {isDesktop && <Icon size={12} aria-hidden="true" />}
+                    <span>{isDesktop ? mode.label : mode.mobileLabel}</span>
+                    {showBadge && (
+                      <span
+                        className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
+                          active
+                            ? 'bg-mq-black text-mq-gold'
+                            : 'bg-amber-400 text-mq-black'
+                        }`}
+                      >
+                        {pendingRenewalsCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isDesktop && (
+              <button
+                type="button"
+                data-testid="agenda-mobile-filters-toggle"
+                aria-expanded={mobileFiltersOpen}
+                aria-label="Abrir ou ocultar filtros da agenda"
+                onClick={() => setMobileFiltersOpen((prev) => !prev)}
+                className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  mobileFiltersOpen || activeMobileFilterCount > 0
+                    ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                    : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+                {activeMobileFilterCount > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-mq-gold px-1 font-mono text-[10px] font-bold text-mq-black">
+                    {activeMobileFilterCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
-          <div
-            className={
-              isDesktop
-                ? 'flex items-center gap-2'
-                : 'grid grid-cols-2 gap-1.5'
-            }
-          >
-            <select
-              aria-label="Filtrar agendamentos por status"
-              data-testid="agenda-status-select"
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value)}
-              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black text-mq-white focus:border-mq-gold focus:outline-none ${
-                isDesktop ? 'w-44 px-2.5 text-xs' : 'px-2 text-[11px]'
-              } font-medium`}
+          {(isDesktop || mobileFiltersOpen) && (
+            <div
+              className={
+                isDesktop
+                  ? 'flex items-center gap-2'
+                  : 'grid grid-cols-2 gap-1.5'
+              }
             >
-              <option value="todos">Ativos ({activeAgendaCount})</option>
-              {APPOINTMENT_STATUS_ORDER.map((status) => (
-                <option key={status} value={status}>
-                  {APPOINTMENT_STATUS_LABELS[status]}
-                </option>
-              ))}
-            </select>
+              <select
+                aria-label="Filtrar agendamentos por status"
+                data-testid="agenda-status-select"
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value)}
+                className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black text-mq-white focus:border-mq-gold focus:outline-none ${
+                  isDesktop ? 'w-44 px-2.5 text-xs' : 'px-2 text-[11px]'
+                } font-medium`}
+              >
+                <option value="todos">Ativos ({activeAgendaCount})</option>
+                {APPOINTMENT_STATUS_ORDER.map((status) => (
+                  <option key={status} value={status}>
+                    {APPOINTMENT_STATUS_LABELS[status]}
+                  </option>
+                ))}
+              </select>
 
-            <input
-              type="date"
-              aria-label="Filtrar por data"
-              value={dateFilter}
-              onChange={(event) => setDateFilter(event.target.value)}
-              className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black font-mono text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none ${
-                isDesktop ? 'w-36 px-2.5 text-xs' : 'px-2 text-[11px]'
-              }`}
-            />
-
-            <div className={`relative min-w-0 ${isDesktop ? 'w-48' : 'col-span-2'}`}>
-              <Search
-                size={13}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
-                aria-hidden="true"
-              />
               <input
-                type="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Buscar cliente, serviço ou código..."
-                aria-label="Buscar agendamento"
-                className={`h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none ${
-                  isDesktop ? 'text-xs' : 'text-[11px]'
+                type="date"
+                aria-label="Filtrar por data"
+                value={dateFilter}
+                onChange={(event) => {
+                  setDateFilter(event.target.value);
+                  setWeekOffsetDays(0);
+                }}
+                className={`h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black font-mono text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none ${
+                  isDesktop ? 'w-36 px-2.5 text-xs' : 'px-2 text-[11px]'
                 }`}
               />
+
+              <div className={`relative min-w-0 ${isDesktop ? 'w-48' : 'col-span-2'}`}>
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Buscar cliente, serviço ou código..."
+                  aria-label="Buscar agendamento"
+                  className={`h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none ${
+                    isDesktop ? 'text-xs' : 'text-[11px]'
+                  }`}
+                />
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {feedback && (
@@ -1218,103 +1294,182 @@ export function AdminAppointmentsManager({
             data-testid="admin-agenda-week-view"
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
+            {/* Barra de navegação semanal (Desktop e Mobile) */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black/80 px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="week-prev-btn"
+                  aria-label="Semana anterior"
+                  onClick={() => {
+                    setWeekOffsetDays((prev) => prev - 7);
+                    setMobileWeekFocusIso('all');
+                  }}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                >
+                  <ChevronLeft size={15} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="week-next-btn"
+                  aria-label="Próxima semana"
+                  onClick={() => {
+                    setWeekOffsetDays((prev) => prev + 7);
+                    setMobileWeekFocusIso('all');
+                  }}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+                >
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="min-w-0 text-center">
+                <p
+                  data-testid="week-range-label"
+                  className="truncate font-mono text-xs font-semibold text-mq-white tabular-nums"
+                >
+                  {weekScheduleDays.length === 7
+                    ? `${weekScheduleDays[0].shortDate} – ${weekScheduleDays[6].shortDate}`
+                    : 'Semana'}
+                </p>
+                <p className="truncate font-mono text-[10px] text-mq-gold tabular-nums">
+                  {weekTotalAppointmentsCount}{' '}
+                  {weekTotalAppointmentsCount === 1
+                    ? 'agendamento na semana'
+                    : 'agendamentos na semana'}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                {(weekOffsetDays !== 0 || mobileWeekFocusIso !== 'all') && (
+                  <button
+                    type="button"
+                    data-testid="week-reset-today-btn"
+                    onClick={() => {
+                      setWeekOffsetDays(0);
+                      setMobileWeekFocusIso('all');
+                    }}
+                    className="inline-flex h-8 items-center rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                  >
+                    {mobileWeekFocusIso !== 'all' ? 'Todos (7d)' : 'Hoje'}
+                  </button>
+                )}
+              </div>
+            </div>
+
             {isDesktop ? (
               <div className="grid min-h-0 flex-1 grid-cols-7 gap-2 overflow-hidden p-3">
-                {weekDays.map((day) => {
-                  const dayItems = filteredAppointments
-                    .filter((apt) => apt.scheduledDate === day.iso)
-                    .sort((a, b) => a.startTime.localeCompare(b.startTime));
-                  const dayBlocks = blocks.filter(
-                    (blk) => day.iso >= blk.startDate && day.iso <= blk.endDate,
-                  );
-                  const isToday = day.iso === getLocalIsoDate();
-                  return (
-                    <div
-                      key={day.iso}
-                      className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2.5 ${
-                        isToday
-                          ? 'border-mq-gold/65 bg-mq-black'
-                          : 'border-mq-border bg-mq-black/60'
-                      }`}
-                    >
-                      <div className="mb-2 flex shrink-0 items-center justify-between border-b border-mq-border pb-1.5">
-                        <div>
-                          <p className="text-[10px] font-semibold uppercase text-mq-gold">
-                            {day.weekday}
-                          </p>
-                          <p className="font-mono text-xs font-bold text-mq-white tabular-nums">
-                            {day.shortDate}
-                          </p>
-                        </div>
-                        <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                          {dayItems.length}
-                        </span>
-                      </div>
-
-                      {dayBlocks.length > 0 && (
-                        <p className="mb-1.5 shrink-0 truncate rounded border border-amber-400/40 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
-                          {dayBlocks.length} bloqueio(s)
+                {weekScheduleDays.map((day) => (
+                  <div
+                    key={day.iso}
+                    data-testid={`desktop-week-day-${day.iso}`}
+                    className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2.5 ${
+                      day.isToday
+                        ? 'border-mq-gold/65 bg-mq-black'
+                        : 'border-mq-border bg-mq-black/60'
+                    }`}
+                  >
+                    <div className="mb-2 flex shrink-0 items-center justify-between border-b border-mq-border pb-1.5">
+                      <div>
+                        <p className="flex items-center gap-1 text-[10px] font-semibold uppercase text-mq-gold">
+                          <span>{day.weekday}</span>
+                          {day.isToday && (
+                            <span className="rounded bg-mq-gold px-1 py-0.5 text-[8px] font-bold text-mq-black">
+                              HOJE
+                            </span>
+                          )}
                         </p>
-                      )}
-
-                      {dayItems.length === 0 ? (
-                        <div className="flex flex-1 items-center justify-center">
-                          <p className="text-[11px] text-mq-muted/70">Livre</p>
-                        </div>
-                      ) : (
-                        <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
-                          {dayItems.map((apt) => (
-                            <button
-                              key={apt.id}
-                              type="button"
-                              onClick={() => openEditModal(apt)}
-                              className="w-full shrink-0 rounded-lg border border-mq-border bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold/60"
-                            >
-                              <p className="font-mono text-[10px] font-semibold text-mq-gold tabular-nums">
-                                {apt.startTime}–{apt.endTime}
-                              </p>
-                              <p className="mt-0.5 truncate text-[11px] font-semibold text-mq-white">
-                                {apt.clientName ?? 'Cliente'}
-                              </p>
-                              <p className="truncate text-[10px] text-mq-muted">
-                                {apt.serviceName}
-                              </p>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                        <p className="font-mono text-xs font-bold text-mq-white tabular-nums">
+                          {day.shortDate}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                        {day.appointments.length}
+                      </span>
                     </div>
-                  );
-                })}
+
+                    {day.blocks.length > 0 && (
+                      <p className="mb-1.5 shrink-0 truncate rounded border border-amber-400/40 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                        {day.blocks.length} bloqueio(s)
+                      </p>
+                    )}
+
+                    {day.appointments.length === 0 ? (
+                      <div className="flex flex-1 items-center justify-center">
+                        <p className="text-[11px] text-mq-muted/70">Livre</p>
+                      </div>
+                    ) : (
+                      <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
+                        {day.appointments.map((apt) => (
+                          <button
+                            key={apt.id}
+                            type="button"
+                            onClick={() => openEditModal(apt)}
+                            className="w-full shrink-0 rounded-lg border border-mq-border bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold/60"
+                          >
+                            <p className="font-mono text-[10px] font-semibold text-mq-gold tabular-nums">
+                              {apt.startTime}–{apt.endTime}
+                            </p>
+                            <p className="mt-0.5 truncate text-[11px] font-semibold text-mq-white">
+                              {apt.clientName ?? 'Cliente'}
+                            </p>
+                            <p className="truncate text-[10px] text-mq-muted">
+                              {apt.serviceName}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             ) : (
               <>
-                <div className="grid shrink-0 grid-cols-7 gap-1 border-b border-mq-border bg-mq-black/70 p-2">
-                  {weekDays.map((day) => {
-                    const selected = day.iso === selectedWeekIso;
-                    const count = filteredAppointments.filter(
-                      (apt) => apt.scheduledDate === day.iso,
-                    ).length;
+                {/* Faixa compacta de 7 dias com atalho rápido (padrão exibe TODOS os 7 dias com seus agendamentos, igual ao Desktop) */}
+                <div className="grid shrink-0 grid-cols-7 gap-1 border-b border-mq-border bg-mq-black/60 px-2 py-1.5">
+                  {weekScheduleDays.map((day) => {
+                    const focused = mobileWeekFocusIso === day.iso;
+                    const count = day.appointments.length;
                     return (
                       <button
                         key={day.iso}
                         type="button"
-                        onClick={() => setSelectedWeekIso(day.iso)}
-                        className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-center transition-colors ${
-                          selected
+                        data-testid={`mobile-week-strip-${day.iso}`}
+                        onClick={() =>
+                          setMobileWeekFocusIso((prev) =>
+                            prev === day.iso ? 'all' : day.iso,
+                          )
+                        }
+                        aria-pressed={focused}
+                        className={`flex flex-col items-center justify-center rounded-lg border py-1 text-center transition-colors ${
+                          focused
                             ? 'border-mq-gold bg-mq-gold text-mq-black'
-                            : 'border-mq-border bg-mq-charcoal text-mq-white'
+                            : day.isToday
+                              ? 'border-mq-gold/70 bg-mq-charcoal text-mq-white'
+                              : 'border-mq-border bg-mq-charcoal/80 text-mq-white'
                         }`}
                       >
-                        <span className="text-[9px] font-semibold uppercase">
+                        <span
+                          className={`text-[9px] font-semibold uppercase ${
+                            focused
+                              ? 'text-mq-black'
+                              : day.isToday
+                                ? 'text-mq-gold'
+                                : 'text-mq-muted'
+                          }`}
+                        >
                           {day.weekday.slice(0, 3)}
                         </span>
                         <span className="font-mono text-[11px] font-bold tabular-nums">
                           {day.shortDate.slice(0, 2)}
                         </span>
                         <span
-                          className={`font-mono text-[9px] tabular-nums ${
-                            selected ? 'text-mq-black/80' : 'text-mq-gold'
+                          className={`font-mono text-[9px] font-bold tabular-nums ${
+                            focused
+                              ? 'text-mq-black'
+                              : count > 0
+                                ? 'text-mq-gold'
+                                : 'text-mq-muted/50'
                           }`}
                         >
                           {count}
@@ -1324,43 +1479,134 @@ export function AdminAppointmentsManager({
                   })}
                 </div>
 
-                <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3">
-                  {selectedWeekDayAppointments.length === 0 ? (
-                    <div className="flex h-full min-h-[140px] items-center justify-center">
-                      <p className="text-xs text-mq-muted">
-                        Nenhum atendimento em {formatDateBR(selectedWeekIso)}.
-                      </p>
-                    </div>
-                  ) : (
-                    selectedWeekDayAppointments.map((apt) => (
-                      <button
-                        key={apt.id}
-                        type="button"
-                        onClick={() => openEditModal(apt)}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-mq-border bg-mq-black p-3 text-left transition-colors hover:border-mq-gold/60"
+                {/* Lista completa semanal no Mobile: exibe cada dia da semana com seus agendamentos, bloqueios e ações */}
+                <div
+                  data-testid="mobile-week-days-list"
+                  className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 p-2.5"
+                >
+                  {visibleMobileWeekDays.map((day) => (
+                    <section
+                      key={day.iso}
+                      data-testid={`mobile-week-day-section-${day.iso}`}
+                      className={`overflow-hidden rounded-xl border ${
+                        day.isToday
+                          ? 'border-mq-gold/70 bg-mq-black'
+                          : 'border-mq-border bg-mq-black/75'
+                      }`}
+                    >
+                      <header
+                        className={`flex items-center justify-between gap-2 bg-mq-charcoal/60 px-3 ${
+                          day.appointments.length === 0 && day.blocks.length === 0
+                            ? 'py-1.5'
+                            : 'border-b border-mq-border/70 py-2'
+                        }`}
                       >
-                        <div className="min-w-0">
-                          <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                            {apt.startTime}–{apt.endTime}
-                          </p>
-                          <p className="truncate text-xs font-semibold text-mq-white">
-                            {apt.clientName ?? 'Cliente'}
-                          </p>
-                          <p className="truncate text-[11px] text-mq-muted">
-                            {apt.serviceName}
-                          </p>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wide text-mq-gold">
+                            {day.weekday}
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-mq-white tabular-nums">
+                            {day.shortDate}
+                          </span>
+                          {day.isToday && (
+                            <span className="rounded bg-mq-gold px-1.5 py-0.5 text-[9px] font-bold uppercase text-mq-black">
+                              Hoje
+                            </span>
+                          )}
                         </div>
-                        <div className="shrink-0 text-right">
-                          <p className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                            {formatPriceBRL(apt.price)}
-                          </p>
-                          <p className={`text-[10px] font-semibold ${statusTextColor(apt.status)}`}>
-                            {APPOINTMENT_STATUS_LABELS[apt.status]}
-                          </p>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-mq-muted tabular-nums">
+                            {day.appointments.length === 0
+                              ? 'Livre'
+                              : day.appointments.length === 1
+                                ? '1 agend.'
+                                : `${day.appointments.length} agend.`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openCreateModal(undefined, day.iso)}
+                            aria-label={`Novo agendamento em ${day.shortDate}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-mq-gold/45 bg-mq-black text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                          >
+                            <Plus size={13} aria-hidden="true" />
+                          </button>
                         </div>
-                      </button>
-                    ))
-                  )}
+                      </header>
+
+                      {day.blocks.length > 0 && (
+                        <div className="border-b border-amber-400/25 bg-amber-950/30 px-3 py-1.5 text-[11px] font-medium text-amber-200">
+                          {day.blocks.length}{' '}
+                          {day.blocks.length === 1
+                            ? 'bloqueio de agenda neste dia'
+                            : 'bloqueios de agenda neste dia'}
+                        </div>
+                      )}
+
+                      {day.appointments.length > 0 && (
+                        <div className="divide-y divide-mq-border/60">
+                          {day.appointments.map((apt) => (
+                            <div
+                              key={apt.id}
+                              data-testid={`mobile-week-apt-${apt.id}`}
+                              className="flex items-center justify-between gap-2 px-3 py-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(apt)}
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs font-bold text-mq-gold tabular-nums">
+                                    {apt.startTime}–{apt.endTime}
+                                  </span>
+                                  <span
+                                    className={`truncate text-[10px] font-semibold ${statusTextColor(apt.status)}`}
+                                  >
+                                    {APPOINTMENT_STATUS_LABELS[apt.status]}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 truncate text-xs font-semibold text-mq-white">
+                                  {apt.clientName ?? 'Cliente'}
+                                </p>
+                                <p className="truncate text-[11px] text-mq-muted">
+                                  {apt.serviceName}
+                                </p>
+                              </button>
+
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
+                                  {formatPriceBRL(apt.price)}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Lançar pagamento de ${apt.clientName ?? 'cliente'}`}
+                                  onClick={() =>
+                                    setPaymentModalTarget({
+                                      appointmentId: apt.id,
+                                      clientId: apt.clientId,
+                                      preClientId: apt.preRegisteredClientId ?? null,
+                                      clientName: apt.clientName ?? 'Cliente',
+                                      clientPhone: apt.clientPhone,
+                                      contactChannel: apt.clientContactChannel ?? 'whatsapp',
+                                      serviceName: apt.serviceName,
+                                      scheduledDate: apt.scheduledDate,
+                                      startTime: apt.startTime,
+                                      bookingCode: apt.bookingCode,
+                                      totalPrice: apt.price,
+                                    })
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                                >
+                                  <ReceiptText size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  ))}
                 </div>
               </>
             )}
@@ -1608,6 +1854,24 @@ export function AdminAppointmentsManager({
                             >
                               {APPOINTMENT_STATUS_LABELS[item.status]}
                             </span>
+                            {(() => {
+                              const deferredDue =
+                                item.paymentDueDate ??
+                                (import.meta.env.DEV
+                                  ? getPreviewDeferredDueDatesByAppointment().get(
+                                      item.id,
+                                    )?.dueDate ?? null
+                                  : null);
+                              const badge = formatDeferredPaymentBadge(deferredDue);
+                              return badge ? (
+                                <p
+                                  data-testid={`agenda-deferred-badge-${item.id}`}
+                                  className="mt-0.5 inline-flex items-center rounded border border-amber-400/50 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                                >
+                                  {badge}
+                                </p>
+                              ) : null;
+                            })()}
                           </td>
 
                           <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
@@ -1671,8 +1935,10 @@ export function AdminAppointmentsManager({
                                   setPaymentModalTarget({
                                     appointmentId: item.id,
                                     clientId: item.clientId,
+                                    preClientId: item.preRegisteredClientId ?? null,
                                     clientName: item.clientName ?? 'Cliente',
                                     clientPhone: item.clientPhone,
+                                    contactChannel: item.clientContactChannel ?? null,
                                     serviceName: item.serviceName,
                                     scheduledDate: item.scheduledDate,
                                     startTime: item.startTime,
@@ -1776,6 +2042,24 @@ export function AdminAppointmentsManager({
                                 />
                               )}
                             </div>
+                            {(() => {
+                              const deferredDue =
+                                item.paymentDueDate ??
+                                (import.meta.env.DEV
+                                  ? getPreviewDeferredDueDatesByAppointment().get(
+                                      item.id,
+                                    )?.dueDate ?? null
+                                  : null);
+                              const badge = formatDeferredPaymentBadge(deferredDue);
+                              return badge ? (
+                                <p
+                                  data-testid={`agenda-deferred-badge-${item.id}`}
+                                  className="mt-1 inline-flex items-center rounded border border-amber-400/50 bg-amber-950/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                                >
+                                  {badge}
+                                </p>
+                              ) : null;
+                            })()}
                           </div>
                           <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                             {formatPriceBRL(item.price)}
@@ -1824,8 +2108,10 @@ export function AdminAppointmentsManager({
                               setPaymentModalTarget({
                                 appointmentId: item.id,
                                 clientId: item.clientId,
+                                preClientId: item.preRegisteredClientId ?? null,
                                 clientName: item.clientName ?? 'Cliente',
                                 clientPhone: item.clientPhone,
+                                contactChannel: item.clientContactChannel ?? null,
                                 serviceName: item.serviceName,
                                 scheduledDate: item.scheduledDate,
                                 startTime: item.startTime,
@@ -2746,6 +3032,8 @@ export function AdminAppointmentsManager({
         <WhatsappConfirmationModal
           result={whatsappModal.result}
           bookingCode={whatsappModal.bookingCode}
+          portalDelivery={whatsappModal.portalDelivery ?? null}
+          sessionToken={sessionToken}
           onClose={() => setWhatsappModal(null)}
         />
       )}

@@ -84,6 +84,15 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Consulte seus agendamentos, horários, status e preços.',
   },
   {
+    id: 'mensagens',
+    label: 'Mensagens',
+    path: '#mensagens',
+    icon: 'mail',
+    showInMobileBottomBar: false,
+    stageLabel: 'Mensagens e Recibos',
+    summary: 'Agradecimentos do estúdio, detalhes dos serviços, valores, horários e recibos oficiais.',
+  },
+  {
     id: 'notificacoes',
     label: 'Notificações',
     path: '#notificacoes',

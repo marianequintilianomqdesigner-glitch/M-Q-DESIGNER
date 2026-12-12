@@ -3,6 +3,7 @@ import { LogIn, LogOut, ShieldCheck, User } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { AppNavId, NavSlot } from '../types/layout';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
@@ -38,6 +39,7 @@ export function DesktopShell({
     user,
     adminSessionToken,
   );
+  const unreadClientMessages = useUnreadClientMessagesCount(user);
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
   const firstName =
@@ -87,8 +89,13 @@ export function DesktopShell({
           {slots.map((slot) => {
             const Icon = NAV_ICON_MAP[slot.icon];
             const isActive = slot.id === activeSlotId;
-            const showUnreadBadge =
-              slot.id === 'notificacoes' && unreadNotifications > 0;
+            const badgeCount =
+              slot.id === 'notificacoes'
+                ? unreadNotifications
+                : slot.id === 'mensagens'
+                  ? unreadClientMessages
+                  : 0;
+            const showUnreadBadge = badgeCount > 0;
             return (
               <button
                 key={slot.id}
@@ -112,10 +119,14 @@ export function DesktopShell({
                 </span>
                 {showUnreadBadge && (
                   <span
-                    data-testid="sidebar-notifications-badge"
+                    data-testid={
+                      slot.id === 'mensagens'
+                        ? 'sidebar-messages-badge'
+                        : 'sidebar-notifications-badge'
+                    }
                     className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
                   >
-                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                    {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
                 )}
               </button>

@@ -18,6 +18,8 @@ import {
   INSTAGRAM_DIRECT_URL,
   normalizeWhatsappPhone,
   resolveInstagramDirectHref,
+  resolveStudioWhatsappPhone,
+  STUDIO_OFFICIAL_WHATSAPP_DIGITS,
   type AdminCancelNotificationParams,
   type AdminPreRegisteredBookingWhatsappParams,
   type AdminRegisteredBookingWhatsappParams,
@@ -113,9 +115,9 @@ export function resolveWhatsappAdapter(mode: WhatsappMode): WhatsappAdapter {
 }
 
 // Cache dinâmico em memória atualizado sempre que business_settings é carregado ou salvo pelo admin.
-// Nunca contém número hardcoded.
+// Usa o WhatsApp Business oficial do estúdio ((69) 99362-6777) como fallback seguro.
 let liveWhatsappConfig: WhatsappRuntimeConfig = {
-  studioPhone: '',
+  studioPhone: STUDIO_OFFICIAL_WHATSAPP_DIGITS,
   lateToleranceMinutes: 15,
   whatsappMode: 'wa_me_business',
 };
@@ -137,8 +139,8 @@ export function syncLiveWhatsappConfig(
   const next: WhatsappRuntimeConfig = {
     studioPhone:
       settings.phoneWhatsapp !== undefined
-        ? normalizeWhatsappPhone(settings.phoneWhatsapp)
-        : liveWhatsappConfig.studioPhone,
+        ? resolveStudioWhatsappPhone(settings.phoneWhatsapp)
+        : liveWhatsappConfig.studioPhone || STUDIO_OFFICIAL_WHATSAPP_DIGITS,
     lateToleranceMinutes:
       settings.lateToleranceMinutes !== undefined &&
       Number.isFinite(settings.lateToleranceMinutes)
@@ -167,10 +169,11 @@ export function subscribeLiveWhatsappConfig(
 }
 
 function resolveStudioPhone(explicitPhone?: string | null): string {
-  if (explicitPhone && normalizeWhatsappPhone(explicitPhone)) {
-    return explicitPhone;
-  }
-  return liveWhatsappConfig.studioPhone;
+  return resolveStudioWhatsappPhone(
+    explicitPhone && normalizeWhatsappPhone(explicitPhone)
+      ? explicitPhone
+      : liveWhatsappConfig.studioPhone,
+  );
 }
 
 function resolveToleranceMinutes(explicitMinutes?: number): number {

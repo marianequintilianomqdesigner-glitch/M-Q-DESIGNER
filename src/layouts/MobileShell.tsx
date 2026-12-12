@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Mail,
   Menu,
   Package,
   Scissors,
@@ -26,6 +27,7 @@ import {
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { UserRole } from '../types/database';
 import type { AppNavId, NavIconKey, NavSlot } from '../types/layout';
@@ -68,6 +70,7 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   package: Package,
   scissors: Scissors,
   sliders: SlidersHorizontal,
+  mail: Mail,
   bell: Bell,
   archive: Archive,
   users: Users,
@@ -91,6 +94,7 @@ export function MobileShell({
     user,
     adminSessionToken,
   );
+  const unreadClientMessages = useUnreadClientMessagesCount(user);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -251,8 +255,13 @@ export function MobileShell({
               {slots.map((slot) => {
                 const Icon = NAV_ICON_MAP[slot.icon];
                 const isActive = slot.id === activeSlotId;
-                const showUnreadBadge =
-                  slot.id === 'notificacoes' && unreadNotifications > 0;
+                const badgeCount =
+                  slot.id === 'notificacoes'
+                    ? unreadNotifications
+                    : slot.id === 'mensagens'
+                      ? unreadClientMessages
+                      : 0;
+                const showUnreadBadge = badgeCount > 0;
                 return (
                   <button
                     key={slot.id}
@@ -276,10 +285,14 @@ export function MobileShell({
                     </span>
                     {showUnreadBadge && (
                       <span
-                        data-testid="mobile-drawer-notifications-badge"
+                        data-testid={
+                          slot.id === 'mensagens'
+                            ? 'mobile-drawer-messages-badge'
+                            : 'mobile-drawer-notifications-badge'
+                        }
                         className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
                       >
-                        {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                        {badgeCount > 99 ? '99+' : badgeCount}
                       </span>
                     )}
                   </button>

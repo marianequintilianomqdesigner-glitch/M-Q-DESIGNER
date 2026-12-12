@@ -7,7 +7,8 @@ import {
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { LogIn } from 'lucide-react';
+import { Clock, LogIn } from 'lucide-react';
+import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
@@ -22,11 +23,13 @@ import { PublicServicesShowcase } from './components/catalog/PublicServicesShowc
 import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
+import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from './layouts/MobileShell';
+import { ADMIN_SESSION_EXPIRED_EVENT } from './lib/safeSupabaseCall';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
@@ -161,7 +164,7 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
           ? 'mariane@mqdesigner.com'
           : 'admin@mqdesigner.com',
       cpf: '12345678909',
-      phone: '69999990000',
+      phone: '69993626777',
     };
   }
   if (param === 'client') {
@@ -273,6 +276,29 @@ export default function App() {
     () => getSlotsForRole(userSummary?.role ?? 'client'),
     [userSummary?.role],
   );
+
+  const isStaffSessionActive = Boolean(
+    userSummary && isStaffRole(userSummary.role) && portalStatus.state === 'public',
+  );
+
+  const staffPendencies = useAdminPendencies({
+    enabled: isStaffSessionActive,
+    sessionToken: null,
+    autoOpenModal: true,
+  });
+
+  useEffect(() => {
+    if (!isStaffSessionActive) return;
+    const handleExpired = () => {
+      if (initialPreviewUser) return;
+      setUserSummary(null);
+      setGuestAuthView('login');
+    };
+    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    return () => {
+      window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    };
+  }, [isStaffSessionActive, initialPreviewUser]);
 
   useEffect(() => {
     if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
@@ -876,6 +902,31 @@ export default function App() {
   return (
     <>
       {content}
+      {isStaffSessionActive && (
+        <>
+          <AdminPendenciesModal
+            open={staffPendencies.modalOpen}
+            summary={staffPendencies.summary}
+            focusedPendencyId={staffPendencies.focusedPendencyId}
+            sessionToken={null}
+            onClose={staffPendencies.closeModal}
+            onSnoozed={(message) => staffPendencies.setSnoozeToast(message)}
+            onResolved={() => {
+              void staffPendencies.refresh({ silent: true });
+            }}
+          />
+          {staffPendencies.snoozeToast && (
+            <div
+              role="status"
+              data-testid="pendencies-snooze-toast"
+              className="fixed right-4 bottom-4 z-[60] flex max-w-sm items-center gap-2 rounded-xl border border-mq-gold/60 bg-mq-charcoal px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
+            >
+              <Clock size={15} className="shrink-0 text-mq-gold" aria-hidden="true" />
+              <span>{staffPendencies.snoozeToast}</span>
+            </div>
+          )}
+        </>
+      )}
       {entryOverlay}
     </>
   );

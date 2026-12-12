@@ -21,8 +21,15 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="MQ Designer" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/mq-apple-touch-180-v4.png" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/mq-favicon-64-v4.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/mq-logo-192-v4.png" />
+    <link
+      rel="preload"
+      as="image"
+      href="/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg"
+      fetchpriority="high"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -31,7 +38,20 @@
     />
   </head>
   <body style="background-color:#1C1C1C;color:#F7F7F5;height:100%;margin:0;padding:0;overflow:hidden;">
-    <div id="root" style="height:100%;width:100%;overflow:hidden;background-color:#1C1C1C;"></div>
+    <div id="root" style="height:100%;width:100%;overflow:hidden;background-color:#1C1C1C;">
+      <div
+        aria-label="Carregando Mariane Quintiliano"
+        style="height:100%;width:100%;display:flex;align-items:center;justify-content:center;background:#1C1C1C;"
+      >
+        <img
+          src="/mq-logo-512-v4.png"
+          alt="Mariane Quintiliano — Nail Designer"
+          width="168"
+          height="168"
+          style="width:168px;height:168px;border-radius:9999px;object-fit:cover;border:1px solid rgba(212,175,85,0.55);box-shadow:0 0 42px rgba(212,175,85,0.18);"
+        />
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

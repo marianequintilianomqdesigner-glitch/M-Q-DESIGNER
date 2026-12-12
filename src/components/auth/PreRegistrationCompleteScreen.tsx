@@ -93,6 +93,10 @@ export function PreRegistrationCompleteScreen({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<string>('');
+  const [migrationStats, setMigrationStats] = useState<{
+    readonly appointments: number;
+    readonly payments: number;
+  } | null>(null);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
 
@@ -281,6 +285,8 @@ export function PreRegistrationCompleteScreen({
       const data = await readApiJsonSafe<{
         ok?: boolean;
         message?: string;
+        migratedAppointments?: number;
+        migratedPayments?: number;
         error?: unknown;
       }>(response);
 
@@ -300,6 +306,10 @@ export function PreRegistrationCompleteScreen({
         return;
       }
 
+      setMigrationStats({
+        appointments: Number(data.migratedAppointments ?? 0),
+        payments: Number(data.migratedPayments ?? 0),
+      });
       setCompletedMessage(
         data.message ??
           'Cadastro concluído com sucesso! Confirme seu e-mail para acessar seus agendamentos.',
@@ -407,9 +417,35 @@ export function PreRegistrationCompleteScreen({
             <p className="mt-2.5 text-sm leading-relaxed text-mq-white/90">
               {completedMessage}
             </p>
+            {migrationStats &&
+              (migrationStats.appointments > 0 || migrationStats.payments > 0) && (
+                <div
+                  data-testid="pre-reg-migration-summary"
+                  className="mt-3 w-full rounded-lg border border-mq-gold/35 bg-mq-black px-3 py-2 text-xs text-mq-gold"
+                >
+                  Histórico migrado para sua conta:{' '}
+                  <strong className="font-mono tabular-nums">
+                    {migrationStats.appointments}
+                  </strong>{' '}
+                  {migrationStats.appointments === 1
+                    ? 'agendamento'
+                    : 'agendamentos'}
+                  {migrationStats.payments > 0 && (
+                    <>
+                      {' · '}
+                      <strong className="font-mono tabular-nums">
+                        {migrationStats.payments}
+                      </strong>{' '}
+                      {migrationStats.payments === 1
+                        ? 'registro financeiro'
+                        : 'registros financeiros'}
+                    </>
+                  )}
+                </div>
+              )}
             <p className="mt-2 text-xs text-mq-muted">
-              Seu link de pré-cadastro foi encerrado com segurança e todos os seus
-              agendamentos já estão vinculados à sua conta.
+              Seu pré-cadastro temporário foi encerrado automaticamente e todo o seu
+              histórico já está unificado na sua conta oficial.
             </p>
             <button
               type="button"

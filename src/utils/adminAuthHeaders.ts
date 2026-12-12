@@ -1,3 +1,4 @@
+import { emitAdminSessionExpired } from '../lib/safeSupabaseCall';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 
 export interface SupabaseSessionLike {
@@ -87,4 +88,16 @@ export async function buildAuthenticatedHeaders(
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
+}
+
+export function notifyIfAdminUnauthorized(
+  response: Response,
+  message?: string,
+): void {
+  if (response.status === 401) {
+    emitAdminSessionExpired(
+      message ??
+        'Sua sessão administrativa expirou. Faça login novamente para continuar.',
+    );
+  }
 }

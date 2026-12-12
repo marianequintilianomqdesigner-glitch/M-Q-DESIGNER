@@ -227,7 +227,7 @@ export function AdminScheduleSettingsManager({
           </p>
         </div>
       ) : (
-        <div className="mt-3 flex min-h-0 flex-1 flex-col justify-between gap-2.5 overflow-hidden">
+        <div className="mq-scroll-isolated mt-3 flex min-h-0 flex-1 flex-col gap-2.5 pr-0.5">
           {(
             [
               { key: 'morning', label: 'Manhã' },
@@ -530,7 +530,7 @@ export function AdminScheduleSettingsManager({
               </div>
             </div>
           ) : activeTab === 'rules' ? (
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-12">
+            <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 content-start gap-3 pr-0.5 lg:grid-cols-12 lg:content-stretch">
               <div className="flex flex-col justify-between gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4 lg:col-span-7">
                 <div className="flex items-center gap-2">
                   <Timer size={16} className="text-mq-gold" aria-hidden="true" />
@@ -824,7 +824,7 @@ export function AdminScheduleSettingsManager({
               {mobileTurnosView === 'preview' ? (
                 renderPreviewPanel()
               ) : (
-                <div className="flex min-h-0 flex-1 flex-col justify-start gap-3 overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-3.5">
+                <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col justify-start gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5">
                   {shifts.map((shift) => {
                     const enabled = Boolean(shift.start && shift.end);
                     return (

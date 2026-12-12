@@ -46,8 +46,20 @@ export type AppointmentBookingOrigin =
   | 'admin_for_preregistered'
   | 'renewal_rescheduled';
 export type PaymentMethod = 'cash' | 'pix' | 'card';
-export type PaymentType = 'full' | 'partial' | 'deposit';
+export type PaymentType = 'full' | 'partial' | 'deposit' | 'deferred';
 export type PaymentStatus = 'paid' | 'pending' | 'refunded';
+export type AppointmentPaymentStatus =
+  | 'unpaid'
+  | 'paid'
+  | 'partial'
+  | 'deferred'
+  | 'refunded'
+  | 'not_applicable';
+export type AdminPendencyType =
+  | 'service_closure'
+  | 'deferred_payment_due'
+  | 'partial_payment_due';
+export type AdminPendencyStatus = 'open' | 'snoozed' | 'resolved' | 'cancelled';
 export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
@@ -321,6 +333,8 @@ export interface Database {
           price_snapshot: number;
           suspended_at: string | null;
           replaced_by_appointment_id: string | null;
+          payment_status?: AppointmentPaymentStatus | null;
+          payment_due_date?: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -346,6 +360,8 @@ export interface Database {
           price_snapshot?: number;
           suspended_at?: string | null;
           replaced_by_appointment_id?: string | null;
+          payment_status?: AppointmentPaymentStatus | null;
+          payment_due_date?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -611,7 +627,8 @@ export interface Database {
           id: string;
           appointment_id: string | null;
           client_id: string | null;
-          method: PaymentMethod;
+          pre_client_id?: string | null;
+          method: PaymentMethod | null;
           payment_type: PaymentType;
           status: PaymentStatus;
           amount_paid: number;
@@ -624,7 +641,8 @@ export interface Database {
           id?: string;
           appointment_id?: string | null;
           client_id?: string | null;
-          method: PaymentMethod;
+          pre_client_id?: string | null;
+          method?: PaymentMethod | null;
           payment_type: PaymentType;
           status?: PaymentStatus;
           amount_paid: number;
@@ -632,6 +650,48 @@ export interface Database {
           notes?: string | null;
           paid_at?: string | null;
           due_date?: string | null;
+        }
+      >;
+      admin_pendencies: TableSchema<
+        {
+          id: string;
+          pendency_type: AdminPendencyType;
+          appointment_id: string | null;
+          payment_id: string | null;
+          client_id: string | null;
+          pre_client_id: string | null;
+          title: string;
+          description: string | null;
+          amount_due: number;
+          due_date: string | null;
+          status: AdminPendencyStatus;
+          snoozed_until: string | null;
+          snooze_count: number;
+          last_snoozed_by: string | null;
+          resolved_at: string | null;
+          resolved_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          pendency_type: AdminPendencyType;
+          appointment_id?: string | null;
+          payment_id?: string | null;
+          client_id?: string | null;
+          pre_client_id?: string | null;
+          title: string;
+          description?: string | null;
+          amount_due?: number;
+          due_date?: string | null;
+          status?: AdminPendencyStatus;
+          snoozed_until?: string | null;
+          snooze_count?: number;
+          last_snoozed_by?: string | null;
+          resolved_at?: string | null;
+          resolved_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
         }
       >;
       cash_transactions: TableSchema<
@@ -766,6 +826,10 @@ export interface Database {
         Returns: boolean;
       };
       is_owner_or_admin: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+      is_admin_or_owner: {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
@@ -1074,6 +1138,41 @@ export interface Database {
           p_actor: string;
           p_appointment_id: string;
           p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      sync_and_get_admin_pendencies: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_snooze_pendency: {
+        Args: {
+          p_pendency_id: string;
+          p_hours?: number;
+        };
+        Returns: Json;
+      };
+      admin_resolve_service_pendency: {
+        Args: {
+          p_appointment_id: string;
+          p_final_status: string;
+          p_payment_mode?: string | null;
+          p_payment_method?: string | null;
+          p_payment_type?: string | null;
+          p_amount_paid?: number | null;
+          p_due_date?: string | null;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_settle_deferred_payment: {
+        Args: {
+          p_payment_id: string;
+          p_action?: string;
+          p_payment_method?: string | null;
+          p_amount_paid?: number | null;
+          p_new_due_date?: string | null;
+          p_notes?: string | null;
         };
         Returns: Json;
       };

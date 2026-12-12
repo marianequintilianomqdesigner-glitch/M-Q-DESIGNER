@@ -609,6 +609,7 @@ async function handleAdminServices(
         servicesRes,
         normalizedSettings,
         blocksRes,
+        pendingPaymentsRes,
       ] = await Promise.all([
         fetchAppointmentsResilient(),
         supabaseAdmin
@@ -641,6 +642,13 @@ async function handleAdminServices(
           )
           .order('start_date', { ascending: true })
           .limit(150),
+        supabaseAdmin
+          .from('payments')
+          .select('appointment_id, amount_pending, due_date, status')
+          .eq('status', 'pending')
+          .gt('amount_pending', 0)
+          .not('appointment_id', 'is', null)
+          .limit(300),
       ]);
 
       if (appointmentsRes.error) {
@@ -681,14 +689,36 @@ async function handleAdminServices(
       const renewalByAppointment = new Map(
         normalizedRenewals.map((r) => [r.appointment_id, r]),
       );
+      const pendingPaymentByAppointment = new Map<
+        string,
+        { dueDate: string | null; amountPending: number }
+      >();
+      if (!pendingPaymentsRes.error) {
+        for (const p of pendingPaymentsRes.data ?? []) {
+          if (!p.appointment_id) continue;
+          const prev = pendingPaymentByAppointment.get(p.appointment_id);
+          const amt = Number(p.amount_pending) || 0;
+          const due = typeof p.due_date === 'string' ? p.due_date.slice(0, 10) : null;
+          pendingPaymentByAppointment.set(p.appointment_id, {
+            dueDate: due ?? prev?.dueDate ?? null,
+            amountPending: (prev?.amountPending ?? 0) + amt,
+          });
+        }
+      }
 
       const enriched = normalizedAppointments.map((row) => {
         const client = row.client_id ? profileMap.get(row.client_id) : undefined;
         const preClient = row.pre_registered_client_id
           ? preClientMap.get(row.pre_registered_client_id)
           : undefined;
+        const pendingPay = pendingPaymentByAppointment.get(row.id);
         return {
           ...row,
+          payment_due_date: row.payment_due_date ?? pendingPay?.dueDate ?? null,
+          payment_pending_amount:
+            row.payment_pending_amount > 0
+              ? row.payment_pending_amount
+              : pendingPay?.amountPending ?? 0,
           client_name: client?.full_name ?? preClient?.first_name ?? 'Cliente',
           client_phone: client?.phone ?? preClient?.phone ?? '',
           client_email: client?.email ?? '',
@@ -2288,6 +2318,198 @@ async function handleAdminServices(
       });
 
       res.status(201).json({ ok: true, media: insertedMedia });
+      return;
+    }
+
+    if (action === 'send-client-portal-message') {
+      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      if (!isUuid(clientId)) {
+        res.status(400).json({
+          error:
+            'Cliente ainda não possui conta cadastrada. Para pré-cadastros, envie via WhatsApp ou Instagram.',
+        });
+        return;
+      }
+
+      const { data: targetProfile, error: profileErr } = await supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, role, is_active')
+        .eq('id', clientId)
+        .maybeSingle();
+
+      if (profileErr || !targetProfile || targetProfile.role !== 'client') {
+        res.status(404).json({
+          error:
+            'Conta de cliente cadastrada não encontrada. Verifique se a cliente já concluiu o cadastro.',
+        });
+        return;
+      }
+
+      const title =
+        typeof body.title === 'string' && body.title.trim().length > 0
+          ? body.title.trim().slice(0, 160)
+          : 'Mensagem do Estúdio — Mariane Quintiliano';
+      const message =
+        typeof body.message === 'string' && body.message.trim().length > 0
+          ? body.message.trim().slice(0, 2000)
+          : '';
+      if (message.length < 4) {
+        res.status(400).json({ error: 'Escreva uma mensagem válida para enviar à cliente.' });
+        return;
+      }
+
+      const rawKind = typeof body.kind === 'string' ? body.kind.trim() : 'general_thank_you';
+      const kind =
+        rawKind === 'receipt_thank_you' ||
+        rawKind === 'deferred_thank_you' ||
+        rawKind === 'booking_confirmation' ||
+        rawKind === 'general_thank_you'
+          ? rawKind
+          : 'general_thank_you';
+
+      const serviceName =
+        typeof body.serviceName === 'string' && body.serviceName.trim().length > 0
+          ? body.serviceName.trim().slice(0, 160)
+          : 'Atendimento do Estúdio';
+      const serviceCategory =
+        typeof body.serviceCategory === 'string' && body.serviceCategory.trim().length > 0
+          ? body.serviceCategory.trim().slice(0, 80)
+          : null;
+      const scheduledDate =
+        typeof body.scheduledDate === 'string' && isValidIsoDate(body.scheduledDate.trim())
+          ? body.scheduledDate.trim()
+          : null;
+      const startTime =
+        typeof body.startTime === 'string'
+          ? normalizeTimeHHMM(body.startTime.trim())
+          : null;
+      const bookingCode =
+        typeof body.bookingCode === 'string' && body.bookingCode.trim().length > 0
+          ? body.bookingCode.trim().slice(0, 40)
+          : null;
+      const appointmentId = isUuid(body.appointmentId) ? body.appointmentId : null;
+      const paymentId = isUuid(body.paymentId) ? body.paymentId : null;
+      const receiptCode =
+        typeof body.receiptCode === 'string' && body.receiptCode.trim().length > 0
+          ? body.receiptCode.trim().slice(0, 60)
+          : null;
+      const amountPaid = Number.isFinite(Number(body.amountPaid))
+        ? Math.max(0, Math.round(Number(body.amountPaid) * 100) / 100)
+        : 0;
+      const amountPending = Number.isFinite(Number(body.amountPending))
+        ? Math.max(0, Math.round(Number(body.amountPending) * 100) / 100)
+        : 0;
+      const totalServiceValue = Number.isFinite(Number(body.totalServiceValue))
+        ? Math.max(0, Math.round(Number(body.totalServiceValue) * 100) / 100)
+        : Math.round((amountPaid + amountPending) * 100) / 100;
+      const paymentMethod =
+        body.paymentMethod === 'pix' ||
+        body.paymentMethod === 'cash' ||
+        body.paymentMethod === 'card'
+          ? body.paymentMethod
+          : null;
+      const paymentType =
+        body.paymentType === 'full' ||
+        body.paymentType === 'deposit' ||
+        body.paymentType === 'partial' ||
+        body.paymentType === 'deferred'
+          ? body.paymentType
+          : null;
+      const paymentStatus =
+        body.paymentStatus === 'paid' ||
+        body.paymentStatus === 'pending' ||
+        body.paymentStatus === 'refunded'
+          ? body.paymentStatus
+          : null;
+      const dueDate =
+        typeof body.dueDate === 'string' && isValidIsoDate(body.dueDate.trim())
+          ? body.dueDate.trim()
+          : null;
+      const notes =
+        typeof body.notes === 'string' && body.notes.trim().length > 0
+          ? body.notes.trim().slice(0, 400)
+          : null;
+      const paidAt =
+        typeof body.paidAt === 'string' && body.paidAt.trim().length > 0
+          ? body.paidAt.trim().slice(0, 40)
+          : null;
+
+      const summaryShort = [
+        serviceName,
+        scheduledDate ? `${scheduledDate}${startTime ? ` ${startTime}` : ''}` : null,
+        receiptCode ? `Recibo ${receiptCode}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 180);
+
+      const { data: insertedEvent, error: insertNotifErr } = await supabaseAdmin
+        .from('notification_events')
+        .insert({
+          recipient_role: 'client',
+          recipient_user_id: clientId,
+          event_type: 'studio_direct_message',
+          category: paymentId ? 'payments' : 'bookings',
+          severity: 'success',
+          title,
+          message,
+          summary_short: summaryShort || null,
+          related_entity_type: paymentId ? 'payment' : appointmentId ? 'appointment' : null,
+          related_entity_id: paymentId ?? appointmentId ?? null,
+          action_url: '/#mensagens',
+          metadata: {
+            kind,
+            service_name: serviceName,
+            service_category: serviceCategory,
+            scheduled_date: scheduledDate,
+            start_time: startTime,
+            booking_code: bookingCode,
+            appointment_id: appointmentId,
+            payment_id: paymentId,
+            receipt_code: receiptCode,
+            amount_paid: amountPaid,
+            amount_pending: amountPending,
+            total_service_value: totalServiceValue,
+            payment_method: paymentMethod,
+            payment_type: paymentType,
+            payment_status: paymentStatus,
+            due_date: dueDate,
+            notes,
+            paid_at: paidAt,
+            sender_name: auth.context.profile.full_name || 'Mariane Quintiliano',
+            sent_at: new Date().toISOString(),
+          },
+          is_read: false,
+        })
+        .select('id, created_at')
+        .single();
+
+      if (insertNotifErr || !insertedEvent) {
+        res.status(500).json({
+          error: 'Não foi possível registrar a mensagem no portal da cliente.',
+        });
+        return;
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'client_portal_message_sent',
+        resource: 'notification_events',
+        details: {
+          notification_id: insertedEvent.id,
+          client_id: clientId,
+          kind,
+          payment_id: paymentId,
+          appointment_id: appointmentId,
+        },
+        ip_address: ipHash,
+      });
+
+      res.status(201).json({
+        ok: true,
+        id: insertedEvent.id,
+        createdAt: insertedEvent.created_at,
+      });
       return;
     }
 

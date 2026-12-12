@@ -271,6 +271,79 @@ export default async function handler(
     return;
   }
 
+  const migratedAppointments = Number(claimPayload.migrated_appointments ?? 0);
+  const migratedPayments = Number(claimPayload.migrated_payments ?? 0);
+  const migratedReceipts = Number(claimPayload.migrated_receipts ?? 0);
+  let preClientDeleted = claimPayload.pre_client_deleted === true;
+
+  // Garante migração integral de eventuais vínculos remanescentes (agendamentos, pagamentos,
+  // recibos e pendências) e exclusão definitiva do pré-cadastro (WhatsApp ou Instagram)
+  const preClientId = tokenRow.pre_registered_client_id;
+  await Promise.allSettled([
+    supabaseAdmin
+      .from('appointments')
+      .update({ client_id: newUserId, pre_registered_client_id: null })
+      .eq('pre_registered_client_id', preClientId),
+    supabaseAdmin
+      .from('payments')
+      .update({ client_id: newUserId, pre_client_id: null })
+      .eq('pre_client_id', preClientId),
+    supabaseAdmin
+      .from('admin_pendencies')
+      .update({ client_id: newUserId, pre_client_id: null })
+      .eq('pre_client_id', preClientId),
+  ]);
+
+  // Vincula eventuais recibos dos agendamentos migrados que ainda estavam sem client_id
+  const { data: userAppointments } = await supabaseAdmin
+    .from('appointments')
+    .select('id')
+    .eq('client_id', newUserId);
+  const migratedAptIds = (userAppointments ?? []).map((row) => row.id);
+  if (migratedAptIds.length > 0) {
+    await supabaseAdmin
+      .from('payment_receipts')
+      .update({ client_id: newUserId })
+      .in('appointment_id', migratedAptIds)
+      .is('client_id', null);
+  }
+
+  if (!preClientDeleted) {
+    const { error: cleanupPreErr } = await supabaseAdmin
+      .from('pre_registered_clients')
+      .delete()
+      .eq('id', preClientId);
+    if (!cleanupPreErr) {
+      preClientDeleted = true;
+    }
+  }
+
+  // Mensagem de boas-vindas automática em "Mensagens e Recibos" do Portal da Cliente
+  await supabaseAdmin
+    .from('notification_events')
+    .insert({
+      recipient_role: 'client',
+      recipient_user_id: newUserId,
+      event_type: 'studio_direct_message',
+      category: 'bookings',
+      severity: 'success',
+      title: 'Bem-vinda ao seu Portal — Mariane Quintiliano',
+      message: `Olá, ${fullName.split(/\s+/)[0]}! Seu cadastro foi concluído com sucesso e seu histórico anterior (${migratedAppointments} agendamento(s) e ${migratedPayments} pagamento(s)) já foi migrado automaticamente para sua conta. A partir de agora você recebe agradecimentos, horários, valores e recibos oficiais direto aqui!`,
+      summary_short: 'Cadastro concluído e histórico unificado automaticamente',
+      action_url: '/#mensagens',
+      metadata: {
+        kind: 'general_thank_you',
+        service_name: 'Boas-vindas ao Portal da Cliente',
+        migrated_appointments: migratedAppointments,
+        migrated_payments: migratedPayments,
+        migrated_receipts: migratedReceipts,
+        contact_channel: contactChannel,
+        sender_name: 'Mariane Quintiliano',
+      },
+      is_read: false,
+    })
+    .then(() => undefined, () => undefined);
+
   // Registra aceite dos Termos LGPD
   let termsVersionId =
     typeof body.termsVersionId === 'string' && body.termsVersionId.trim().length > 0
@@ -342,7 +415,10 @@ export default async function handler(
     details: {
       pre_registered_client_id: tokenRow.pre_registered_client_id,
       contact_channel: contactChannel,
-      migrated_appointments: Number(claimPayload.migrated_appointments ?? 0),
+      migrated_appointments: migratedAppointments,
+      migrated_payments: migratedPayments,
+      migrated_receipts: migratedReceipts,
+      pre_client_deleted: preClientDeleted,
       email_sent: emailSent,
     },
     ip_address: ipHash,
@@ -352,7 +428,10 @@ export default async function handler(
     ok: true,
     requiresEmailConfirmation: true,
     emailSent,
-    migratedAppointments: Number(claimPayload.migrated_appointments ?? 0),
+    migratedAppointments,
+    migratedPayments,
+    migratedReceipts,
+    preClientDeleted,
     message: emailSent
       ? 'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.'
       : 'Cadastro concluído! Caso não receba o e-mail de confirmação em alguns instantes, utilize a opção de reenviar na tela de login.',

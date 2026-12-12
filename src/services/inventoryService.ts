@@ -1,5 +1,13 @@
+import {
+  ensureAuthenticatedSupabaseSession,
+  normalizePayload,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
 import { getSupabaseClient } from '../lib/supabase';
-import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
+import {
+  buildAuthenticatedHeaders,
+  notifyIfAdminUnauthorized,
+} from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   applyStockAdjustment,
@@ -212,6 +220,7 @@ export async function fetchInventory(
     credentials: 'same-origin',
     headers,
   });
+  notifyIfAdminUnauthorized(response);
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
     readonly tableReady?: boolean;
@@ -235,9 +244,11 @@ export async function fetchInventory(
   }
 
   throw new Error(
-    extractApiErrorMessage(
-      payload,
-      'Não foi possível carregar o controle de estoque.',
+    translateSupabaseError(
+      extractApiErrorMessage(
+        payload,
+        'Não foi possível carregar o controle de estoque.',
+      ),
     ),
   );
 }
@@ -281,18 +292,29 @@ export async function adjustInventoryItem(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'adjust-inventory',
-      itemId: input.item.id,
-      delta: input.delta,
-      reason: input.reason ?? '',
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'adjust-inventory',
+        itemId: input.item.id,
+        delta: input.delta,
+        reason: input.reason ?? '',
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
     readonly changed?: boolean;
@@ -303,9 +325,11 @@ export async function adjustInventoryItem(
 
   if (!response.ok || !payload?.ok || !payload.item) {
     throw new Error(
-      extractApiErrorMessage(
-        payload,
-        'Não foi possível registrar o ajuste de estoque.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          payload,
+          'Não foi possível registrar o ajuste de estoque.',
+        ),
       ),
     );
   }
@@ -371,23 +395,34 @@ export async function createInventoryItem(
     return { item, movement };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({
-      action: 'create-inventory-item',
-      name: input.name,
-      category: input.category,
-      sku: input.sku,
-      unit: input.unit,
-      quantity: input.quantity,
-      minQuantity: input.minQuantity,
-      unitCost: input.unitCost,
-      supplier: input.supplier,
-    }),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-inventory-item',
+        name: input.name,
+        category: input.category,
+        sku: input.sku,
+        unit: input.unit,
+        quantity: input.quantity,
+        minQuantity: input.minQuantity,
+        unitCost: input.unitCost,
+        supplier: input.supplier,
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
     readonly item?: InventoryItemRecord;
@@ -397,9 +432,11 @@ export async function createInventoryItem(
 
   if (!response.ok || !payload?.ok || !payload.item) {
     throw new Error(
-      extractApiErrorMessage(
-        payload,
-        'Não foi possível adicionar o produto ao estoque.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          payload,
+          'Não foi possível adicionar o produto ao estoque.',
+        ),
       ),
     );
   }
@@ -424,6 +461,14 @@ export async function deleteInventoryItem(
     return;
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const headers = await buildAdminHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/finance?inventoryItemId=${encodeURIComponent(itemId)}`,
@@ -433,6 +478,7 @@ export async function deleteInventoryItem(
       headers,
     },
   );
+  notifyIfAdminUnauthorized(response);
   const payload = await readApiJsonSafe<{
     readonly ok?: boolean;
     readonly error?: unknown;
@@ -440,7 +486,9 @@ export async function deleteInventoryItem(
 
   if (!response.ok || !payload?.ok) {
     throw new Error(
-      extractApiErrorMessage(payload, 'Não foi possível excluir o item.'),
+      translateSupabaseError(
+        extractApiErrorMessage(payload, 'Não foi possível excluir o item.'),
+      ),
     );
   }
 }

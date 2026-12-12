@@ -77,6 +77,9 @@ export interface SafeAppointmentApiRow {
   readonly booking_origin: AppointmentBookingOrigin;
   readonly rescheduled_from_id: string | null;
   readonly suspended_at: string | null;
+  readonly payment_status: string | null;
+  readonly payment_due_date: string | null;
+  readonly payment_pending_amount: number;
   readonly created_at: string | null;
 }
 
@@ -119,6 +122,12 @@ export function normalizeAppointmentDbRow(raw: AnyRow): SafeAppointmentApiRow {
       'standard') as AppointmentBookingOrigin,
     rescheduled_from_id: readString(raw, ['rescheduled_from_id']),
     suspended_at: readString(raw, ['suspended_at', 'late_suspended_at']),
+    payment_status: readString(raw, ['payment_status']),
+    payment_due_date: readString(raw, ['payment_due_date']),
+    payment_pending_amount: Math.max(
+      0,
+      readNumber(raw, ['payment_pending_amount', 'amount_pending'], 0),
+    ),
     created_at: readString(raw, ['created_at']),
   };
 }

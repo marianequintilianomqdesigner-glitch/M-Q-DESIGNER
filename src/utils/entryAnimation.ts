@@ -56,7 +56,7 @@ export function shouldShowEntrySplash(input: EntrySplashDecisionInput): boolean 
  * quando o sistema prefere movimento reduzido.
  */
 export function resolveEntrySplashDurationMs(reducedMotion: boolean): number {
-  return reducedMotion ? 700 : 2300;
+  return reducedMotion ? 450 : 1150;
 }
 
 /**

@@ -14,6 +14,7 @@ import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
+import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { markAllAdminNotificationsRead } from '../../services/appointmentsService';
 import {
   fetchAdminDashboard,
@@ -86,13 +87,16 @@ export function AdminDashboardView({
   const [paymentTarget, setPaymentTarget] =
     useState<PaymentModalTarget | null>(null);
 
+  const hasPayloadRef = useRef<boolean>(Boolean(payload));
+
   const loadDashboard = useCallback(
     async (force = false) => {
       if (force) setRefreshing(true);
-      else if (!payload) setLoading(true);
+      else if (!hasPayloadRef.current) setLoading(true);
       setErrorMsg(null);
       try {
         const next = await fetchAdminDashboard(sessionToken, { force });
+        hasPayloadRef.current = true;
         setPayload(next);
         lastFetchedAtRef.current = Date.now();
       } catch (err) {
@@ -106,7 +110,7 @@ export function AdminDashboardView({
         setRefreshing(false);
       }
     },
-    [sessionToken, payload],
+    [sessionToken],
   );
 
   // Recarrega automaticamente na abertura e sempre que a data oficial virar (meia-noite)
@@ -114,12 +118,12 @@ export function AdminDashboardView({
     const isDayMismatch = Boolean(payload && payload.todayDate !== clock.todayIso);
     void loadDashboard(isDayMismatch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken, clock.todayIso]);
+  }, [loadDashboard, clock.todayIso]);
 
-  // Mantém o Dashboard e a Fila de Hoje sincronizados em tempo real ao voltar para a aba ou a cada 60s
+  // Mantém o Dashboard e a Fila de Hoje sincronizados sem sobrecarga de rede
   useEffect(() => {
     const refreshIfStale = () => {
-      if (Date.now() - lastFetchedAtRef.current >= 30_000) {
+      if (Date.now() - lastFetchedAtRef.current >= 60_000) {
         void loadDashboard(true);
       }
     };
@@ -127,18 +131,23 @@ export function AdminDashboardView({
       if (document.visibilityState === 'visible') {
         void loadDashboard(true);
       }
-    }, 60_000);
+    }, 90_000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         refreshIfStale();
       }
     };
+    const onFinanceUpdated = () => {
+      void loadDashboard(true);
+    };
     window.addEventListener('focus', refreshIfStale);
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('mq:finance-updated', onFinanceUpdated);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', refreshIfStale);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
     };
   }, [loadDashboard]);
 
@@ -162,8 +171,13 @@ export function AdminDashboardView({
     try {
       await markAllAdminNotificationsRead(sessionToken);
       await loadDashboard(true);
-    } catch {
-      // silencioso
+    } catch (err) {
+      setErrorMsg(
+        translateSupabaseError(
+          err,
+          'Não foi possível marcar as notificações como lidas.',
+        ),
+      );
     }
   };
 
@@ -260,7 +274,7 @@ export function AdminDashboardView({
         className="grid shrink-0 grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3"
       >
         {/* Card 1: Atendimentos Hoje */}
-        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-2.5 py-2 lg:px-4 lg:py-3">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[11px] font-medium text-mq-muted">
               Atendimentos Hoje
@@ -287,7 +301,7 @@ export function AdminDashboardView({
         </article>
 
         {/* Card 2: Faturamento do Dia (Destaque Dourado) */}
-        <article className="flex flex-col justify-between rounded-xl border border-mq-gold/55 bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+        <article className="flex flex-col justify-between rounded-xl border border-mq-gold/55 bg-mq-charcoal px-2.5 py-2 lg:px-4 lg:py-3">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[11px] font-medium text-mq-gold">
               Faturamento do Dia
@@ -314,7 +328,7 @@ export function AdminDashboardView({
         </article>
 
         {/* Card 3: Entradas da Semana */}
-        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-2.5 py-2 lg:px-4 lg:py-3">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[11px] font-medium text-mq-muted">
               Entradas da Semana
@@ -336,7 +350,7 @@ export function AdminDashboardView({
         </article>
 
         {/* Card 4: Avisos Pendentes */}
-        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-3 py-2.5 lg:px-4 lg:py-3">
+        <article className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal px-2.5 py-2 lg:px-4 lg:py-3">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[11px] font-medium text-mq-muted">
               Avisos Pendentes
@@ -480,7 +494,7 @@ export function AdminDashboardView({
                         </div>
 
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <p className="truncate text-xs font-semibold text-mq-white">
                               {item.clientName}
                             </p>
@@ -489,6 +503,16 @@ export function AdminDashboardView({
                             >
                               {APPOINTMENT_STATUS_LABELS[item.status]}
                             </span>
+                            {(item.paymentStatus === 'deferred' ||
+                              (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
+                              <span className="shrink-0 rounded border border-amber-400/45 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                                Aguardando Pagamento (
+                                {item.paymentDueDate
+                                  ? `Data: ${formatDateBR(item.paymentDueDate)}`
+                                  : 'Outra data'}
+                                )
+                              </span>
+                            )}
                           </div>
                           <p className="mt-0.5 truncate text-[11px] text-mq-muted">
                             {item.serviceName} ·{' '}
@@ -511,9 +535,12 @@ export function AdminDashboardView({
                           setPaymentTarget({
                             appointmentId: item.id,
                             clientId: item.clientId,
+                            preClientId: item.preRegisteredClientId ?? null,
+                            contactChannel: item.clientContactChannel ?? 'whatsapp',
                             clientName: item.clientName ?? 'Cliente',
                             clientPhone: item.clientPhone,
                             serviceName: item.serviceName,
+                            serviceCategory: item.serviceCategory ?? null,
                             scheduledDate: item.scheduledDate,
                             startTime: item.startTime,
                             bookingCode: item.bookingCode,

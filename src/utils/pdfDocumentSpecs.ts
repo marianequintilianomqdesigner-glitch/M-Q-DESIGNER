@@ -14,13 +14,17 @@ import {
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from './catalog.ts';
 import {
   CASH_TYPE_LABELS,
+  filterNonMirroredCashTransactions,
+  formatPaymentMethodLabel,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   PAYMENT_TYPE_LABELS,
   roundMoney,
   type CashTransactionRecord,
+  type ConsolidatedCashSummary,
   type CrmClientSummary,
   type DailyCashSummary,
+  type ForecastRevenueSummary,
   type PaymentRecord,
 } from './crmFinance.ts';
 import {
@@ -522,9 +526,13 @@ export function buildCrmClientDossierPdfSpec(
         rightAlignedColumns: [4, 5],
         emptyMessage: 'Nenhum pagamento lançado para esta cliente.',
         rows: payments.map((p) => [
-          formatDateBR(toStudioIsoDate(p.paidAt)),
+          p.paidAt
+            ? formatDateBR(toStudioIsoDate(p.paidAt))
+            : p.dueDate
+              ? `Comb. ${formatDateBR(toStudioIsoDate(p.dueDate))}`
+              : '—',
           safeText(p.serviceName, 'Atendimento'),
-          PAYMENT_METHOD_LABELS[p.method] ?? p.method,
+          formatPaymentMethodLabel(p.method),
           PAYMENT_TYPE_LABELS[p.paymentType] ?? p.paymentType,
           formatPriceBRL(p.amountPaid),
           formatPriceBRL(p.amountPending),
@@ -556,6 +564,8 @@ export function buildCashFlowLedgerPdfSpec(
   params: {
     readonly selectedDate: string;
     readonly dailySummary: DailyCashSummary;
+    readonly overallSummary?: ConsolidatedCashSummary;
+    readonly forecastSummary?: ForecastRevenueSummary;
     readonly paymentBreakdown: { readonly pix: number; readonly cash: number; readonly card: number };
     readonly payments: readonly PaymentRecord[];
     readonly transactions: readonly CashTransactionRecord[];
@@ -577,6 +587,10 @@ export function buildCashFlowLedgerPdfSpec(
   }
 
   const filterDate = params.scope === 'day' ? params.selectedDate : undefined;
+  const dedupedTransactions = filterNonMirroredCashTransactions(
+    params.transactions,
+    params.payments,
+  );
   const entries: LedgerEntry[] = [];
 
   for (const p of params.payments) {
@@ -587,6 +601,8 @@ export function buildCashFlowLedgerPdfSpec(
         ? toStudioIsoDate(p.dueDate)
         : '';
     if (filterDate && dateIso !== filterDate) continue;
+    const hasSettledValue =
+      p.amountPaid > 0 && (Boolean(p.paidAt) || p.status === 'paid' || p.paymentType !== 'deferred');
     entries.push({
       dateIso,
       sortKey: p.paidAt ?? `${dateIso}T00:00:00.000Z`,
@@ -596,14 +612,14 @@ export function buildCashFlowLedgerPdfSpec(
       nature: 'Receita',
       category: `Serviços (${PAYMENT_TYPE_LABELS[p.paymentType]})`,
       history: `${p.clientName ?? 'Cliente'} — ${p.serviceName ?? 'Atendimento'}`,
-      methodLabel: PAYMENT_METHOD_LABELS[p.method],
-      credit: p.paidAt ? roundMoney(p.amountPaid) : 0,
+      methodLabel: formatPaymentMethodLabel(p.method),
+      credit: hasSettledValue ? roundMoney(p.amountPaid) : 0,
       debit: 0,
       receivable: p.status === 'pending' ? roundMoney(p.amountPending) : 0,
     });
   }
 
-  for (const tx of params.transactions) {
+  for (const tx of dedupedTransactions) {
     if (filterDate && tx.transactionDate !== filterDate) continue;
     const isIncome = tx.type === 'income';
     entries.push({
@@ -645,6 +661,11 @@ export function buildCashFlowLedgerPdfSpec(
     ];
   });
 
+  const activeSummary =
+    params.scope === 'all' && params.overallSummary
+      ? params.overallSummary
+      : params.dailySummary;
+
   return {
     filename: `livro-caixa-${params.selectedDate}.pdf`,
     categoryBadge: 'LIVRO CAIXA CONTÁBIL',
@@ -652,50 +673,76 @@ export function buildCashFlowLedgerPdfSpec(
     subtitle:
       params.scope === 'day'
         ? `Movimentação contábil do dia ${formatDateBR(params.selectedDate)}`
-        : `Extrato consolidado de movimentações financeiras · Base ${formatDateBR(params.selectedDate)}`,
+        : `Extrato consolidado completo de caixa · Base ${formatDateBR(params.selectedDate)}`,
     protocol: buildProtocol('CXA', now),
     issuedAtLabel: formatStudioTimestampBR(now),
     orientation: 'landscape',
     kpis: [
       {
         label: 'Entradas Totais',
-        value: formatPriceBRL(params.dailySummary.totalIncome),
-        helper: `Pagamentos: ${formatPriceBRL(params.dailySummary.paymentsIncome)}`,
+        value: formatPriceBRL(activeSummary.totalIncome),
+        helper: `Pagamentos: ${formatPriceBRL(activeSummary.paymentsIncome)}`,
         tone: 'emerald',
       },
       {
         label: 'Saídas / Despesas',
-        value: formatPriceBRL(params.dailySummary.totalExpense),
+        value: formatPriceBRL(activeSummary.totalExpense),
         helper: 'Lançamentos de saída',
         tone: 'red',
       },
       {
-        label: 'Saldo Líquido do Dia',
-        value: formatPriceBRL(params.dailySummary.balance),
+        label: params.scope === 'all' ? 'Saldo em Caixa' : 'Saldo Líquido do Dia',
+        value: formatPriceBRL(activeSummary.balance),
         helper: 'Entradas menos saídas',
         tone: 'gold',
       },
       {
         label: 'A Receber (Pendente)',
-        value: formatPriceBRL(params.dailySummary.pendingTotal),
+        value: formatPriceBRL(activeSummary.pendingTotal),
         helper: 'Saldos em aberto',
-        tone: params.dailySummary.pendingTotal > 0 ? 'amber' : 'dark',
+        tone: activeSummary.pendingTotal > 0 ? 'amber' : 'dark',
       },
     ],
     sections: [
       {
         kind: 'keyValue',
-        title: `Conciliação por Forma de Pagamento (${formatDateBR(params.selectedDate)})`,
+        title: `Conciliação por Forma de Pagamento (${
+          params.scope === 'all' ? 'Caixa Completo' : formatDateBR(params.selectedDate)
+        })`,
         items: [
           { label: 'Pix Recebido', value: formatPriceBRL(params.paymentBreakdown.pix) },
           { label: 'Dinheiro Recebido', value: formatPriceBRL(params.paymentBreakdown.cash) },
           { label: 'Cartão Recebido', value: formatPriceBRL(params.paymentBreakdown.card) },
           {
             label: 'Entradas Manuais de Caixa',
-            value: formatPriceBRL(params.dailySummary.manualIncome),
+            value: formatPriceBRL(activeSummary.manualIncome),
           },
         ],
       },
+      ...(params.forecastSummary
+        ? [
+            {
+              kind: 'keyValue' as const,
+              title: 'Receita Prevista da Agenda (informativo — não somado ao caixa)',
+              items: [
+                {
+                  label: 'Receita Prevista',
+                  value: formatPriceBRL(params.forecastSummary.forecastRevenue),
+                },
+                {
+                  label: 'Horizonte da Agenda',
+                  value: params.forecastSummary.lastAppointmentDate
+                    ? `Até ${formatDateBR(params.forecastSummary.lastAppointmentDate)}`
+                    : 'Sem agendamentos ativos',
+                },
+                {
+                  label: 'Atendimentos Considerados',
+                  value: `${params.forecastSummary.appointmentsCount}`,
+                },
+              ],
+            },
+          ]
+        : []),
       {
         kind: 'table',
         title: 'Partidas Contábeis e Saldo Acumulado',
@@ -712,7 +759,7 @@ export function buildCashFlowLedgerPdfSpec(
         ],
         rightAlignedColumns: [6, 7, 8],
         emptyMessage:
-          'Nenhuma movimentação financeira registrada na data selecionada.',
+          'Nenhuma movimentação financeira registrada para o filtro selecionado.',
         rows,
         summaryRow: [
           'TOTAIS',
@@ -1385,9 +1432,11 @@ export function buildClientLgpdPdfSpec(
         rightAlignedColumns: [3, 4],
         emptyMessage: 'Nenhum recibo pago registrado.',
         rows: payload.receipts.map((r) => [
-          formatDateBR(toStudioIsoDate(r.paidAt)),
+          r.paidAt ? formatDateBR(toStudioIsoDate(r.paidAt)) : '—',
           safeText(r.serviceName),
-          PAYMENT_METHOD_LABELS[r.method as keyof typeof PAYMENT_METHOD_LABELS] ?? r.method,
+          r.method
+            ? (PAYMENT_METHOD_LABELS[r.method as keyof typeof PAYMENT_METHOD_LABELS] ?? r.method)
+            : 'A definir',
           formatPriceBRL(r.amountPaid),
           formatPriceBRL(r.amountPending),
         ]),

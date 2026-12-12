@@ -4,6 +4,7 @@ import {
   detectDevicePlatform,
   evaluateInstallTargetClick,
   formatInstallDateTimeBR,
+  resolveEffectivePwaInstallState,
   shouldTriggerSilentUpdate,
 } from './pwa';
 
@@ -59,4 +60,78 @@ test('shouldTriggerSilentUpdate detects changed remote version safely', () => {
   assert.equal(shouldTriggerSilentUpdate('1.0.0', '1.0.0'), false);
   assert.equal(shouldTriggerSilentUpdate('1.0.0', ''), false);
   assert.equal(shouldTriggerSilentUpdate('1.0.0', null), false);
+});
+
+test('resolveEffectivePwaInstallState detects uninstall via beforeinstallprompt and getInstalledRelatedApps', () => {
+  // 1. Inside standalone PWA -> always installed
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: true,
+      hasDeferredPrompt: false,
+      hasStoredInstall: true,
+      storedSource: 'standalone',
+      relatedAppsCount: 0,
+    }),
+    { isInstalled: true, shouldClearStored: false },
+  );
+
+  // 2. User uninstalled app -> browser fires beforeinstallprompt -> MUST clear stale localStorage
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: false,
+      hasDeferredPrompt: true,
+      hasStoredInstall: true,
+      storedSource: 'native',
+      relatedAppsCount: null,
+    }),
+    { isInstalled: false, shouldClearStored: true },
+  );
+
+  // 3. Even if previously marked manual, beforeinstallprompt proves app is NOT installed
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: false,
+      hasDeferredPrompt: true,
+      hasStoredInstall: true,
+      storedSource: 'manual',
+      relatedAppsCount: null,
+    }),
+    { isInstalled: false, shouldClearStored: true },
+  );
+
+  // 4. User uninstalled app -> getInstalledRelatedApps returns 0 -> MUST clear stale native/legacy record
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: false,
+      hasDeferredPrompt: false,
+      hasStoredInstall: true,
+      storedSource: null,
+      relatedAppsCount: 0,
+    }),
+    { isInstalled: false, shouldClearStored: true },
+  );
+
+  // 5. getInstalledRelatedApps confirms installed app in browser tab
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: false,
+      hasDeferredPrompt: false,
+      hasStoredInstall: false,
+      storedSource: null,
+      relatedAppsCount: 1,
+    }),
+    { isInstalled: true, shouldClearStored: false },
+  );
+
+  // 6. iOS Safari (no beforeinstallprompt, no getInstalledRelatedApps) keeps manual confirmation
+  assert.deepEqual(
+    resolveEffectivePwaInstallState({
+      isStandalone: false,
+      hasDeferredPrompt: false,
+      hasStoredInstall: true,
+      storedSource: 'manual',
+      relatedAppsCount: null,
+    }),
+    { isInstalled: true, shouldClearStored: false },
+  );
 });
