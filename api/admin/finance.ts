@@ -45,11 +45,36 @@ import {
   minutesToTimeHHMM,
   toStudioIsoDate,
 } from '../../src/utils/scheduling.ts';
+import crypto from 'node:crypto';
 import {
   normalizePendencyRow,
   summarizeAdminPendencies,
   type AdminPendencyRecord,
 } from '../../src/utils/adminPendencies.ts';
+import {
+  loadAllAdminReviewsMerged,
+  loadBusinessGoals,
+  loadLoyaltyConfig,
+  loadLoyaltyRedemptions,
+  loadPromotionalCampaigns,
+  loadReviewVisibilityMap,
+  saveBusinessGoals,
+  saveLoyaltyConfig,
+  saveLoyaltyRedemptions,
+  savePromotionalCampaigns,
+  saveReviewVisibilityMap,
+} from '../../server/lib/studioConfigStore.ts';
+import {
+  classifyAdminClientTier,
+  computeAdminReviewsSummary,
+  computeMonthlyGoalProgress,
+  sanitizeLoyaltyProgramConfig,
+  sanitizePromotionalCampaign,
+  type AdminClientLoyaltyMetrics,
+  type BusinessGoalRecord,
+  type LoyaltyRedemptionRecord,
+  type PromotionalCampaignRecord,
+} from '../../src/utils/loyaltyCampaigns.ts';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -483,6 +508,7 @@ async function handleAdminFinance(
           supabaseAdmin
             .from('profiles')
             .select('*')
+            .eq('role', 'client')
             .order('full_name', { ascending: true })
             .limit(500),
           fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
@@ -560,7 +586,7 @@ async function handleAdminFinance(
       const rawProfiles = (profilesRes.data ?? []) as Record<string, unknown>[];
       const clientProfiles = rawProfiles.filter((p) => {
         const role = safeProfileString(p, 'role').toLowerCase();
-        return role !== 'owner' && role !== 'admin';
+        return role === 'client';
       });
 
       const clients = clientProfiles.map((p) => {
@@ -575,6 +601,12 @@ async function handleAdminFinance(
 
         const spend = spendByClient.get(id) ?? { paid: 0, pending: 0 };
         const active = isClientActiveLast30Days(apts, todayDate);
+        const rawAccountStatus = safeProfileString(p, 'account_status');
+        const accountStatus =
+          rawAccountStatus === 'blocked_temporary' ||
+          rawAccountStatus === 'blocked_indefinite'
+            ? rawAccountStatus
+            : 'active';
 
         return {
           id,
@@ -583,6 +615,11 @@ async function handleAdminFinance(
           phone: safeProfileString(p, 'phone'),
           email: safeProfileString(p, 'email'),
           isActiveAccount: p.is_active !== false,
+          accountStatus,
+          blockedUntil: safeProfileString(p, 'blocked_until') || null,
+          blockedClauseCode: safeProfileString(p, 'blocked_clause_code') || null,
+          blockedReasonNote: safeProfileString(p, 'blocked_reason_note') || null,
+          blockedAt: safeProfileString(p, 'blocked_at') || null,
           createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
@@ -648,13 +685,23 @@ async function handleAdminFinance(
             .limit(50),
         ]);
 
-      if (!profileRes.data) {
+      if (
+        !profileRes.data ||
+        safeProfileString(profileRes.data as Record<string, unknown>, 'role').toLowerCase() !==
+          'client'
+      ) {
         res.status(404).json({ error: 'Cliente não encontrada.' });
         return;
       }
 
       const profileRow = profileRes.data as Record<string, unknown>;
       const profileFullName = safeProfileString(profileRow, 'full_name') || 'Cliente';
+      const rawAccountStatus = safeProfileString(profileRow, 'account_status');
+      const accountStatus =
+        rawAccountStatus === 'blocked_temporary' ||
+        rawAccountStatus === 'blocked_indefinite'
+          ? rawAccountStatus
+          : 'active';
 
       const staffMap = new Map(
         (staffProfilesRes.data ?? []).map((s) => [s.id, s.full_name]),
@@ -702,6 +749,11 @@ async function handleAdminFinance(
           phone: safeProfileString(profileRow, 'phone'),
           email: safeProfileString(profileRow, 'email'),
           isActiveAccount: profileRow.is_active !== false,
+          accountStatus,
+          blockedUntil: safeProfileString(profileRow, 'blocked_until') || null,
+          blockedClauseCode: safeProfileString(profileRow, 'blocked_clause_code') || null,
+          blockedReasonNote: safeProfileString(profileRow, 'blocked_reason_note') || null,
+          blockedAt: safeProfileString(profileRow, 'blocked_at') || null,
           createdAt:
             safeProfileString(profileRow, 'created_at') ||
             new Date().toISOString(),
@@ -1407,6 +1459,192 @@ async function handleAdminFinance(
         ok: true,
         ...summary,
         upcomingDeferredPayments,
+      });
+      return;
+    }
+
+    // 9. Fidelização e Campanhas Promocionais (Controle Exclusivo do Admin)
+    if (resource === 'loyalty-promotions') {
+      const [config, campaigns, redemptions, profilesRes, allAppointments, paymentsRes] =
+        await Promise.all([
+          loadLoyaltyConfig(supabaseAdmin),
+          loadPromotionalCampaigns(supabaseAdmin),
+          loadLoyaltyRedemptions(supabaseAdmin),
+          supabaseAdmin
+            .from('profiles')
+            .select('id, full_name, phone, role')
+            .eq('role', 'client')
+            .order('full_name', { ascending: true })
+            .limit(1000),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
+          supabaseAdmin
+            .from('payments')
+            .select('client_id, appointment_id, amount_paid, status')
+            .eq('status', 'paid')
+            .limit(2000),
+        ]);
+
+      const completedByClient = new Map<
+        string,
+        { count: number; lastVisitDate: string | null }
+      >();
+      const aptClientMap = new Map<string, string>();
+      for (const apt of allAppointments) {
+        if (apt.client_id) {
+          aptClientMap.set(apt.id, apt.client_id);
+        }
+        if (apt.client_id && apt.status === 'completed') {
+          const prev = completedByClient.get(apt.client_id) ?? {
+            count: 0,
+            lastVisitDate: null,
+          };
+          const nextLast =
+            !prev.lastVisitDate || apt.scheduled_date > prev.lastVisitDate
+              ? apt.scheduled_date
+              : prev.lastVisitDate;
+          completedByClient.set(apt.client_id, {
+            count: prev.count + 1,
+            lastVisitDate: nextLast,
+          });
+        }
+      }
+
+      const spentByClient = new Map<string, number>();
+      for (const pay of (paymentsRes.data ?? []) as Record<string, unknown>[]) {
+        const cid =
+          typeof pay.client_id === 'string' && pay.client_id
+            ? pay.client_id
+            : typeof pay.appointment_id === 'string'
+              ? (aptClientMap.get(pay.appointment_id) ?? '')
+              : '';
+        if (!cid) continue;
+        spentByClient.set(
+          cid,
+          roundMoney((spentByClient.get(cid) ?? 0) + (Number(pay.amount_paid) || 0)),
+        );
+      }
+
+      const redeemedByClient = new Map<string, number>();
+      for (const red of redemptions) {
+        redeemedByClient.set(
+          red.clientId,
+          (redeemedByClient.get(red.clientId) ?? 0) + 1,
+        );
+      }
+
+      const clients: AdminClientLoyaltyMetrics[] = (
+        (profilesRes.data ?? []) as Record<string, unknown>[]
+      )
+        .filter((row) => String(row.role ?? '') === 'client')
+        .map((row) => {
+          const clientId = String(row.id ?? '');
+          const stats = completedByClient.get(clientId) ?? {
+            count: 0,
+            lastVisitDate: null,
+          };
+          const totalSpent = roundMoney(spentByClient.get(clientId) ?? 0);
+          const redeemedCount = redeemedByClient.get(clientId) ?? 0;
+          const tier = classifyAdminClientTier(stats.count, totalSpent, {
+            vipMinCompletedAppointments: config.vipMinCompletedAppointments,
+            vipMinTotalSpent: config.vipMinTotalSpent,
+          });
+          return {
+            clientId,
+            fullName: safeProfileString(row, 'full_name') || 'Cliente',
+            phone: safeProfileString(row, 'phone'),
+            completedAppointments: stats.count,
+            totalSpent,
+            lastVisitDate: stats.lastVisitDate,
+            redeemedCount,
+            tier,
+          };
+        })
+        .sort(
+          (a, b) =>
+            b.completedAppointments - a.completedAppointments ||
+            b.totalSpent - a.totalSpent ||
+            a.fullName.localeCompare(b.fullName),
+        );
+
+      res.status(200).json({
+        ok: true,
+        config,
+        campaigns,
+        redemptions,
+        clients,
+      });
+      return;
+    }
+
+    // 10. Gestão de Avaliações Pós-Atendimento
+    if (resource === 'reviews') {
+      const reviews = await loadAllAdminReviewsMerged(supabaseAdmin);
+      const summary = computeAdminReviewsSummary(reviews);
+      res.status(200).json({
+        ok: true,
+        reviews,
+        summary,
+      });
+      return;
+    }
+
+    // 11. Metas Mensais do Estúdio
+    if (resource === 'goals') {
+      const requestedMonth = readQueryParam(req, 'month').trim();
+      const monthKey = /^\d{4}-\d{2}$/.test(requestedMonth)
+        ? requestedMonth
+        : todayIso.slice(0, 7);
+
+      const [goals, allAppointments, paymentsRes, cashRes] = await Promise.all([
+        loadBusinessGoals(supabaseAdmin),
+        fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
+        supabaseAdmin
+          .from('payments')
+          .select('paid_at, status, amount_paid')
+          .eq('status', 'paid')
+          .limit(2000),
+        supabaseAdmin
+          .from('cash_transactions')
+          .select('transaction_date, type, amount')
+          .limit(2000),
+      ]);
+
+      const activeGoal = goals.find((g) => g.monthKey === monthKey) ?? null;
+
+      const progress = computeMonthlyGoalProgress({
+        monthKey,
+        goal: activeGoal,
+        appointments: allAppointments.map((a) => ({
+          scheduledDate: a.scheduled_date,
+          status: a.status,
+          price: Number(a.price ?? 0),
+        })),
+        payments: ((paymentsRes.data ?? []) as unknown as Record<string, unknown>[]).map(
+          (p) => ({
+            paidAt: toIsoDateOnly(
+              typeof p.paid_at === 'string' ? p.paid_at : null,
+            ),
+            status: String(p.status ?? ''),
+            amountPaid: Number(p.amount_paid ?? 0),
+          }),
+        ),
+        cashTransactions: ((cashRes.data ?? []) as Record<string, unknown>[]).map(
+          (tx) => ({
+            transactionDate: toIsoDateOnly(
+              typeof tx.transaction_date === 'string' ? tx.transaction_date : null,
+            ),
+            type: tx.type === 'expense' ? 'expense' : 'income',
+            amount: Number(tx.amount ?? 0),
+          }),
+        ),
+      });
+
+      res.status(200).json({
+        ok: true,
+        monthKey,
+        goal: activeGoal,
+        goals,
+        progress,
       });
       return;
     }
@@ -2898,6 +3136,343 @@ async function handleAdminFinance(
         appointmentDate: normApt?.scheduled_date ?? null,
         startTime: normApt?.start_time ?? null,
         studioWhatsapp,
+      });
+      return;
+    }
+
+    // --- Fidelização: Salvar Configuração do Cartão Fidelidade Digital ---
+    if (action === 'save-loyalty-config') {
+      const sanitized = sanitizeLoyaltyProgramConfig(body.config ?? body);
+      // Garante que allowedClientIds contenha exclusivamente IDs de clientes reais (nunca admins)
+      let safeAllowedIds = sanitized.allowedClientIds;
+      if (safeAllowedIds.length > 0) {
+        const { data: validClients } = await supabaseAdmin
+          .from('profiles')
+          .select('id')
+          .eq('role', 'client')
+          .in('id', safeAllowedIds);
+        const validSet = new Set(
+          ((validClients ?? []) as Record<string, unknown>[]).map((r) =>
+            String(r.id ?? ''),
+          ),
+        );
+        safeAllowedIds = safeAllowedIds.filter((id) => validSet.has(id));
+      }
+
+      const saved = await saveLoyaltyConfig(
+        supabaseAdmin,
+        { ...sanitized, allowedClientIds: safeAllowedIds },
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível salvar a configuração de fidelidade.',
+        });
+        return;
+      }
+
+      res.status(200).json({ ok: true, config: saved.config });
+      return;
+    }
+
+    // --- Promoções: Criar ou Atualizar Campanha Promocional / Cupom ---
+    if (action === 'save-campaign') {
+      const existing = await loadPromotionalCampaigns(supabaseAdmin);
+      const rawCampaign =
+        body.campaign && typeof body.campaign === 'object'
+          ? (body.campaign as Record<string, unknown>)
+          : body;
+      const incomingId =
+        typeof rawCampaign.id === 'string' && rawCampaign.id.trim().length > 0
+          ? rawCampaign.id.trim()
+          : crypto.randomUUID();
+      const prev = existing.find((c) => c.id === incomingId);
+      const nowIso = new Date().toISOString();
+
+      const candidate = sanitizePromotionalCampaign({
+        ...rawCampaign,
+        id: incomingId,
+        usedCount: prev ? prev.usedCount : Number(rawCampaign.usedCount ?? 0),
+        createdAt: prev ? prev.createdAt : nowIso,
+        updatedAt: nowIso,
+      });
+
+      if (!candidate) {
+        res.status(400).json({
+          error: 'Informe um título válido (mínimo 2 caracteres) para a campanha.',
+        });
+        return;
+      }
+
+      let safeAllowedIds = candidate.allowedClientIds;
+      if (safeAllowedIds.length > 0) {
+        const { data: validClients } = await supabaseAdmin
+          .from('profiles')
+          .select('id')
+          .eq('role', 'client')
+          .in('id', safeAllowedIds);
+        const validSet = new Set(
+          ((validClients ?? []) as Record<string, unknown>[]).map((r) =>
+            String(r.id ?? ''),
+          ),
+        );
+        safeAllowedIds = safeAllowedIds.filter((id) => validSet.has(id));
+      }
+
+      const finalCampaign: PromotionalCampaignRecord = {
+        ...candidate,
+        allowedClientIds: safeAllowedIds,
+      };
+      const nextList = [
+        finalCampaign,
+        ...existing.filter((c) => c.id !== finalCampaign.id),
+      ];
+
+      const saved = await savePromotionalCampaigns(
+        supabaseAdmin,
+        nextList,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível salvar a campanha promocional.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        campaign: finalCampaign,
+        campaigns: saved.campaigns,
+      });
+      return;
+    }
+
+    // --- Promoções: Ativar / Pausar Campanha ---
+    if (action === 'toggle-campaign') {
+      const campaignId =
+        typeof body.campaignId === 'string' ? body.campaignId.trim() : '';
+      const isActive = Boolean(body.isActive);
+      const existing = await loadPromotionalCampaigns(supabaseAdmin);
+      const target = existing.find((c) => c.id === campaignId);
+      if (!target) {
+        res.status(404).json({ error: 'Campanha promocional não encontrada.' });
+        return;
+      }
+
+      const updated: PromotionalCampaignRecord = {
+        ...target,
+        isActive,
+        audienceMode:
+          isActive && target.audienceMode === 'disabled'
+            ? 'all'
+            : target.audienceMode,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = existing.map((c) => (c.id === campaignId ? updated : c));
+      const saved = await savePromotionalCampaigns(
+        supabaseAdmin,
+        nextList,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível atualizar o status da campanha.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        campaign: updated,
+        campaigns: saved.campaigns,
+      });
+      return;
+    }
+
+    // --- Promoções: Excluir Campanha ---
+    if (action === 'delete-campaign') {
+      const campaignId =
+        typeof body.campaignId === 'string' ? body.campaignId.trim() : '';
+      const existing = await loadPromotionalCampaigns(supabaseAdmin);
+      const nextList = existing.filter((c) => c.id !== campaignId);
+      const saved = await savePromotionalCampaigns(
+        supabaseAdmin,
+        nextList,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível remover a campanha.',
+        });
+        return;
+      }
+
+      res.status(200).json({ ok: true, campaigns: saved.campaigns });
+      return;
+    }
+
+    // --- Fidelização: Registrar/Validar Resgate de Recompensa ---
+    if (action === 'register-redemption') {
+      const clientId = isUuid(body.clientId) ? body.clientId.trim() : '';
+      const notes =
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 240) : '';
+      if (!clientId) {
+        res.status(400).json({ error: 'Selecione uma cliente válida para resgate.' });
+        return;
+      }
+
+      const { data: profile } = await supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, role')
+        .eq('id', clientId)
+        .eq('role', 'client')
+        .maybeSingle();
+
+      if (!profile) {
+        res.status(404).json({ error: 'Cliente não encontrada para resgate.' });
+        return;
+      }
+
+      const [config, existingRedemptions] = await Promise.all([
+        loadLoyaltyConfig(supabaseAdmin),
+        loadLoyaltyRedemptions(supabaseAdmin),
+      ]);
+
+      const voucherCode = `MQ-FID-${crypto
+        .randomBytes(3)
+        .toString('hex')
+        .toUpperCase()}`;
+      const record: LoyaltyRedemptionRecord = {
+        id: crypto.randomUUID(),
+        clientId,
+        clientName: String(profile.full_name ?? 'Cliente'),
+        voucherCode,
+        rewardDescription:
+          typeof body.rewardDescription === 'string' &&
+          body.rewardDescription.trim().length > 0
+            ? body.rewardDescription.trim().slice(0, 200)
+            : config.rewardDescription,
+        stampsConsumed: config.stampsRequired,
+        notes,
+        redeemedAt: new Date().toISOString(),
+      };
+
+      const nextList = [record, ...existingRedemptions];
+      const saved = await saveLoyaltyRedemptions(
+        supabaseAdmin,
+        nextList,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível registrar o resgate.',
+        });
+        return;
+      }
+
+      res.status(201).json({
+        ok: true,
+        redemption: record,
+        redemptions: nextList,
+      });
+      return;
+    }
+
+    // --- Avaliações: Publicar / Ocultar Avaliação ---
+    if (action === 'toggle-review-visibility') {
+      const reviewId =
+        typeof body.reviewId === 'string' ? body.reviewId.trim() : '';
+      const appointmentId =
+        typeof body.appointmentId === 'string' ? body.appointmentId.trim() : '';
+      const isPublished = Boolean(body.isPublished);
+      if (!reviewId && !appointmentId) {
+        res.status(400).json({ error: 'Avaliação inválida.' });
+        return;
+      }
+
+      if (isUuid(reviewId)) {
+        await supabaseAdmin
+          .from('appointment_reviews' as never)
+          .update({ is_published: isPublished } as never)
+          .eq('id', reviewId);
+      }
+
+      const visibilityMap = await loadReviewVisibilityMap(supabaseAdmin);
+      if (reviewId) visibilityMap[reviewId] = isPublished;
+      if (appointmentId) visibilityMap[appointmentId] = isPublished;
+      const saved = await saveReviewVisibilityMap(
+        supabaseAdmin,
+        visibilityMap,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível atualizar a visibilidade da avaliação.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        reviewId: reviewId || appointmentId,
+        isPublished,
+      });
+      return;
+    }
+
+    // --- Metas: Salvar Meta Mensal de Faturamento e Atendimentos ---
+    if (action === 'save-goal') {
+      const monthKey =
+        typeof body.monthKey === 'string' ? body.monthKey.trim() : '';
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        res.status(400).json({ error: 'Mês de referência inválido (use AAAA-MM).' });
+        return;
+      }
+      const revenueGoal = Math.max(0, roundMoney(Number(body.revenueGoal) || 0));
+      const appointmentsGoal = Math.max(
+        0,
+        Math.trunc(Number(body.appointmentsGoal) || 0),
+      );
+      const notes =
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
+
+      const existing = await loadBusinessGoals(supabaseAdmin);
+      const nextGoal: BusinessGoalRecord = {
+        monthKey,
+        revenueGoal,
+        appointmentsGoal,
+        notes,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = [
+        nextGoal,
+        ...existing.filter((g) => g.monthKey !== monthKey),
+      ].sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+
+      const saved = await saveBusinessGoals(
+        supabaseAdmin,
+        nextList,
+        actorId,
+        ipHash,
+      );
+      if (!saved.ok) {
+        res.status(500).json({
+          error: saved.error || 'Não foi possível salvar a meta mensal.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        goal: nextGoal,
+        goals: nextList,
       });
       return;
     }

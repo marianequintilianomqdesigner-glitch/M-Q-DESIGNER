@@ -1,10 +1,13 @@
 import acceptInviteHandler from '../../server/handlers/admin/accept-invite.ts';
+import banClientHandler from '../../server/handlers/admin/ban-client.ts';
+import blockClientHandler from '../../server/handlers/admin/block-client.ts';
 import createInviteHandler from '../../server/handlers/admin/create-invite.ts';
 import invitesHandler from '../../server/handlers/admin/invites.ts';
 import portalCheckHandler from '../../server/handlers/admin/portal-check.ts';
 import revokeInviteHandler from '../../server/handlers/admin/revoke-invite.ts';
 import sendLoginCodeHandler from '../../server/handlers/admin/send-login-code.ts';
 import adminSessionHandler from '../../server/handlers/admin/session.ts';
+import unblockClientHandler from '../../server/handlers/admin/unblock-client.ts';
 import verifyInviteHandler from '../../server/handlers/admin/verify-invite.ts';
 import verifyLoginCodeHandler from '../../server/handlers/admin/verify-login-code.ts';
 import {
@@ -25,6 +28,9 @@ const ADMIN_ACTION_HANDLERS: Record<string, RouteHandler> = {
   'revoke-invite': revokeInviteHandler,
   'verify-invite': verifyInviteHandler,
   'accept-invite': acceptInviteHandler,
+  'block-client': blockClientHandler,
+  'unblock-client': unblockClientHandler,
+  'ban-client': banClientHandler,
 };
 
 function resolveAdminAction(req: ApiRequest): string {

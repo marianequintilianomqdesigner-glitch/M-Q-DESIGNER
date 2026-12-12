@@ -25,7 +25,9 @@ type PushCategory =
   | 'late_suspensions'
   | 'renewal_requests'
   | 'payments'
-  | 'reminders';
+  | 'reminders'
+  | 'messages'
+  | 'accounts';
 
 interface DispatchPushBody {
   event_type?: string;
@@ -63,6 +65,8 @@ const ALLOWED_CATEGORIES: readonly PushCategory[] = [
   'renewal_requests',
   'payments',
   'reminders',
+  'messages',
+  'accounts',
 ];
 
 function sanitizeActionUrl(raw: unknown): string {
@@ -364,7 +368,7 @@ export default async function handler(
   let failedCount = 0;
   const staleIds: string[] = [];
 
-  await Promise.all(
+  await Promise.allSettled(
     eligible.map(async (sub) => {
       const payload = JSON.stringify({
         title,

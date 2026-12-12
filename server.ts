@@ -86,6 +86,7 @@ async function startServer() {
   app.all('/api/pre-registration/complete', createLazyApiHandler(() => import('./api/pre-registration/complete.ts')));
   app.all('/api/push/dispatch', createLazyApiHandler(() => import('./api/push/dispatch.ts')));
   app.all('/api/account/delete', createLazyApiHandler(() => import('./api/account/delete.ts')));
+  app.all('/api/auth/check-identity', createLazyApiHandler(() => import('./api/auth/check-identity.ts')));
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html
   app.use('/api', (_req, res) => {

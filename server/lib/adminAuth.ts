@@ -7,10 +7,17 @@ export type AdminSubroute =
   | 'agenda'
   | 'crm'
   | 'caixa'
+  | 'relatorios'
+  | 'estoque'
+  | 'fidelizacao'
+  | 'avaliacoes'
+  | 'metas'
   | 'servicos'
   | 'horarios'
   | 'arquivos'
   | 'notificacoes'
+  | 'mensagens'
+  | 'moderacao'
   | 'convites'
   | 'aceitar-convite';
 
@@ -117,6 +124,21 @@ export function resolveAdminPortalRoute(pathname: string): {
   if (normalized === `${basePath}/caixa`) {
     return { isAdminPortal: true, subroute: 'caixa' };
   }
+  if (normalized === `${basePath}/relatorios`) {
+    return { isAdminPortal: true, subroute: 'relatorios' };
+  }
+  if (normalized === `${basePath}/estoque`) {
+    return { isAdminPortal: true, subroute: 'estoque' };
+  }
+  if (normalized === `${basePath}/fidelizacao`) {
+    return { isAdminPortal: true, subroute: 'fidelizacao' };
+  }
+  if (normalized === `${basePath}/avaliacoes`) {
+    return { isAdminPortal: true, subroute: 'avaliacoes' };
+  }
+  if (normalized === `${basePath}/metas`) {
+    return { isAdminPortal: true, subroute: 'metas' };
+  }
   if (normalized === `${basePath}/servicos`) {
     return { isAdminPortal: true, subroute: 'servicos' };
   }
@@ -131,6 +153,15 @@ export function resolveAdminPortalRoute(pathname: string): {
     normalized.startsWith(`${basePath}/notificacoes/`)
   ) {
     return { isAdminPortal: true, subroute: 'notificacoes' };
+  }
+  if (
+    normalized === `${basePath}/mensagens` ||
+    normalized.startsWith(`${basePath}/mensagens/`)
+  ) {
+    return { isAdminPortal: true, subroute: 'mensagens' };
+  }
+  if (normalized === `${basePath}/moderacao`) {
+    return { isAdminPortal: true, subroute: 'moderacao' };
   }
   if (normalized === `${basePath}/convites`) {
     return { isAdminPortal: true, subroute: 'convites' };

@@ -5,13 +5,25 @@ import { formatDateBR } from '../../utils/scheduling';
 
 interface LoyaltyStampCardProps {
   readonly progress: LoyaltyProgressSummary;
+  readonly title?: string | null;
   readonly compact?: boolean;
 }
 
 export function LoyaltyStampCard({
   progress,
+  title,
   compact = false,
 }: LoyaltyStampCardProps) {
+  const displayTitle =
+    title && title.trim().length > 0 ? title.trim() : 'Cartão Fidelidade Digital';
+  const gridColsClass =
+    progress.stampsRequired <= 2
+      ? 'grid-cols-2'
+      : progress.stampsRequired === 3 || progress.stampsRequired === 6
+        ? 'grid-cols-3'
+        : progress.stampsRequired === 4 || progress.stampsRequired === 8
+          ? 'grid-cols-4'
+          : 'grid-cols-5';
   const [selectedStampIndex, setSelectedStampIndex] = useState<number | null>(
     null,
   );
@@ -35,11 +47,11 @@ export function LoyaltyStampCard({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
             <Award size={14} aria-hidden="true" />
-            <span>Cartão Fidelidade Digital</span>
+            <span>{displayTitle}</span>
           </div>
           <p className="mt-0.5 text-xs text-mq-muted">
             {progress.hasAvailableReward
-              ? 'Parabéns! Você completou os 5 carimbos e liberou seu benefício.'
+              ? `Parabéns! Você completou os ${progress.stampsRequired} carimbos e liberou seu benefício.`
               : `Faltam ${progress.remainingForNextReward} ${
                   progress.remainingForNextReward === 1
                     ? 'atendimento concluído'
@@ -56,9 +68,9 @@ export function LoyaltyStampCard({
         </span>
       </div>
 
-      {/* 5 Carimbos Dourados Interativos */}
+      {/* Carimbos Dourados Interativos */}
       <div
-        className="mt-3 grid grid-cols-5 gap-1.5 sm:gap-2"
+        className={`mt-3 grid ${gridColsClass} gap-1.5 sm:gap-2`}
         role="list"
         aria-label="Carimbos do cartão fidelidade"
       >

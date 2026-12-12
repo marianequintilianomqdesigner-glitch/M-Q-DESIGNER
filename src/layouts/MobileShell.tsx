@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Archive,
+  Award,
   BarChart3,
   Bell,
   CalendarCheck,
@@ -13,11 +14,14 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
   Package,
   Scissors,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
+  Target,
   User,
   Users,
   Wallet,
@@ -68,9 +72,13 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   wallet: Wallet,
   'bar-chart': BarChart3,
   package: Package,
+  award: Award,
+  star: Star,
+  target: Target,
   scissors: Scissors,
   sliders: SlidersHorizontal,
   mail: Mail,
+  'message-square': MessageSquare,
   bell: Bell,
   archive: Archive,
   users: Users,
@@ -94,7 +102,10 @@ export function MobileShell({
     user,
     adminSessionToken,
   );
-  const unreadClientMessages = useUnreadClientMessagesCount(user);
+  const unreadClientMessages = useUnreadClientMessagesCount(
+    user,
+    adminSessionToken,
+  );
 
   useEffect(() => {
     if (!drawerOpen) return;

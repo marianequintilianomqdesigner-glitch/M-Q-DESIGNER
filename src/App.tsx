@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Clock, LogIn } from 'lucide-react';
+import { Clock, FileText, LogIn, ShieldCheck } from 'lucide-react';
 import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
@@ -17,11 +17,17 @@ import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
 } from './components/auth/TermsModal';
+import {
+  LegalDocumentsModal,
+  PrivacyPolicyPage,
+  type LegalDocumentTab,
+} from './components/legal/LegalDocumentsModal';
 import { BrandEntrySplash } from './components/brand/BrandEntrySplash';
 import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
 import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
+import type { IdentityAccessCheckResult } from './services/moderationService';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { DesktopShell } from './layouts/DesktopShell';
@@ -61,6 +67,8 @@ import {
   isNotificationsPathname,
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
+import { subscribeNotificationsRealtime } from './services/notificationsService';
+import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -104,12 +112,43 @@ function resolveInitialAuthCallback(): ParsedAuthCallback | null {
   return null;
 }
 
+function isPrivacyPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return pathname === '/privacidade';
+}
+
+function isMessagesPathname(pathname?: string): boolean {
+  const raw =
+    pathname ??
+    (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const cleaned = raw.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
+  return cleaned === '/mensagens' || cleaned.endsWith('/mensagens');
+}
+
+function extractConversationIdFromUrl(urlStr?: string): string | null {
+  try {
+    const base =
+      typeof window !== 'undefined' ? window.location.origin : 'https://local';
+    const parsed = new URL(
+      urlStr ?? (typeof window !== 'undefined' ? window.location.href : '/'),
+      base,
+    );
+    const id = parsed.searchParams.get('conversa');
+    return id && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function isClientModulePathname(): boolean {
   if (typeof window === 'undefined') return false;
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   return (
     pathname === '/arquivos' ||
     pathname === '/notificacoes' ||
+    pathname === '/mensagens' ||
+    pathname === '/privacidade' ||
     /^\/notificacoes\/[^/]+$/i.test(pathname)
   );
 }
@@ -188,9 +227,17 @@ export default function App() {
     () => isPreRegistrationPathname(),
   );
 
+  // Rota pública dedicada `/privacidade` exibindo Política de Privacidade (CL-01 a CL-08) e LGPD
+  const [isPrivacyRoute, setIsPrivacyRoute] = useState<boolean>(() =>
+    isPrivacyPathname(),
+  );
+
   // Tela dedicada para links vindos de e-mail (redefinição, confirmação, troca de e-mail, acesso mágico, convite)
   const [authCallback, setAuthCallback] = useState<ParsedAuthCallback | null>(
-    () => (isPreRegistrationPathname() ? null : resolveInitialAuthCallback()),
+    () =>
+      isPreRegistrationPathname() || isPrivacyPathname()
+        ? null
+        : resolveInitialAuthCallback(),
   );
 
   // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
@@ -199,7 +246,10 @@ export default function App() {
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() =>
-    isPreRegistrationPathname() || authCallback || !isNonRootPathname()
+    isPreRegistrationPathname() ||
+    isPrivacyPathname() ||
+    authCallback ||
+    !isNonRootPathname()
       ? { state: 'public' }
       : { state: 'checking' },
   );
@@ -208,7 +258,12 @@ export default function App() {
 
   // Tela de abertura animada com a logo e carregamento exibida em toda carga da rota principal
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || authCallback || isPreRegistrationPathname()) {
+    if (
+      typeof window === 'undefined' ||
+      authCallback ||
+      isPreRegistrationPathname() ||
+      isPrivacyPathname()
+    ) {
       return false;
     }
     return shouldShowEntrySplash({
@@ -245,6 +300,9 @@ export default function App() {
     if (isArchivesPathname(window.location.pathname)) {
       return 'arquivos';
     }
+    if (isMessagesPathname(window.location.pathname)) {
+      return 'mensagens';
+    }
     return resolveSlotForRole(window.location.hash, initialRole);
   });
 
@@ -259,11 +317,23 @@ export default function App() {
     readonly label: string;
   } | null>(null);
   const [focusArchiveId, setFocusArchiveId] = useState<string | null>(null);
+  const [focusConversationId, setFocusConversationId] = useState<string | null>(
+    () => extractConversationIdFromUrl(),
+  );
+  const [focusChatClientId, setFocusChatClientId] = useState<string | null>(
+    null,
+  );
 
   // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
   const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
     () => (initialPreviewUser ? null : resolveInitialGuestAuthView()),
   );
+  const [sessionRestriction, setSessionRestriction] =
+    useState<IdentityAccessCheckResult | null>(null);
+  const [guestLegalModal, setGuestLegalModal] = useState<{
+    readonly open: boolean;
+    readonly tab: LegalDocumentTab;
+  }>({ open: false, tab: 'privacy' });
 
   // Intenção de agendamento preservada ao direcionar usuária deslogada para autenticação
   const [pendingBookingIntent, setPendingBookingIntent] =
@@ -299,6 +369,20 @@ export default function App() {
       window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
     };
   }, [isStaffSessionActive, initialPreviewUser]);
+
+  // Canal Realtime unificado de notificações (badge instantâneo + toast flutuante)
+  useEffect(() => {
+    if (!userSummary || portalStatus.state !== 'public') return;
+    return subscribeNotificationsRealtime({
+      userId: userSummary.id,
+      isStaff: isStaffRole(userSummary.role),
+      onIncomingToast: ({ title, body }) => {
+        toast.info(body ? `${title} — ${body}` : title, {
+          durationMs: 5000,
+        });
+      },
+    });
+  }, [userSummary, portalStatus.state]);
 
   useEffect(() => {
     if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
@@ -449,7 +533,9 @@ export default function App() {
 
         const { data: profile } = await client
           .from('profiles')
-          .select('id, role, full_name, email, cpf, phone, is_active')
+          .select(
+            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code',
+          )
           .eq('id', currentSession.user.id)
           .maybeSingle();
 
@@ -460,6 +546,48 @@ export default function App() {
           if (!active) return;
           setUserSummary(null);
           return;
+        }
+
+        // Guarda de sessão contra contas bloqueadas temporariamente, por tempo indeterminado ou banidas
+        if (profile && parseUserRole(profile.role) === 'client') {
+          const accountStatus = String(
+            (profile as { account_status?: string | null }).account_status ??
+              'active',
+          );
+          const blockedUntil = (
+            profile as { blocked_until?: string | null }
+          ).blocked_until;
+          const blockedClauseCode = (
+            profile as { blocked_clause_code?: string | null }
+          ).blocked_clause_code;
+
+          const isStillTempBlocked =
+            accountStatus === 'blocked_temporary' &&
+            Boolean(blockedUntil) &&
+            new Date(blockedUntil as string).getTime() > Date.now();
+
+          if (
+            accountStatus === 'banned' ||
+            accountStatus === 'blocked_indefinite' ||
+            isStillTempBlocked
+          ) {
+            await client.auth.signOut();
+            if (!active) return;
+            setUserSummary(null);
+            setSessionRestriction({
+              allowed: false,
+              status:
+                accountStatus === 'banned'
+                  ? 'banned'
+                  : accountStatus === 'blocked_indefinite'
+                    ? 'blocked_indefinite'
+                    : 'blocked_temporary',
+              blockedUntil: blockedUntil ?? null,
+              clauseCode: blockedClauseCode ?? null,
+            });
+            setGuestAuthView('login');
+            return;
+          }
         }
 
         const hydrated: AuthenticatedUserSummary = profile
@@ -483,6 +611,7 @@ export default function App() {
             }
           : fallback;
 
+        setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
 
@@ -499,6 +628,13 @@ export default function App() {
           isArchivesPathname(window.location.pathname)
         ) {
           setActiveSlotId('arquivos');
+        } else if (
+          typeof window !== 'undefined' &&
+          isMessagesPathname(window.location.pathname)
+        ) {
+          setActiveSlotId('mensagens');
+          const convId = extractConversationIdFromUrl(window.location.href);
+          if (convId) setFocusConversationId(convId);
         } else if (isStaffRole(hydrated.role)) {
           const requestedHash =
             typeof window !== 'undefined' ? window.location.hash : '';
@@ -599,6 +735,7 @@ export default function App() {
       const notifId =
         (typeof data.notificationId === 'string' && data.notificationId) ||
         parseNotificationIdFromPath(targetUrl);
+      const convId = extractConversationIdFromUrl(targetUrl);
       if (notifId) {
         setReturnAfterNotification({
           slotId: activeSlotId,
@@ -606,6 +743,10 @@ export default function App() {
         });
         setActiveSlotId('notificacoes');
         setActiveNotificationId(notifId);
+      } else if (isMessagesPathname(targetUrl) || convId) {
+        setActiveNotificationId(null);
+        if (convId) setFocusConversationId(convId);
+        setActiveSlotId('mensagens');
       } else if (isNotificationsPathname(targetUrl)) {
         setActiveNotificationId(null);
         setActiveSlotId('notificacoes');
@@ -620,6 +761,18 @@ export default function App() {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
   }, [activeSlotId]);
+
+  if (isPrivacyRoute) {
+    return (
+      <PrivacyPolicyPage
+        onBack={() => {
+          setIsPrivacyRoute(false);
+          setShowEntrySplash(false);
+          window.history.replaceState(null, '', '/');
+        }}
+      />
+    );
+  }
 
   if (isPreRegistrationRoute) {
     return (
@@ -736,6 +889,17 @@ export default function App() {
     setActiveSlotId('arquivos');
   };
 
+  const handleOpenConversation = (params: {
+    readonly conversationId?: string | null;
+    readonly clientId?: string | null;
+  }) => {
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
+    setFocusConversationId(params.conversationId ?? null);
+    setFocusChatClientId(params.clientId ?? null);
+    setActiveSlotId('mensagens');
+  };
+
   const handleOpenAuth = (tab: 'login' | 'signup' = 'login') => {
     setGuestAuthView(tab);
     if (typeof window !== 'undefined') {
@@ -749,6 +913,7 @@ export default function App() {
 
   const handleBackToShowcase = () => {
     setGuestAuthView(null);
+    setSessionRestriction(null);
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '/');
     }
@@ -804,10 +969,12 @@ export default function App() {
           isMobile={deviceShell.shellMode === 'mobile'}
           terms={terms}
           termsLoading={termsLoading}
+          initialRestriction={sessionRestriction}
           pendingBooking={pendingBookingIntent}
           backLabel="Voltar à vitrine"
           onBack={handleBackToShowcase}
           onAuthenticated={() => {
+            setSessionRestriction(null);
             setGuestAuthView(null);
           }}
         />
@@ -842,6 +1009,38 @@ export default function App() {
           <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PublicServicesShowcase onBookService={handleBookService} />
           </main>
+
+          <footer className="flex shrink-0 items-center justify-center gap-4 border-t border-mq-border bg-mq-charcoal/95 px-4 py-2 text-[11px] text-mq-muted">
+            <button
+              type="button"
+              onClick={() => setGuestLegalModal({ open: true, tab: 'lgpd' })}
+              className="inline-flex items-center gap-1 font-medium text-mq-muted transition-colors hover:text-mq-gold"
+            >
+              <ShieldCheck size={12} aria-hidden="true" />
+              <span>Termos LGPD</span>
+            </button>
+            <span aria-hidden="true" className="text-mq-border">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={() => setGuestLegalModal({ open: true, tab: 'privacy' })}
+              className="inline-flex items-center gap-1 font-medium text-mq-muted transition-colors hover:text-mq-gold"
+            >
+              <FileText size={12} aria-hidden="true" />
+              <span>Política de Privacidade</span>
+            </button>
+          </footer>
+
+          <LegalDocumentsModal
+            isOpen={guestLegalModal.open}
+            initialTab={guestLegalModal.tab}
+            legacyTerms={terms}
+            legacyLoading={termsLoading}
+            onClose={() =>
+              setGuestLegalModal((prev) => ({ ...prev, open: false }))
+            }
+          />
         </div>
       );
     }
@@ -855,6 +1054,8 @@ export default function App() {
           returnAfterNotification?.label ?? 'Voltar para Notificações'
         }
         focusArchiveId={focusArchiveId}
+        focusConversationId={focusConversationId}
+        focusChatClientId={focusChatClientId}
         user={userSummary}
         terms={terms}
         termsLoading={termsLoading}
@@ -864,6 +1065,7 @@ export default function App() {
         onOpenNotificationDetail={handleOpenNotificationDetail}
         onCloseNotificationDetail={handleCloseNotificationDetail}
         onOpenArchiveRecord={handleOpenArchiveRecord}
+        onOpenConversation={handleOpenConversation}
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={handleClearBookingIntent}
         onOpenAuth={handleOpenAuth}

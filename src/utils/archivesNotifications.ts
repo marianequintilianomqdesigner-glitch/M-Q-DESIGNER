@@ -25,6 +25,11 @@ export type NotificationDetailKind =
   | 'inventory_low_stock'
   | 'review_loyalty'
   | 'archive_lgpd'
+  | 'direct_message'
+  | 'account_moderation'
+  | 'preregistration'
+  | 'pendency'
+  | 'whatsapp_login_code'
   | 'general';
 
 export interface ArchiveCategoryMeta {
@@ -236,8 +241,46 @@ export function classifyNotificationDetailKind(
   const evt = (eventType || '').toLowerCase();
   const cat = (category || '').toLowerCase();
 
+  if (evt.includes('whatsapp_login_code')) {
+    return 'whatsapp_login_code';
+  }
+  if (
+    evt.includes('direct_message') ||
+    evt.includes('message_received') ||
+    evt.includes('chat_message') ||
+    cat === 'messages'
+  ) {
+    return 'direct_message';
+  }
+  if (
+    evt.includes('preregistration') ||
+    evt.includes('pre_registration') ||
+    evt.includes('claimed')
+  ) {
+    return 'preregistration';
+  }
+  if (
+    evt.includes('account_blocked') ||
+    evt.includes('account_unblocked') ||
+    evt.includes('account_banned') ||
+    evt.includes('moderation') ||
+    cat === 'moderation' ||
+    cat === 'accounts'
+  ) {
+    return 'account_moderation';
+  }
+  if (
+    evt.includes('pendency') ||
+    evt.includes('deferred_payment_due') ||
+    evt.includes('service_pendency_due') ||
+    cat === 'pendencies'
+  ) {
+    return 'pendency';
+  }
   if (
     evt.includes('account_deleted') ||
+    evt.includes('account_self_deleted') ||
+    evt.includes('deleted_messages') ||
     evt.includes('record_archived') ||
     evt.includes('archive') ||
     cat === 'archives' ||
@@ -313,6 +356,12 @@ export interface NotificationCategoryOption {
 export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
   {
+    id: 'messages',
+    label: 'Mensagens',
+    matchCategories: ['messages'],
+    matchEventHints: ['direct_message', 'message_received', 'deleted_messages'],
+  },
+  {
     id: 'bookings',
     label: 'Agendamentos',
     matchCategories: ['bookings', 'appointments', 'new_booking'],
@@ -332,9 +381,9 @@ export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[
   },
   {
     id: 'renewals',
-    label: 'Atrasos / Renovações',
-    matchCategories: ['renewals', 'late_suspensions', 'delays'],
-    matchEventHints: ['suspend', 'renewal'],
+    label: 'Atrasos / Pendências',
+    matchCategories: ['renewals', 'late_suspensions', 'delays', 'pendencies'],
+    matchEventHints: ['suspend', 'renewal', 'pendency', 'deferred_payment'],
   },
   {
     id: 'payments',
@@ -350,14 +399,27 @@ export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[
   },
   {
     id: 'archives',
-    label: 'Arquivos / LGPD',
-    matchCategories: ['archives', 'lgpd'],
-    matchEventHints: ['archive', 'account_deleted', 'lgpd'],
+    label: 'Contas / LGPD',
+    matchCategories: ['archives', 'lgpd', 'accounts', 'moderation'],
+    matchEventHints: [
+      'archive',
+      'account_deleted',
+      'account_blocked',
+      'account_banned',
+      'preregistration',
+      'lgpd',
+    ],
   },
 ];
 
 export const CLIENT_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
+  {
+    id: 'messages',
+    label: 'Mensagens',
+    matchCategories: ['messages'],
+    matchEventHints: ['direct_message', 'message_received'],
+  },
   {
     id: 'bookings',
     label: 'Meus Agendamentos',
@@ -443,6 +505,16 @@ export function getNotificationCategoryLabel(
 ): string {
   const kind = classifyNotificationDetailKind(eventType, category);
   switch (kind) {
+    case 'whatsapp_login_code':
+      return 'Código de Login (WhatsApp)';
+    case 'direct_message':
+      return 'Mensagem Direta';
+    case 'account_moderation':
+      return 'Segurança e Moderação';
+    case 'preregistration':
+      return 'Pré-Cadastro Concluído';
+    case 'pendency':
+      return 'Pendência do Estúdio';
     case 'new_booking':
       return 'Agendamento';
     case 'cancellation':

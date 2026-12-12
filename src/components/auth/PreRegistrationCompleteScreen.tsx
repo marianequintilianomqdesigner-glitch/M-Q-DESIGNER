@@ -28,14 +28,26 @@ import {
   isValidEmail,
   isValidPhone,
   stripDigits,
-  validatePasswordStrength,
+  validateClientPassword,
 } from '../../utils/validators';
 import { BrandLogo } from '../brand/BrandLogo';
 import {
+  LegalDocumentsModal,
+  type LegalDocumentTab,
+} from '../legal/LegalDocumentsModal';
+import { IdentityRestrictionCard } from './IdentityRestrictionCard';
+import {
   FALLBACK_LGPD_TERMS,
-  TermsModal,
   type ActiveTermsVersion,
 } from './TermsModal';
+import {
+  fetchLegalDocumentsBundle,
+  type LegalDocumentsBundle,
+} from '../../services/legalDocumentsService';
+import {
+  checkIdentityAccess,
+  type IdentityAccessCheckResult,
+} from '../../services/moderationService';
 
 interface PreRegistrationAppointmentSummary {
   readonly serviceName: string;
@@ -88,7 +100,14 @@ export function PreRegistrationCompleteScreen({
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [consentGiven, setConsentGiven] = useState<boolean>(false);
-  const [termsOpen, setTermsOpen] = useState<boolean>(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState<boolean>(false);
+  const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
+  const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(
+    null,
+  );
+  const [identityRestriction, setIdentityRestriction] =
+    useState<IdentityAccessCheckResult | null>(null);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -99,6 +118,12 @@ export function PreRegistrationCompleteScreen({
   } | null>(null);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
+
+  useEffect(() => {
+    void fetchLegalDocumentsBundle()
+      .then((bundle) => setLegalBundle(bundle))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -236,11 +261,11 @@ export function PreRegistrationCompleteScreen({
       return;
     }
 
-    const passCheck = validatePasswordStrength(password);
+    const passCheck = validateClientPassword(password);
     if (!passCheck.valid) {
       setErrorMsg(
         passCheck.reason ??
-          'A senha deve ter no mínimo 8 caracteres com letras e números.',
+          'A senha deve ter no mínimo 4 caracteres (pode ser só números, só letras ou combinados).',
       );
       return;
     }
@@ -248,12 +273,15 @@ export function PreRegistrationCompleteScreen({
       setErrorMsg('A confirmação de senha não confere.');
       return;
     }
-    if (!consentGiven) {
-      setErrorMsg('Aceite os Termos de Uso e Política LGPD para concluir o cadastro.');
+    if (!consentGiven || !privacyAccepted) {
+      setErrorMsg(
+        'Aceite o Termo de Consentimento LGPD e a Política de Privacidade para concluir o cadastro.',
+      );
       return;
     }
 
     setSubmitting(true);
+    setIdentityRestriction(null);
     try {
       const isLocalPreview = import.meta.env.DEV && !getSupabaseClient();
       if (isLocalPreview) {
@@ -261,6 +289,17 @@ export function PreRegistrationCompleteScreen({
           'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.',
         );
         setStatus('completed');
+        return;
+      }
+
+      const accessCheck = await checkIdentityAccess({
+        mode: 'signup',
+        email: cleanEmail,
+        cpf: cpfDigits,
+        phone: phoneDigits,
+      });
+      if (!accessCheck.allowed) {
+        setIdentityRestriction(accessCheck);
         return;
       }
 
@@ -279,16 +318,25 @@ export function PreRegistrationCompleteScreen({
           password,
           termsVersionId: terms.id,
           consentGiven: true,
+          privacyAccepted: true,
+          lgpdDocumentId: legalBundle?.lgpdDocument.id ?? null,
+          privacyDocumentId: legalBundle?.privacyDocument.id ?? null,
         }),
       });
 
       const data = await readApiJsonSafe<{
         ok?: boolean;
         message?: string;
+        restriction?: IdentityAccessCheckResult;
         migratedAppointments?: number;
         migratedPayments?: number;
         error?: unknown;
       }>(response);
+
+      if (data?.restriction && data.restriction.allowed === false) {
+        setIdentityRestriction(data.restriction);
+        return;
+      }
 
       if (response.status === 410) {
         setBlockedMessage(extractApiErrorMessage(data, BLOCKED_LINK_MESSAGE));
@@ -519,6 +567,14 @@ export function PreRegistrationCompleteScreen({
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
               <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 px-5 py-4">
+                {identityRestriction && !identityRestriction.allowed && (
+                  <IdentityRestrictionCard
+                    restriction={identityRestriction}
+                    onSwitchToLogin={() => onExitToHome('/#entrar')}
+                    onDismiss={() => setIdentityRestriction(null)}
+                  />
+                )}
+
                 {errorMsg && (
                   <div
                     role="alert"
@@ -636,7 +692,7 @@ export function PreRegistrationCompleteScreen({
                         required
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
-                        placeholder="Mínimo 8 caracteres"
+                        placeholder="Mín. 4 caracteres (letras ou números)"
                         className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-9 pl-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                       />
                       <button
@@ -652,6 +708,9 @@ export function PreRegistrationCompleteScreen({
                         )}
                       </button>
                     </div>
+                    <p className="mt-1 text-[11px] leading-tight text-mq-muted">
+                      Mínimo 4 caracteres — só números, só letras ou combinados.
+                    </p>
                   </div>
 
                   <div>
@@ -673,27 +732,64 @@ export function PreRegistrationCompleteScreen({
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2.5 rounded-lg border border-mq-border bg-mq-black p-3">
-                  <input
-                    id="prereg-consent"
-                    type="checkbox"
-                    checked={consentGiven}
-                    onChange={(event) => setConsentGiven(event.target.checked)}
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
-                  />
-                  <div className="text-[11px] leading-relaxed text-mq-muted">
-                    <label htmlFor="prereg-consent" className="cursor-pointer">
-                      Li e aceito os Termos de Uso e a Política de Privacidade (LGPD)
-                      para finalizar minha conta.
-                    </label>{' '}
-                    <button
-                      type="button"
-                      onClick={() => setTermsOpen(true)}
-                      className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
-                    >
-                      <FileText size={11} aria-hidden="true" />
-                      <span>Ler termos</span>
-                    </button>
+                <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
+                  <div className="flex items-start gap-2.5">
+                    <input
+                      id="prereg-consent"
+                      data-testid="prereg-lgpd-checkbox"
+                      type="checkbox"
+                      checked={consentGiven}
+                      onChange={(event) => setConsentGiven(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
+                    />
+                    <div className="text-[11px] leading-relaxed text-mq-muted">
+                      <label htmlFor="prereg-consent" className="cursor-pointer">
+                        Li e aceito o{' '}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLegalModalTab('lgpd');
+                          setLegalModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
+                      >
+                        <FileText size={11} aria-hidden="true" />
+                        <span>Termo de Consentimento da LGPD</span>
+                      </button>
+                      .
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2.5 border-t border-mq-border/60 pt-2">
+                    <input
+                      id="prereg-privacy-consent"
+                      data-testid="prereg-privacy-checkbox"
+                      type="checkbox"
+                      checked={privacyAccepted}
+                      onChange={(event) => setPrivacyAccepted(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
+                    />
+                    <div className="text-[11px] leading-relaxed text-mq-muted">
+                      <label
+                        htmlFor="prereg-privacy-consent"
+                        className="cursor-pointer"
+                      >
+                        Li e aceito a{' '}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLegalModalTab('privacy');
+                          setLegalModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
+                      >
+                        <FileText size={11} aria-hidden="true" />
+                        <span>Política de Privacidade e Termos de Uso</span>
+                      </button>
+                      .
+                    </div>
                   </div>
                 </div>
               </div>
@@ -706,9 +802,9 @@ export function PreRegistrationCompleteScreen({
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !consentGiven || !privacyAccepted}
                   data-testid="pre-reg-submit-btn"
-                  className="inline-flex min-h-[42px] items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitting ? 'Concluindo cadastro...' : 'Concluir cadastro'}
                 </button>
@@ -718,14 +814,15 @@ export function PreRegistrationCompleteScreen({
         )}
       </main>
 
-      <TermsModal
-        isOpen={termsOpen}
-        terms={terms}
-        loading={termsLoading}
-        onClose={() => setTermsOpen(false)}
-        onAccept={() => {
-          setConsentGiven(true);
-          setTermsOpen(false);
+      <LegalDocumentsModal
+        isOpen={legalModalOpen}
+        initialTab={legalModalTab}
+        legacyTerms={terms}
+        legacyLoading={termsLoading}
+        onClose={() => setLegalModalOpen(false)}
+        onAcceptCurrentTab={(tab) => {
+          if (tab === 'lgpd') setConsentGiven(true);
+          if (tab === 'privacy') setPrivacyAccepted(true);
         }}
       />
     </div>

@@ -13,7 +13,9 @@ export type PushPreferenceKey =
   | 'late_suspensions'
   | 'renewal_requests'
   | 'payments'
-  | 'reminders';
+  | 'reminders'
+  | 'messages'
+  | 'accounts';
 
 export interface PushPreferencesMap {
   readonly new_booking: boolean;
@@ -23,6 +25,8 @@ export interface PushPreferencesMap {
   readonly renewal_requests: boolean;
   readonly payments: boolean;
   readonly reminders: boolean;
+  readonly messages: boolean;
+  readonly accounts: boolean;
 }
 
 export interface PushCategoryOption {
@@ -40,9 +44,17 @@ export const DEFAULT_PUSH_PREFERENCES: PushPreferencesMap = {
   renewal_requests: true,
   payments: true,
   reminders: true,
+  messages: true,
+  accounts: true,
 };
 
 const ADMIN_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
+  {
+    id: 'messages',
+    label: 'Mensagens diretas',
+    description: 'Quando uma cliente enviar uma nova mensagem no chat',
+    keys: ['messages'],
+  },
   {
     id: 'new_booking',
     label: 'Novos agendamentos',
@@ -70,12 +82,24 @@ const ADMIN_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
   {
     id: 'payments',
     label: 'Pagamentos e recibos',
-    description: 'Registros financeiros e emissão de recibos',
+    description: 'Registros financeiros, pendências e emissão de recibos',
     keys: ['payments'],
+  },
+  {
+    id: 'accounts',
+    label: 'Contas e segurança',
+    description: 'Pré-cadastros concluídos, exclusões LGPD e moderação',
+    keys: ['accounts'],
   },
 ];
 
 const CLIENT_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
+  {
+    id: 'messages',
+    label: 'Mensagens do estúdio',
+    description: 'Quando a equipe enviar uma mensagem ou recibo',
+    keys: ['messages'],
+  },
   {
     id: 'new_booking',
     label: 'Confirmações de agendamento',
@@ -170,7 +194,10 @@ export function getDefaultDeviceLabel(deviceType: PushDeviceType): string {
 }
 
 export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const cleaned = base64String.trim();
+  const cleaned = (base64String || '').trim();
+  if (!cleaned || !/^[A-Za-z0-9\-_=]+$/.test(cleaned)) {
+    throw new Error('Chave pública VAPID ausente ou inválida.');
+  }
   const padding = '='.repeat((4 - (cleaned.length % 4)) % 4);
   const base64 = (cleaned + padding).replace(/-/g, '+').replace(/_/g, '/');
 
@@ -208,6 +235,8 @@ export function normalizePushPreferences(raw: unknown): PushPreferencesMap {
     renewal_requests: readBool('renewal_requests', 'late_renewals'),
     payments: readBool('payments'),
     reminders: readBool('reminders'),
+    messages: readBool('messages'),
+    accounts: readBool('accounts'),
   };
 }
 

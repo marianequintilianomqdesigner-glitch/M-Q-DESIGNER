@@ -1,6 +1,14 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type {
+  PdfChartSpec,
+  PdfChartTone,
+  PdfDonutChartSpec,
+  PdfGroupedBarLineChartSpec,
+  PdfHorizontalBarChartSpec,
+  PdfProgressCompareChartSpec,
+} from './pdfChartTypes';
+import type {
   PdfKpiItem,
   PdfSectionSpec,
   PdfTone,
@@ -11,14 +19,95 @@ import type {
 const COLOR_OBSIDIAN: [number, number, number] = [28, 28, 28]; // #1C1C1C
 const COLOR_CHARCOAL: [number, number, number] = [42, 42, 42]; // #2A2A2A
 const COLOR_GOLD: [number, number, number] = [212, 175, 85]; // #D4AF55
+const COLOR_GOLD_DARK: [number, number, number] = [173, 134, 44];
 const COLOR_GOLD_SOFT: [number, number, number] = [251, 247, 236];
+const COLOR_GOLD_LIGHT: [number, number, number] = [233, 214, 162];
 const COLOR_IVORY: [number, number, number] = [247, 247, 245]; // #F7F7F5
 const COLOR_WHITE: [number, number, number] = [255, 255, 255];
 const COLOR_MUTED: [number, number, number] = [108, 104, 98];
 const COLOR_BORDER: [number, number, number] = [224, 219, 209];
+const COLOR_TRACK: [number, number, number] = [235, 231, 223];
+const COLOR_SLATE: [number, number, number] = [120, 113, 108];
 const COLOR_EMERALD: [number, number, number] = [16, 125, 82];
 const COLOR_AMBER: [number, number, number] = [180, 110, 18];
 const COLOR_RED: [number, number, number] = [185, 48, 48];
+
+const DONUT_PALETTE: readonly [number, number, number][] = [
+  COLOR_GOLD,
+  COLOR_OBSIDIAN,
+  COLOR_EMERALD,
+  COLOR_AMBER,
+  COLOR_SLATE,
+  COLOR_RED,
+  COLOR_GOLD_DARK,
+];
+
+function chartToneColor(
+  tone?: PdfChartTone,
+  fallbackIndex = 0,
+): [number, number, number] {
+  switch (tone) {
+    case 'gold':
+      return COLOR_GOLD;
+    case 'emerald':
+      return COLOR_EMERALD;
+    case 'amber':
+      return COLOR_AMBER;
+    case 'red':
+      return COLOR_RED;
+    case 'charcoal':
+      return COLOR_CHARCOAL;
+    case 'slate':
+      return COLOR_SLATE;
+    case 'cream':
+      return COLOR_GOLD_LIGHT;
+    default:
+      return DONUT_PALETTE[fallbackIndex % DONUT_PALETTE.length] ?? COLOR_GOLD;
+  }
+}
+
+function formatAxisNumber(
+  value: number,
+  format: 'currency' | 'integer' | 'decimal' = 'currency',
+): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  if (format === 'integer') {
+    return safe >= 1000 ? `${(safe / 1000).toFixed(1)}k` : String(Math.round(safe));
+  }
+  if (format === 'decimal') {
+    return safe.toFixed(1).replace('.', ',');
+  }
+  if (safe >= 1_000_000) return `R$${(safe / 1_000_000).toFixed(1)}M`;
+  if (safe >= 1000) return `R$${(safe / 1000).toFixed(1)}k`;
+  return `R$${Math.round(safe)}`;
+}
+
+function sanitizePdfText(text: string): string {
+  return (text ?? '')
+    .replace(/★/g, 'estrelas')
+    .replace(/☆/g, '')
+    .replace(/•/g, '-')
+    .replace(/—/g, '-')
+    .replace(/–/g, '-')
+    .replace(/×/g, 'x')
+    .replace(/…/g, '...')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
+}
+
+function truncateTextToWidth(
+  doc: jsPDF,
+  text: string,
+  maxWidth: number,
+): string {
+  const clean = sanitizePdfText(text).trim();
+  if (!clean) return '-';
+  if (doc.getTextWidth(clean) <= maxWidth) return clean;
+  let cut = clean;
+  while (cut.length > 1 && doc.getTextWidth(`${cut}...`) > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  return `${cut}...`;
+}
 
 function toneAccent(tone?: PdfTone): [number, number, number] {
   switch (tone) {
@@ -208,6 +297,570 @@ function drawSectionHeading(
   return nextY;
 }
 
+function drawChartCardShell(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  title: string,
+  subtitle?: string,
+): number {
+  // Cartão editorial com fundo marfim suave e filete dourado superior
+  doc.setFillColor(...COLOR_IVORY);
+  doc.setDrawColor(...COLOR_BORDER);
+  doc.setLineWidth(0.32);
+  doc.roundedRect(x, y, w, h, 2.0, 2.0, 'FD');
+
+  doc.setFillColor(...COLOR_GOLD);
+  doc.rect(x + 0.5, y, w - 1.0, 1.0, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(...COLOR_OBSIDIAN);
+  doc.text(truncateTextToWidth(doc, title.toUpperCase(), w - 8), x + 4, y + 6.2);
+
+  if (subtitle) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(truncateTextToWidth(doc, subtitle, w - 8), x + 4, y + 10.3);
+    return y + 13.5;
+  }
+
+  return y + 10.2;
+}
+
+function drawGroupedBarLineChart(
+  doc: jsPDF,
+  chart: PdfGroupedBarLineChartSpec,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const contentTop = drawChartCardShell(doc, x, y, w, h, chart.title, chart.subtitle);
+
+  if (chart.points.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      chart.emptyMessage ?? 'Sem dados suficientes para exibir o gráfico no período.',
+      x + w / 2,
+      y + h / 2 + 2,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const colorA = chartToneColor(chart.seriesATone ?? 'gold', 0);
+  const colorB = chart.seriesBLabel
+    ? chartToneColor(chart.seriesBTone ?? 'slate', 4)
+    : null;
+  const colorLine = chart.lineLabel
+    ? chartToneColor(chart.lineTone ?? 'emerald', 2)
+    : null;
+
+  // Legenda compacta no topo direito do cartão
+  const legendItems: Array<{ label: string; color: [number, number, number]; isLine?: boolean }> = [
+    { label: chart.seriesALabel, color: colorA },
+  ];
+  if (chart.seriesBLabel && colorB) {
+    legendItems.push({ label: chart.seriesBLabel, color: colorB });
+  }
+  if (chart.lineLabel && colorLine) {
+    legendItems.push({ label: chart.lineLabel, color: colorLine, isLine: true });
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.9);
+  let cursorRight = x + w - 4;
+  for (let i = legendItems.length - 1; i >= 0; i -= 1) {
+    const item = legendItems[i]!;
+    const textW = doc.getTextWidth(item.label);
+    const labelX = cursorRight - textW;
+    doc.setTextColor(...COLOR_CHARCOAL);
+    doc.text(item.label, labelX, contentTop + 0.5);
+
+    if (item.isLine) {
+      doc.setDrawColor(...item.color);
+      doc.setLineWidth(0.75);
+      doc.line(labelX - 5.2, contentTop - 0.5, labelX - 1.5, contentTop - 0.5);
+      doc.setFillColor(...item.color);
+      doc.circle(labelX - 3.3, contentTop - 0.5, 0.8, 'F');
+    } else {
+      doc.setFillColor(...item.color);
+      doc.roundedRect(labelX - 4.2, contentTop - 2.1, 2.8, 2.6, 0.5, 0.5, 'F');
+    }
+    cursorRight = labelX - 7.5;
+  }
+
+  const plotLeft = x + 17;
+  const plotRight = x + w - 4.5;
+  const plotTop = contentTop + 4.2;
+  const plotBottom = y + h - 8.2;
+  const plotW = Math.max(20, plotRight - plotLeft);
+  const plotH = Math.max(18, plotBottom - plotTop);
+
+  const rawMax = Math.max(
+    1,
+    ...chart.points.map((p) =>
+      Math.max(
+        Number(p.valueA) || 0,
+        Number(p.valueB) || 0,
+        Number(p.lineValue) || 0,
+      ),
+    ),
+  );
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawMax)));
+  const niceMax = Math.ceil(rawMax / (magnitude / 2)) * (magnitude / 2);
+
+  // Linhas de grade horizontais e rótulos do eixo Y
+  const steps = 4;
+  for (let s = 0; s <= steps; s += 1) {
+    const ratio = s / steps;
+    const tickY = plotBottom - ratio * plotH;
+    const tickVal = niceMax * ratio;
+
+    doc.setDrawColor(...(s === 0 ? COLOR_CHARCOAL : COLOR_BORDER));
+    doc.setLineWidth(s === 0 ? 0.35 : 0.2);
+    doc.line(plotLeft, tickY, plotRight, tickY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      formatAxisNumber(tickVal, chart.valueFormat ?? 'currency'),
+      plotLeft - 1.8,
+      tickY + 0.9,
+      { align: 'right' },
+    );
+  }
+
+  const count = chart.points.length;
+  const groupW = plotW / count;
+  const hasB = Boolean(chart.seriesBLabel && colorB);
+  const barGap = hasB ? Math.min(1.4, groupW * 0.08) : 0;
+  const barW = hasB
+    ? Math.min(8.5, Math.max(2.0, (groupW * 0.68 - barGap) / 2))
+    : Math.min(12.0, Math.max(2.8, groupW * 0.48));
+
+  const yFor = (val: number) =>
+    plotBottom - (Math.max(0, Math.min(niceMax, val)) / niceMax) * plotH;
+
+  const lineNodes: Array<{ cx: number; cy: number }> = [];
+
+  chart.points.forEach((pt, idx) => {
+    const cx = plotLeft + idx * groupW + groupW / 2;
+    const valA = Math.max(0, Number(pt.valueA) || 0);
+    const yA = yFor(valA);
+    const hA = Math.max(0.6, plotBottom - yA);
+
+    const xA = hasB ? cx - barW - barGap / 2 : cx - barW / 2;
+    doc.setFillColor(...colorA);
+    doc.roundedRect(xA, yA, barW, hA, 0.7, 0.7, 'F');
+
+    if (hasB && colorB) {
+      const valB = Math.max(0, Number(pt.valueB) || 0);
+      const yB = yFor(valB);
+      const hB = Math.max(0.6, plotBottom - yB);
+      const xB = cx + barGap / 2;
+      doc.setFillColor(...colorB);
+      doc.roundedRect(xB, yB, barW, hB, 0.7, 0.7, 'F');
+    }
+
+    if (colorLine && typeof pt.lineValue === 'number') {
+      lineNodes.push({ cx, cy: yFor(Math.max(0, pt.lineValue)) });
+    }
+
+    // Rótulo do eixo X
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(count > 9 ? 6.0 : 6.7);
+    doc.setTextColor(...COLOR_CHARCOAL);
+    const xLabel = truncateTextToWidth(doc, pt.label, Math.max(8, groupW - 1));
+    doc.text(xLabel, cx, plotBottom + 4.0, { align: 'center' });
+  });
+
+  // Linha de tendência vetorial com marcadores
+  if (colorLine && lineNodes.length > 1) {
+    doc.setDrawColor(...colorLine);
+    doc.setLineWidth(0.65);
+    for (let i = 0; i < lineNodes.length - 1; i += 1) {
+      const curr = lineNodes[i]!;
+      const next = lineNodes[i + 1]!;
+      doc.line(curr.cx, curr.cy, next.cx, next.cy);
+    }
+    for (const node of lineNodes) {
+      doc.setFillColor(...COLOR_WHITE);
+      doc.setDrawColor(...colorLine);
+      doc.setLineWidth(0.55);
+      doc.circle(node.cx, node.cy, 1.05, 'FD');
+    }
+  }
+}
+
+function drawDonutChart(
+  doc: jsPDF,
+  chart: PdfDonutChartSpec,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const contentTop = drawChartCardShell(doc, x, y, w, h, chart.title, chart.subtitle);
+  const availH = y + h - contentTop - 3;
+
+  const positiveSlices = chart.slices.filter((s) => (Number(s.value) || 0) > 0);
+  const total = positiveSlices.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
+
+  if (chart.slices.length === 0 || total <= 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      chart.emptyMessage ?? 'Sem dados positivos para compor a distribuição.',
+      x + w / 2,
+      contentTop + availH / 2,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const outerR = Math.min(18.5, availH * 0.44, w * 0.19);
+  const innerR = outerR * 0.58;
+  const cx = x + 6 + outerR;
+  const cy = contentTop + availH / 2;
+
+  // Base neutra da rosca
+  doc.setFillColor(...COLOR_TRACK);
+  doc.circle(cx, cy, outerR, 'F');
+
+  // Desenha cada fatia usando leque vetorial de triângulos (suave e compatível 100% com jsPDF)
+  let angleRad = -Math.PI / 2;
+  const stepDeg = 4;
+  positiveSlices.forEach((slice, idx) => {
+    const ratio = (Number(slice.value) || 0) / total;
+    const sweep = ratio * Math.PI * 2;
+    const color = chartToneColor(slice.tone, idx);
+    doc.setFillColor(...color);
+    doc.setDrawColor(...color);
+    doc.setLineWidth(0.1);
+
+    const steps = Math.max(2, Math.ceil(((sweep * 180) / Math.PI) / stepDeg));
+    const dAngle = sweep / steps;
+
+    for (let s = 0; s < steps; s += 1) {
+      const a1 = angleRad + s * dAngle;
+      const a2 = a1 + dAngle + 0.008; // leve sobreposição para zero fresta subpixel
+      const x1 = cx + outerR * Math.cos(a1);
+      const y1 = cy + outerR * Math.sin(a1);
+      const x2 = cx + outerR * Math.cos(a2);
+      const y2 = cy + outerR * Math.sin(a2);
+      doc.triangle(cx, cy, x1, y1, x2, y2, 'F');
+    }
+
+    angleRad += sweep;
+  });
+
+  // Recorte interno + rótulo central
+  doc.setFillColor(...COLOR_IVORY);
+  doc.circle(cx, cy, innerR, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.7);
+  doc.setTextColor(...COLOR_MUTED);
+  doc.text(
+    truncateTextToWidth(doc, chart.centerLabel.toUpperCase(), innerR * 1.85),
+    cx,
+    cy - 1.4,
+    { align: 'center' },
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(...COLOR_OBSIDIAN);
+  doc.text(
+    truncateTextToWidth(doc, chart.centerValue, innerR * 1.9),
+    cx,
+    cy + 2.8,
+    { align: 'center' },
+  );
+
+  // Legenda detalhada ao lado direito
+  const legendX = cx + outerR + 6.5;
+  const legendW = Math.max(28, x + w - legendX - 4);
+  const visibleSlices = chart.slices.slice(0, 6);
+  const rowStep = Math.min(8.2, Math.max(5.6, availH / Math.max(1, visibleSlices.length)));
+  let rowY = cy - ((visibleSlices.length - 1) * rowStep) / 2;
+
+  visibleSlices.forEach((slice, idx) => {
+    const color = chartToneColor(slice.tone, idx);
+
+    doc.setFillColor(...color);
+    doc.roundedRect(legendX, rowY - 2.0, 2.6, 2.6, 0.5, 0.5, 'F');
+
+    const valueLabel = `${slice.formattedValue} (${slice.sharePct}%)`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    const valW = doc.getTextWidth(valueLabel);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.1);
+    doc.setTextColor(...COLOR_OBSIDIAN);
+    const nameMaxW = Math.max(12, legendW - valW - 5.5);
+    doc.text(
+      truncateTextToWidth(doc, slice.label, nameMaxW),
+      legendX + 4.0,
+      rowY + 0.1,
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    doc.setTextColor(...COLOR_GOLD_DARK);
+    doc.text(valueLabel, legendX + legendW, rowY + 0.1, { align: 'right' });
+
+    // Mini barra proporcional sob o item da legenda
+    const barY = rowY + 1.4;
+    doc.setFillColor(...COLOR_TRACK);
+    doc.roundedRect(legendX + 4.0, barY, legendW - 4.0, 1.3, 0.5, 0.5, 'F');
+    const fillW = Math.max(
+      slice.sharePct > 0 ? 1.5 : 0,
+      ((legendW - 4.0) * Math.min(100, Math.max(0, slice.sharePct))) / 100,
+    );
+    if (fillW > 0) {
+      doc.setFillColor(...color);
+      doc.roundedRect(legendX + 4.0, barY, fillW, 1.3, 0.5, 0.5, 'F');
+    }
+
+    rowY += rowStep;
+  });
+}
+
+function drawHorizontalBarChart(
+  doc: jsPDF,
+  chart: PdfHorizontalBarChartSpec,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const contentTop = drawChartCardShell(doc, x, y, w, h, chart.title, chart.subtitle);
+  const items = chart.items.slice(0, chart.maxItems ?? 6);
+
+  if (items.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      chart.emptyMessage ?? 'Sem registros suficientes para exibir o comparativo.',
+      x + w / 2,
+      contentTop + (y + h - contentTop) / 2,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const maxVal = Math.max(1, ...items.map((item) => Math.max(0, Number(item.value) || 0)));
+  const availH = y + h - contentTop - 3;
+  const rowStep = Math.min(9.5, Math.max(6.2, availH / items.length));
+  const innerX = x + 4;
+  const innerW = w - 8;
+  let rowY = contentTop + 2.4;
+
+  items.forEach((item, idx) => {
+    const color = chartToneColor(item.tone ?? 'gold', idx);
+    const rightLabel = item.helper
+      ? `${item.formattedValue} · ${item.helper}`
+      : typeof item.sharePct === 'number'
+        ? `${item.formattedValue} (${item.sharePct}%)`
+        : item.formattedValue;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    const rightW = doc.getTextWidth(rightLabel);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...COLOR_OBSIDIAN);
+    doc.text(
+      truncateTextToWidth(doc, item.label, Math.max(16, innerW - rightW - 4)),
+      innerX,
+      rowY,
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.9);
+    doc.setTextColor(...COLOR_CHARCOAL);
+    doc.text(rightLabel, innerX + innerW, rowY, { align: 'right' });
+
+    const trackY = rowY + 1.5;
+    const barH = 2.4;
+    doc.setFillColor(...COLOR_TRACK);
+    doc.roundedRect(innerX, trackY, innerW, barH, 0.9, 0.9, 'F');
+
+    const ratio = Math.max(0, Math.min(1, (Number(item.value) || 0) / maxVal));
+    const fillW = ratio > 0 ? Math.max(2.0, innerW * ratio) : 0;
+    if (fillW > 0) {
+      doc.setFillColor(...color);
+      doc.roundedRect(innerX, trackY, fillW, barH, 0.9, 0.9, 'F');
+    }
+
+    rowY += rowStep;
+  });
+}
+
+function drawProgressCompareChart(
+  doc: jsPDF,
+  chart: PdfProgressCompareChartSpec,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const contentTop = drawChartCardShell(doc, x, y, w, h, chart.title, chart.subtitle);
+
+  if (chart.items.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_MUTED);
+    doc.text(
+      chart.emptyMessage ?? 'Nenhuma meta configurada para o período.',
+      x + w / 2,
+      contentTop + (y + h - contentTop) / 2,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  // Legenda compacta
+  const legendY = contentTop + 0.5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  const rightEnd = x + w - 4;
+  doc.setTextColor(...COLOR_CHARCOAL);
+  doc.text('Meta (100%)', rightEnd, legendY, { align: 'right' });
+  const wMeta = doc.getTextWidth('Meta (100%)');
+  doc.setDrawColor(...COLOR_OBSIDIAN);
+  doc.setLineWidth(0.6);
+  doc.line(rightEnd - wMeta - 3.5, legendY - 2.3, rightEnd - wMeta - 3.5, legendY + 0.6);
+
+  const projRight = rightEnd - wMeta - 8;
+  doc.text('Previsto', projRight, legendY, { align: 'right' });
+  const wProj = doc.getTextWidth('Previsto');
+  doc.setFillColor(...COLOR_GOLD_LIGHT);
+  doc.roundedRect(projRight - wProj - 4.2, legendY - 2.1, 2.8, 2.4, 0.4, 0.4, 'F');
+
+  const realRight = projRight - wProj - 8.5;
+  doc.text('Realizado', realRight, legendY, { align: 'right' });
+  const wReal = doc.getTextWidth('Realizado');
+  doc.setFillColor(...COLOR_GOLD);
+  doc.roundedRect(realRight - wReal - 4.2, legendY - 2.1, 2.8, 2.4, 0.4, 0.4, 'F');
+
+  const innerX = x + 4;
+  const innerW = w - 8;
+  const itemsStart = contentTop + 5.2;
+  const availH = y + h - itemsStart - 2.5;
+  const rowStep = Math.min(18, Math.max(12.5, availH / chart.items.length));
+
+  chart.items.forEach((item, idx) => {
+    const rowY = itemsStart + idx * rowStep;
+    const hasTarget = item.target > 0;
+    const pctColor = !hasTarget
+      ? COLOR_MUTED
+      : item.pct >= 100
+        ? COLOR_EMERALD
+        : item.pct >= 65
+          ? COLOR_GOLD_DARK
+          : COLOR_AMBER;
+    const barColor =
+      hasTarget && item.pct >= 100
+        ? COLOR_EMERALD
+        : chartToneColor(item.tone ?? 'gold', idx);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_OBSIDIAN);
+    doc.text(sanitizePdfText(item.label), innerX, rowY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...pctColor);
+    doc.text(
+      hasTarget ? `${item.pct}% da meta` : 'Meta não definida',
+      innerX + innerW,
+      rowY,
+      { align: 'right' },
+    );
+
+    const trackY = rowY + 2.0;
+    const trackH = 4.0;
+    doc.setFillColor(...COLOR_TRACK);
+    doc.roundedRect(innerX, trackY, innerW, trackH, 1.1, 1.1, 'F');
+
+    if (hasTarget) {
+      const scaleMax = Math.max(
+        1,
+        item.target,
+        item.realized,
+        item.projected ?? 0,
+      );
+      const projVal = Math.max(0, item.projected ?? 0);
+      if (projVal > 0) {
+        const projW = Math.min(innerW, (projVal / scaleMax) * innerW);
+        doc.setFillColor(...COLOR_GOLD_LIGHT);
+        doc.roundedRect(innerX, trackY, Math.max(2, projW), trackH, 1.1, 1.1, 'F');
+      }
+
+      const realVal = Math.max(0, item.realized);
+      if (realVal > 0) {
+        const realW = Math.min(innerW, (realVal / scaleMax) * innerW);
+        doc.setFillColor(...barColor);
+        doc.roundedRect(innerX, trackY, Math.max(2, realW), trackH, 1.1, 1.1, 'F');
+      }
+
+      // Marcador da linha da meta
+      const targetX = innerX + Math.min(innerW, (item.target / scaleMax) * innerW);
+      doc.setDrawColor(...COLOR_OBSIDIAN);
+      doc.setLineWidth(0.65);
+      doc.line(targetX, trackY - 1.0, targetX, trackY + trackH + 1.0);
+    }
+
+    // Subtítulo com números exatos
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(...COLOR_MUTED);
+    const detailText = item.projectedLabel
+      ? `Realizado: ${item.realizedLabel}  ·  Previsto: ${item.projectedLabel}  ·  Meta: ${item.targetLabel}`
+      : `Realizado: ${item.realizedLabel}  ·  Meta: ${item.targetLabel}`;
+    doc.text(sanitizePdfText(detailText), innerX, trackY + trackH + 3.8);
+  });
+}
+
+function drawVectorChart(
+  doc: jsPDF,
+  chart: PdfChartSpec,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  switch (chart.chartType) {
+    case 'groupedBarLine':
+      drawGroupedBarLineChart(doc, chart, x, y, w, h);
+      break;
+    case 'donut':
+      drawDonutChart(doc, chart, x, y, w, h);
+      break;
+    case 'horizontalBar':
+      drawHorizontalBarChart(doc, chart, x, y, w, h);
+      break;
+    case 'progressCompare':
+      drawProgressCompareChart(doc, chart, x, y, w, h);
+      break;
+  }
+}
+
 function drawSection(
   doc: jsPDF,
   section: PdfSectionSpec,
@@ -218,6 +871,29 @@ function drawSection(
 ): number {
   const usableWidth = pageWidth - marginX * 2;
   let y = ensureSpace(doc, startY, 24, pageHeight);
+
+  if (section.kind === 'chart') {
+    const defaultH =
+      section.chart.chartType === 'groupedBarLine'
+        ? 55
+        : section.chart.chartType === 'progressCompare'
+          ? 48
+          : 52;
+    const h = section.heightMm ?? defaultH;
+    y = ensureSpace(doc, y, h + 4, pageHeight);
+    drawVectorChart(doc, section.chart, marginX, y, usableWidth, h);
+    return y + h + 4.5;
+  }
+
+  if (section.kind === 'chartRow') {
+    const h = section.heightMm ?? 52;
+    y = ensureSpace(doc, y, h + 4, pageHeight);
+    const gap = 4.5;
+    const halfW = (usableWidth - gap) / 2;
+    drawVectorChart(doc, section.charts[0], marginX, y, halfW, h);
+    drawVectorChart(doc, section.charts[1], marginX + halfW + gap, y, halfW, h);
+    return y + h + 4.5;
+  }
 
   if (section.kind === 'insights') {
     const wrappedLines = section.bullets.map((b) =>

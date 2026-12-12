@@ -19,13 +19,14 @@ import {
 } from '../../server/lib/mailer.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
+  encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidEmail,
   isValidPhone,
   stripDigits,
-  validatePasswordStrength,
+  validateClientPassword,
 } from '../../src/utils/validators.ts';
 
 interface CompletePreRegistrationBody {
@@ -37,6 +38,9 @@ interface CompletePreRegistrationBody {
   password?: string;
   termsVersionId?: string | null;
   consentGiven?: boolean;
+  privacyAccepted?: boolean;
+  lgpdDocumentId?: string | null;
+  privacyDocumentId?: string | null;
 }
 
 const INVALID_TOKEN_MESSAGE =
@@ -106,15 +110,16 @@ export default async function handler(
     return;
   }
 
-  const passwordCheck = validatePasswordStrength(password);
+  const passwordCheck = validateClientPassword(password);
   if (!passwordCheck.valid) {
     res.status(400).json({
       error:
         passwordCheck.reason ??
-        'A senha deve ter no mínimo 8 caracteres combinando letras e números.',
+        'A senha deve ter no mínimo 4 caracteres (pode ser só números, só letras ou combinados).',
     });
     return;
   }
+  const supabaseAuthPassword = encodeClientPasswordForSupabase(password);
 
   if (body.consentGiven !== true) {
     res.status(400).json({
@@ -166,6 +171,36 @@ export default async function handler(
   const formattedCpf = formatCpf(cpfDigits);
   const formattedPhone = formatPhone(phoneDigits);
 
+  // Guarda inteligente de identidade (impede cadastro de identidades banidas/bloqueadas)
+  const { data: identityCheckRaw } = await supabaseAdmin.rpc(
+    'check_identity_access',
+    {
+      p_mode: 'signup',
+      p_email: email,
+      p_cpf: formattedCpf,
+      p_phone: formattedPhone,
+    },
+  );
+  const identityCheck =
+    identityCheckRaw &&
+    typeof identityCheckRaw === 'object' &&
+    !Array.isArray(identityCheckRaw)
+      ? (identityCheckRaw as Record<string, unknown>)
+      : {};
+  if (identityCheck.allowed === false) {
+    const status = String(identityCheck.status ?? 'already_exists');
+    res.status(status === 'already_exists' ? 409 : 403).json({
+      error:
+        status === 'banned'
+          ? 'Não é possível concluir o cadastro com os dados informados.'
+          : status === 'blocked_temporary' || status === 'blocked_indefinite'
+            ? 'Estes dados possuem uma conta com restrição ativa.'
+            : 'Já existe uma conta cadastrada com este e-mail, CPF ou telefone.',
+      restriction: identityCheck,
+    });
+    return;
+  }
+
   // Verifica duplicidade de CPF ou e-mail antes de criar
   const { data: existingProfile } = await supabaseAdmin
     .from('profiles')
@@ -188,7 +223,7 @@ export default async function handler(
   const { data: createdAuth, error: createAuthError } =
     await supabaseAdmin.auth.admin.createUser({
       email,
-      password,
+      password: supabaseAuthPassword,
       email_confirm: false,
       user_metadata: {
         full_name: fullName,
@@ -361,12 +396,44 @@ export default async function handler(
     termsVersionId = currentTerm?.id ?? null;
   }
 
-  await supabaseAdmin.from('consent_records').insert({
-    user_id: newUserId,
-    terms_version_id: termsVersionId,
-    consent_given: true,
-    ip_hash: ipHash,
-  });
+  const { data: legalDocs } = await supabaseAdmin
+    .from('legal_documents')
+    .select('id, doc_type')
+    .eq('is_current', true);
+
+  const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const lgpdDocId =
+    (typeof body.lgpdDocumentId === 'string' && uuidRx.test(body.lgpdDocumentId)
+      ? body.lgpdDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'lgpd_terms')?.id ??
+    null;
+  const privacyDocId =
+    (typeof body.privacyDocumentId === 'string' &&
+    uuidRx.test(body.privacyDocumentId)
+      ? body.privacyDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'privacy_policy')?.id ??
+    null;
+
+  await supabaseAdmin.from('consent_records').insert([
+    {
+      user_id: newUserId,
+      terms_version_id: termsVersionId,
+      doc_type: 'lgpd_terms',
+      legal_document_id: lgpdDocId,
+      consent_given: true,
+      ip_hash: ipHash,
+    },
+    {
+      user_id: newUserId,
+      terms_version_id: termsVersionId,
+      doc_type: 'privacy_policy',
+      legal_document_id: privacyDocId,
+      consent_given: true,
+      ip_hash: ipHash,
+    },
+  ]);
 
   // Dispara e-mail de confirmação via Gmail SMTP (prioritário) ou Supabase Auth SMTP fallback
   const hostRaw = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
@@ -381,7 +448,7 @@ export default async function handler(
     const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
       type: 'signup',
       email,
-      password,
+      password: supabaseAuthPassword,
       options: { redirectTo: confirmRedirect },
     });
 
