@@ -28,7 +28,7 @@ import {
   isValidEmail,
   isValidPhone,
   stripDigits,
-  validatePasswordStrength,
+  validateClientPassword,
 } from '../../utils/validators';
 import { BrandLogo } from '../brand/BrandLogo';
 import {
@@ -261,11 +261,11 @@ export function PreRegistrationCompleteScreen({
       return;
     }
 
-    const passCheck = validatePasswordStrength(password);
+    const passCheck = validateClientPassword(password);
     if (!passCheck.valid) {
       setErrorMsg(
         passCheck.reason ??
-          'A senha deve ter no mínimo 8 caracteres com letras e números.',
+          'A senha deve ter no mínimo 4 caracteres (pode ser só números, só letras ou combinados).',
       );
       return;
     }
@@ -692,7 +692,7 @@ export function PreRegistrationCompleteScreen({
                         required
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
-                        placeholder="Mínimo 8 caracteres"
+                        placeholder="Mín. 4 caracteres (letras ou números)"
                         className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-9 pl-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                       />
                       <button
@@ -708,6 +708,9 @@ export function PreRegistrationCompleteScreen({
                         )}
                       </button>
                     </div>
+                    <p className="mt-1 text-[11px] leading-tight text-mq-muted">
+                      Mínimo 4 caracteres — só números, só letras ou combinados.
+                    </p>
                   </div>
 
                   <div>

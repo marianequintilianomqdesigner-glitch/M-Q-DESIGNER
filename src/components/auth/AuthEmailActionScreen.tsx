@@ -36,6 +36,7 @@ import {
   isValidCpf,
   isValidPhone,
   stripDigits,
+  validateClientPassword,
   validatePasswordStrength,
 } from '../../utils/validators';
 
@@ -415,7 +416,11 @@ export function AuthEmailActionScreen({
     if (!challenge || !accessToken) return;
 
     if (copy.needsPasswordStep) {
-      const pwdCheck = validatePasswordStrength(newPassword);
+      const isAdminPasswordFlow =
+        challenge.accountRole === 'admin' || challenge.accountRole === 'owner';
+      const pwdCheck = isAdminPasswordFlow
+        ? validatePasswordStrength(newPassword)
+        : validateClientPassword(newPassword);
       if (!pwdCheck.valid) {
         setErrorMessage(
           pwdCheck.reason ?? 'A nova senha não atende aos requisitos mínimos.',
@@ -584,8 +589,12 @@ export function AuthEmailActionScreen({
     await executeServerCompletion();
   };
 
+  const isAdminPasswordFlow =
+    challenge?.accountRole === 'admin' || challenge?.accountRole === 'owner';
+
   const passwordStrengthChecks = useMemo(() => {
     return {
+      min4: newPassword.length >= 4 && newPassword.trim().length >= 4,
       length: newPassword.length >= 8,
       upper: /[A-Z]/.test(newPassword),
       lower: /[a-z]/.test(newPassword),
@@ -959,7 +968,11 @@ export function AuthEmailActionScreen({
               autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Mínimo 8 caracteres fortes"
+              placeholder={
+                isAdminPasswordFlow
+                  ? 'Mínimo 8 caracteres fortes'
+                  : 'Mínimo 4 caracteres (números ou letras)'
+              }
               required
               className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black pl-3.5 pr-11 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
             />
@@ -1001,43 +1014,58 @@ export function AuthEmailActionScreen({
           </div>
         </label>
 
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
-          <span
-            className={
-              passwordStrengthChecks.length ? 'text-emerald-300' : 'text-mq-muted'
-            }
-          >
-            {passwordStrengthChecks.length ? '✓' : '•'} 8+ caracteres
-          </span>
-          <span
-            className={
-              passwordStrengthChecks.upper && passwordStrengthChecks.lower
-                ? 'text-emerald-300'
-                : 'text-mq-muted'
-            }
-          >
-            {passwordStrengthChecks.upper && passwordStrengthChecks.lower
-              ? '✓'
-              : '•'}{' '}
-            Maiúscula e minúscula
-          </span>
-          <span
-            className={
-              passwordStrengthChecks.number ? 'text-emerald-300' : 'text-mq-muted'
-            }
-          >
-            {passwordStrengthChecks.number ? '✓' : '•'} Número
-          </span>
-          <span
-            className={
-              passwordStrengthChecks.special
-                ? 'text-emerald-300'
-                : 'text-mq-muted'
-            }
-          >
-            {passwordStrengthChecks.special ? '✓' : '•'} Símbolo (!@#)
-          </span>
-        </div>
+        {isAdminPasswordFlow ? (
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
+            <span
+              className={
+                passwordStrengthChecks.length ? 'text-emerald-300' : 'text-mq-muted'
+              }
+            >
+              {passwordStrengthChecks.length ? '✓' : '•'} 8+ caracteres
+            </span>
+            <span
+              className={
+                passwordStrengthChecks.upper && passwordStrengthChecks.lower
+                  ? 'text-emerald-300'
+                  : 'text-mq-muted'
+              }
+            >
+              {passwordStrengthChecks.upper && passwordStrengthChecks.lower
+                ? '✓'
+                : '•'}{' '}
+              Maiúscula e minúscula
+            </span>
+            <span
+              className={
+                passwordStrengthChecks.number ? 'text-emerald-300' : 'text-mq-muted'
+              }
+            >
+              {passwordStrengthChecks.number ? '✓' : '•'} Número
+            </span>
+            <span
+              className={
+                passwordStrengthChecks.special
+                  ? 'text-emerald-300'
+                  : 'text-mq-muted'
+              }
+            >
+              {passwordStrengthChecks.special ? '✓' : '•'} Símbolo (!@#)
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
+            <span
+              className={
+                passwordStrengthChecks.min4 ? 'text-emerald-300' : 'text-mq-muted'
+              }
+            >
+              {passwordStrengthChecks.min4 ? '✓' : '•'} Mínimo de 4 caracteres
+            </span>
+            <span className="text-mq-muted">
+              • Permitido só números, só letras ou qualquer combinação
+            </span>
+          </div>
+        )}
 
         <button
           type="submit"

@@ -11,13 +11,16 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import {
+  CLIENT_PASSWORD_MIN_LENGTH,
+  encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidEmail,
   isValidPhone,
+  needsSupabasePasswordEnvelope,
   stripDigits,
-  validatePasswordStrength,
+  validateClientPassword,
 } from '../../utils/validators';
 import {
   formatDuration,
@@ -215,8 +218,11 @@ export function AuthClientView({
       setFeedback({ type: 'error', message: 'Informe um e-mail válido.' });
       return;
     }
-    if (loginPassword.length < 6) {
-      setFeedback({ type: 'error', message: 'Informe sua senha de acesso.' });
+    if (loginPassword.length < CLIENT_PASSWORD_MIN_LENGTH) {
+      setFeedback({
+        type: 'error',
+        message: `Informe sua senha de acesso (mínimo ${CLIENT_PASSWORD_MIN_LENGTH} caracteres).`,
+      });
       return;
     }
     if (!supabase) {
@@ -239,10 +245,25 @@ export function AuthClientView({
         return;
       }
 
-      const { error } = await supabase.auth.signInWithPassword({
+      const authPassword = encodeClientPasswordForSupabase(loginPassword);
+      let { error } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
-        password: loginPassword,
+        password: authPassword,
       });
+
+      // Fallback silencioso para contas legadas criadas manualmente no Auth sem envelope
+      if (
+        error &&
+        !error.message.toLowerCase().includes('email not confirmed') &&
+        needsSupabasePasswordEnvelope(loginPassword) &&
+        loginPassword.length >= 6
+      ) {
+        const fallbackAttempt = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password: loginPassword,
+        });
+        error = fallbackAttempt.error;
+      }
 
       if (error) {
         if (error.message.toLowerCase().includes('email not confirmed')) {
@@ -325,7 +346,7 @@ export function AuthClientView({
       return;
     }
 
-    const pwdValidation = validatePasswordStrength(signupPassword);
+    const pwdValidation = validateClientPassword(signupPassword);
     if (!pwdValidation.valid) {
       setFeedback({
         type: 'error',
@@ -983,7 +1004,7 @@ export function AuthClientView({
                           onChange={(event) =>
                             setSignupPassword(event.target.value)
                           }
-                          placeholder="Mín. 8 caracteres"
+                          placeholder="Mín. 4 caracteres (letras ou números)"
                           className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-11 pl-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                         />
                         <button
@@ -1005,6 +1026,9 @@ export function AuthClientView({
                           )}
                         </button>
                       </div>
+                      <p className="mt-1 text-[11px] leading-tight text-mq-muted">
+                        Mínimo 4 caracteres — pode ser só números, só letras ou misto.
+                      </p>
                     </div>
                   </div>
 

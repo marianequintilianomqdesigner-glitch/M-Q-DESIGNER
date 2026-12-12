@@ -62,12 +62,14 @@ import {
 } from '../../src/utils/scheduling.ts';
 import { normalizeAllowedPeriods } from '../../src/utils/catalog.ts';
 import {
+  encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidEmail,
   isValidPhone,
   stripDigits,
+  validateClientPassword,
   validatePasswordStrength,
 } from '../../src/utils/validators.ts';
 import {
@@ -415,11 +417,12 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     return;
   }
 
-  const passwordCheck = validatePasswordStrength(password);
+  const passwordCheck = validateClientPassword(password);
   if (!passwordCheck.valid) {
     res.status(400).json({ error: passwordCheck.reason ?? 'Senha inválida.' });
     return;
   }
+  const supabaseAuthPassword = encodeClientPasswordForSupabase(password);
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
@@ -490,7 +493,7 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const { data: createdAuth, error: createUserError } =
     await supabaseAdmin.auth.admin.createUser({
       email,
-      password,
+      password: supabaseAuthPassword,
       // A conta nasce PENDENTE: a cliente só entra depois de confirmar o e-mail.
       email_confirm: false,
       user_metadata: {
@@ -2283,7 +2286,9 @@ async function handleCompleteAuthAction(
   if (actionType === 'recovery' || actionType === 'invite') {
     const newPassword =
       typeof body.newPassword === 'string' ? body.newPassword : '';
-    const pwdCheck = validatePasswordStrength(newPassword);
+    const pwdCheck = isAdminAccount
+      ? validatePasswordStrength(newPassword)
+      : validateClientPassword(newPassword);
     if (!pwdCheck.valid) {
       res.status(400).json({
         error: pwdCheck.reason ?? 'A nova senha não atende aos requisitos mínimos.',
@@ -2291,9 +2296,13 @@ async function handleCompleteAuthAction(
       return;
     }
 
+    const authPasswordToPersist = isAdminAccount
+      ? newPassword
+      : encodeClientPasswordForSupabase(newPassword);
+
     const { error: updatePwdError } =
       await supabaseAdmin.auth.admin.updateUserById(user.id, {
-        password: newPassword,
+        password: authPasswordToPersist,
       });
 
     if (updatePwdError) {

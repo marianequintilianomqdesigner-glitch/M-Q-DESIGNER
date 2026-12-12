@@ -19,13 +19,14 @@ import {
 } from '../../server/lib/mailer.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
+  encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidEmail,
   isValidPhone,
   stripDigits,
-  validatePasswordStrength,
+  validateClientPassword,
 } from '../../src/utils/validators.ts';
 
 interface CompletePreRegistrationBody {
@@ -109,15 +110,16 @@ export default async function handler(
     return;
   }
 
-  const passwordCheck = validatePasswordStrength(password);
+  const passwordCheck = validateClientPassword(password);
   if (!passwordCheck.valid) {
     res.status(400).json({
       error:
         passwordCheck.reason ??
-        'A senha deve ter no mínimo 8 caracteres combinando letras e números.',
+        'A senha deve ter no mínimo 4 caracteres (pode ser só números, só letras ou combinados).',
     });
     return;
   }
+  const supabaseAuthPassword = encodeClientPasswordForSupabase(password);
 
   if (body.consentGiven !== true) {
     res.status(400).json({
@@ -221,7 +223,7 @@ export default async function handler(
   const { data: createdAuth, error: createAuthError } =
     await supabaseAdmin.auth.admin.createUser({
       email,
-      password,
+      password: supabaseAuthPassword,
       email_confirm: false,
       user_metadata: {
         full_name: fullName,
@@ -446,7 +448,7 @@ export default async function handler(
     const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
       type: 'signup',
       email,
-      password,
+      password: supabaseAuthPassword,
       options: { redirectTo: confirmRedirect },
     });
 

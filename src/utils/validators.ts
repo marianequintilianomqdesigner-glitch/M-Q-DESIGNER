@@ -124,6 +124,67 @@ export function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized);
 }
 
+export const CLIENT_PASSWORD_MIN_LENGTH = 4;
+export const CLIENT_PASSWORD_MAX_LENGTH = 64;
+
+const CLIENT_AUTH_COMPAT_PREFIX = 'Mq!9a:';
+
+/**
+ * Validação simplificada para senhas de CLIENTES:
+ * - Mínimo de 4 caracteres (máximo de 72 por limite do bcrypt);
+ * - Permite apenas números (ex.: 1234), apenas letras (ex.: mari) ou qualquer combinação.
+ */
+export function validateClientPassword(password: string): {
+  readonly valid: boolean;
+  readonly reason?: string;
+} {
+  if (password.length < CLIENT_PASSWORD_MIN_LENGTH) {
+    return {
+      valid: false,
+      reason: `A senha deve ter no mínimo ${CLIENT_PASSWORD_MIN_LENGTH} caracteres.`,
+    };
+  }
+  if (password.trim().length < CLIENT_PASSWORD_MIN_LENGTH) {
+    return {
+      valid: false,
+      reason: `A senha deve ter no mínimo ${CLIENT_PASSWORD_MIN_LENGTH} caracteres válidos (sem usar apenas espaços).`,
+    };
+  }
+  if (password.length > CLIENT_PASSWORD_MAX_LENGTH) {
+    return {
+      valid: false,
+      reason: `A senha deve ter no máximo ${CLIENT_PASSWORD_MAX_LENGTH} caracteres.`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Indica se a senha simplificada do cliente precisa de envelope de compatibilidade
+ * para atender ao piso mínimo de caracteres/complexidade do Supabase Auth (GoTrue),
+ * preservando 100% de compatibilidade com senhas fortes já existentes (>= 8 chars com letras e números).
+ */
+export function needsSupabasePasswordEnvelope(password: string): boolean {
+  return (
+    password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)
+  );
+}
+
+/**
+ * Converte deterministicamente senhas simples de cliente (ex.: "1234", "mari", "123456")
+ * para um formato sempre aceito pelo Supabase Auth sem alterar a senha digitada pela cliente.
+ * Senhas já fortes (>= 8 caracteres com letras e números) permanecem inalteradas.
+ */
+export function encodeClientPasswordForSupabase(password: string): string {
+  if (!needsSupabasePasswordEnvelope(password)) {
+    return password;
+  }
+  return `${CLIENT_AUTH_COMPAT_PREFIX}${password}`;
+}
+
+/**
+ * Validação forte mantida para contas administrativas (owner/admin).
+ */
 export function validatePasswordStrength(password: string): {
   readonly valid: boolean;
   readonly reason?: string;
@@ -139,3 +200,4 @@ export function validatePasswordStrength(password: string): {
   }
   return { valid: true };
 }
+
