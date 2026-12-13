@@ -12,10 +12,13 @@ import type {
 } from '../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
+  computeAppointmentPaymentStateFromPayments,
   computeDailyCashSummary,
   computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
+  filterNonMirroredCashTransactions,
+  findMirroredCashTransactionIdsForPayment,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -162,8 +165,13 @@ export interface ClientPaymentsOverview {
 
 export function invalidateFinanceCaches(): void {
   invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  invalidateQueryCache('appointments:');
+  invalidateQueryCache('goals:');
+  invalidateQueryCache('pendencies:');
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+    window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));
   }
 }
 
@@ -527,6 +535,16 @@ function ensurePreviewState(): PreviewFinanceState {
 
   previewState.transactions = [
     {
+      id: 'tx-preview-mirror-1',
+      type: 'income',
+      category: 'Atendimento',
+      description: 'Alongamento em Fibra de Vidro — Camila Ferreira',
+      amount: 220,
+      transactionDate: todayIso,
+      createdBy: 'preview-owner-id',
+      createdAt: `${todayIso}T11:35:00.000Z`,
+    },
+    {
       id: 'tx-preview-1',
       type: 'expense',
       category: 'Insumos e géis',
@@ -687,7 +705,11 @@ function buildPreviewDashboard(): AdminDashboardPayload {
   let weekCashIn = 0;
   let weekCashOut = 0;
 
-  for (const tx of st.transactions) {
+  const dedupedPreviewTx = filterNonMirroredCashTransactions(
+    st.transactions,
+    st.payments,
+  );
+  for (const tx of dedupedPreviewTx) {
     const inWeek =
       tx.transactionDate >= weekRange.startIso &&
       tx.transactionDate <= weekRange.endIso;
@@ -1390,7 +1412,40 @@ export async function deleteAdminPayment(
 ): Promise<void> {
   if (isPreviewMode(sessionToken)) {
     const st = ensurePreviewState();
-    st.payments = st.payments.filter((p) => p.id !== paymentId);
+    const target = st.payments.find((p) => p.id === paymentId);
+    if (target) {
+      const mirroredIds = findMirroredCashTransactionIdsForPayment(
+        target,
+        st.transactions,
+        {
+          serviceName: target.serviceName,
+          clientName: target.clientName,
+        },
+      );
+      if (mirroredIds.length > 0) {
+        st.transactions = st.transactions.filter(
+          (tx) => !mirroredIds.includes(tx.id),
+        );
+      }
+      st.payments = st.payments.filter((p) => p.id !== paymentId);
+      if (target.appointmentId) {
+        const remainingForApt = st.payments.filter(
+          (p) => p.appointmentId === target.appointmentId,
+        );
+        const nextState = computeAppointmentPaymentStateFromPayments(remainingForApt);
+        st.appointments = st.appointments.map((apt) =>
+          apt.id === target.appointmentId
+            ? {
+                ...apt,
+                paymentStatus: nextState.paymentStatus,
+                paymentDueDate: nextState.paymentDueDate,
+              }
+            : apt,
+        );
+      }
+    } else {
+      st.payments = st.payments.filter((p) => p.id !== paymentId);
+    }
     invalidateFinanceCaches();
     return;
   }

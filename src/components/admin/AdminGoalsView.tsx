@@ -93,6 +93,16 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
     void loadMonth(monthKey);
   }, [monthKey, loadMonth]);
 
+  useEffect(() => {
+    const onFinanceUpdated = () => {
+      void loadMonth(monthKey);
+    };
+    window.addEventListener('mq:finance-updated', onFinanceUpdated);
+    return () => {
+      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
+    };
+  }, [monthKey, loadMonth]);
+
   const handleSaveGoal = async (event: FormEvent) => {
     event.preventDefault();
     const revenueGoal = Math.max(

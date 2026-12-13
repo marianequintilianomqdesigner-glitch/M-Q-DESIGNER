@@ -10,6 +10,7 @@ import {
   Clock,
   FileText,
   Landmark,
+  Loader2,
   Maximize2,
   Plus,
   ReceiptText,
@@ -47,11 +48,13 @@ import {
   computeForecastRevenueSummary,
   computePaymentMethodBreakdown,
   filterNonMirroredCashTransactions,
+  findMirroredCashTransactionIdsForPayment,
   formatPaymentMethodLabel,
   PAYMENT_TYPE_LABELS,
   type CashTransactionRecord,
   type PaymentRecord,
 } from '../../utils/crmFinance';
+import { toast } from '../../utils/toastBus';
 import { buildCashFlowLedgerPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -137,6 +140,7 @@ export function AdminCashFlowView({
   const [statementScope, setStatementScope] = useState<StatementScope>('day');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deletingRowId, setDeletingRowId] = useState<string | null>(null);
 
   // Modal de Lançamento Manual de Caixa (Despesa / Receita Avulsa)
   const [cashModalOpen, setCashModalOpen] = useState<boolean>(false);
@@ -506,18 +510,70 @@ export function AdminCashFlowView({
   };
 
   const handleDeleteRow = async (row: StatementRow) => {
+    if (deletingRowId) return;
+    setDeletingRowId(row.id);
     try {
       if (row.kind === 'cash' && row.rawCash) {
         await deleteAdminCashTransaction(row.rawCash.id, sessionToken);
       } else if (row.kind === 'payment' && row.rawPayment) {
         await deleteAdminPayment(row.rawPayment.id, sessionToken);
       }
+
+      // Atualiza imediatamente o extrato e os totais do caixa (incluindo remoção de espelho)
+      setPayload((prev) => {
+        if (!prev) return prev;
+        let nextPayments = prev.payments;
+        let nextTransactions = prev.transactions;
+
+        if (row.kind === 'cash' && row.rawCash) {
+          const targetId = row.rawCash.id;
+          nextTransactions = prev.transactions.filter((tx) => tx.id !== targetId);
+        } else if (row.kind === 'payment' && row.rawPayment) {
+          const targetPay = row.rawPayment;
+          const mirroredIds = findMirroredCashTransactionIdsForPayment(
+            targetPay,
+            prev.transactions,
+            {
+              serviceName: targetPay.serviceName,
+              clientName: targetPay.clientName,
+            },
+          );
+          nextPayments = prev.payments.filter((p) => p.id !== targetPay.id);
+          if (mirroredIds.length > 0) {
+            nextTransactions = prev.transactions.filter(
+              (tx) => !mirroredIds.includes(tx.id),
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          payments: nextPayments,
+          transactions: nextTransactions,
+          dailySummary: computeDailyCashSummary(
+            nextTransactions,
+            nextPayments,
+            selectedDate,
+          ),
+        };
+      });
+
       setConfirmDeleteKey(null);
-      await loadCash(selectedDate, true);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Falha ao remover registro.',
+      await Promise.all([
+        loadCash(selectedDate, true),
+        pendencies.refresh({ silent: true }),
+      ]);
+      toast.success(
+        row.kind === 'payment'
+          ? 'Recebimento excluído e valores do caixa atualizados.'
+          : 'Lançamento excluído e valores do caixa atualizados.',
       );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Falha ao remover registro.';
+      toast.error(msg);
+    } finally {
+      setDeletingRowId(null);
     }
   };
 
@@ -606,17 +662,23 @@ export function AdminCashFlowView({
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                data-testid={`cash-row-delete-confirm-${row.id}`}
+                disabled={deletingRowId !== null}
                 onClick={() => {
                   void handleDeleteRow(row);
                 }}
-                className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                className="inline-flex items-center gap-1 rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200 disabled:opacity-60"
               >
-                Excluir
+                {deletingRowId === row.id ? (
+                  <Loader2 size={10} className="animate-spin" aria-hidden="true" />
+                ) : null}
+                <span>{deletingRowId === row.id ? 'Excluindo...' : 'Excluir'}</span>
               </button>
               <button
                 type="button"
+                disabled={deletingRowId !== null}
                 onClick={() => setConfirmDeleteKey(null)}
-                className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted disabled:opacity-50"
               >
                 Não
               </button>
@@ -624,9 +686,11 @@ export function AdminCashFlowView({
           ) : (
             <button
               type="button"
+              data-testid={`cash-row-delete-trigger-${row.id}`}
+              disabled={deletingRowId !== null}
               onClick={() => setConfirmDeleteKey(row.id)}
               aria-label="Excluir lançamento"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300 disabled:opacity-50"
             >
               <Trash2 size={13} />
             </button>
@@ -694,17 +758,23 @@ export function AdminCashFlowView({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  data-testid={`cash-row-delete-confirm-${row.id}`}
+                  disabled={deletingRowId !== null}
                   onClick={() => {
                     void handleDeleteRow(row);
                   }}
-                  className="rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                  className="inline-flex items-center gap-1 rounded border border-red-400/60 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200 disabled:opacity-60"
                 >
-                  Excluir
+                  {deletingRowId === row.id ? (
+                    <Loader2 size={10} className="animate-spin" aria-hidden="true" />
+                  ) : null}
+                  <span>{deletingRowId === row.id ? 'Excluindo...' : 'Excluir'}</span>
                 </button>
                 <button
                   type="button"
+                  disabled={deletingRowId !== null}
                   onClick={() => setConfirmDeleteKey(null)}
-                  className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                  className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted disabled:opacity-50"
                 >
                   Não
                 </button>
@@ -712,9 +782,11 @@ export function AdminCashFlowView({
             ) : (
               <button
                 type="button"
+                data-testid={`cash-row-delete-trigger-${row.id}`}
+                disabled={deletingRowId !== null}
                 onClick={() => setConfirmDeleteKey(row.id)}
                 aria-label="Excluir lançamento"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-red-400/60 hover:text-red-300 disabled:opacity-50"
               >
                 <Trash2 size={13} />
               </button>

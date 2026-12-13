@@ -402,9 +402,14 @@ function resolvePaymentEffectiveDateIso(pay: {
   return '';
 }
 
-function isMirroredServiceCategory(category: string): boolean {
+export function isMirroredServiceCategory(category: string): boolean {
   const norm = normalizeSearchText(category);
-  return norm === 'atendimento' || norm === 'atendimentos' || norm === 'pagamento';
+  return (
+    norm === 'atendimento' ||
+    norm === 'atendimentos' ||
+    norm === 'pagamento' ||
+    norm === 'recebimento pendente'
+  );
 }
 
 /**
@@ -466,6 +471,152 @@ export function filterNonMirroredCashTransactions<
     }
     return true;
   });
+}
+
+/**
+ * Localiza os lançamentos espelhados em `cash_transactions` que correspondem a um
+ * pagamento prestes a ser excluído, impedindo que um lançamento fantasma permaneça
+ * somando no caixa após a exclusão do registro em `payments`.
+ */
+export function findMirroredCashTransactionIdsForPayment(
+  payment: {
+    readonly amountPaid: number;
+    readonly paidAt?: string | null;
+    readonly dueDate?: string | null;
+  },
+  transactions: readonly {
+    readonly id: string;
+    readonly type: CashTransactionType;
+    readonly category: string;
+    readonly description?: string | null;
+    readonly amount: number;
+    readonly transactionDate: string;
+  }[],
+  hints?: {
+    readonly serviceName?: string | null;
+    readonly clientName?: string | null;
+  },
+): string[] {
+  const paidAmount = roundMoney(Number(payment.amountPaid) || 0);
+  if (paidAmount <= 0) return [];
+
+  const payDateIso = resolvePaymentEffectiveDateIso(payment);
+  const payDay = payDateIso ? parseIsoDayNumber(payDateIso) : null;
+  const normService = normalizeSearchText(hints?.serviceName ?? '');
+  const normClient = normalizeSearchText(hints?.clientName ?? '');
+
+  const mirroredIncome = transactions.filter(
+    (tx) => tx.type === 'income' && isMirroredServiceCategory(tx.category),
+  );
+  if (mirroredIncome.length === 0) return [];
+
+  const matchesHints = (tx: { readonly description?: string | null }) => {
+    const desc = normalizeSearchText(tx.description ?? '');
+    if (!desc) return false;
+    const hasService = normService.length >= 2 && desc.includes(normService);
+    const hasClient = normClient.length >= 2 && desc.includes(normClient);
+    if (normService.length >= 2 && normClient.length >= 2) {
+      return hasService && hasClient;
+    }
+    return hasService || hasClient;
+  };
+
+  // 1. Tentativa prioritária: correspondência exata de valor (±1 dia), preferindo descrição compatível
+  const exactCandidates = mirroredIncome.filter((tx) => {
+    const txAmount = roundMoney(Number(tx.amount) || 0);
+    if (Math.abs(txAmount - paidAmount) > 0.009) return false;
+    const txDay = parseIsoDayNumber(tx.transactionDate);
+    if (payDay !== null && txDay !== null && Math.abs(payDay - txDay) > 1) {
+      return false;
+    }
+    return true;
+  });
+
+  if (exactCandidates.length > 0) {
+    const best = exactCandidates.find(matchesHints) ?? exactCandidates[0];
+    return [best.id];
+  }
+
+  // 2. Caso o pagamento tenha sido quitado em etapas (ex.: parcial + Recebimento Pendente),
+  // localiza o conjunto de espelhos da mesma cliente + serviço cuja soma fecha o total pago.
+  if (normService.length >= 2 || normClient.length >= 2) {
+    const hintMatches = mirroredIncome.filter((tx) => {
+      if (!matchesHints(tx)) return false;
+      const txDay = parseIsoDayNumber(tx.transactionDate);
+      if (payDay !== null && txDay !== null && txDay > payDay + 1) {
+        return false;
+      }
+      return true;
+    });
+
+    if (hintMatches.length > 0) {
+      const selected: string[] = [];
+      let sum = 0;
+      for (const tx of hintMatches) {
+        const txAmount = roundMoney(Number(tx.amount) || 0);
+        if (txAmount <= 0) continue;
+        if (roundMoney(sum + txAmount) <= roundMoney(paidAmount + 0.01)) {
+          selected.push(tx.id);
+          sum = roundMoney(sum + txAmount);
+        }
+        if (Math.abs(sum - paidAmount) <= 0.01) {
+          return selected;
+        }
+      }
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Recalcula o estado financeiro de um agendamento a partir dos pagamentos
+ * remanescentes (ex.: após excluir um pagamento no Extrato Geral do Caixa).
+ */
+export function computeAppointmentPaymentStateFromPayments(
+  remainingPayments: readonly {
+    readonly status: PaymentStatus | string;
+    readonly amountPaid: number;
+    readonly amountPending: number;
+    readonly dueDate?: string | null;
+  }[],
+): {
+  readonly paymentStatus: 'unpaid' | 'deferred' | 'partial' | 'paid';
+  readonly paymentDueDate: string | null;
+} {
+  const active = remainingPayments.filter((p) => p.status !== 'refunded');
+  if (active.length === 0) {
+    return { paymentStatus: 'unpaid', paymentDueDate: null };
+  }
+
+  let totalPaid = 0;
+  let totalPending = 0;
+  let earliestDueDate: string | null = null;
+
+  for (const pay of active) {
+    totalPaid = roundMoney(totalPaid + Math.max(0, Number(pay.amountPaid) || 0));
+    const pending =
+      pay.status === 'pending'
+        ? Math.max(0, Number(pay.amountPending) || 0)
+        : 0;
+    totalPending = roundMoney(totalPending + pending);
+    if (pending > 0 && pay.dueDate) {
+      if (!earliestDueDate || pay.dueDate < earliestDueDate) {
+        earliestDueDate = pay.dueDate;
+      }
+    }
+  }
+
+  if (totalPending > 0 && totalPaid > 0) {
+    return { paymentStatus: 'partial', paymentDueDate: earliestDueDate };
+  }
+  if (totalPending > 0 && totalPaid <= 0) {
+    return { paymentStatus: 'deferred', paymentDueDate: earliestDueDate };
+  }
+  if (totalPaid > 0) {
+    return { paymentStatus: 'paid', paymentDueDate: null };
+  }
+  return { paymentStatus: 'unpaid', paymentDueDate: null };
 }
 
 export interface ConsolidatedCashSummary {

@@ -115,6 +115,7 @@ export function useAdminPendencies({
 
     window.addEventListener('focus', handleFocus);
     window.addEventListener('mq:refresh-pendencies', handleRefreshEvent);
+    window.addEventListener('mq:finance-updated', handleRefreshEvent);
     window.addEventListener(
       'mq:open-pendency-modal',
       handleOpenPendencyModalEvent,
@@ -127,6 +128,7 @@ export function useAdminPendencies({
     return () => {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('mq:refresh-pendencies', handleRefreshEvent);
+      window.removeEventListener('mq:finance-updated', handleRefreshEvent);
       window.removeEventListener(
         'mq:open-pendency-modal',
         handleOpenPendencyModalEvent,
