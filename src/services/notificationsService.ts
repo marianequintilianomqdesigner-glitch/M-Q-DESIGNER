@@ -226,6 +226,51 @@ interface PreviewNotificationEntry {
 const PREVIEW_STAFF_NOTIFICATIONS: PreviewNotificationEntry[] = [
   {
     item: {
+      id: 'notif-admin-verif-1',
+      recipientRole: 'admin',
+      recipientUserId: null,
+      eventType: 'whatsapp_verification_requested',
+      category: 'verifications',
+      severity: 'info',
+      title: 'Verificação de WhatsApp solicitada',
+      message:
+        'Larissa Mendonça ((69) 99333-4455) solicitou o código de 6 dígitos para liberar o primeiro acesso.',
+      summaryShort: 'Larissa Mendonça · (69) 99333-4455 · Aguardando envio',
+      relatedEntityType: 'whatsapp_verification',
+      relatedEntityId: 'wv-preview-1',
+      actionUrl: '/gestao-mq-privado/clientes?aba=verificacoes',
+      metadata: {
+        verification_id: 'wv-preview-1',
+        client_name: 'Larissa Mendonça',
+        phone: '5569993334455',
+        expiry_minutes: 15,
+        expires_at: new Date(Date.now() + 13 * 60_000).toISOString(),
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+    },
+    relatedData: {
+      client_name: 'Larissa Mendonça',
+      client_email: 'larissa.m@email.com',
+      registered_phone: '(69) 99333-4455',
+      whatsapp_verified: false,
+      verification: {
+        id: 'wv-preview-1',
+        status: 'pending',
+        attempts: 0,
+        max_attempts: 5,
+        phone: '5569993334455',
+        expires_at: new Date(Date.now() + 13 * 60_000).toISOString(),
+        created_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+        dispatch_mode: 'free_assisted',
+      },
+    },
+    availableActions: ['open_whatsapp_verifications'],
+  },
+  {
+    item: {
       id: 'notif-admin-1',
       recipientRole: 'owner',
       recipientUserId: null,

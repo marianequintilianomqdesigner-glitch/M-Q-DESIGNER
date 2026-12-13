@@ -12,6 +12,7 @@ import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
+import { ClientFirstLoginGuard } from './components/auth/ClientFirstLoginGuard';
 import { PreRegistrationCompleteScreen } from './components/auth/PreRegistrationCompleteScreen';
 import {
   FALLBACK_LGPD_TERMS,
@@ -149,6 +150,12 @@ function isClientModulePathname(): boolean {
     pathname === '/notificacoes' ||
     pathname === '/mensagens' ||
     pathname === '/privacidade' ||
+    pathname === '/confirmar-whatsapp' ||
+    pathname === '/agendar' ||
+    pathname === '/meus-agendamentos' ||
+    pathname === '/pagamentos' ||
+    pathname === '/perfil' ||
+    pathname === '/fidelidade' ||
     /^\/notificacoes\/[^/]+$/i.test(pathname)
   );
 }
@@ -1073,7 +1080,7 @@ export default function App() {
       />
     );
 
-    content =
+    const authenticatedShell =
       deviceShell.shellMode === 'mobile' ? (
         <MobileShell
           slots={roleSlots}
@@ -1099,6 +1106,22 @@ export default function App() {
           {workspace}
         </DesktopShell>
       );
+
+    content = (
+      <ClientFirstLoginGuard
+        userId={userSummary.id}
+        userRole={userSummary.role}
+        userName={userSummary.fullName}
+        onPhoneUpdated={(newPhone) =>
+          setUserSummary((prev) =>
+            prev ? { ...prev, phone: newPhone } : prev,
+          )
+        }
+        onSignOut={handleSignOut}
+      >
+        {authenticatedShell}
+      </ClientFirstLoginGuard>
+    );
   }
 
   return (

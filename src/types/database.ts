@@ -92,6 +92,12 @@ export interface Database {
           studio_name: string;
           phone_whatsapp: string | null;
           whatsapp_mode: WhatsappProviderMode | null;
+          require_whatsapp_first_login: boolean;
+          whatsapp_otp_dispatch_mode:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          whatsapp_otp_expiry_minutes: number;
           late_tolerance_minutes: number;
           cancellation_limit_hours: number;
           slot_interval_minutes: number;
@@ -108,6 +114,12 @@ export interface Database {
           studio_name?: string;
           phone_whatsapp?: string | null;
           whatsapp_mode?: WhatsappProviderMode | null;
+          require_whatsapp_first_login?: boolean;
+          whatsapp_otp_dispatch_mode?:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          whatsapp_otp_expiry_minutes?: number;
           late_tolerance_minutes?: number;
           cancellation_limit_hours?: number;
           slot_interval_minutes?: number;
@@ -175,6 +187,10 @@ export interface Database {
           blocked_reason_note: string | null;
           blocked_at: string | null;
           blocked_by: string | null;
+          whatsapp_verified: boolean;
+          whatsapp_verified_at: string | null;
+          first_login_completed_at: string | null;
+          whatsapp_verified_phone: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -196,6 +212,64 @@ export interface Database {
           blocked_reason_note?: string | null;
           blocked_at?: string | null;
           blocked_by?: string | null;
+          whatsapp_verified?: boolean;
+          whatsapp_verified_at?: string | null;
+          first_login_completed_at?: string | null;
+          whatsapp_verified_phone?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      client_whatsapp_verifications: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          phone: string;
+          code_hash: string;
+          encrypted_code: string | null;
+          dispatch_mode:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          status:
+            | 'pending'
+            | 'sent_to_whatsapp'
+            | 'verified'
+            | 'expired'
+            | 'revoked'
+            | 'locked';
+          attempts: number;
+          max_attempts: number;
+          expires_at: string;
+          sent_at: string | null;
+          verified_at: string | null;
+          verified_by_admin_id: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          phone: string;
+          code_hash: string;
+          encrypted_code?: string | null;
+          dispatch_mode?:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          status?:
+            | 'pending'
+            | 'sent_to_whatsapp'
+            | 'verified'
+            | 'expired'
+            | 'revoked'
+            | 'locked';
+          attempts?: number;
+          max_attempts?: number;
+          expires_at: string;
+          sent_at?: string | null;
+          verified_at?: string | null;
+          verified_by_admin_id?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -1410,6 +1484,37 @@ export interface Database {
           p_client_id: string;
           p_violated_clause_code: string;
           p_admin_note?: string | null;
+        };
+        Returns: Json;
+      };
+      get_my_whatsapp_verification_status: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      client_update_unverified_phone: {
+        Args: {
+          p_new_phone: string;
+        };
+        Returns: Json;
+      };
+      admin_list_pending_whatsapp_verifications: {
+        Args: {
+          p_search?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_approve_whatsapp_verification: {
+        Args: {
+          p_verification_id: string;
+          p_note?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_update_whatsapp_verification_settings: {
+        Args: {
+          p_require_whatsapp_first_login: boolean;
+          p_dispatch_mode: string;
+          p_expiry_minutes: number;
         };
         Returns: Json;
       };

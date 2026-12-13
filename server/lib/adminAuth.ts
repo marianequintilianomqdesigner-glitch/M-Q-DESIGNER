@@ -118,7 +118,11 @@ export function resolveAdminPortalRoute(pathname: string): {
   if (normalized === `${basePath}/agenda`) {
     return { isAdminPortal: true, subroute: 'agenda' };
   }
-  if (normalized === `${basePath}/crm`) {
+  if (
+    normalized === `${basePath}/crm` ||
+    normalized === `${basePath}/clientes` ||
+    normalized === `${basePath}/verificacoes`
+  ) {
     return { isAdminPortal: true, subroute: 'crm' };
   }
   if (normalized === `${basePath}/caixa`) {

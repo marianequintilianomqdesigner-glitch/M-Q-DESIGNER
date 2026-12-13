@@ -104,6 +104,9 @@ export interface AdminClientDetailPayload {
     readonly blockedClauseCode?: string | null;
     readonly blockedReasonNote?: string | null;
     readonly blockedAt?: string | null;
+    readonly whatsappVerified?: boolean;
+    readonly whatsappVerifiedAt?: string | null;
+    readonly whatsappVerifiedPhone?: string | null;
     readonly createdAt: string;
   };
   readonly appointments: AppointmentRecord[];
@@ -226,6 +229,9 @@ interface PreviewFinanceState {
     phone: string;
     email: string;
     isActiveAccount: boolean;
+    whatsappVerified: boolean;
+    whatsappVerifiedAt: string | null;
+    whatsappVerifiedPhone: string | null;
     createdAt: string;
   }[];
   appointments: AppointmentRecord[];
@@ -275,6 +281,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99111-2222',
       email: 'camila@cliente.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${twoDaysAgoIso}T11:20:00.000Z`,
+      whatsappVerifiedPhone: '5569991112222',
       createdAt: `${oldDateIso}T10:00:00.000Z`,
     },
     {
@@ -284,6 +293,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99222-3344',
       email: 'beatriz.o@email.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${yesterdayIso}T14:05:00.000Z`,
+      whatsappVerifiedPhone: '5569992223344',
       createdAt: `${oldDateIso}T14:20:00.000Z`,
     },
     {
@@ -293,7 +305,10 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99333-4455',
       email: 'larissa.m@email.com',
       isActiveAccount: true,
-      createdAt: `${oldDateIso}T16:10:00.000Z`,
+      whatsappVerified: false,
+      whatsappVerifiedAt: null,
+      whatsappVerifiedPhone: null,
+      createdAt: `${todayIso}T09:10:00.000Z`,
     },
     {
       id: 'preview-client-4',
@@ -302,7 +317,10 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99444-5566',
       email: 'fernanda.costa@email.com',
       isActiveAccount: true,
-      createdAt: `${oldDateIso}T11:30:00.000Z`,
+      whatsappVerified: false,
+      whatsappVerifiedAt: null,
+      whatsappVerifiedPhone: null,
+      createdAt: `${todayIso}T08:45:00.000Z`,
     },
     {
       id: 'preview-client-5',
@@ -311,6 +329,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99555-6677',
       email: 'juliana.r@email.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${oldDateIso}T09:30:00.000Z`,
+      whatsappVerifiedPhone: '5569995556677',
       createdAt: `${oldDateIso}T09:15:00.000Z`,
     },
   ];

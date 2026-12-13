@@ -131,6 +131,9 @@ export interface CrmClientSummary {
   readonly blockedClauseCode?: string | null;
   readonly blockedReasonNote?: string | null;
   readonly blockedAt?: string | null;
+  readonly whatsappVerified?: boolean;
+  readonly whatsappVerifiedAt?: string | null;
+  readonly whatsappVerifiedPhone?: string | null;
   readonly createdAt: string;
   readonly totalAppointments: number;
   readonly completedAppointments: number;

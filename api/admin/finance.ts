@@ -620,6 +620,9 @@ async function handleAdminFinance(
           blockedClauseCode: safeProfileString(p, 'blocked_clause_code') || null,
           blockedReasonNote: safeProfileString(p, 'blocked_reason_note') || null,
           blockedAt: safeProfileString(p, 'blocked_at') || null,
+          whatsappVerified: p.whatsapp_verified === true,
+          whatsappVerifiedAt: safeProfileString(p, 'whatsapp_verified_at') || null,
+          whatsappVerifiedPhone: safeProfileString(p, 'whatsapp_verified_phone') || null,
           createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
@@ -754,6 +757,9 @@ async function handleAdminFinance(
           blockedClauseCode: safeProfileString(profileRow, 'blocked_clause_code') || null,
           blockedReasonNote: safeProfileString(profileRow, 'blocked_reason_note') || null,
           blockedAt: safeProfileString(profileRow, 'blocked_at') || null,
+          whatsappVerified: profileRow.whatsapp_verified === true,
+          whatsappVerifiedAt: safeProfileString(profileRow, 'whatsapp_verified_at') || null,
+          whatsappVerifiedPhone: safeProfileString(profileRow, 'whatsapp_verified_phone') || null,
           createdAt:
             safeProfileString(profileRow, 'created_at') ||
             new Date().toISOString(),

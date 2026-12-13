@@ -15,7 +15,8 @@ export type PushPreferenceKey =
   | 'payments'
   | 'reminders'
   | 'messages'
-  | 'accounts';
+  | 'accounts'
+  | 'verifications';
 
 export interface PushPreferencesMap {
   readonly new_booking: boolean;
@@ -27,6 +28,7 @@ export interface PushPreferencesMap {
   readonly reminders: boolean;
   readonly messages: boolean;
   readonly accounts: boolean;
+  readonly verifications: boolean;
 }
 
 export interface PushCategoryOption {
@@ -46,6 +48,7 @@ export const DEFAULT_PUSH_PREFERENCES: PushPreferencesMap = {
   reminders: true,
   messages: true,
   accounts: true,
+  verifications: true,
 };
 
 const ADMIN_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
@@ -90,6 +93,12 @@ const ADMIN_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
     label: 'Contas e segurança',
     description: 'Pré-cadastros concluídos, exclusões LGPD e moderação',
     keys: ['accounts'],
+  },
+  {
+    id: 'verifications',
+    label: 'Verificações de WhatsApp (1º Login)',
+    description: 'Quando uma nova cliente solicitar código de 6 dígitos no primeiro acesso',
+    keys: ['verifications'],
   },
 ];
 
@@ -237,6 +246,7 @@ export function normalizePushPreferences(raw: unknown): PushPreferencesMap {
     reminders: readBool('reminders'),
     messages: readBool('messages'),
     accounts: readBool('accounts'),
+    verifications: readBool('verifications'),
   };
 }
 

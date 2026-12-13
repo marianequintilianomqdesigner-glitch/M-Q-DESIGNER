@@ -17,7 +17,7 @@ const webpush =
   (webpushModule as unknown as { default?: typeof webpushModule }).default ??
   webpushModule;
 
-type PushCategory =
+export type PushCategory =
   | 'general'
   | 'new_booking'
   | 'cancellations'
@@ -27,7 +27,8 @@ type PushCategory =
   | 'payments'
   | 'reminders'
   | 'messages'
-  | 'accounts';
+  | 'accounts'
+  | 'verifications';
 
 interface DispatchPushBody {
   event_type?: string;
@@ -67,6 +68,7 @@ const ALLOWED_CATEGORIES: readonly PushCategory[] = [
   'reminders',
   'messages',
   'accounts',
+  'verifications',
 ];
 
 function sanitizeActionUrl(raw: unknown): string {
@@ -168,6 +170,235 @@ async function verifyCaller(
   return null;
 }
 
+export interface DispatchPushInternalParams {
+  readonly event_type: string;
+  readonly category: PushCategory;
+  readonly recipient_role: 'admin' | 'client';
+  readonly recipient_user_id?: string | null;
+  readonly device_fingerprint?: string | null;
+  readonly notification_event_id?: string | null;
+  readonly title: string;
+  readonly body: string;
+  readonly url?: string | null;
+}
+
+export interface DispatchPushInternalResult {
+  readonly ok: boolean;
+  readonly configured: boolean;
+  readonly targeted: number;
+  readonly sent: number;
+  readonly failed: number;
+  readonly removed: number;
+  readonly message?: string;
+  readonly error?: string;
+}
+
+/**
+ * Helper server-side reutilizável para disparo direto de Web Push VAPID
+ * a partir de outras Serverless Functions (ex.: `/api/whatsapp-auth/request-code`).
+ */
+export async function dispatchPushInternal(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  params: DispatchPushInternalParams,
+): Promise<DispatchPushInternalResult> {
+  const eventType = params.event_type.trim().slice(0, 80) || 'general_notification';
+  const category: PushCategory = ALLOWED_CATEGORIES.includes(params.category)
+    ? params.category
+    : 'general';
+  const recipientRole: 'admin' | 'client' =
+    params.recipient_role === 'admin' ? 'admin' : 'client';
+  const rawRecipientUserId =
+    typeof params.recipient_user_id === 'string' &&
+    UUID_PATTERN.test(params.recipient_user_id.trim())
+      ? params.recipient_user_id.trim()
+      : null;
+  const deviceFingerprint =
+    typeof params.device_fingerprint === 'string' &&
+    params.device_fingerprint.trim().length > 0
+      ? params.device_fingerprint.trim().slice(0, 128)
+      : null;
+  const notificationEventId =
+    typeof params.notification_event_id === 'string' &&
+    UUID_PATTERN.test(params.notification_event_id.trim())
+      ? params.notification_event_id.trim()
+      : null;
+  const title =
+    params.title.trim().slice(0, 120) || 'Mariane Quintiliano — Nail Designer';
+  const messageBody =
+    params.body.trim().slice(0, 320) ||
+    'Você recebeu uma atualização na sua agenda.';
+
+  const explicitUrl =
+    typeof params.url === 'string' && params.url.trim().length > 0
+      ? sanitizeActionUrl(params.url)
+      : null;
+
+  const defaultDetailUrl = notificationEventId
+    ? recipientRole === 'admin'
+      ? `/${getAdminPortalSlug()}/notificacoes/${notificationEventId}`
+      : `/notificacoes/${notificationEventId}`
+    : recipientRole === 'admin'
+      ? `/${getAdminPortalSlug()}/notificacoes`
+      : '/notificacoes';
+
+  const actionUrl =
+    explicitUrl && explicitUrl !== '/' ? explicitUrl : defaultDetailUrl;
+
+  const vapid = resolveVapidConfig();
+  if (!vapid) {
+    return {
+      ok: true,
+      configured: false,
+      targeted: 0,
+      sent: 0,
+      failed: 0,
+      removed: 0,
+      message:
+        'Chaves VAPID não configuradas no servidor. Notificações em tempo real no app continuam ativas.',
+    };
+  }
+
+  try {
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+  } catch {
+    return {
+      ok: false,
+      configured: false,
+      targeted: 0,
+      sent: 0,
+      failed: 0,
+      removed: 0,
+      error: 'Configuração VAPID inválida no servidor.',
+    };
+  }
+
+  let targetUserIds: string[] = [];
+  if (rawRecipientUserId) {
+    targetUserIds = [rawRecipientUserId];
+  } else if (recipientRole === 'admin') {
+    const { data: staffRows } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .in('role', ['owner', 'admin'])
+      .eq('is_active', true);
+    targetUserIds = (staffRows ?? [])
+      .map((r) => (typeof r.id === 'string' ? r.id : ''))
+      .filter(Boolean);
+  }
+
+  if (targetUserIds.length === 0) {
+    return {
+      ok: true,
+      configured: true,
+      targeted: 0,
+      sent: 0,
+      failed: 0,
+      removed: 0,
+    };
+  }
+
+  let subQuery = supabaseAdmin
+    .from('push_subscriptions')
+    .select(
+      'id, user_id, device_fingerprint, endpoint, p256dh, auth, is_enabled, sound_enabled, preferences',
+    )
+    .in('user_id', targetUserIds)
+    .eq('is_enabled', true);
+
+  if (deviceFingerprint) {
+    subQuery = subQuery.eq('device_fingerprint', deviceFingerprint);
+  }
+
+  const { data: subscriptions, error: subErr } = await subQuery;
+  if (subErr) {
+    return {
+      ok: false,
+      configured: true,
+      targeted: 0,
+      sent: 0,
+      failed: 0,
+      removed: 0,
+      error: 'Não foi possível consultar os dispositivos inscritos.',
+    };
+  }
+
+  const rows = (subscriptions ?? []) as PushSubscriptionRow[];
+  const eligible = rows.filter((sub) =>
+    deviceFingerprint
+      ? true
+      : isCategoryEnabledForDevice(sub.preferences, category),
+  );
+
+  let sentCount = 0;
+  let failedCount = 0;
+  const staleIds: string[] = [];
+
+  await Promise.allSettled(
+    eligible.map(async (sub) => {
+      const payload = JSON.stringify({
+        title,
+        body: messageBody,
+        url: actionUrl,
+        action_url: actionUrl,
+        notification_id: notificationEventId,
+        category,
+        event_type: eventType,
+        sound_enabled: Boolean(sub.sound_enabled),
+        icon: '/mq-logo-192-v4.png',
+        badge: '/mq-logo-192-v4.png',
+        tag: `mq-${category}-${Date.now()}`,
+      });
+
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: sub.p256dh,
+              auth: sub.auth,
+            },
+          },
+          payload,
+          { TTL: 60 * 60 },
+        );
+        sentCount += 1;
+      } catch (err) {
+        failedCount += 1;
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          staleIds.push(sub.id);
+        }
+      }
+    }),
+  );
+
+  if (staleIds.length > 0) {
+    await supabaseAdmin
+      .from('push_subscriptions')
+      .delete()
+      .in('id', staleIds);
+  }
+
+  if (notificationEventId && sentCount > 0) {
+    await supabaseAdmin
+      .from('notification_events')
+      .update({ push_dispatched_at: new Date().toISOString() })
+      .eq('id', notificationEventId);
+  }
+
+  return {
+    ok: true,
+    configured: true,
+    targeted: eligible.length,
+    sent: sentCount,
+    failed: failedCount,
+    removed: staleIds.length,
+  };
+}
+
 /**
  * Serverless Function: POST /api/push/dispatch
  *
@@ -239,44 +470,6 @@ export default async function handler(
       ? body.recipient_user_id.trim()
       : null;
 
-  const deviceFingerprint =
-    typeof body.device_fingerprint === 'string' &&
-    body.device_fingerprint.trim().length > 0
-      ? body.device_fingerprint.trim().slice(0, 128)
-      : null;
-
-  const notificationEventId =
-    typeof body.notification_event_id === 'string' &&
-    UUID_PATTERN.test(body.notification_event_id.trim())
-      ? body.notification_event_id.trim()
-      : null;
-
-  const title =
-    typeof body.title === 'string' && body.title.trim().length > 0
-      ? body.title.trim().slice(0, 120)
-      : 'Mariane Quintiliano — Nail Designer';
-
-  const messageBody =
-    typeof body.body === 'string' && body.body.trim().length > 0
-      ? body.body.trim().slice(0, 320)
-      : 'Você recebeu uma atualização na sua agenda.';
-
-  const explicitUrl =
-    typeof body.url === 'string' && body.url.trim().length > 0
-      ? sanitizeActionUrl(body.url)
-      : null;
-
-  const defaultDetailUrl = notificationEventId
-    ? recipientRole === 'admin'
-      ? `/${getAdminPortalSlug()}/notificacoes/${notificationEventId}`
-      : `/notificacoes/${notificationEventId}`
-    : recipientRole === 'admin'
-      ? `/${getAdminPortalSlug()}/notificacoes`
-      : '/notificacoes';
-
-  const actionUrl =
-    explicitUrl && explicitUrl !== '/' ? explicitUrl : defaultDetailUrl;
-
   // RBAC: cliente comum só pode disparar para equipe ('admin') ou para si mesmo (teste)
   if (
     !caller.isStaff &&
@@ -290,147 +483,34 @@ export default async function handler(
     return;
   }
 
-  const vapid = resolveVapidConfig();
-  if (!vapid) {
-    res.status(200).json({
-      ok: true,
-      configured: false,
-      sent: 0,
-      removed: 0,
-      skipped: 0,
-      message:
-        'Chaves VAPID não configuradas no servidor. Notificações em tempo real no app continuam ativas.',
-    });
-    return;
-  }
-
-  try {
-    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-  } catch {
-    res.status(500).json({
-      ok: false,
-      error: 'Configuração VAPID inválida no servidor.',
-    });
-    return;
-  }
-
-  // Resolve os usuários destinatários
-  let targetUserIds: string[] = [];
-  if (rawRecipientUserId) {
-    targetUserIds = [rawRecipientUserId];
-  } else if (recipientRole === 'admin') {
-    const { data: staffRows } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .in('role', ['owner', 'admin']);
-    targetUserIds = (staffRows ?? [])
-      .map((r) => (typeof r.id === 'string' ? r.id : ''))
-      .filter(Boolean);
-  } else {
-    targetUserIds = [caller.userId];
-  }
-
-  if (targetUserIds.length === 0) {
-    res.status(200).json({ ok: true, configured: true, sent: 0, removed: 0 });
-    return;
-  }
-
-  let subQuery = supabaseAdmin
-    .from('push_subscriptions')
-    .select(
-      'id, user_id, device_fingerprint, endpoint, p256dh, auth, is_enabled, sound_enabled, preferences',
-    )
-    .in('user_id', targetUserIds)
-    .eq('is_enabled', true);
-
-  if (deviceFingerprint) {
-    subQuery = subQuery.eq('device_fingerprint', deviceFingerprint);
-  }
-
-  const { data: subscriptions, error: subErr } = await subQuery;
-
-  if (subErr) {
-    res.status(500).json({
-      ok: false,
-      error: 'Não foi possível consultar os dispositivos inscritos.',
-    });
-    return;
-  }
-
-  const rows = (subscriptions ?? []) as PushSubscriptionRow[];
-  const eligible = rows.filter((sub) =>
-    deviceFingerprint
-      ? true
-      : isCategoryEnabledForDevice(sub.preferences, category),
-  );
-
-  let sentCount = 0;
-  let failedCount = 0;
-  const staleIds: string[] = [];
-
-  await Promise.allSettled(
-    eligible.map(async (sub) => {
-      const payload = JSON.stringify({
-        title,
-        body: messageBody,
-        url: actionUrl,
-        action_url: actionUrl,
-        notification_id: notificationEventId,
-        category,
-        event_type: eventType,
-        sound_enabled: Boolean(sub.sound_enabled),
-        icon: '/mq-logo-192-v4.png',
-        badge: '/mq-logo-192-v4.png',
-        tag: `mq-${category}-${Date.now()}`,
-      });
-
-      try {
-        await webpush.sendNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: {
-              p256dh: sub.p256dh,
-              auth: sub.auth,
-            },
-          },
-          payload,
-          { TTL: 60 * 60 },
-        );
-        sentCount += 1;
-      } catch (err) {
-        failedCount += 1;
-        const statusCode =
-          err && typeof err === 'object' && 'statusCode' in err
-            ? Number((err as { statusCode?: unknown }).statusCode)
-            : 0;
-        if (statusCode === 404 || statusCode === 410) {
-          staleIds.push(sub.id);
-        }
-      }
-    }),
-  );
-
-  // Limpeza automática de dispositivos com inscrição expirada/revogada (404/410)
-  if (staleIds.length > 0) {
-    await supabaseAdmin
-      .from('push_subscriptions')
-      .delete()
-      .in('id', staleIds);
-  }
-
-  if (notificationEventId && sentCount > 0) {
-    await supabaseAdmin
-      .from('notification_events')
-      .update({ push_dispatched_at: new Date().toISOString() })
-      .eq('id', notificationEventId);
-  }
-
-  res.status(200).json({
-    ok: true,
-    configured: true,
-    targeted: eligible.length,
-    sent: sentCount,
-    failed: failedCount,
-    removed: staleIds.length,
+  const result = await dispatchPushInternal(supabaseAdmin, {
+    event_type: eventType,
+    category,
+    recipient_role: recipientRole,
+    recipient_user_id:
+      recipientRole === 'client' && !rawRecipientUserId
+        ? caller.userId
+        : rawRecipientUserId,
+    device_fingerprint: body.device_fingerprint ?? null,
+    notification_event_id: body.notification_event_id ?? null,
+    title:
+      typeof body.title === 'string' && body.title.trim().length > 0
+        ? body.title
+        : 'Mariane Quintiliano — Nail Designer',
+    body:
+      typeof body.body === 'string' && body.body.trim().length > 0
+        ? body.body
+        : 'Você recebeu uma atualização na sua agenda.',
+    url: typeof body.url === 'string' ? body.url : null,
   });
+
+  if (!result.ok) {
+    res.status(500).json({
+      ok: false,
+      error: result.error ?? 'Falha ao disparar notificação Web Push.',
+    });
+    return;
+  }
+
+  res.status(200).json(result);
 }
