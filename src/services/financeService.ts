@@ -1240,6 +1240,7 @@ export async function fetchAdminCashFlow(
         {
           method: 'GET',
           credentials: 'same-origin',
+          cache: 'no-store',
           headers,
         },
       );
@@ -1456,6 +1457,7 @@ export async function deleteAdminPayment(
     {
       method: 'DELETE',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers,
     },
   );
@@ -1550,6 +1552,7 @@ export async function deleteAdminCashTransaction(
     {
       method: 'DELETE',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers,
     },
   );

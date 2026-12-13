@@ -101,6 +101,21 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
+  // Impede cache obsoleto de HTML, manifesto, version.json e scripts do Service Worker
+  app.use((req, res, next) => {
+    if (
+      req.path === '/' ||
+      req.path === '/index.html' ||
+      req.path === '/version.json' ||
+      req.path === '/manifest.webmanifest' ||
+      req.path === '/sw.js' ||
+      req.path === '/registerSW.js'
+    ) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+    next();
+  });
+
   if (!isProduction) {
     const viteReadyPromise = (async () => {
       const { createServer: createViteServer } = await import('vite');
@@ -132,6 +147,7 @@ async function startServer() {
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(indexFile);
       } else {
         res.status(503).send('Aplicação ainda não compilada.');

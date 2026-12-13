@@ -3674,14 +3674,40 @@ async function handleAdminFinance(
       return;
     }
 
-    // 1. Lê o pagamento antes da exclusão para localizar espelhos no livro caixa e sincronizar o agendamento
-    const { data: targetPayment } = await supabaseAdmin
+    // 1. Lê o pagamento antes da exclusão (resiliente se pre_client_id não existir em schemas antigos)
+    type TargetPaymentSnapshot = {
+      id: string;
+      appointment_id: string | null;
+      client_id: string | null;
+      pre_client_id?: string | null;
+      amount_paid: number | null;
+      amount_pending: number | null;
+      status: string | null;
+      paid_at: string | null;
+      due_date: string | null;
+    };
+
+    let targetPayment: TargetPaymentSnapshot | null = null;
+    const primaryPayLookup = await supabaseAdmin
       .from('payments')
       .select(
         'id, appointment_id, client_id, pre_client_id, amount_paid, amount_pending, status, paid_at, due_date',
       )
       .eq('id', paymentId)
       .maybeSingle();
+
+    if (primaryPayLookup.error) {
+      const fallbackPayLookup = await supabaseAdmin
+        .from('payments')
+        .select(
+          'id, appointment_id, client_id, amount_paid, amount_pending, status, paid_at, due_date',
+        )
+        .eq('id', paymentId)
+        .maybeSingle();
+      targetPayment = (fallbackPayLookup.data as TargetPaymentSnapshot | null) ?? null;
+    } else {
+      targetPayment = (primaryPayLookup.data as TargetPaymentSnapshot | null) ?? null;
+    }
 
     let serviceNameHint = '';
     let clientNameHint = '';
@@ -3743,7 +3769,7 @@ async function handleAdminFinance(
         .select('id, type, category, description, amount, transaction_date')
         .eq('type', 'income')
         .order('transaction_date', { ascending: false })
-        .limit(400);
+        .limit(1000);
 
       deletedMirroredTransactionIds = findMirroredCashTransactionIdsForPayment(
         {
