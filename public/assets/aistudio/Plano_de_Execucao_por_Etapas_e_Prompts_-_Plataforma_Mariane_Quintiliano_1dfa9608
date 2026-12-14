@@ -1,0 +1,808 @@
+﻿PLANO DE EXECUÇÃO POR ETAPAS E PROMPTS DE CONSTRUÇÃO
+Plataforma Mariane Quintiliano — Nail Designer
+Objetivo: Transformar a Especificação Geral do Projeto (06/12/2026) em um roteiro técnico executável em etapas, separando claramente os prompts para o Google AI Studio (Frontend + Backend da aplicação) e os prompts para a Outra IA (Banco de Dados Supabase + Infraestrutura/Deploy na Vercel), com operação 100% gratuita, segurança reforçada (zero chaves expostas), SMTP do Gmail, WhatsApp Business gratuito com mensagens prontas, Portal Administrativo oculto com confirmação de login por e-mail e convites temporários, e design em Figma com telas sem rolagem global (Mobile App PWA e Desktop).
+1. ARQUITETURA, REGRAS DE OURO E OPERAÇÃO 100% GRATUITA
+1.1 Divisão de Ferramentas e Custo Zero
+Camada / Função
+	Tecnologia & Plataforma
+	Responsável Técnico
+	Nível de Custo
+	Estratégia de Operação e Limites Gratuitos
+	Design de Telas
+	Figma (Mobile 390x844 e Desktop 1440x900)
+	Designer UI/UX
+	Gratuito
+	Plano Starter/Free. Componentização pura sem rolagem global (100dvh).
+	Frontend & API Routes
+	React + Vite + TS + PWA + Vercel Functions
+	Google AI Studio
+	Gratuito
+	SPA instalável. Rotas /api/* executadas sob o runtime Vercel Node.js Serverless.
+	Banco de Dados & Auth
+	Supabase (PostgreSQL, Auth, RLS, Storage)
+	Outra IA
+	Gratuito
+	Plano Free (500MB BD, 1GB Storage, 50k MAU). RLS rigoroso e triggers transacionais.
+	Versionamento de Código
+	GitHub (Repositório Privado)
+	Desenvolvedor
+	Gratuito
+	Repositório privado sem GitHub Actions para economizar minutos de automação.
+	Deploy e Hospedagem
+	Vercel (Conexão nativa Git)
+	Outra IA
+	Gratuito
+	Plano Hobby. Auto-deploy nativo disparado no push para a branch main.
+	E-mails Transacionais
+	Gmail SMTP (Conta Google + 2FA + Senha App)
+	Outra IA / Backend
+	Gratuito
+	Limite de até 500 envios/dia pela porta TLS/SSL do Gmail sem custos de provedores terceiros.
+	Comunicação com Clientes
+	Aplicativo WhatsApp Business Oficial
+	Operação Manual / App
+	Gratuito
+	Sem APIs pagas. Notificações internas com gerador de links diretos wa.me em 1 toque.
+	1.2 Regras Inegociáveis de Segurança (Zero Chaves no Código)
+* Proibição Total de Segredos no Código-Fonte: Nenhuma chave como SUPABASE_SERVICE_ROLE_KEY, GMAIL_APP_PASSWORD, JWT_SECRET ou ADMIN_LOGIN_CODE_SECRET pode constar em arquivos do Frontend, repositórios Git ou arquivos .js/.ts compilados.
+* Variáveis de Ambiente Permitidas no Frontend: Apenas variáveis prefixadas por VITE_ são injetadas no bundle público (VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY). Toda a proteção dos dados deve residir obrigatoriamente nas políticas de Row Level Security (RLS) do PostgreSQL.
+* Variáveis Estritamente Privadas: Devem ser cadastradas exclusivamente nas variáveis de ambiente da Vercel (sem prefixo VITE_): SUPABASE_SERVICE_ROLE_KEY, GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, ADMIN_LOGIN_CODE_SECRET, ADMIN_INVITE_SECRET e ADMIN_PORTAL_SLUG.
+* Proteção e Privacidade LGPD: Dados sensíveis (CPF, telefone, transações e anotações internas da equipe) só podem ser lidos pelo titular correspondente ou por usuárias administrativas com credenciais auditadas.
+* Configuração Obrigatória do .gitignore:
+
+
+node_modules
+.env
+.env.local
+.env.production
+dist
+.vercel
+*.pem
+1.3 Identidade Visual e Padrão Figma (Tela Única Sem Rolagem Global)
+* Paleta Oficial:
+   * Preto Sofisticado: #1C1C1C (background principal, modais e bases de contraste profundo)
+   * Chumbo Estrutural: #2A2A2A (superfícies secundárias, cartões, formulários e barras)
+   * Dourado Nobre: #D4AF55 (ações primárias, contornos ativos, seleções e realces)
+   * Branco Suave: #F7F7F5 (tipografia de alta legibilidade, ícones primários)
+   * Dourado Metálico: linear-gradient(135deg, #F2D27A 0%, #D4AF55 50%, #9E7B2C 100%)
+* Padrão de Layout "Zero Rolagem Global" (100dvh):
+   * O elemento base da aplicação e a tag body utilizam height: 100dvh; overflow: hidden; de forma estrita.
+   * Mobile (Viewport 390x844 — Mobile App PWA): Header compacto com altura de 56px, Bottom Tab Bar fixa com altura de 64px (4 a 5 ícones com área de toque mínima de 44px) e contêiner central dinâmico ocupando os calc(100dvh - 120px) restantes. Cadastros e agendamentos operam em fluxos sequenciais (steppers/abas) dentro da mesma viewport.
+   * Desktop (Viewport 1440x900 — Gestão Web): Sidebar lateral de navegação fixa com 240px de largura, Topbar de contexto com 60px de altura e Workspace em grid responsivo preenchendo a tela.
+   * Isolamento de Scroll Interno: Listas de alta densidade (histórico, catálogo de clientes e extrato de caixa) aplicam overflow-y: auto estritamente na área interna do contêiner, preservando botões de submissão e barras contextuais sempre visíveis e acessíveis.
+2. CONFIGURAÇÃO COMPLETA DO GMAIL SMTP E MODELOS DE E-MAIL PRONTOS (SUPABASE)
+2.1 Passo a Passo de Configuração do Gmail SMTP Gratuito
+* Passo 1: No painel da conta Google oficial do estúdio, acesse Gerenciar sua Conta do Google > Segurança.
+* Passo 2: Ative a Verificação em duas etapas (2FA) associando o número de telefone da empresa.
+* Passo 3: Na barra de pesquisa interna de configurações, pesquise por Senhas de app.
+* Passo 4: Crie uma senha com o rótulo Supabase Mariane Quintiliano e anote a credencial de 16 caracteres gerada.
+* Passo 5: No painel do Supabase, navegue até Authentication > Project Settings > SMTP Settings, ative Enable Custom SMTP e preencha:
+   * Sender Email: seu-email-estudio@gmail.com
+   * Sender Name: Mariane Quintiliano | Nail Designer
+   * Host: smtp.gmail.com
+   * Port Number: 465 (SSL) ou 587 (STARTTLS)
+   * Minimum Interval Per User: 60 segundos
+   * Username: seu-email-estudio@gmail.com
+   * Password: Senha de app de 16 caracteres gerada pelo Google
+* Passo 6: Em Authentication > URL Configuration, estabeleça:
+   * Site URL: https://seu-dominio.vercel.app
+   * Redirect URLs: https://seu-dominio.vercel.app/** e http://localhost:5173/**
+2.2 Templates Prontos de E-mail
+1. Confirmação de Cadastro de Cliente (Confirm signup)
+* Assunto: Confirme seu cadastro — Mariane Quintiliano Nail Designer
+* Mensagem:
+
+
+<div style="background-color: #1C1C1C; padding: 40px 20px; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #F7F7F5; text-align: center;">
+  <table align="center" width="100%" style="max-width: 500px; background-color: #2A2A2A; border-radius: 8px; border: 1px solid #D4AF55; padding: 32px;">
+    <tr>
+      <td>
+        <h1 style="color: #D4AF55; font-size: 20px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 2px;">Mariane Quintiliano</h1>
+        <p style="color: #A3A3A3; font-size: 12px; margin-top: 0; margin-bottom: 24px;">NAIL DESIGNER & ESTÉTICA</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #F7F7F5; text-align: left;">Olá,</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">Falta apenas um passo para você acessar nosso sistema exclusivo e realizar seus agendamentos com facilidade. Seu código de validação é:</p>
+        <div style="margin: 24px 0; padding: 14px; background-color: #1C1C1C; border-radius: 6px; font-size: 24px; font-weight: bold; letter-spacing: 6px; color: #D4AF55; text-align: center;">{{ .Token }}</div>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">Ou clique diretamente no botão abaixo para confirmar seu acesso:</p>
+        <div style="margin: 28px 0; text-align: center;">
+          <a href="{{ .ConfirmationURL }}" style="background-color: #D4AF55; color: #1C1C1C; font-weight: bold; text-decoration: none; padding: 14px 28px; border-radius: 6px; font-size: 14px; display: inline-block;">Confirmar minha conta</a>
+        </div>
+        <p style="font-size: 11px; line-height: 1.4; color: #888888; text-align: left; margin-top: 24px;">Este link expira em 24 horas. Se você não reconhece esta solicitação, desconsidere este e-mail. Seus dados estão resguardados sob os termos da LGPD.</p>
+      </td>
+    </tr>
+  </table>
+</div>
+2. Redefinição de Senha (Reset password)
+* Assunto: Redefinição de senha — Mariane Quintiliano Nail Designer
+* Mensagem:
+
+
+<div style="background-color: #1C1C1C; padding: 40px 20px; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #F7F7F5; text-align: center;">
+  <table align="center" width="100%" style="max-width: 500px; background-color: #2A2A2A; border-radius: 8px; border: 1px solid #D4AF55; padding: 32px;">
+    <tr>
+      <td>
+        <h1 style="color: #D4AF55; font-size: 20px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 2px;">Mariane Quintiliano</h1>
+        <p style="color: #A3A3A3; font-size: 12px; margin-top: 0; margin-bottom: 24px;">RECUPERAÇÃO DE ACESSO</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">Identificamos um pedido de redefinição de senha para sua conta. Clique no botão abaixo para criar sua nova credencial de segurança:</p>
+        <div style="margin: 28px 0; text-align: center;">
+          <a href="{{ .ConfirmationURL }}" style="background-color: #D4AF55; color: #1C1C1C; font-weight: bold; text-decoration: none; padding: 14px 28px; border-radius: 6px; font-size: 14px; display: inline-block;">Criar nova senha</a>
+        </div>
+        <p style="font-size: 12px; line-height: 1.5; color: #E5E7EB; text-align: left; background-color: #1C1C1C; padding: 12px; border-left: 3px solid #D4AF55; border-radius: 4px;">Este link é de uso único e possui validade estrita de 1 hora. Se você não solicitou esta alteração, ignore este e-mail com segurança; sua senha permanecerá inalterada.</p>
+      </td>
+    </tr>
+  </table>
+</div>
+3. Convite Exclusivo de Novo Administrador (Enviado pela Proprietária)
+* Assunto: Convite exclusivo de acesso administrativo — Mariane Quintiliano
+* Mensagem:
+
+
+<div style="background-color: #1C1C1C; padding: 40px 20px; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #F7F7F5; text-align: center;">
+  <table align="center" width="100%" style="max-width: 500px; background-color: #2A2A2A; border-radius: 8px; border: 1px solid #D4AF55; padding: 32px;">
+    <tr>
+      <td>
+        <h1 style="color: #D4AF55; font-size: 20px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 2px;">Mariane Quintiliano</h1>
+        <p style="color: #A3A3A3; font-size: 12px; margin-top: 0; margin-bottom: 24px;">PORTAL DE GESTÃO EXECUTIVA</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #F7F7F5; text-align: left;">Prezada(o) <strong>{{invite_name}}</strong>,</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">A proprietária cadastrou previamente suas informações no sistema e convida você para integrar a equipe administrativa da plataforma.</p>
+        <p style="font-size: 13px; line-height: 1.5; color: #E5E7EB; text-align: left; background-color: #1C1C1C; padding: 12px; border-radius: 4px;"><strong>Validade do convite:</strong> {{invite_expires_hours}} horas a contar do recebimento deste e-mail.</p>
+        <div style="margin: 28px 0; text-align: center;">
+          <a href="{{invite_link}}" style="background-color: #D4AF55; color: #1C1C1C; font-weight: bold; text-decoration: none; padding: 14px 28px; border-radius: 6px; font-size: 14px; display: inline-block;">Concluir cadastro administrativo</a>
+        </div>
+        <p style="font-size: 11px; line-height: 1.4; color: #888888; text-align: left;">Para sua segurança, no momento do acesso será solicitado que confirme os dados já registrados (CPF e telefone) e registre sua senha pessoal.</p>
+      </td>
+    </tr>
+  </table>
+</div>
+4. Confirmação de Login do Administrador (2ª Etapa / 2FA por E-mail)
+* Assunto: Código de confirmação de login — Portal Administrativo Mariane Quintiliano
+* Mensagem:
+
+
+<div style="background-color: #1C1C1C; padding: 40px 20px; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #F7F7F5; text-align: center;">
+  <table align="center" width="100%" style="max-width: 500px; background-color: #2A2A2A; border-radius: 8px; border: 1px solid #D4AF55; padding: 32px;">
+    <tr>
+      <td>
+        <h1 style="color: #D4AF55; font-size: 20px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 2px;">Mariane Quintiliano</h1>
+        <p style="color: #A3A3A3; font-size: 12px; margin-top: 0; margin-bottom: 24px;">AUTENTICAÇÃO EM DUAS ETAPAS</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">Uma solicitação de acesso administrativo foi realizada com suas credenciais em <strong>{{access_timestamp}}</strong>.</p>
+        <p style="font-size: 14px; line-height: 1.6; color: #CCCCCC; text-align: left;">Insira o código numérico de 6 dígitos abaixo na tela de validação:</p>
+        <div style="margin: 24px 0; padding: 16px; background-color: #1C1C1C; border-radius: 6px; font-size: 28px; font-weight: bold; letter-spacing: 8px; color: #D4AF55; text-align: center;">{{login_code}}</div>
+        <p style="font-size: 12px; line-height: 1.5; color: #E5E7EB; text-align: left;">Este código expira em exatamente <strong>10 minutos</strong>. Se você não realizou esta tentativa de acesso, altere sua senha imediatamente e contate o suporte.</p>
+      </td>
+    </tr>
+  </table>
+</div>
+3. CONFIGURAÇÃO COMPLETA DO WHATSAPP BUSINESS (GRATUITO) E MENSAGENS PRONTAS
+3.1 Configurações no Aplicativo WhatsApp Business
+1. Instalação: Instale o aplicativo oficial WhatsApp Business no chip da empresa.
+2. Perfil Comercial: Aplique foto de alta definição com fundo preto (#1C1C1C) e logotipo dourado. Configure o nome empresarial para Mariane Quintiliano | Nail Designer e a categoria Beleza, cosméticos e cuidados pessoais. Inclua horários de expediente (Manhã, Tarde e Noite) e o link para a aplicação web instalável.
+3. Mensagens Automatizadas do App:
+   * Mensagem de Saudação: "Olá! Bem-vinda ao estúdio Mariane Quintiliano. Para agendamentos, remarcações e consulta de serviços, acesse diretamente nosso portal web: [URL_DA_APLICAÇÃO]. Se tiver alguma dúvida específica, aguarde um instante que iremos atendê-la."
+   * Mensagem de Ausência: "Olá! No momento estamos fora do nosso horário de atendimento presencial. Você pode agendar ou consultar seus horários disponíveis a qualquer momento pelo nosso sistema online: [URL_DA_APLICAÇÃO]."
+4. Etiquetas (Labels): Crie as etiquetas para triagem: Novo Agendamento (Verde), Reagendado (Azul), Cancelado no Prazo (Amarelo), Fila - Perda de Prazo (Vermelho), Confirmado (Roxo), Aguardando Sinal (Laranja).
+5. Respostas Rápidas:
+   * /pix: Retorna a chave Pix oficial do estúdio e orientações de comprovante.
+   * /endereco: Retorna a localização física, referências e link do mapa.
+   * /regras: Explica a tolerância de 10 minutos e a necessidade de cancelamento com a antecedência mínima estabelecida nas configurações.
+6. Integração no Painel de Controle: No painel administrativo em Configurações > WhatsApp, cadastre o número com DDI e DDD sem espaços (ex: 5569999999999).
+3.2 Regras Inteligentes do Sistema + Modelos Prontos de Mensagem (1 Toque)
+Em todos os eventos a seguir, o sistema executa a transação no banco PostgreSQL, registra uma notificação administrativa em tempo real e apresenta imediatamente ao cliente uma tela com o botão "Enviar aviso no WhatsApp", direcionando para https://wa.me/{NUMERO_ADMIN}?text={MENSAGEM_CODIFICADA}.
+Evento 1 — Novo Agendamento Confirmado
+* Ação no Sistema: Insere a reserva (status = 'confirmed', booking_origin = 'standard'), garante a reserva exclusiva do horário via lock transacional e dispara notificação new_booking no painel administrativo.
+* Modelo da Mensagem:
+
+
+Olá, Mariane! Acabei de realizar um *novo agendamento* pelo portal:
+
+
+• *Cliente:* {nome_cliente}
+• *Serviço:* {nome_servico}
+• *Data:* {data_formatada}
+• *Período / Horário:* {periodo} às {horario_inicio}
+• *Valor previsto:* R$ {valor}
+• *Código da reserva:* #{codigo_curto}
+
+
+Aguardo o atendimento!
+Evento 2 — Cancelamento Dentro do Prazo
+* Ação no Sistema: A RPC valida se now() <= appointment_time - (business_settings.cancellation_limit_hours * interval '1 hour'). Sendo válido, atualiza para status = 'cancelled_in_time', libera o horário na vitrine e cria a notificação cancelled_in_time.
+* Modelo da Mensagem:
+
+
+Olá, Mariane! Informo que realizei o *cancelamento dentro do prazo* pelo portal:
+
+
+• *Cliente:* {nome_cliente}
+• *Serviço cancelado:* {nome_servico}
+• *Data / Horário que estava marcado:* {data_formatada} às {horario_inicio}
+• *Código:* #{codigo_curto}
+
+
+O horário já foi liberado automaticamente no sistema.
+Evento 3 — Novo Reagendamento (Vinculado a Cancelamento no Prazo)
+* Ação no Sistema: Reconhece a operação (booking_origin = 'rescheduled', rescheduled_from_id = {id_anterior}), valida o prazo da reserva anterior, aloca a nova data e dispara notificação rescheduled_booking.
+* Modelo da Mensagem:
+
+
+Olá, Mariane! Realizei um *reagendamento (novo horário)* pelo portal:
+
+
+• *Cliente:* {nome_cliente}
+• *Serviço:* {nome_servico}
+• *Horário anterior:* {data_anterior} às {hora_anterior}
+• *Novo agendamento:* {nova_data} ({novo_periodo}) às {novo_horario}
+• *Novo código:* #{codigo_curto}
+
+
+Obrigada pela compreensão!
+Evento 4 — Perda de Prazo de Cancelamento -> Fila para Novo Agendamento
+* Ação no Sistema: Ao constatar que o prazo expirou, o sistema bloqueia o cancelamento simples, marca a reserva anterior como missed_deadline, aloca a cliente em fila de reagendamento (booking_origin = 'missed_deadline_queue') e, ao selecionar o novo horário, vincula os registros.
+* Modelo da Mensagem:
+
+
+Olá, Mariane! *Você perdeu o seu agendamento anterior* (fora do prazo de cancelamento) e *está fazendo um novo agendamento* pela fila do portal:
+
+
+• *Cliente:* {nome_cliente}
+• *Agendamento perdido:* {servico_anterior} — {data_anterior} às {hora_anterior} (#{codigo_anterior})
+• *Informações do Novo Agendamento:*
+  - *Serviço:* {novo_servico}
+  - *Nova Data:* {nova_data}
+  - *Período / Horário:* {novo_periodo} às {novo_horario}
+  - *Valor previsto:* R$ {valor}
+  - *Código do novo agendamento:* #{novo_codigo}
+
+
+Ciente das regras de prazo do estúdio.
+Atalhos Extras no Painel Administrativo
+* Lembrete de Atendimento: Permite o disparo de lembrete (24h ou 2h antes) via wa.me contendo data, horário e orientações prévias de remoção de esmalte comum.
+* Confirmação de Pagamento: Envio direto do recibo de quitação total ou de sinal de reserva.
+* Mensagem de Reativação: Disparo de convite amigável com link direto da vitrine para clientes sem retorno há mais de 30 dias.
+4. ARQUITETURA DO PORTAL ADMINISTRATIVO OCULTO E CONVITES TEMPORÁRIOS
+1. Rota Oculta Não Indexada: O painel administrativo é acessível somente pela rota configurada na variável de ambiente ADMIN_PORTAL_SLUG (por exemplo: /gestao-mq-privado). As tags <meta name="robots" content="noindex, nofollow" /> e X-Robots-Tag: noindex, nofollow são aplicadas em todas as respostas da rota.
+2. Interface Minimalista de Entrada: A interface apresenta apenas os campos E-mail, Senha, o botão Entrar e o link Esqueci minha senha. Nenhum link ou menção a cadastro público é disponibilizado.
+3. Validação de Login em Duas Etapas (2FA Serverless Gratuito):
+   * Etapa A: A usuária submete e-mail e senha. A autenticação básica é processada no Supabase Auth.
+   * Etapa B: A API /api/admin/send-login-code consulta a tabela profiles verificando se o usuário possui status ativo e role IN ('owner', 'admin'). Confirmado o perfil, gera um número aleatório de 6 dígitos criptograficamente seguro, salva seu hash SHA-256 em admin_login_verifications com tempo de expiração de 10 minutos e envia o código para o e-mail da usuária via Gmail SMTP.
+   * Etapa C: A tela exibe o campo de 6 dígitos. A API /api/admin/verify-login-code valida o hash, invalida tentativas excedentes e emite um token/cookie de sessão de curta duração com HttpOnly, permitindo a navegação administrativa segura e registrando o acesso em audit_logs.
+4. Criação e Gestão de Convites Temporários:
+   * Acesso restrito exclusivamente à proprietária (role = 'owner').
+   * A proprietária preenche o formulário: Nome Completo, CPF, E-mail, Telefone e escolhe a validade (padrão de 24 horas).
+   * A API /api/admin/create-invite gera um token criptográfico, grava o hash em admin_invitations com status pending e despacha o e-mail com link exclusivo: /gestao-mq-privado/aceitar-convite?token={TOKEN}.
+   * O convidado acessa o link. O sistema verifica se o token existe e se now() < expires_at. Se expirado, define o status para expired e bloqueia a navegação.
+   * O convidado visualiza seus dados pré-preenchidos pela proprietária, confirma seu CPF e telefone, define sua senha pessoal e conclui o cadastro. A API finaliza a criação no Supabase Auth, insere o registro em profiles com role = 'admin' e atualiza o convite para accepted.
+5. ROTEIRO DE EXECUÇÃO POR ETAPAS (COM PROMPTS SEPARADOS E COMPLETOS)
+ETAPA 0 — FUNDAÇÃO, DESIGN SYSTEM (FIGMA), GMAIL SMTP E INFRAESTRUTURA GRATUITA
+Escopo e Telas Figma
+Criação dos estilos globais e Shell de layout no Figma. Paleta: Preto Sofisticado (#1C1C1C), Chumbo (#2A2A2A), Dourado Nobre (#D4AF55), Branco Suave (#F7F7F5). Frames: Mobile App (390x844) e Desktop (1440x900). Ambos devem respeitar a restrição estrutural de zero rolagem na viewport global (100dvh).
+
+
+* Frame Mobile: Topbar fixa de 56px, Bottom Bar fixa de 64px e área central flexível de 724px.
+* Frame Desktop: Sidebar fixa de 240px, Topbar fixa de 60px e Workspace responsivo.
+Prompt para a Outra IA (Supabase + Vercel)
+Execute a configuração da infraestrutura base para o projeto Mariane Quintiliano - Nail Designer, operando sob custo zero (Supabase Free + Vercel Hobby):
+
+
+1. BANCO DE DADOS (SUPABASE):
+Execute o script SQL inicial criando as extensões "pgcrypto" e "uuid-ossp".
+Crie as tabelas base de governança e auditoria:
+- business_settings: id (uuid, pk, default gen_random_uuid()), studio_name (text, default 'Mariane Quintiliano | Nail Designer'), phone_whatsapp (text), cancellation_limit_hours (int, default 24), slot_interval_minutes (int, default 15), morning_start (time), morning_end (time), afternoon_start (time), afternoon_end (time), night_start (time), night_end (time), updated_at (timestamptz default now());
+- terms_versions: id (uuid, pk, default gen_random_uuid()), version (text not null), content (text not null), is_current (boolean default false), published_at (timestamptz default now());
+- audit_logs: id (uuid, pk, default gen_random_uuid()), user_id (uuid), action (text not null), resource (text not null), details (jsonb), ip_address (text), created_at (timestamptz default now());
+
+
+Ative o Row Level Security (RLS) nas três tabelas. Crie política permitindo leitura pública apenas para business_settings e termos marcados como is_current. Apenas usuários com claim ou role 'owner' ou 'admin' podem atualizar business_settings e cadastrar versões de termos. audit_logs permite apenas INSERT por funções do sistema e SELECT por 'owner'.
+
+
+2. CONFIGURAÇÃO DO GMAIL SMTP NO SUPABASE:
+Forneça as diretrizes para preenchimento de Authentication > SMTP Settings:
+Host: smtp.gmail.com | Port: 465 | User: email da conta | Password: Senha de App Google de 16 dígitos | Protocol: SSL.
+Defina o Site URL como a URL padrão do projeto na Vercel e adicione os Redirect URLs para rotas locais e de produção.
+
+
+3. CONFIGURAÇÃO DE DEPLOY VERCEL:
+Crie o arquivo vercel.json configurado para Single Page Application com rotas de API serverless em /api/*, configurando headers de segurança (X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin).
+Gere a listagem consolidada de variáveis de ambiente a serem inseridas no painel da Vercel:
+Públicas: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY.
+Privadas: SUPABASE_SERVICE_ROLE_KEY, GMAIL_SMTP_USER, GMAIL_SMTP_APP_PASSWORD, APP_BASE_URL.
+Gere a estrutura sem uso de GitHub Actions, utilizando exclusivamente o deploy nativo da Vercel via push na main.
+Prompt para o Google AI Studio (Frontend + Backend)
+Crie a estrutura base da aplicação web SPA e PWA para o estúdio Mariane Quintiliano - Nail Designer usando React, Vite, TypeScript e Tailwind CSS.
+
+
+Requisitos Obrigatórios:
+1. DESIGN SYSTEM E LAYOUT SEM SCROLL GLOBAL (100dvh):
+Configure as cores no Tailwind: preto (#1C1C1C), chumbo (#2A2A2A), dourado (#D4AF55), branco (#F7F7F5).
+Implemente o Layout Base aplicando rigidamente:
+- html, body, #root { height: 100dvh; overflow: hidden; margin: 0; padding: 0; background-color: #1C1C1C; color: #F7F7F5; }
+- Componente MobileShell: Topbar fixa de 56px com monograma MQ e status de conexão; Bottom Navigation Bar fixa de 64px com botões táteis (Início, Serviços, Agendar, Perfil); contêiner central ocupando exatamente o restante da altura com overflow-hidden ou scroll interno isolado apenas quando necessário.
+- Componente DesktopShell: Sidebar fixa de 240px com identidade visual completa; Header superior de 60px com perfil e alertas; Workspace modular ocupando 100% da área útil sem gerar barra de rolagem na janela do navegador.
+
+
+2. CONFIGURAÇÃO DE SEGURANÇA E SUPABASE CLIENT:
+Crie o arquivo src/lib/supabase.ts inicializando o cliente Supabase utilizando exclusivamente import.meta.env.VITE_SUPABASE_URL e import.meta.env.VITE_SUPABASE_ANON_KEY. Nenhuma chave de service role ou senha deve constar no código do cliente.
+
+
+3. SERVERLESS BACKEND (PASTA /api):
+Crie a estrutura para funções serverless da Vercel:
+- api/utils/mailer.ts: Utilitário usando Nodemailer para envio via Gmail SMTP usando estritamente as variáveis de ambiente privadas process.env.GMAIL_SMTP_USER e process.env.GMAIL_SMTP_APP_PASSWORD.
+- api/utils/supabaseAdmin.ts: Cliente Supabase com permissão administrativa usando process.env.SUPABASE_SERVICE_ROLE_KEY.
+- api/health.ts: Rota de teste retornando o status de conexão com o banco e infraestrutura sem expor detalhes sensíveis.
+
+
+4. PWA E MANIFEST:
+Crie o arquivo public/manifest.webmanifest configurando o tema em #1C1C1C, background em #1C1C1C, display como standalone e ícones oficiais. Configure o registro do Service Worker para permitir a instalação como app nativo no iOS e Android.
+Checklist de Validação da Etapa 0
+* Build do frontend finalizado sem erros de compilação TypeScript.
+* Layouts Mobile e Desktop ocupam exatamente 100dvh em emuladores e monitores físicos sem barra de rolagem global na página.
+* PWA validado no Chrome Lighthouse e instalável na tela inicial de smartphones.
+* E-mail de teste disparado com sucesso via Gmail SMTP através da rota de teste ou painel Supabase.
+* Nenhuma chave privada ou de service role presente no bundle gerado em dist/.
+
+
+________________
+
+
+ETAPA 1 — AUTENTICAÇÃO DE CLIENTES, LGPD, PORTAL ADMIN OCULTO E CONVITES TEMPORÁRIOS
+Escopo e Telas Figma
+Criação dos fluxos de acesso e segurança nas dimensões 390x844 e 1440x900 (sem rolagem na página):
+
+
+* Tela de Autenticação do Cliente (Abas Login / Novo Cadastro com validação de CPF e telefone com máscara).
+* Modal de Termos de Uso e Política de Privacidade LGPD com aceite obrigatório.
+* Tela de Verificação de E-mail e Recuperação de Senha.
+* Tela do Portal Administrativo Oculto (somente E-mail, Senha, botão Entrar e link Esqueci Senha).
+* Tela de Inserção do Código 2FA de 6 dígitos para Administradoras.
+* Tela de Gestão de Convites da Proprietária e Tela de Aceite de Convite com expiração.
+Prompt para a Outra IA (Supabase + Vercel)
+Implemente a camada completa de tabelas, autenticação, RLS e funções de segurança para a Etapa 1 do projeto Mariane Quintiliano:
+
+
+1. TABELAS DE USUÁRIOS E SEGURANÇA:
+- profiles: id (uuid, pk, references auth.users(id) on delete cascade), role (text not null default 'client' check (role in ('client', 'admin', 'owner'))), full_name (text not null), cpf (text unique not null), phone (text unique not null), email (text unique not null), is_active (boolean default true), created_at (timestamptz default now()), updated_at (timestamptz default now());
+- consent_records: id (uuid, pk, default gen_random_uuid()), user_id (uuid references profiles(id) on delete cascade), terms_version_id (uuid references terms_versions(id)), consent_given (boolean default true), ip_hash (text), consented_at (timestamptz default now());
+- admin_invitations: id (uuid, pk, default gen_random_uuid()), full_name (text not null), cpf (text not null), email (text not null), phone (text not null), token_hash (text not null unique), invited_by (uuid references profiles(id)), expires_at (timestamptz not null), status (text default 'pending' check (status in ('pending', 'accepted', 'expired', 'revoked'))), created_at (timestamptz default now()), accepted_at (timestamptz);
+- admin_login_verifications: id (uuid, pk, default gen_random_uuid()), user_id (uuid references profiles(id) on delete cascade), code_hash (text not null), attempts (int default 0), expires_at (timestamptz not null), verified_at (timestamptz), created_at (timestamptz default now());
+
+
+2. TRIGGERS E REGRAS DE RLS:
+- Crie a função handle_new_user() e o trigger em auth.users para criar automaticamente o registro em public.profiles quando um cliente se cadastrar.
+- Ative RLS em profiles: Usuário comum visualiza e edita apenas seu próprio registro (auth.uid() = id), impedindo a alteração manual do campo 'role'. Usuários com role 'owner' ou 'admin' podem consultar a lista de clientes.
+- Ative RLS em admin_invitations: Somente usuários com role 'owner' têm permissão de inserção, leitura e revogação.
+- Ative RLS em admin_login_verifications: Restrinja leitura e escrita exclusivamente ao Backend via Service Role Key.
+- Crie o script seguro de seed para promover manualmente o e-mail inicial da proprietária para role 'owner'.
+Prompt para o Google AI Studio (Frontend + Backend)
+Desenvolva todo o módulo de Autenticação de Clientes, Conformidade LGPD, Rota Administrativa Oculta e Convites Temporários:
+
+
+1. FLUXO DO CLIENTE:
+- Crie o componente AuthClientView montado no MobileShell e DesktopShell sem scroll global.
+- Formulário de Cadastro: Nome completo, CPF (com cálculo de validação oficial de dígitos verificadores e máscara), Telefone com máscara internacional/nacional, E-mail e Senha. Checkbox obrigatório de consentimento LGPD abrindo modal com o texto da versão vigente dos termos.
+- Integração com supabase.auth.signUp enviando os metadados necessários. Tela limpa solicitando o código de confirmação recebido por e-mail via Gmail SMTP.
+
+
+2. PORTAL ADMINISTRATIVO OCULTO E 2FA:
+- Crie a rota configurável via variável de ambiente (ex: /gestao-mq-privado). Aplique a tag meta noindex e nofollow.
+- Tela com design refinado em preto e dourado, contendo apenas E-mail e Senha.
+- Crie a Serverless Function /api/admin/send-login-code: Valida as credenciais, verifica na tabela profiles se o usuário possui role 'owner' ou 'admin', gera código de 6 dígitos, grava o hash SHA-256 com validade de 10 minutos em admin_login_verifications e dispara o código via Gmail SMTP com o template corporativo.
+- Crie a Serverless Function /api/admin/verify-login-code: Valida o código informado, verifica limite de até 3 tentativas e emite o token de autenticação de sessão administrativa.
+- Crie a tela para digitação do código de 6 dígitos com contagem regressiva de 10 minutos e bloqueio automático por expiração.
+
+
+3. MÓDULO DE CONVITES DA PROPRIETÁRIA (/gestao-mq-privado/convites):
+- Acesso condicionado estritamente à role 'owner'.
+- Formulário para preenchimento de Nome, CPF, E-mail e Telefone da nova colaboradora, com seleção do tempo de expiração do convite (24h, 48h ou 72h).
+- Crie a Serverless Function /api/admin/create-invite: Insere os dados em admin_invitations, gera o link único assinado e envia o e-mail de convite corporativo.
+- Crie a página de resgate /gestao-mq-privado/aceitar-convite: Lê o token da URL, verifica a validade com o backend, apresenta os dados já cadastrados pela proprietária, solicita a validação dos dados, criação de senha pessoal e conclui a ativação da conta como 'admin'.
+Checklist de Validação da Etapa 1
+* Cadastro de cliente funcional com validação de CPF inválido impedindo o avanço.
+* Aceite de termos registrado com precisão na tabela consent_records.
+* Portal administrativo totalmente oculto, sem referências na vitrine pública ou no sitemap.
+* Tentativa de login administrativo sem código 2FA de e-mail é bloqueada.
+* Convite temporário expira precisamente após o prazo estipulado, impedindo cadastros retroativos.
+
+
+________________
+
+
+ETAPA 2 — VITRINE PÚBLICA, CATEGORIAS E GESTÃO DE SERVIÇOS E MÍDIA
+Escopo e Telas Figma
+Criação dos layouts da vitrine de serviços e gerenciamento nas dimensões 390x844 e 1440x900 (tela única 100dvh):
+
+
+* Vitrine Pública com alternador de abas de categorias (Manicure, Pedicure, Tranças, Cabelo).
+* Card de Serviço expansível ou modal com carrossel de fotos/vídeos compactos, valor, duração e botão "Agendar".
+* Painel Administrativo de Gestão de Serviços (Cadastro/Edição rápida, precificação, definição de períodos permitidos e upload de mídia).
+Prompt para a Outra IA (Supabase + Vercel)
+Configure o banco de dados e as políticas de storage para o catálogo de serviços e arquivos de mídia da Etapa 2:
+
+
+1. TABELAS DE SERVIÇOS E MÍDIA:
+- service_categories: id (uuid, pk, default gen_random_uuid()), name (text not null), slug (text unique not null), sort_order (int default 0), is_active (boolean default true);
+- services: id (uuid, pk, default gen_random_uuid()), category_id (uuid references service_categories(id)), name (text not null), description (text), price (numeric(10,2) not null check (price >= 0)), duration_minutes (int not null check (duration_minutes > 0)), buffer_minutes (int default 15), allowed_periods (text[] default '{"morning","afternoon","night"}'), is_published (boolean default true), is_featured (boolean default false), created_at (timestamptz default now()), updated_at (timestamptz default now());
+- service_media: id (uuid, pk, default gen_random_uuid()), service_id (uuid references services(id) on delete cascade), media_url (text not null), media_type (text default 'image' check (media_type in ('image', 'video'))), sort_order (int default 0), created_at (timestamptz default now());
+
+
+2. SUPABASE STORAGE E POLÍTICAS RLS:
+- Crie os buckets "service-media" e "portfolio-media" como públicos para leitura, mas com tamanho máximo de upload fixado em 5MB por arquivo para economizar a cota gratuita.
+- Políticas de Storage: Leitura permitida publicamente (anon). Upload, deleção e atualização permitidos exclusivamente para usuários autenticados com role 'owner' ou 'admin' na tabela profiles.
+- Políticas RLS no Banco: Leitura de categorias e serviços permitida para anônimos onde is_published = true. Todas as operações de escrita (INSERT, UPDATE, DELETE) restritas exclusivamente a 'owner' e 'admin'.
+Prompt para o Google AI Studio (Frontend + Backend)
+Construa a Vitrine Pública de Serviços e o Painel Administrativo de Gerenciamento de Catálogo:
+
+
+1. VITRINE PÚBLICA (MODO CONVIDADO E CLIENTE):
+- Desenvolva a visualização de serviços perfeitamente enquadrada em 100dvh.
+- Filtro superior horizontal por categorias (Manicure, Pedicure, Tranças, Cabelo) em formato de pílulas táteis em dourado e chumbo.
+- Lista de serviços disposta em grid responsivo com scroll interno suave (overflow-y: auto isolado), exibindo nome, resumo descritivo, tempo médio de execução e preço formatado em Real.
+- Card com carrossel de fotos integrado e botão primário em dourado "Agendar Atendimento". Caso a usuária não esteja autenticada, direcione-a suavemente para a tela de autenticação preservando a intenção de agendamento selecionada.
+
+
+2. GESTÃO DE SERVIÇOS NO PAINEL ADMINISTRATIVO:
+- Tabela compacta e modular de serviços com alternadores instantâneos (toggles) para "Publicar/Ocultar" e "Destacar na Vitrine".
+- Modal de criação e edição rápida de serviço: Nome, Categoria, Preço, Duração em minutos, Intervalo de tolerância (buffer) e seleção de períodos autorizados (Manhã, Tarde, Noite).
+- Componente de Upload Inteligente: Processamento e compressão automática de imagens no próprio navegador (usando Canvas) antes do envio ao Supabase Storage, reduzindo o tráfego e garantindo permanência no limite do plano gratuito.
+Checklist de Validação da Etapa 2
+* Vitrine pública renderiza instantaneamente sem exigir login.
+* Alternância de abas de categorias filtra os itens em memória sem recarregar a tela.
+* Compressão no navegador reduz arquivos de imagem para menos de 500KB antes do upload.
+* Usuária deslogada clica em "Agendar" e é conduzida ao login, retornando ao serviço após autenticar.
+
+
+________________
+
+
+ETAPA 3 — MOTOR DE AGENDA, BLOQUEIOS, REGRAS DE PRAZO, NOTIFICAÇÕES E WHATSAPP BUSINESS
+Escopo e Telas Figma
+Criação dos fluxos centrais de agendamento e gerenciamento operacional em 390x844 e 1440x900 (100dvh):
+
+
+* Agendador do Cliente em 3 Passos na mesma tela (1. Confirmação do Serviço -> 2. Escolha de Período e Horário Livre -> 3. Confirmação com Botão WhatsApp).
+* Tela "Meus Agendamentos" com ações dinâmicas de Cancelar e Reagendar ou alerta de Perda de Prazo e entrada na Fila.
+* Painel de Gestão da Agenda e Bloqueios Rápidos (Manhã, Tarde, Noite ou Horários Específicos).
+* Central de Notificações com alertas em tempo real.
+Prompt para a Outra IA (Supabase + Vercel)
+Estruture o motor de agendamentos transacional, controle de concorrência estrita e regras de cancelamento:
+
+
+1. TABELAS OPERACIONAIS:
+- availability_periods: id (uuid, pk, default gen_random_uuid()), day_of_week (int not null check(day_of_week between 0 and 6)), period_name (text not null check(period_name in ('morning','afternoon','night'))), start_time (time not null), end_time (time not null), is_active (boolean default true);
+- blocked_times: id (uuid, pk, default gen_random_uuid()), block_type (text not null check(block_type in ('full_day','period','custom_slot'))), start_date (date not null), end_date (date not null), period_name (text), start_time (time), end_time (time), reason (text), created_by (uuid references profiles(id));
+- appointments: id (uuid, pk, default gen_random_uuid()), client_id (uuid references profiles(id) not null), service_id (uuid references services(id) not null), appointment_date (date not null), start_time (time not null), end_time (time not null), period (text not null check(period in ('morning','afternoon','night'))), status (text default 'confirmed' check(status in ('confirmed','completed','cancelled_in_time','rescheduled','missed_deadline','no_show'))), booking_origin (text default 'standard' check(booking_origin in ('standard','rescheduled','missed_deadline_queue'))), rescheduled_from_id (uuid references appointments(id)), booking_code (text unique not null), price_snapshot (numeric(10,2) not null), created_at (timestamptz default now()), updated_at (timestamptz default now());
+- appointment_status_history: id (uuid, pk, default gen_random_uuid()), appointment_id (uuid references appointments(id) on delete cascade), old_status (text), new_status (text), changed_by (uuid references profiles(id)), reason (text), created_at (timestamptz default now());
+- notification_events: id (uuid, pk, default gen_random_uuid()), recipient_role (text default 'admin'), event_type (text not null), title (text not null), message (text not null), metadata (jsonb), is_read (boolean default false), created_at (timestamptz default now());
+
+
+2. FUNÇÕES TRANSACIONAIS SEGURAS (RPCS COM LOCK):
+- Crie a RPC get_available_slots(p_date date, p_service_id uuid) retornando os intervalos exatos disponíveis após deduzir os agendamentos confirmados e bloqueios.
+- Crie a RPC create_appointment(...) que utiliza pg_advisory_xact_lock para assegurar atomicidade absoluta, impedindo conflitos de agendamento mútuo no mesmo horário, e disparando a inserção em notification_events.
+- Crie a RPC cancel_appointment_with_deadline_check(p_appointment_id uuid, p_client_id uuid) que valida o limite de antecedência via business_settings.cancellation_limit_hours. Se estiver dentro do prazo, muda para 'cancelled_in_time'. Se o prazo tiver expirado, retorna erro informando a perda de prazo e sugerindo a fila de reagendamento.
+- Crie a RPC book_from_missed_deadline_queue(...) que formaliza a nova reserva marcando a origem como 'missed_deadline_queue' e vinculando o id da reserva anterior cancelada fora do prazo.
+Prompt para o Google AI Studio (Frontend + Backend)
+Implemente no Frontend o Agendador Inteligente e os 4 fluxos de confirmação e integração com WhatsApp Business gratuito:
+
+
+1. AGENDADOR EM TELA ÚNICA (100dvh):
+- Fluxo dinâmico sem rolagem global:
+  Passo 1: Visualização do serviço selecionado e duração.
+  Passo 2: Seletor de data em calendário compacto e seleção rápida do turno (Manhã, Tarde, Noite), exibindo os slots de horário calculados pela RPC get_available_slots.
+  Passo 3: Resumo do agendamento, aceitação das regras de comparecimento e acionamento da RPC create_appointment.
+
+
+2. OS 4 FLUXOS DO BOTÃO WHATSAPP BUSINESS (wa.me):
+Implemente telas limpas com feedback de conclusão de operação que geram a URL codificada wa.me/{TELEFONE_ESTUDIO}?text={TEXTO}:
+- Fluxo 1 (Novo Agendamento): Mensagem formatada completa com Nome, Serviço, Data, Período, Horário, Valor e Código.
+- Fluxo 2 (Cancelamento no Prazo): Valida o cancelamento com o backend e apresenta o botão de aviso com os dados da reserva desmarcada.
+- Fluxo 3 (Reagendamento): Ao concluir a troca de horário autorizada dentro do prazo, exibe botão informando os dados antigos e a nova data confirmada.
+- Fluxo 4 (Perda de Prazo e Nova Reserva): Ao tentar cancelar fora do prazo, informa com elegância o encerramento do prazo regulamentar, atualiza o status no sistema e conduz o cliente para a escolha de nova data na fila. Ao concluir, apresenta o botão informando explicitamente a perda do horário anterior e os dados da nova marcação.
+
+
+3. PAINEL DE GESTÃO DA AGENDA (ADMIN):
+- Visão diária, semanal e por turnos (Manhã, Tarde, Noite) dos atendimentos marcados.
+- Modal para criação instantânea de Bloqueios (bloquear o dia inteiro, um turno específico ou um intervalo de horas específico por motivo de folga ou manutenção), com verificação visual que não cancela agendamentos já confirmados sem aviso prévio.
+- Central de Notificações com escuta em tempo real (Supabase Realtime) e contador sonoro/visual discreto na topbar.
+Checklist de Validação da Etapa 3
+* Concorrência testada: duas requisições simultâneas para o mesmo slot de horário resultam em uma confirmação e uma rejeição limpa.
+* Tentativa de cancelamento fora do prazo de antecedência é interceptada pela regra de banco.
+* Todos os 4 botões do WhatsApp Business montam a mensagem perfeitamente codificada com caracteres especiais e quebras de linha preservadas.
+* Criar um bloqueio de turno não remove agendamentos pré-existentes na base de dados.
+
+
+________________
+
+
+ETAPA 4 — DASHBOARD, GESTÃO DE CLIENTES (CRM), CAIXA MANUAL E PAGAMENTOS
+Escopo e Telas Figma
+Criação dos painéis de controle e gestão financeira simplificada em 390x844 e 1440x900 (100dvh):
+
+
+* Dashboard Executivo da Proprietária (Faturamento do dia, próximos atendimentos, resumo de status em cartões modulares).
+* Dashboard do Cliente (Próximo agendamento com contagem regressiva, histórico e atalhos).
+* CRM de Clientes (Ficha individual com abas: Dados Cadastrais, Histórico de Presenças, Transações e Anotações Internas Restritas).
+* Módulo de Fluxo de Caixa Manual e Registro de Pagamentos (Dinheiro, Pix, Cartão, pagamentos parciais e sinais).
+Prompt para a Outra IA (Supabase + Vercel)
+Desenvolva a estrutura de controle de pagamentos manuais, caixa do estúdio e anotações seguras:
+
+
+1. TABELAS DE CRM E FINANCEIRO MANUAL:
+- client_notes: id (uuid, pk, default gen_random_uuid()), client_id (uuid references profiles(id) on delete cascade), author_id (uuid references profiles(id)), note_text (text not null), is_pinned (boolean default false), created_at (timestamptz default now());
+- payments: id (uuid, pk, default gen_random_uuid()), appointment_id (uuid references appointments(id)), client_id (uuid references profiles(id)), method (text not null check(method in ('cash','pix','card'))), payment_type (text not null check(payment_type in ('full','partial','deposit'))), status (text default 'paid' check(status in ('paid','pending','refunded'))), amount_paid (numeric(10,2) not null check(amount_paid >= 0)), amount_pending (numeric(10,2) default 0.00 check(amount_pending >= 0)), notes (text), paid_at (timestamptz default now());
+- cash_transactions: id (uuid, pk, default gen_random_uuid()), type (text not null check(type in ('income','expense'))), category (text not null), description (text not null), amount (numeric(10,2) not null check(amount > 0)), transaction_date (date not null default current_date), created_by (uuid references profiles(id)), created_at (timestamptz default now());
+
+
+2. SEGURANÇA E VIEWS OTIMIZADAS:
+- RLS em client_notes: Proibição estrita de acesso para role 'client'. Apenas usuárias autenticadas com role 'owner' ou 'admin' podem visualizar, cadastrar ou alterar notas.
+- RLS em payments e cash_transactions: Clientes podem visualizar apenas o extrato de seus próprios pagamentos efetuados. Inserções, edições e visualização do caixa geral restritos a 'owner' e 'admin'.
+- Crie a RPC get_dashboard_metrics(p_start_date date, p_end_date date) que consolida faturamento total, total de atendimentos realizados, total pendente e saldo do caixa de forma agregada para consumo rápido no painel.
+Prompt para o Google AI Studio (Frontend + Backend)
+Construa o Dashboard da Proprietária, o CRM de Clientes e o Módulo Financeiro Manual:
+
+
+1. DASHBOARD DA PROPRIETÁRIA (100dvh):
+- Painel modular sem barra de rolagem global.
+- Cards superiores em dourado e chumbo: Atendimentos Hoje, Faturamento do Dia, Entradas da Semana e Avisos Pendentes.
+- Área central dividida em colunas: Fila de Atendimentos do Dia com status dinâmico e Lista de Notificações recentes.
+- Aba de aviso em destaque: "Estimativa operacional — não substitui escrituração contábil formal".
+
+
+2. CRM DE CLIENTES:
+- Lista de clientes com busca preditiva instantânea por Nome, CPF ou Telefone.
+- Indicador visual automático: "Cliente Ativa" (atendimento nos últimos 30 dias) ou "Inativa".
+- Gaveta lateral (Drawer) ou modal com ficha do cliente em abas:
+  Aba 1: Dados cadastrais completos com máscara e total gasto acumulado.
+  Aba 2: Histórico cronológico de agendamentos e cancelamentos.
+  Aba 3: Anotações Privadas da Equipe (comportamento, preferências de blindagem, alergias) invisíveis ao cliente.
+  Aba 4: Botão direto de 1 toque para chamada telefônica ou conversa via WhatsApp Business com templates de mensagem.
+
+
+3. CAIXA MANUAL E CONTROLE DE PAGAMENTOS:
+- Modal rápido de "Lançar Pagamento de Agendamento": Seleção da forma (Dinheiro, Pix, Cartão), modalidade (Total, Sinal de Reserva, Restante no Local) e emissão de recibo digital na tela para cópia ou envio.
+- Tela de Lançamento Manual de Caixa: Registro ágil de pequenas despesas diárias (reposição urgente de insumos, café) e receitas avulsas, gerando extrato diário calculado em tela.
+Checklist de Validação da Etapa 4
+* Anotações de clientes gravadas no CRM não retornam em nenhuma consulta disparada por conta de perfil client.
+* Métricas do Dashboard calculam o faturamento correto sem gerar lentidão nas requisições.
+* Lançamento de pagamento parcial reflete exatamente o saldo restante pendente de quitação.
+* Interface do CRM e Caixa mantém os botões de ação e busca fixos sem transbordamento de tela.
+
+
+________________
+
+
+ETAPA 5 — RELATÓRIOS GERENCIAIS, ESTOQUE, FIDELIZAÇÃO, AVALIAÇÕES, METAS E BACKUP/LGPD
+Escopo e Telas Figma
+Criação dos módulos complementares e fechamento da experiência em 390x844 e 1440x900 (100dvh):
+
+
+* Módulo de Relatórios com gráficos limpos em dourado/branco e exportação de dados em CSV.
+* Controle de Estoque com indicadores visuais de nível crítico de reposição.
+* Fidelização (Cartão Fidelidade Digital no app do cliente e gestão de regras no admin).
+* Módulo de Avaliações pós-atendimento (1 a 5 estrelas e comentários).
+* Central de Privacidade LGPD (Download dos dados do cliente e solicitação de anonimização).
+Prompt para a Outra IA (Supabase + Vercel)
+Finalize o banco de dados implementando as regras de estoque, fidelidade, avaliações e salvaguarda LGPD:
+
+
+1. TABELAS DE FIDELIZAÇÃO, ESTOQUE E AVALIAÇÕES:
+- inventory_items: id (uuid, pk, default gen_random_uuid()), name (text not null), unit (text default 'un'), current_stock (numeric(10,2) not null default 0), min_stock (numeric(10,2) not null default 2), cost_price (numeric(10,2) default 0), updated_at (timestamptz default now());
+- inventory_movements: id (uuid, pk, default gen_random_uuid()), item_id (uuid references inventory_items(id) on delete cascade), type (text not null check(type in ('in','out','adjustment'))), quantity (numeric(10,2) not null), reason (text), created_by (uuid references profiles(id)), created_at (timestamptz default now());
+- loyalty_programs: id (uuid, pk, default gen_random_uuid()), title (text not null default 'Fidelidade VIP'), target_appointments (int default 5), reward_description (text not null), is_active (boolean default true);
+- loyalty_transactions: id (uuid, pk, default gen_random_uuid()), client_id (uuid references profiles(id)), appointment_id (uuid references appointments(id)), points_earned (int default 1), created_at (timestamptz default now());
+- reviews: id (uuid, pk, default gen_random_uuid()), appointment_id (uuid references appointments(id) unique), client_id (uuid references profiles(id)), rating (int not null check(rating between 1 and 5)), comment (text), is_published (boolean default true), created_at (timestamptz default now());
+- business_goals: id (uuid, pk, default gen_random_uuid()), month_year (date not null), revenue_goal (numeric(10,2)), appointments_goal (int), created_at (timestamptz default now());
+
+
+2. TRIGGERS AUTOMÁTICOS E SEGURANÇA:
+- Crie o trigger em appointments para que, sempre que um registro for atualizado para status = 'completed', credite automaticamente 1 ponto em loyalty_transactions para o cliente correspondente.
+- Crie a RPC check_inventory_alerts() que lista os produtos com estoque abaixo do mínimo estabelecido.
+- Crie a RPC export_user_data(p_user_id uuid) retornando um payload estruturado com todos os dados pessoais do titular para estrito cumprimento da portabilidade LGPD.
+- Crie a RPC anonymize_user_data(p_user_id uuid) que ofusca CPF, telefone, e-mail e nome caso o cliente solicite a exclusão definitiva de sua conta, mantendo apenas os registros contábeis anônimos.
+Prompt para o Google AI Studio (Frontend + Backend)
+Desenvolva a camada final de visualização de relatórios, fidelização digital, estoque e privacidade LGPD:
+
+
+1. RELATÓRIOS E EXPORTAÇÃO CSV:
+- Interface com abas de período (Mensal, Trimestral, Anual). Gráficos SVG customizados ou com biblioteca leve (ex: Recharts) com paleta dourada e neutra.
+- Botão "Exportar Relatório CSV": Constrói e baixa diretamente no navegador o arquivo CSV contendo os atendimentos e valores consolidados sem sobrecarregar o backend.
+
+
+2. CONTROLE DE ESTOQUE SIMPLIFICADO:
+- Listagem em grid compacto com alerta visual destacado em amarelo/dourado para itens em nível crítico.
+- Botão de ajuste rápido (+ / -) de produtos com registro automático da movimentação.
+
+
+3. PROGRAMA DE FIDELIDADE E AVALIAÇÃO DO CLIENTE:
+- No portal do cliente: Visualização de Cartão Fidelidade Digital interativo no formato de carimbos dourados (ex: 5 atendimentos = 1 benefício preenchido).
+- Modal pós-atendimento: Disparado quando o atendimento for marcado como "completed", permitindo avaliação com estrelas (1 a 5) e depoimento opcional.
+
+
+4. CENTRAL DE PRIVACIDADE E BACKUP:
+- Na área do cliente: Aba "Privacidade e Meus Dados", permitindo a visualização dos consentimentos aceitos, download em formato JSON/CSV e solicitação de anonimização de cadastro.
+- No painel da proprietária: Botão de salvaguarda de dados para download seguro de backup das tabelas operacionais em formato JSON.
+Checklist de Validação da Etapa 5
+* Atendimento marcado como completed adiciona ponto de fidelidade no cartão digital da cliente.
+* Exportação de dados do titular da conta gera arquivo estruturado em conformidade com as diretrizes da LGPD.
+* Itens com quantidade menor que o estoque mínimo exibem aviso no painel de controle.
+* Auditoria final confirma inexistência de vazamento de memória ou quebra do padrão sem rolagem global.
+6. CHECKLIST FINAL DE PRODUÇÃO E SEGURANÇA (ANTES DE LANÇAR)
+Item de Verificação
+	Método de Teste / Evidência Esperada
+	Status Obrigatório
+	Custo Zero Absoluto
+	Verificação das contas Supabase (Plano Free sem addons), Vercel (Hobby sem cartão de crédito cadastrado) e repositório GitHub sem Actions ativas.
+	Concluído / Gratuito
+	Zero Segredos no Código
+	Inspeção manual e via varredura no código-fonte e bundle compilado (dist/). Nenhuma chave com o sufixo SERVICE_ROLE ou senhas de app presentes.
+	Aprovado / Seguro
+	RLS Homologado
+	Execução de consultas SQL simulando perfil anon, client e admin. Tentativas de leitura de dados restritos ou alteração de role retornam permissão negada.
+	100% Protegido
+	Gmail SMTP Operante
+	Submissão real de cadastro, redefinição de senha, convite de admin e código 2FA. E-mails chegam na caixa de entrada em menos de 30 segundos sem cair em spam.
+	Validado / Estável
+	Invisibilidade do Admin
+	Verificação de indexação da rota oculta via robots meta tag e varredura do bundle público certificando ausência de referências a URLs administrativas.
+	Oculto e Seguro
+	Botões WhatsApp (wa.me)
+	Teste de envio de mensagens dos 4 fluxos (novo, cancelamento no prazo, reagendamento e fila de perda de prazo) em aparelhos iOS e Android físicos.
+	Formatado e Pronto
+	Layout Sem Rolagem Global
+	Teste responsivo nas resoluções 390x844 (Mobile PWA instalado) e 1440x900 (Desktop). Toda a navegação principal é executada sem scroll na página (100dvh).
+	Rigoroso / Aprovado
+	Isolamento de Listas
+	Verificação de que apenas elementos com listas de alta densidade (extrato, clientes e catálogo) geram scroll interno preservando cabeçalhos e menus fixos.
+	Conforme Especificação
+	
+
+7. CHECKLIST DE MENSAGENS PRONTAS EXTRAS (WHATSAPP BUSINESS — ATRASOS, RENOVAÇÃO E AGENDAMENTO MANUAL)
+Esta seção complementa a Seção 3 com todas as mensagens prontas adicionais utilizadas nos fluxos de tolerância de atrasos, agendamento suspenso, solicitação de renovação, decisões do administrador e agendamentos manuais (pré-cadastrados e cadastrados). Todos os botões utilizam o serviço centralizado whatsappService.ts lendo dinamicamente o número salvo em business_settings.phone_whatsapp e os minutos em business_settings.late_tolerance_minutes.
+7.1 Mensagens Prontas por Cenário
+Mensagem Extra 1 — Cliente solicita renovação de agendamento suspenso (Cliente -> Admin)
+* Quando aparece: Após o agendamento entrar automaticamente em status suspended (tolerância de atraso excedida) e o cliente clicar em "Solicitar Renovação do Agendamento" (request_suspended_renewal).
+* Texto pronto (wa.me):
+
+
+Olá, Mariane! Meu agendamento entrou como *suspenso por atraso* (após a tolerância de {tolerancia_minutos} minutos) e acabei de enviar uma *solicitação de renovação* pelo portal:
+
+
+• *Cliente:* {nome_cliente}
+• *Serviço:* {nome_servico}
+• *Horário original:* {data_original} às {horario_original}
+• *Código:* #{codigo_curto}
+• *Observação:* {observacao_cliente}
+
+
+Fico no aguardo da sua confirmação se será possível reagendar com atraso ou se devo fazer um novo agendamento.
+Mensagem Extra 2 — Administrador aprova e reagenda com atraso (Admin -> Cliente)
+* Quando aparece: Na fila "Solicitações de Renovação" do painel administrativo, quando o administrador clica em "Reagendar com Atraso" (admin_decide_renewal com decisão reschedule_late).
+* Texto pronto (wa.me):
+
+
+Olá, {nome_cliente}! Recebi sua solicitação de renovação e consegui *reagendar o seu atendimento com atraso* no sistema:
+
+
+• *Serviço:* {nome_servico}
+• *Horário anterior (suspenso):* {data_anterior} às {horario_anterior}
+• *Novo horário confirmado:* {nova_data} ({novo_periodo}) às {novo_horario}
+• *Valor previsto:* R$ {valor}
+• *Código do agendamento:* #{novo_codigo}
+
+
+⚠️ *Lembrete de atraso:* nossa tolerância é de *{tolerancia_minutos} minutos*. Após esse tempo, o sistema suspende o horário automaticamente.
+
+
+Te espero no novo horário! ✨
+Mensagem Extra 3 — Administrador pede para o cliente fazer um novo agendamento (Admin -> Cliente)
+* Quando aparece: Na fila "Solicitações de Renovação", quando o administrador clica em "Pedir Novo Agendamento" (admin_decide_renewal com decisão require_new_booking).
+* Texto pronto (wa.me):
+
+
+Olá, {nome_cliente}! Recebi sua solicitação referente ao agendamento *#{codigo_curto}* ({nome_servico} — {data_original} às {horario_original}), que foi *suspenso por ultrapassar a tolerância de {tolerancia_minutos} minutos*.
+
+
+No momento não conseguimos encaixar o atendimento com atraso na grade de hoje, mas você já pode escolher um *novo horário disponível* diretamente pelo nosso portal:
+
+
+🔗 *Fazer novo agendamento:* {link_portal}
+
+
+📌 *Importante:* assim que você confirmar o novo horário no sistema, o agendamento suspenso anterior será *cancelado automaticamente*.
+
+
+Qualquer dúvida, estou à disposição! ✨
+Mensagem Extra 4 — Cliente faz novo agendamento substituindo um suspenso (Cliente -> Admin)
+* Quando aparece: Quando o cliente com agendamento suspenso conclui um novo agendamento pelo portal (client_book_replacing_suspended), que cancela automaticamente o suspenso (cancelled_after_suspension).
+* Texto pronto (wa.me):
+
+
+Olá, Mariane! Fiz um *novo agendamento* pelo portal para substituir meu horário anterior que estava suspenso:
+
+
+• *Cliente:* {nome_cliente}
+• *Agendamento suspenso (cancelado automaticamente):* #{codigo_suspenso} — {data_anterior} às {horario_anterior}
+• *Novo Agendamento:*
+  - *Serviço:* {nome_servico}
+  - *Nova Data:* {nova_data} ({novo_periodo}) às {novo_horario}
+  - *Valor previsto:* R$ {valor}
+  - *Novo Código:* #{novo_codigo}
+
+
+Obrigada!
+Mensagem Extra 5 — Agendamento manual pelo Admin para Cliente Pré-cadastrado (Admin -> Cliente)
+* Quando aparece: Quando o administrador agenda para um cliente com pré-cadastro (apenas Primeiro Nome + Telefone), após gerar o link único de uso exclusivo (/api/pre-registration/create-token).
+* Texto pronto (wa.me):
+
+
+Olá, {primeiro_nome}! Seu agendamento no estúdio *Mariane Quintiliano — Nail Designer* foi confirmado com sucesso:
+
+
+• *Serviço:* {nome_servico}
+• *Data:* {data_formatada}
+• *Período / Horário:* {periodo} às {horario_inicio}
+• *Valor previsto:* R$ {valor}
+• *Código da reserva:* #{codigo_curto}
+
+
+⚠️ *Regra de atraso tolerado:* aguardamos até *{tolerancia_minutos} minutos* de tolerância. Após esse prazo, o sistema coloca o agendamento como *suspenso* automaticamente.
+
+
+✨ *Conclua seu cadastro no portal:*
+Acesse seu link exclusivo abaixo para preencher seus dados, criar sua senha, confirmar seu e-mail e acompanhar seus agendamentos:
+🔗 {link_unico_cadastro}
+
+
+*(Este link é pessoal, de uso único e fica indisponível automaticamente após a conclusão do cadastro.)*
+Mensagem Extra 6 — Agendamento manual pelo Admin para Cliente Já Cadastrado (Admin -> Cliente)
+* Quando aparece: Quando um cliente já cadastrado solicita agendamento pelo WhatsApp e o administrador registra a reserva pelo painel (admin_create_appointment com p_client_id).
+* Texto pronto (wa.me):
+
+
+Olá, {nome_cliente}! Conforme combinamos, já registrei o seu agendamento no nosso sistema:
+
+
+• *Serviço:* {nome_servico}
+• *Data:* {data_formatada}
+• *Período / Horário:* {periodo} às {horario_inicio}
+• *Valor previsto:* R$ {valor}
+• *Código da reserva:* #{codigo_curto}
+
+
+⚠️ *Regra de atraso tolerado:* nossa tolerância é de *{tolerancia_minutos} minutos*. Passando desse limite, o sistema suspende o horário automaticamente.
+
+
+Você já pode consultar todos os detalhes na aba *Meus Agendamentos* pelo aplicativo/portal. Te espero! ✨
+7.2 Tabela Checklist de Conferência das Mensagens Extras
+Cenário
+	Direção do Envio
+	Gatilho no Sistema (RPC / API)
+	Variáveis Obrigatórias
+	Status de Conferência
+	Solicitação de renovação de suspenso
+	Cliente -> Admin
+	request_suspended_renewal
+	Nome, serviço, horário original, código, tolerância, observação
+	[ ] Testado em Android e iOS
+	Aprovação com reagendamento em atraso
+	Admin -> Cliente
+	admin_decide_renewal (reschedule_late)
+	Nome, serviço, horário suspenso, novo horário, valor, código, tolerância
+	[ ] Testado em Android e iOS
+	Pedido de novo agendamento pelo admin
+	Admin -> Cliente
+	admin_decide_renewal (require_new_booking)
+	Nome, código, serviço, horário original, tolerância, link do portal
+	[ ] Testado em Android e iOS
+	Novo agendamento cancelando suspenso
+	Cliente -> Admin
+	client_book_replacing_suspended
+	Nome, código suspenso, novo serviço/data/horário, valor, novo código
+	[ ] Testado em Android e iOS
+	Agendamento manual (Pré-cadastro)
+	Admin -> Cliente
+	admin_create_appointment + /api/pre-registration/create-token
+	Primeiro nome, serviço, data/hora, valor, código, tolerância, link único
+	[ ] Testado (e link bloqueado após uso)
+	Agendamento manual (Cliente cadastrado)
+	Admin -> Cliente
+	admin_create_appointment (p_client_id)
+	Nome, serviço, data/hora, valor, código, tolerância
+	[ ] Testado em Android e iOS

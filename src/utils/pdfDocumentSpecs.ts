@@ -51,6 +51,28 @@ import {
   type PreRegisteredClientRecord,
 } from './scheduling.ts';
 
+import type {
+  PdfChartRowSection,
+  PdfChartSection,
+  PdfDonutSlice,
+  PdfHorizontalBarItem,
+} from './pdfChartTypes.ts';
+
+export type {
+  PdfChartRowSection,
+  PdfChartSection,
+  PdfChartSpec,
+  PdfChartTone,
+  PdfDonutChartSpec,
+  PdfDonutSlice,
+  PdfGroupedBarLineChartSpec,
+  PdfGroupedBarLinePoint,
+  PdfHorizontalBarChartSpec,
+  PdfHorizontalBarItem,
+  PdfProgressCompareChartSpec,
+  PdfProgressCompareItem,
+} from './pdfChartTypes.ts';
+
 export type PdfTone = 'gold' | 'dark' | 'emerald' | 'amber' | 'red';
 
 export interface PdfKpiItem {
@@ -93,7 +115,9 @@ export interface PdfInsightsSection {
 export type PdfSectionSpec =
   | PdfTableSection
   | PdfKeyValueSection
-  | PdfInsightsSection;
+  | PdfInsightsSection
+  | PdfChartSection
+  | PdfChartRowSection;
 
 export interface StudioPdfDocumentSpec {
   readonly filename: string;
@@ -259,6 +283,75 @@ export function buildAgendaSchedulePdfSpec(
     return cmp !== 0 ? cmp : a.startTime.localeCompare(b.startTime);
   });
 
+  const statusTotal = Math.max(1, appointments.length);
+  const cancelled = appointments.filter(
+    (a) => a.status === 'cancelled' || a.status === 'no_show',
+  ).length;
+  const otherStatus = Math.max(
+    0,
+    appointments.length - confirmed - pending - completed - cancelled,
+  );
+  const agendaStatusSlices: PdfDonutSlice[] = [
+    {
+      label: 'Confirmados',
+      value: confirmed,
+      formattedValue: String(confirmed),
+      sharePct: Math.round((confirmed / statusTotal) * 100),
+      tone: 'emerald',
+    },
+    {
+      label: 'Concluídos',
+      value: completed,
+      formattedValue: String(completed),
+      sharePct: Math.round((completed / statusTotal) * 100),
+      tone: 'gold',
+    },
+    {
+      label: 'Pendentes',
+      value: pending,
+      formattedValue: String(pending),
+      sharePct: Math.round((pending / statusTotal) * 100),
+      tone: 'amber',
+    },
+    {
+      label: 'Cancelados / Faltas',
+      value: cancelled,
+      formattedValue: String(cancelled),
+      sharePct: Math.round((cancelled / statusTotal) * 100),
+      tone: 'red',
+    },
+    ...(otherStatus > 0
+      ? [
+          {
+            label: 'Outros',
+            value: otherStatus,
+            formattedValue: String(otherStatus),
+            sharePct: Math.round((otherStatus / statusTotal) * 100),
+            tone: 'slate' as const,
+          },
+        ]
+      : []),
+  ];
+
+  const serviceCountMap = new Map<string, { count: number; total: number }>();
+  for (const apt of appointments) {
+    const key = safeText(apt.serviceName, 'Serviço');
+    const prev = serviceCountMap.get(key) ?? { count: 0, total: 0 };
+    prev.count += 1;
+    prev.total = roundMoney(prev.total + (Number(apt.price) || 0));
+    serviceCountMap.set(key, prev);
+  }
+  const topAgendaServices: PdfHorizontalBarItem[] = Array.from(serviceCountMap.entries())
+    .sort((a, b) => b[1].count - a[1].count || b[1].total - a[1].total)
+    .slice(0, 6)
+    .map(([name, info]) => ({
+      label: name,
+      value: info.count,
+      formattedValue: `${info.count}x`,
+      helper: formatPriceBRL(info.total),
+      tone: 'gold',
+    }));
+
   return {
     filename: `agenda-atendimentos-${todayIso}.pdf`,
     categoryBadge: 'GESTÃO DE AGENDA',
@@ -294,6 +387,26 @@ export function buildAgendaSchedulePdfSpec(
       },
     ],
     sections: [
+      {
+        kind: 'chartRow',
+        heightMm: 56,
+        charts: [
+          {
+            chartType: 'donut',
+            title: 'Distribuição por Status',
+            subtitle: 'Proporção operacional dos agendamentos listados',
+            centerLabel: 'Agenda',
+            centerValue: `${appointments.length} itens`,
+            slices: agendaStatusSlices,
+          },
+          {
+            chartType: 'horizontalBar',
+            title: 'Serviços Mais Agendados',
+            subtitle: 'Volume de reservas e faturamento previsto por serviço',
+            items: topAgendaServices,
+          },
+        ],
+      },
       {
         kind: 'table',
         title: 'Grade Detalhada de Atendimentos',
@@ -353,6 +466,42 @@ export function buildCrmDirectoryPdfSpec(
     clients.reduce((acc, c) => acc + (Number(c.totalPending) || 0), 0),
   );
 
+  const inactiveCount = Math.max(0, clients.length - activeCount);
+  const crmBaseTotal = Math.max(1, clients.length + preRegistered.length);
+  const crmBaseSlices: PdfDonutSlice[] = [
+    {
+      label: 'Clientes Ativas',
+      value: activeCount,
+      formattedValue: String(activeCount),
+      sharePct: Math.round((activeCount / crmBaseTotal) * 100),
+      tone: 'emerald',
+    },
+    {
+      label: 'Clientes Inativas',
+      value: inactiveCount,
+      formattedValue: String(inactiveCount),
+      sharePct: Math.round((inactiveCount / crmBaseTotal) * 100),
+      tone: 'slate',
+    },
+    {
+      label: 'Pré-Cadastros',
+      value: preRegistered.length,
+      formattedValue: String(preRegistered.length),
+      sharePct: Math.round((preRegistered.length / crmBaseTotal) * 100),
+      tone: 'amber',
+    },
+  ];
+  const topClientsBars: PdfHorizontalBarItem[] = [...clients]
+    .sort((a, b) => (Number(b.totalSpent) || 0) - (Number(a.totalSpent) || 0))
+    .slice(0, 6)
+    .map((c) => ({
+      label: safeText(c.fullName),
+      value: Number(c.totalSpent) || 0,
+      formattedValue: formatPriceBRL(c.totalSpent),
+      helper: `${c.completedAppointments} atend.`,
+      tone: 'gold',
+    }));
+
   return {
     filename: `crm-clientes-${todayIso}.pdf`,
     categoryBadge: 'CRM DE CLIENTES',
@@ -365,7 +514,7 @@ export function buildCrmDirectoryPdfSpec(
       {
         label: 'Clientes Cadastradas',
         value: String(clients.length),
-        helper: `${activeCount} ativas · ${clients.length - activeCount} inativas`,
+        helper: `${activeCount} ativas · ${inactiveCount} inativas`,
         tone: 'dark',
       },
       {
@@ -388,6 +537,26 @@ export function buildCrmDirectoryPdfSpec(
       },
     ],
     sections: [
+      {
+        kind: 'chartRow',
+        heightMm: 56,
+        charts: [
+          {
+            chartType: 'donut',
+            title: 'Composição da Carteira',
+            subtitle: 'Relação entre clientes ativas, inativas e pré-cadastros',
+            centerLabel: 'Base',
+            centerValue: `${clients.length + preRegistered.length} perfis`,
+            slices: crmBaseSlices,
+          },
+          {
+            chartType: 'horizontalBar',
+            title: 'Maiores Clientes por Investimento (LTV)',
+            subtitle: 'Ranking das clientes com maior faturamento acumulado',
+            items: topClientsBars,
+          },
+        ],
+      },
       {
         kind: 'table',
         title: 'Clientes com Cadastro Completo',
@@ -666,6 +835,75 @@ export function buildCashFlowLedgerPdfSpec(
       ? params.overallSummary
       : params.dailySummary;
 
+  const methodsTotal = roundMoney(
+    params.paymentBreakdown.pix +
+      params.paymentBreakdown.cash +
+      params.paymentBreakdown.card,
+  );
+  const methodsBase = methodsTotal > 0 ? methodsTotal : 1;
+  const cashMethodSlices: PdfDonutSlice[] = [
+    {
+      label: 'Pix',
+      value: params.paymentBreakdown.pix,
+      formattedValue: formatPriceBRL(params.paymentBreakdown.pix),
+      sharePct: Math.round((params.paymentBreakdown.pix / methodsBase) * 100),
+      tone: 'gold',
+    },
+    {
+      label: 'Cartão',
+      value: params.paymentBreakdown.card,
+      formattedValue: formatPriceBRL(params.paymentBreakdown.card),
+      sharePct: Math.round((params.paymentBreakdown.card / methodsBase) * 100),
+      tone: 'charcoal',
+    },
+    {
+      label: 'Dinheiro',
+      value: params.paymentBreakdown.cash,
+      formattedValue: formatPriceBRL(params.paymentBreakdown.cash),
+      sharePct: Math.round((params.paymentBreakdown.cash / methodsBase) * 100),
+      tone: 'emerald',
+    },
+  ];
+  const cashOverviewBars: PdfHorizontalBarItem[] = [
+    {
+      label: 'Entradas Totais',
+      value: activeSummary.totalIncome,
+      formattedValue: formatPriceBRL(activeSummary.totalIncome),
+      tone: 'emerald',
+    },
+    {
+      label: 'Saídas / Despesas',
+      value: activeSummary.totalExpense,
+      formattedValue: formatPriceBRL(activeSummary.totalExpense),
+      tone: 'red',
+    },
+    {
+      label: 'Saldo em Caixa',
+      value: Math.max(0, activeSummary.balance),
+      formattedValue: formatPriceBRL(activeSummary.balance),
+      tone: 'gold',
+    },
+    {
+      label: 'A Receber (Pendente)',
+      value: activeSummary.pendingTotal,
+      formattedValue: formatPriceBRL(activeSummary.pendingTotal),
+      tone: 'amber',
+    },
+    ...(params.forecastSummary
+      ? [
+          {
+            label: 'Receita Prevista (Agenda)',
+            value: params.forecastSummary.forecastRevenue,
+            formattedValue: formatPriceBRL(params.forecastSummary.forecastRevenue),
+            helper: params.forecastSummary.lastAppointmentDate
+              ? `Até ${formatDateBR(params.forecastSummary.lastAppointmentDate)}`
+              : undefined,
+            tone: 'slate' as const,
+          },
+        ]
+      : []),
+  ];
+
   return {
     filename: `livro-caixa-${params.selectedDate}.pdf`,
     categoryBadge: 'LIVRO CAIXA CONTÁBIL',
@@ -704,6 +942,26 @@ export function buildCashFlowLedgerPdfSpec(
       },
     ],
     sections: [
+      {
+        kind: 'chartRow',
+        heightMm: 56,
+        charts: [
+          {
+            chartType: 'donut',
+            title: 'Recebimentos por Meio de Pagamento',
+            subtitle: 'Participação de Pix, Cartão e Dinheiro',
+            centerLabel: 'Recebido',
+            centerValue: formatPriceBRL(methodsTotal),
+            slices: cashMethodSlices,
+          },
+          {
+            chartType: 'horizontalBar',
+            title: 'Comparativo Financeiro do Caixa',
+            subtitle: 'Entradas, saídas, saldo líquido, pendências e previsão',
+            items: cashOverviewBars,
+          },
+        ],
+      },
       {
         kind: 'keyValue',
         title: `Conciliação por Forma de Pagamento (${
@@ -852,6 +1110,60 @@ export function buildConsolidatedReportPdfSpec(
         tone: 'gold',
       },
       {
+        kind: 'chart',
+        heightMm: 62,
+        chart: {
+          chartType: 'groupedBarLine',
+          title: `Evolução Financeira — ${report.periodLabel}`,
+          subtitle: 'Comparativo de Receita Bruta, Despesas e tendência do Saldo Líquido por faixa',
+          seriesALabel: 'Receita',
+          seriesATone: 'gold',
+          seriesBLabel: 'Despesa',
+          seriesBTone: 'red',
+          lineLabel: 'Saldo Líquido',
+          lineTone: 'emerald',
+          valueFormat: 'currency',
+          points: report.buckets.map((b) => ({
+            label: b.label,
+            valueA: b.revenue,
+            valueB: b.expense,
+            lineValue: Math.max(0, b.net),
+          })),
+        },
+      },
+      {
+        kind: 'chartRow',
+        heightMm: 56,
+        charts: [
+          {
+            chartType: 'donut',
+            title: 'Recebimentos por Meio de Pagamento',
+            subtitle: 'Participação percentual de cada forma de pagamento',
+            centerLabel: 'Recebido',
+            centerValue: formatPriceBRL(report.totalPaymentsRevenue),
+            slices: report.paymentMethods.map((m, idx) => ({
+              label: m.label,
+              value: m.total,
+              formattedValue: formatPriceBRL(m.total),
+              sharePct: m.sharePct,
+              tone: idx === 0 ? 'gold' : idx === 1 ? 'charcoal' : 'emerald',
+            })),
+          },
+          {
+            chartType: 'horizontalBar',
+            title: 'Serviços de Maior Faturamento',
+            subtitle: 'Ranking dos procedimentos líderes em receita no período',
+            items: report.topServices.slice(0, 6).map((s) => ({
+              label: s.serviceName,
+              value: s.revenue,
+              formattedValue: formatPriceBRL(s.revenue),
+              helper: `${s.count}x · ${s.sharePct}%`,
+              tone: 'gold',
+            })),
+          },
+        ],
+      },
+      {
         kind: 'table',
         title: 'Evolução Financeira por Faixa do Período',
         columns: ['Faixa', 'Intervalo', 'Atendimentos', 'Receita', 'Despesa', 'Saldo Líquido'],
@@ -967,6 +1279,49 @@ export function buildInventoryPdfSpec(
     );
   }
 
+  const stockTotalItems = Math.max(1, summary.totalItems);
+  const inventoryHealthSlices: PdfDonutSlice[] = [
+    {
+      label: 'Saudável',
+      value: summary.okCount,
+      formattedValue: `${summary.okCount} itens`,
+      sharePct: Math.round((summary.okCount / stockTotalItems) * 100),
+      tone: 'emerald',
+    },
+    {
+      label: 'Atenção',
+      value: summary.lowCount,
+      formattedValue: `${summary.lowCount} itens`,
+      sharePct: Math.round((summary.lowCount / stockTotalItems) * 100),
+      tone: 'amber',
+    },
+    {
+      label: 'Crítico',
+      value: summary.criticalCount,
+      formattedValue: `${summary.criticalCount} itens`,
+      sharePct: Math.round((summary.criticalCount / stockTotalItems) * 100),
+      tone: 'red',
+    },
+  ];
+  const categoryValueMap = new Map<string, { value: number; units: number }>();
+  for (const item of items) {
+    const cat = safeText(item.category, 'Geral');
+    const prev = categoryValueMap.get(cat) ?? { value: 0, units: 0 };
+    prev.value = roundMoney(prev.value + (Number(item.quantity) || 0) * (Number(item.unitCost) || 0));
+    prev.units += Number(item.quantity) || 0;
+    categoryValueMap.set(cat, prev);
+  }
+  const inventoryCategoryBars: PdfHorizontalBarItem[] = Array.from(categoryValueMap.entries())
+    .sort((a, b) => b[1].value - a[1].value)
+    .slice(0, 6)
+    .map(([cat, info]) => ({
+      label: cat,
+      value: info.value,
+      formattedValue: formatPriceBRL(info.value),
+      helper: `${info.units} un.`,
+      tone: 'gold',
+    }));
+
   return {
     filename: `estoque-estudio-${todayIso}.pdf`,
     categoryBadge: 'CONTROLE DE ESTOQUE',
@@ -1007,6 +1362,26 @@ export function buildInventoryPdfSpec(
         title: 'Diagnóstico de Reposição',
         bullets: insights,
         tone: summary.criticalCount > 0 ? 'amber' : 'gold',
+      },
+      {
+        kind: 'chartRow',
+        heightMm: 56,
+        charts: [
+          {
+            chartType: 'donut',
+            title: 'Saúde do Inventário',
+            subtitle: 'Distribuição dos produtos por faixa de reposição',
+            centerLabel: 'Itens',
+            centerValue: String(summary.totalItems),
+            slices: inventoryHealthSlices,
+          },
+          {
+            chartType: 'horizontalBar',
+            title: 'Capital Alocado por Categoria',
+            subtitle: 'Valor financeiro em estoque por grupo de insumos',
+            items: inventoryCategoryBars,
+          },
+        ],
       },
       ...(criticalItems.length > 0
         ? [
@@ -1115,6 +1490,25 @@ export function buildArchivesListPdfSpec(
     items.reduce((acc, item) => acc + (Number(item.amount) || 0), 0),
   );
 
+  const archiveCatMap = new Map<string, { count: number; amount: number }>();
+  for (const item of items) {
+    const meta = getArchiveCategoryMeta(item.category);
+    const prev = archiveCatMap.get(meta.shortLabel) ?? { count: 0, amount: 0 };
+    prev.count += 1;
+    prev.amount = roundMoney(prev.amount + (Number(item.amount) || 0));
+    archiveCatMap.set(meta.shortLabel, prev);
+  }
+  const archiveBars: PdfHorizontalBarItem[] = Array.from(archiveCatMap.entries())
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 7)
+    .map(([label, info]) => ({
+      label,
+      value: info.count,
+      formattedValue: `${info.count} reg.`,
+      helper: info.amount > 0 ? formatPriceBRL(info.amount) : undefined,
+      tone: 'gold',
+    }));
+
   return {
     filename: `arquivos-sistema-${todayIso}.pdf`,
     categoryBadge: 'ARQUIVOS & AUDITORIA',
@@ -1138,6 +1532,16 @@ export function buildArchivesListPdfSpec(
       },
     ],
     sections: [
+      {
+        kind: 'chart',
+        heightMm: 54,
+        chart: {
+          chartType: 'horizontalBar',
+          title: 'Distribuição dos Arquivos por Categoria',
+          subtitle: 'Volume de registros históricos e valores associados',
+          items: archiveBars,
+        },
+      },
       {
         kind: 'table',
         title: 'Histórico Consolidado de Arquivos',

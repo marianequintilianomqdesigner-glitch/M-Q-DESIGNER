@@ -1,25 +1,42 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   BellRing,
   CalendarCheck,
   CheckCircle2,
   DatabaseBackup,
+  Download,
+  Eye,
+  EyeOff,
   FileText,
+  KeyRound,
+  Loader2,
   Lock,
   LogOut,
+  MessageCircle,
+  Pencil,
   ShieldCheck,
   Trash2,
   User,
   Users,
+  X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
+import { bootstrapSupabaseClient } from '../../lib/supabase';
 import { deleteMyAccount } from '../../services/archivesService';
 import {
   fetchClientPrivacyData,
   fetchOwnerOperationalBackup,
 } from '../../services/loyaltyPrivacyService';
+import {
+  fetchMyWhatsappVerificationStatus,
+  subscribeWhatsappVerificationsChanged,
+} from '../../services/whatsappVerificationService';
+import {
+  getAccountInitials,
+  resolveAccountDisplayName,
+} from '../../utils/accountDisplay';
 import type { ClientPrivacyExportPayload } from '../../utils/loyaltyPrivacy';
 import {
   buildClientLgpdPdfSpec,
@@ -27,13 +44,21 @@ import {
 } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
-import { maskCpfDisplay, maskPhoneDisplay } from '../../utils/validators';
+import { toast } from '../../utils/toastBus';
+import {
+  formatPhone,
+  maskCpfDisplay,
+  maskPhoneDisplay,
+} from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
-  TermsModal,
   type ActiveTermsVersion,
 } from '../auth/TermsModal';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import {
+  LegalDocumentsModal,
+  type LegalDocumentTab,
+} from '../legal/LegalDocumentsModal';
 
 interface AccountProfileViewProps {
   readonly user: AuthenticatedUserSummary;
@@ -79,8 +104,40 @@ export function AccountProfileView({
 }: AccountProfileViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
-  const [termsModalOpen, setTermsModalOpen] = useState(false);
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
   const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
+
+  // Estado local espelhado para refletir edições de perfil imediatamente sem reload
+  const [localFullName, setLocalFullName] = useState(user.fullName);
+  const [localPhone, setLocalPhone] = useState(user.phone ?? '');
+
+  useEffect(() => {
+    setLocalFullName(user.fullName);
+    setLocalPhone(user.phone ?? '');
+  }, [user.fullName, user.phone]);
+
+  // Status de verificação do WhatsApp (somente para clientes)
+  const [whatsappVerified, setWhatsappVerified] = useState<boolean | null>(
+    null,
+  );
+  const [whatsappRequiresVerification, setWhatsappRequiresVerification] =
+    useState(false);
+
+  // Modal Editar Perfil (Cliente)
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [editNameInput, setEditNameInput] = useState('');
+  const [editPhoneInput, setEditPhoneInput] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Modal Alterar Senha (Cliente)
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  // Modal Exclusão de Conta LGPD (2 etapas)
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [deleteReason, setDeleteReason] = useState('');
@@ -94,6 +151,7 @@ export function AccountProfileView({
   const [privacyData, setPrivacyData] =
     useState<ClientPrivacyExportPayload | null>(null);
   const [privacyLoading, setPrivacyLoading] = useState(false);
+  const [downloadingLgpdPdf, setDownloadingLgpdPdf] = useState(false);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -111,6 +169,47 @@ export function AccountProfileView({
   const showPrivacyTab = !isStaff || isOwner;
   const roleLabel = formatRoleLabel(user.role);
 
+  // Resolve SEMPRE o nome real (nunca exibe e-mail cortado como título principal)
+  const displayName = resolveAccountDisplayName(
+    localFullName,
+    user.email,
+    user.role,
+  );
+  const displayInitials = getAccountInitials(displayName);
+  const effectivePhone = localPhone || user.phone || '';
+
+  const openLegalDoc = (tab: LegalDocumentTab) => {
+    setLegalModalTab(tab);
+    setLegalModalOpen(true);
+  };
+
+  // Carrega status real do WhatsApp Verificado para clientes
+  useEffect(() => {
+    if (isStaff) return;
+    let active = true;
+
+    const loadWhatsappStatus = async () => {
+      try {
+        const status = await fetchMyWhatsappVerificationStatus();
+        if (!active || !status) return;
+        setWhatsappVerified(status.whatsappVerified);
+        setWhatsappRequiresVerification(status.requiresVerification);
+      } catch {
+        // Falha silenciosa: mantém UI limpa sem travar a tela de conta
+      }
+    };
+
+    void loadWhatsappStatus();
+    const unsub = subscribeWhatsappVerificationsChanged(() => {
+      void loadWhatsappStatus();
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isStaff, user.id]);
+
   useEffect(() => {
     if (activeTab !== 'privacy' || isStaff) return;
     let active = true;
@@ -118,10 +217,13 @@ export function AccountProfileView({
       setPrivacyLoading(true);
       setPrivacyError(null);
       try {
-        const res = await fetchClientPrivacyData(user, {
-          version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
-          title: 'Termos de Uso e Política de Privacidade LGPD',
-        });
+        const res = await fetchClientPrivacyData(
+          { ...user, fullName: displayName, phone: effectivePhone },
+          {
+            version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
+            title: 'Termos de Uso e Política de Privacidade LGPD',
+          },
+        );
         if (active) setPrivacyData(res);
       } catch (err) {
         if (active) {
@@ -139,31 +241,38 @@ export function AccountProfileView({
     return () => {
       active = false;
     };
-  }, [activeTab, isStaff, user, terms?.version]);
+  }, [activeTab, isStaff, user, displayName, effectivePhone, terms?.version]);
 
   const handleDownloadClientDataPdf = async () => {
+    setDownloadingLgpdPdf(true);
     setPrivacyError(null);
     setPrivacyNotice(null);
     try {
       const payload =
         privacyData ??
-        (await fetchClientPrivacyData(user, {
-          version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
-          title: 'Termos de Uso e Política de Privacidade LGPD',
-        }));
+        (await fetchClientPrivacyData(
+          { ...user, fullName: displayName, phone: effectivePhone },
+          {
+            version: terms?.version ?? FALLBACK_LGPD_TERMS.version,
+            title: 'Termos de Uso e Política de Privacidade LGPD',
+          },
+        ));
       setPrivacyData(payload);
 
       const spec = buildClientLgpdPdfSpec(payload);
       const result = downloadStudioPdf(spec);
-      setPrivacyNotice(
-        `Dossiê LGPD com seus dados pessoais, consentimentos e histórico baixado em PDF (${result.filename}).`,
-      );
+      const msg = `Dossiê LGPD com seus dados pessoais, consentimentos e histórico baixado em PDF (${result.filename}).`;
+      setPrivacyNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setPrivacyError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o PDF dos seus dados agora.',
-      );
+          : 'Não foi possível gerar o PDF dos seus dados agora.';
+      setPrivacyError(msg);
+      toast.error(msg);
+    } finally {
+      setDownloadingLgpdPdf(false);
     }
   };
 
@@ -173,7 +282,10 @@ export function AccountProfileView({
     setPrivacyError(null);
     setPrivacyNotice(null);
     try {
-      const backup = await fetchOwnerOperationalBackup(user, adminSessionToken);
+      const backup = await fetchOwnerOperationalBackup(
+        { ...user, fullName: displayName, phone: effectivePhone },
+        adminSessionToken,
+      );
       const spec = buildOwnerBackupPdfSpec(backup);
       const result = downloadStudioPdf(spec);
       const totalRecords = Object.values(backup.tableCounts).reduce(
@@ -184,18 +296,145 @@ export function AccountProfileView({
         exportedAt: backup.exportedAt,
         totalRecords,
       });
-      setPrivacyNotice(
-        `Salvaguarda concluída (${totalRecords} registros operacionais emitidos em PDF: ${result.filename}).`,
-      );
+      const msg = `Salvaguarda concluída (${totalRecords} registros operacionais emitidos em PDF: ${result.filename}).`;
+      setPrivacyNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setPrivacyError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Não foi possível gerar o PDF de salvaguarda operacional.',
-      );
+          : 'Não foi possível gerar o PDF de salvaguarda operacional.';
+      setPrivacyError(msg);
+      toast.error(msg);
     } finally {
       setBackupBusy(false);
     }
+  };
+
+  const openEditProfileModal = () => {
+    setEditNameInput(displayName);
+    setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
+    setEditProfileOpen(true);
+  };
+
+  const handleSaveProfile = async (event: FormEvent) => {
+    event.preventDefault();
+    const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
+    const phoneDigits = editPhoneInput.replace(/\D/g, '');
+
+    if (cleanedName.length < 3 || cleanedName.includes('@')) {
+      toast.error('Informe seu nome completo válido (sem e-mail).');
+      return;
+    }
+    if (phoneDigits.length > 0 && (phoneDigits.length < 10 || phoneDigits.length > 13)) {
+      toast.error('Informe um telefone/WhatsApp válido com DDD.');
+      return;
+    }
+
+    const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
+
+    setSavingProfile(true);
+    try {
+      const supabase = await bootstrapSupabaseClient();
+      if (supabase) {
+        const { error: profileError } = await supabase
+          .from('profiles')
+          .update({
+            full_name: cleanedName,
+            phone: formattedPhone || undefined,
+          })
+          .eq('id', user.id);
+
+        if (profileError) {
+          toast.error(
+            profileError.message ||
+              'Não foi possível salvar os dados do perfil.',
+          );
+          return;
+        }
+
+        await supabase.auth.updateUser({
+          data: {
+            full_name: cleanedName,
+            phone: formattedPhone || null,
+          },
+        });
+      }
+
+      setLocalFullName(cleanedName);
+      setLocalPhone(formattedPhone);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mq:user-profile-updated', {
+            detail: { fullName: cleanedName, phone: formattedPhone },
+          }),
+        );
+      }
+      setEditProfileOpen(false);
+      toast.success('Dados do perfil atualizados com sucesso.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar as alterações do perfil.',
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const openChangePasswordModal = () => {
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
+    setShowNewPassword(false);
+    setChangePasswordOpen(true);
+  };
+
+  const handleSavePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (newPasswordInput.length < 6) {
+      toast.error('A nova senha precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      toast.error('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const supabase = await bootstrapSupabaseClient();
+      if (supabase) {
+        const { error } = await supabase.auth.updateUser({
+          password: newPasswordInput,
+        });
+        if (error) {
+          toast.error(
+            error.message || 'Não foi possível atualizar sua senha agora.',
+          );
+          return;
+        }
+      }
+
+      setChangePasswordOpen(false);
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      toast.success('Senha atualizada com sucesso.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Falha ao atualizar a senha. Tente novamente.',
+      );
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleOpenWhatsappConfirmation = () => {
+    if (typeof window === 'undefined') return;
+    window.history.pushState(null, '', '/confirmar-whatsapp');
+    window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
   // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil + Supabase Auth.
@@ -235,28 +474,28 @@ export function AccountProfileView({
   return (
     <div
       data-testid="account-profile-view"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="flex min-h-0 w-full max-w-full flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       <div
-        className={`flex min-h-0 flex-1 flex-col items-center overflow-hidden ${
+        className={`flex min-h-0 w-full max-w-full flex-1 flex-col items-center overflow-hidden ${
           isDesktop ? 'px-6 py-5' : 'px-3 py-3'
         }`}
       >
         <div
-          className={`flex min-h-0 w-full flex-1 ${
+          className={`flex min-h-0 w-full max-w-full flex-1 overflow-x-hidden ${
             isDesktop
               ? 'max-w-5xl flex-row gap-5'
               : 'max-w-2xl flex-col gap-3'
           }`}
         >
-          {/* Navegação de abas: barra lateral vertical no desktop, abas compactas sem truncamento no mobile */}
+          {/* Navegação de abas: barra lateral no desktop, grid simétrico (grid-cols-3) no mobile */}
           <div
             role="tablist"
             aria-label="Seções da conta"
             className={
               isDesktop
                 ? 'flex w-64 shrink-0 flex-col gap-1.5 self-start rounded-xl border border-mq-border bg-mq-charcoal p-2.5'
-                : `grid shrink-0 gap-1 rounded-xl border border-mq-border bg-mq-charcoal p-1 ${
+                : `grid w-full max-w-full shrink-0 gap-1.5 rounded-xl border border-mq-border bg-mq-charcoal p-1.5 ${
                     showPrivacyTab ? 'grid-cols-3' : 'grid-cols-2'
                   }`
             }
@@ -266,8 +505,8 @@ export function AccountProfileView({
                 <p className="text-[11px] font-semibold text-mq-gold">
                   {isStaff ? 'Painel Administrativo' : 'Área da Cliente'}
                 </p>
-                <p className="mt-0.5 truncate font-display text-sm font-semibold text-mq-white">
-                  {user.fullName}
+                <p className="mt-0.5 break-words font-display text-sm font-semibold leading-snug text-mq-white">
+                  {displayName}
                 </p>
               </div>
             )}
@@ -278,8 +517,10 @@ export function AccountProfileView({
               aria-selected={activeTab === 'profile'}
               data-testid="account-tab-profile"
               onClick={() => setActiveTab('profile')}
-              className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
-                isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+              className={`flex min-h-[40px] min-w-0 items-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:text-sm ${
+                isDesktop
+                  ? 'justify-start px-3 text-left'
+                  : 'justify-center px-2'
               } ${
                 activeTab === 'profile'
                   ? 'bg-mq-gold text-mq-black'
@@ -291,7 +532,7 @@ export function AccountProfileView({
               ) : (
                 <User size={14} className="shrink-0" aria-hidden="true" />
               )}
-              <span className="whitespace-nowrap">
+              <span className="truncate">
                 {isDesktop ? 'Dados da Conta' : 'Conta'}
               </span>
             </button>
@@ -302,8 +543,10 @@ export function AccountProfileView({
               aria-selected={activeTab === 'notifications'}
               data-testid="account-tab-notifications"
               onClick={() => setActiveTab('notifications')}
-              className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
-                isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+              className={`flex min-h-[40px] min-w-0 items-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:text-sm ${
+                isDesktop
+                  ? 'justify-start px-3 text-left'
+                  : 'justify-center px-2'
               } ${
                 activeTab === 'notifications'
                   ? 'bg-mq-gold text-mq-black'
@@ -311,7 +554,7 @@ export function AccountProfileView({
               }`}
             >
               <BellRing size={14} className="shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">
+              <span className="truncate">
                 {isDesktop ? 'Notificações' : 'Alertas'}
               </span>
             </button>
@@ -323,8 +566,10 @@ export function AccountProfileView({
                 aria-selected={activeTab === 'privacy'}
                 data-testid="account-tab-privacy"
                 onClick={() => setActiveTab('privacy')}
-                className={`flex min-h-[40px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors ${
-                  isDesktop ? 'justify-start text-left' : 'justify-center px-1.5'
+                className={`flex min-h-[40px] min-w-0 items-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:text-sm ${
+                  isDesktop
+                    ? 'justify-start px-3 text-left'
+                    : 'justify-center px-2'
                 } ${
                   activeTab === 'privacy'
                     ? 'bg-mq-gold text-mq-black'
@@ -332,11 +577,15 @@ export function AccountProfileView({
                 }`}
               >
                 {isOwner ? (
-                  <DatabaseBackup size={14} className="shrink-0" aria-hidden="true" />
+                  <DatabaseBackup
+                    size={14}
+                    className="shrink-0"
+                    aria-hidden="true"
+                  />
                 ) : (
                   <Lock size={14} className="shrink-0" aria-hidden="true" />
                 )}
-                <span className="whitespace-nowrap">
+                <span className="truncate">
                   {isDesktop
                     ? isOwner
                       ? 'Backup e LGPD'
@@ -349,7 +598,8 @@ export function AccountProfileView({
             )}
           </div>
 
-          <div className="mq-scroll-isolated min-h-0 min-w-0 flex-1 pr-0.5">
+          {/* Área de rolagem isolada dentro de 100dvh */}
+          <div className="mq-scroll-isolated min-h-0 min-w-0 w-full max-w-full flex-1 overflow-y-auto overflow-x-hidden pb-4">
             {activeTab === 'notifications' ? (
               <DeviceNotificationsCard
                 userId={user.id}
@@ -359,7 +609,7 @@ export function AccountProfileView({
             ) : activeTab === 'privacy' && showPrivacyTab ? (
               <div
                 data-testid="account-privacy-panel"
-                className="space-y-3 pb-2"
+                className="w-full max-w-full space-y-3 overflow-x-hidden"
               >
                 {privacyError && (
                   <div
@@ -381,7 +631,7 @@ export function AccountProfileView({
                       className="shrink-0 text-mq-gold"
                       aria-hidden="true"
                     />
-                    <span>{privacyNotice}</span>
+                    <span className="break-words">{privacyNotice}</span>
                   </div>
                 )}
 
@@ -390,17 +640,17 @@ export function AccountProfileView({
                   <section
                     aria-label="Backup seguro do estúdio"
                     data-testid="owner-backup-card"
-                    className="rounded-xl border border-mq-gold/55 bg-mq-charcoal p-4 sm:p-5"
+                    className="w-full max-w-full overflow-x-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal p-4 sm:p-5"
                   >
                     <div className="flex items-start gap-3">
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
                         <DatabaseBackup size={18} aria-hidden="true" />
                       </span>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
                           Salvaguarda Exclusiva da Proprietária
                         </p>
-                        <h2 className="mt-0.5 font-display text-lg font-semibold text-mq-white">
+                        <h2 className="mt-0.5 break-words font-display text-base font-semibold leading-tight text-mq-white sm:text-lg">
                           Salvaguarda Operacional em PDF
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-mq-muted">
@@ -414,8 +664,8 @@ export function AccountProfileView({
                       </div>
                     </div>
 
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-3">
-                      <div className="text-xs text-mq-muted">
+                    <div className="mt-4 flex flex-col gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 text-xs text-mq-muted">
                         <p className="font-semibold text-mq-white">
                           Documento oficial PDF · Auditoria registrada
                         </p>
@@ -440,9 +690,17 @@ export function AccountProfileView({
                         onClick={() => {
                           void handleDownloadOwnerBackupPdf();
                         }}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                        className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto sm:whitespace-nowrap"
                       >
-                        <FileText size={15} aria-hidden="true" />
+                        {backupBusy ? (
+                          <Loader2
+                            size={15}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileText size={15} aria-hidden="true" />
+                        )}
                         <span>
                           {backupBusy
                             ? 'Gerando PDF...'
@@ -451,44 +709,63 @@ export function AccountProfileView({
                       </button>
                     </div>
 
-                    <div className="mt-3 flex justify-end">
+                    <div className="mt-3 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                       <button
                         type="button"
-                        onClick={() => setTermsModalOpen(true)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                        onClick={() => openLegalDoc('lgpd')}
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10 sm:w-auto"
                       >
                         <ShieldCheck size={14} aria-hidden="true" />
-                        <span>Consultar Termos LGPD Vigentes</span>
+                        <span>Termos LGPD Vigentes</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="owner-open-privacy-policy-btn"
+                        onClick={() => openLegalDoc('privacy')}
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/60 hover:text-mq-gold sm:w-auto"
+                      >
+                        <FileText size={14} aria-hidden="true" />
+                        <span>Política de Privacidade</span>
                       </button>
                     </div>
                   </section>
                 ) : (
                   /* ÁREA DO CLIENTE: CENTRAL DE PRIVACIDADE E MEUS DADOS (LGPD) */
                   <>
-                    {/* 1. Consentimentos Aceitos */}
                     <section
                       aria-label="Consentimentos LGPD aceitos"
                       data-testid="client-lgpd-consents"
-                      className="rounded-xl border border-mq-border bg-mq-charcoal p-4"
+                      className="w-full max-w-full overflow-x-hidden rounded-xl border border-mq-border bg-mq-charcoal p-4"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
+                      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                        <div className="min-w-0">
                           <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
-                            Consentimentos Aceitos (LGPD)
+                            Consentimentos Aceitos (LGPD e Privacidade)
                           </h2>
                           <p className="mt-0.5 text-xs text-mq-muted">
-                            Registro transparente das versões dos termos aceitas
-                            pela sua conta.
+                            Registro transparente das versões dos termos e da
+                            Política de Privacidade aceitas pela sua conta.
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setTermsModalOpen(true)}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
-                        >
-                          <ShieldCheck size={13} aria-hidden="true" />
-                          <span>Ler Termos</span>
-                        </button>
+                        <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+                          <button
+                            type="button"
+                            onClick={() => openLegalDoc('lgpd')}
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10 sm:w-auto"
+                          >
+                            <ShieldCheck size={13} aria-hidden="true" />
+                            <span>Termos LGPD</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="privacy-tab-open-policy-btn"
+                            onClick={() => openLegalDoc('privacy')}
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/60 hover:text-mq-gold sm:w-auto"
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>Política de Privacidade</span>
+                          </button>
+                        </div>
                       </div>
 
                       <div className="mt-3 space-y-2">
@@ -512,12 +789,14 @@ export function AccountProfileView({
                               key={c.id}
                               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs"
                             >
-                              <div className="min-w-0">
-                                <p className="truncate font-semibold text-mq-white">
-                                  {c.termsTitle} ({formatVersionTag(c.termsVersion)})
+                              <div className="min-w-0 flex-1">
+                                <p className="leading-snug font-semibold text-mq-white">
+                                  {c.termsTitle} (
+                                  {formatVersionTag(c.termsVersion)})
                                 </p>
-                                <p className="font-mono text-[11px] text-mq-muted tabular-nums">
-                                  Aceito em {formatConsentTimestamp(c.consentedAt)}
+                                <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                                  Aceito em{' '}
+                                  {formatConsentTimestamp(c.consentedAt)}
                                 </p>
                               </div>
                               <span className="shrink-0 font-semibold text-emerald-400">
@@ -529,11 +808,10 @@ export function AccountProfileView({
                       </div>
                     </section>
 
-                    {/* 2. Portabilidade: Download Direto em PDF */}
                     <section
                       aria-label="Download dos meus dados"
                       data-testid="client-lgpd-download-card"
-                      className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4"
+                      className="w-full max-w-full overflow-x-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4"
                     >
                       <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
                         Baixar Meus Dados (Portabilidade LGPD)
@@ -545,7 +823,7 @@ export function AccountProfileView({
                       </p>
 
                       {privacyData && (
-                        <p className="mt-2 font-mono text-[11px] text-mq-muted tabular-nums">
+                        <p className="mt-2 font-mono text-[11px] leading-relaxed text-mq-muted tabular-nums">
                           Incluídos:{' '}
                           {pluralizePt(
                             privacyData.appointments.length,
@@ -577,29 +855,42 @@ export function AccountProfileView({
                         <button
                           type="button"
                           data-testid="privacy-download-pdf-btn"
+                          disabled={downloadingLgpdPdf}
                           onClick={() => {
                             void handleDownloadClientDataPdf();
                           }}
-                          className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                          className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto sm:whitespace-nowrap"
                         >
-                          <FileText size={15} aria-hidden="true" />
-                          <span>Baixar Meus Dados em PDF</span>
+                          {downloadingLgpdPdf ? (
+                            <Loader2
+                              size={15}
+                              className="animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <FileText size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {downloadingLgpdPdf
+                              ? 'Gerando PDF...'
+                              : 'Baixar Meus Dados em PDF'}
+                          </span>
                         </button>
                       </div>
                     </section>
 
-                    {/* 3. Solicitar Anonimização / Exclusão de Conta */}
                     <section
                       aria-label="Solicitar anonimização ou exclusão"
-                      className="rounded-xl border border-red-400/40 bg-red-950/20 p-4"
+                      className="w-full max-w-full overflow-x-hidden rounded-xl border border-red-400/40 bg-red-950/20 p-4"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <h2 className="text-xs font-semibold text-red-200">
                             Solicitar Anonimização e Exclusão de Conta
                           </h2>
                           <p className="mt-1 text-xs leading-relaxed text-mq-muted">
-                            Remove seus dados pessoais identificáveis de forma
+                            Remove seus dados pessoais identificáveis e todo o
+                            histórico de mensagens com a administração de forma
                             irreversível, preservando apenas registros anônimos
                             para obrigação legal do estúdio.
                           </p>
@@ -609,10 +900,14 @@ export function AccountProfileView({
                           type="button"
                           data-testid="privacy-request-anonymization-btn"
                           onClick={openDeleteModal}
-                          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/55 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 whitespace-nowrap"
+                          className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/55 bg-mq-black px-3.5 py-2 text-center text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 sm:w-auto"
                         >
-                          <Trash2 size={14} aria-hidden="true" />
-                          <span>Solicitar Anonimização / Exclusão</span>
+                          <Trash2
+                            size={14}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Excluir Minha Conta (LGPD)</span>
                         </button>
                       </div>
                     </section>
@@ -620,85 +915,149 @@ export function AccountProfileView({
                 )}
               </div>
             ) : (
-              <div className="w-full rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-6">
-                {/* Cabeçalho com identificação clara de Cliente vs Administrador */}
-                <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
-                        isStaff
-                          ? 'border-mq-gold/60 bg-mq-gold/10 text-mq-gold'
-                          : 'border-mq-border bg-mq-black text-mq-gold'
-                      }`}
-                    >
-                      {isStaff ? (
-                        <ShieldCheck size={18} aria-hidden="true" />
-                      ) : (
-                        <User size={18} aria-hidden="true" />
-                      )}
-                    </span>
+              /* ABA PRINCIPAL: DADOS DA CONTA (ADMIN E CLIENTE — MOBILE & DESKTOP) */
+              <div
+                data-testid="account-main-card"
+                className="w-full max-w-full overflow-x-hidden rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-6"
+              >
+                {/* Cabeçalho do Card: Nome completo real (NUNCA e-mail cortado) + Sair shrink-0 */}
+                <div className="flex items-start justify-between gap-3 border-b border-mq-border pb-3.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    {isStaff ? (
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-mq-gold/60 bg-mq-gold/10 text-mq-gold">
+                        <ShieldCheck size={20} aria-hidden="true" />
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        data-testid="client-account-avatar"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-mq-gold/55 bg-mq-gold/15 font-display text-sm font-bold tracking-wide text-mq-gold"
+                      >
+                        {displayInitials}
+                      </span>
+                    )}
 
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p
                         data-testid="account-role-label"
-                        className="text-xs font-semibold text-mq-gold"
+                        className="text-[11px] font-semibold leading-snug text-mq-gold sm:text-xs"
                       >
                         {isStaff
                           ? `Conta Administrativa · ${roleLabel}`
-                          : 'Conta de Cliente'}
+                          : 'Minha Conta · Cliente'}
                       </p>
-                      <h1 className="mt-0.5 truncate font-display text-xl font-semibold text-mq-white sm:text-2xl">
-                        {user.fullName}
+
+                      <h1
+                        data-testid="account-display-name"
+                        className="mt-0.5 break-words font-display text-base font-semibold leading-tight text-mq-white sm:text-xl"
+                      >
+                        {displayName}
                       </h1>
+
+                      {/* Status do WhatsApp Verificado (exclusivo para Cliente) */}
+                      {!isStaff && whatsappVerified !== null && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          {whatsappVerified ? (
+                            <span
+                              data-testid="client-whatsapp-verified-badge"
+                              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300"
+                            >
+                              <CheckCircle2
+                                size={12}
+                                className="shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>WhatsApp Verificado</span>
+                            </span>
+                          ) : whatsappRequiresVerification ? (
+                            <button
+                              type="button"
+                              data-testid="client-confirm-whatsapp-btn"
+                              onClick={handleOpenWhatsappConfirmation}
+                              className="inline-flex min-h-[28px] items-center gap-1.5 rounded-md border border-mq-gold/65 bg-mq-gold/15 px-2.5 py-0.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              <MessageCircle
+                                size={12}
+                                className="shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Confirmar WhatsApp</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
                     </div>
                   </div>
 
                   <button
                     type="button"
+                    data-testid="account-signout-btn"
                     onClick={onSignOut}
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap shrink-0"
+                    className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap sm:px-3.5"
                   >
                     <LogOut size={14} aria-hidden="true" />
                     <span>Sair</span>
                   </button>
                 </div>
 
-                <dl className="mt-3 divide-y divide-mq-border text-xs sm:text-sm">
-                  <div className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-mq-muted">Tipo de acesso</dt>
+                {/* Lista de Informações: campos longos empilhados no mobile, curtos em linha; 2 colunas no desktop */}
+                <dl className="mt-2 divide-y divide-mq-border text-xs sm:mt-3 sm:text-sm">
+                  {isStaff ? (
+                    <div className="flex items-center justify-between gap-2 py-2.5 sm:gap-4">
+                      <dt className="shrink-0 text-mq-muted">Tipo de acesso</dt>
+                      <dd
+                        data-testid="account-role-value"
+                        className="min-w-0 text-right font-mono text-xs font-semibold text-mq-gold"
+                      >
+                        {isOwner
+                          ? 'Proprietária (Controle Total)'
+                          : 'Administradora (Gestão)'}
+                      </dd>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="shrink-0 text-mq-muted">Nome completo</dt>
+                      <dd className="min-w-0 break-words text-xs font-medium text-mq-white sm:text-right sm:text-sm">
+                        {displayName}
+                      </dd>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <dt className="shrink-0 text-mq-muted">E-mail</dt>
                     <dd
-                      data-testid="account-role-value"
-                      className="font-mono text-xs font-semibold text-mq-gold"
+                      data-testid="account-email-value"
+                      className="min-w-0 break-all font-mono text-xs text-mq-white sm:text-right"
                     >
-                      {isOwner
-                        ? 'Proprietária (Controle Total)'
-                        : isStaff
-                          ? 'Administradora (Gestão)'
-                          : 'Cliente'}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-mq-muted">E-mail</dt>
-                    <dd className="truncate font-mono text-xs text-mq-white">
                       {user.email}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-mq-muted">CPF</dt>
-                    <dd className="font-mono text-xs text-mq-white tabular-nums">
+
+                  <div className="flex items-center justify-between gap-2 py-2.5 sm:gap-4">
+                    <dt className="shrink-0 text-mq-muted">CPF</dt>
+                    <dd className="text-right font-mono text-xs text-mq-white tabular-nums">
                       {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-mq-muted">Telefone</dt>
-                    <dd className="font-mono text-xs text-mq-white tabular-nums">
-                      {user.phone ? maskPhoneDisplay(user.phone) : 'Não informado'}
+
+                  <div className="flex items-center justify-between gap-2 py-2.5 sm:gap-4">
+                    <dt className="shrink-0 text-mq-muted">Telefone</dt>
+                    <dd
+                      data-testid="account-phone-value"
+                      className="text-right font-mono text-xs text-mq-white tabular-nums"
+                    >
+                      {effectivePhone
+                        ? maskPhoneDisplay(effectivePhone)
+                        : 'Não informado'}
                     </dd>
                   </div>
+
                   {isStaff && (
-                    <div className="flex items-center justify-between gap-4 py-2.5">
-                      <dt className="text-mq-muted">Permissões ativas</dt>
-                      <dd className="text-right text-xs text-mq-white/90">
+                    <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="shrink-0 text-mq-muted">
+                        Permissões ativas
+                      </dt>
+                      <dd className="min-w-0 break-words text-xs leading-relaxed text-mq-white/90 sm:text-right">
                         Agenda, Relatórios, Estoque, Serviços, Horários
                         {isOwner ? ', Convites e Backup' : ''}
                       </dd>
@@ -706,78 +1065,223 @@ export function AccountProfileView({
                   )}
                 </dl>
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                  {isOwner && onOpenTeamInvites ? (
-                    <button
-                      type="button"
-                      onClick={onOpenTeamInvites}
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-                    >
-                      <Users size={14} aria-hidden="true" />
-                      <span>Gerenciar Equipe</span>
-                    </button>
-                  ) : !isStaff && onOpenReservations ? (
-                    <button
-                      type="button"
-                      onClick={onOpenReservations}
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-                    >
-                      <CalendarCheck size={14} aria-hidden="true" />
-                      <span>Minhas Reservas</span>
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-
-                  <div className="flex items-center gap-2">
-                    {showPrivacyTab && (
+                {/* Ações do Rodapé — Admin vs Cliente (100% sem corte em 360px e limpo no Desktop) */}
+                {isStaff ? (
+                  <div
+                    data-testid="account-actions-bar"
+                    className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+                  >
+                    {isOwner && onOpenTeamInvites && (
                       <button
                         type="button"
-                        onClick={() => setActiveTab('privacy')}
-                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-3.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                        data-testid="admin-manage-team-btn"
+                        onClick={onOpenTeamInvites}
+                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 sm:w-auto sm:whitespace-nowrap"
                       >
-                        {isOwner ? (
-                          <DatabaseBackup size={14} aria-hidden="true" />
-                        ) : (
-                          <Lock size={14} aria-hidden="true" />
-                        )}
-                        <span>
-                          {isOwner ? 'Backup Seguro' : 'Privacidade LGPD'}
-                        </span>
+                        <Users size={15} className="shrink-0" aria-hidden="true" />
+                        <span>Gerenciar Equipe</span>
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => setTermsModalOpen(true)}
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
-                    >
-                      <ShieldCheck size={14} aria-hidden="true" />
-                      <span>Termos LGPD</span>
-                    </button>
-                  </div>
-                </div>
+                    <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2.5">
+                      {isOwner && (
+                        <button
+                          type="button"
+                          data-testid="admin-open-backup-btn"
+                          onClick={() => setActiveTab('privacy')}
+                          className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-2.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 sm:w-auto sm:px-3.5 sm:whitespace-nowrap"
+                        >
+                          <DatabaseBackup
+                            size={14}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">Backup Seguro</span>
+                        </button>
+                      )}
 
-                {!isStaff && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-400/35 bg-red-950/20 px-3 py-2.5">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-red-200">
-                        Privacidade e Exclusão de Conta (LGPD)
-                      </p>
-                      <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
-                        Apague definitivamente seus dados pessoais preservando o
-                        histórico anonimizado.
-                      </p>
+                      <button
+                        type="button"
+                        data-testid="account-open-lgpd-btn"
+                        onClick={() => openLegalDoc('lgpd')}
+                        className={`inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold sm:w-auto sm:px-3.5 sm:whitespace-nowrap ${
+                          isOwner ? '' : 'col-span-2 sm:col-span-1'
+                        }`}
+                      >
+                        <ShieldCheck
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">Termos LGPD</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-open-privacy-policy-btn"
+                        onClick={() => openLegalDoc('privacy')}
+                        className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold sm:col-span-1 sm:w-auto sm:px-3.5 sm:whitespace-nowrap"
+                      >
+                        <FileText
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Política de Privacidade</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="open-delete-account-btn"
-                      onClick={openDeleteModal}
-                      className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/50 bg-mq-black px-3 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-950/60"
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                      <span>Excluir minha conta e apagar meus dados</span>
-                    </button>
+                  </div>
+                ) : (
+                  <div
+                    data-testid="account-actions-bar"
+                    className="mt-4 space-y-3"
+                  >
+                    {onOpenReservations && (
+                      <button
+                        type="button"
+                        data-testid="client-open-reservations-btn"
+                        onClick={onOpenReservations}
+                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 sm:w-auto sm:whitespace-nowrap"
+                      >
+                        <CalendarCheck
+                          size={15}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Minhas Reservas</span>
+                      </button>
+                    )}
+
+                    {/* Grade responsiva de ações da cliente: zero corte lateral em 360px e 3 colunas no desktop */}
+                    <div className="grid w-full grid-cols-2 gap-2 lg:grid-cols-3">
+                      <button
+                        type="button"
+                        data-testid="account-edit-profile-btn"
+                        onClick={openEditProfileModal}
+                        className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
+                      >
+                        <Pencil
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Editar Perfil</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-change-password-btn"
+                        onClick={openChangePasswordModal}
+                        className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+                      >
+                        <KeyRound
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Alterar Senha</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-open-notifications-btn"
+                        onClick={() => setActiveTab('notifications')}
+                        className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:col-span-1"
+                      >
+                        <BellRing
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Notificações deste Dispositivo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-download-lgpd-btn"
+                        disabled={downloadingLgpdPdf}
+                        onClick={() => {
+                          void handleDownloadClientDataPdf();
+                        }}
+                        className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-50 sm:col-span-1"
+                      >
+                        {downloadingLgpdPdf ? (
+                          <Loader2
+                            size={14}
+                            className="shrink-0 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Download
+                            size={14}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {downloadingLgpdPdf
+                            ? 'Gerando PDF...'
+                            : 'Baixar Meus Dados (LGPD)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-open-lgpd-btn"
+                        onClick={() => openLegalDoc('lgpd')}
+                        className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:col-span-1"
+                      >
+                        <ShieldCheck
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Termos LGPD</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="account-open-privacy-policy-btn"
+                        onClick={() => openLegalDoc('privacy')}
+                        className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:col-span-1"
+                      >
+                        <FileText
+                          size={14}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Política de Privacidade</span>
+                      </button>
+                    </div>
+
+                    {/* Bloco discreto full-width de Exclusão de Conta (LGPD) */}
+                    <div className="rounded-lg border border-red-400/35 bg-red-950/20 p-3.5">
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-red-200">
+                            Exclusão de Conta e Dados Pessoais (LGPD)
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-mq-muted">
+                            Apague definitivamente seus dados pessoais e todo o
+                            histórico de mensagens com a administração,
+                            mantendo apenas registros anônimos exigidos por lei.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="open-delete-account-btn"
+                          onClick={openDeleteModal}
+                          className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-400/50 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 sm:w-auto sm:whitespace-nowrap"
+                        >
+                          <Trash2
+                            size={14}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Excluir Minha Conta (LGPD)</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -785,6 +1289,260 @@ export function AccountProfileView({
           </div>
         </div>
       </div>
+
+      {/* Modal Compacto: Editar Perfil (Cliente) */}
+      {editProfileOpen && !isStaff && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          onClick={() => {
+            if (!savingProfile) setEditProfileOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-profile-modal-title"
+            data-testid="edit-profile-modal"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-mq-gold/45 bg-mq-charcoal text-mq-white shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                  Dados Cadastrais
+                </p>
+                <h2
+                  id="edit-profile-modal-title"
+                  className="mt-0.5 font-display text-base font-semibold text-mq-white"
+                >
+                  Editar Perfil
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar"
+                disabled={savingProfile}
+                onClick={() => setEditProfileOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(event) => {
+                void handleSaveProfile(event);
+              }}
+              className="space-y-3.5 p-4"
+            >
+              <div>
+                <label
+                  htmlFor="edit-profile-name"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Nome completo
+                </label>
+                <input
+                  id="edit-profile-name"
+                  data-testid="edit-profile-name-input"
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={editNameInput}
+                  onChange={(e) => setEditNameInput(e.target.value)}
+                  placeholder="Seu nome completo"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-profile-phone"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Telefone / WhatsApp
+                </label>
+                <input
+                  id="edit-profile-phone"
+                  data-testid="edit-profile-phone-input"
+                  type="tel"
+                  inputMode="tel"
+                  maxLength={16}
+                  value={editPhoneInput}
+                  onChange={(e) =>
+                    setEditPhoneInput(formatPhone(e.target.value))
+                  }
+                  placeholder="(00) 00000-0000"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  disabled={savingProfile}
+                  onClick={() => setEditProfileOpen(false)}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white disabled:opacity-50 sm:w-auto"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  data-testid="edit-profile-submit-btn"
+                  disabled={savingProfile}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto"
+                >
+                  {savingProfile && (
+                    <Loader2
+                      size={14}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {savingProfile ? 'Salvando...' : 'Salvar alterações'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Compacto: Alterar Senha (Cliente) */}
+      {changePasswordOpen && !isStaff && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          onClick={() => {
+            if (!savingPassword) setChangePasswordOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="change-password-modal-title"
+            data-testid="change-password-modal"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-mq-gold/45 bg-mq-charcoal text-mq-white shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                  Segurança da Conta
+                </p>
+                <h2
+                  id="change-password-modal-title"
+                  className="mt-0.5 font-display text-base font-semibold text-mq-white"
+                >
+                  Alterar Senha
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar"
+                disabled={savingPassword}
+                onClick={() => setChangePasswordOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(event) => {
+                void handleSavePassword(event);
+              }}
+              className="space-y-3.5 p-4"
+            >
+              <div>
+                <label
+                  htmlFor="account-new-password"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Nova senha (mínimo 6 caracteres)
+                </label>
+                <div className="relative mt-1.5">
+                  <input
+                    id="account-new-password"
+                    data-testid="change-password-new-input"
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="Digite sua nova senha"
+                    className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showNewPassword ? 'Ocultar senha' : 'Mostrar senha'
+                    }
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-mq-muted hover:text-mq-white"
+                  >
+                    {showNewPassword ? (
+                      <EyeOff size={15} aria-hidden="true" />
+                    ) : (
+                      <Eye size={15} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="account-confirm-password"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Confirmar nova senha
+                </label>
+                <input
+                  id="account-confirm-password"
+                  data-testid="change-password-confirm-input"
+                  type={showNewPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  placeholder="Repita a nova senha"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  disabled={savingPassword}
+                  onClick={() => setChangePasswordOpen(false)}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white disabled:opacity-50 sm:w-auto"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  data-testid="change-password-submit-btn"
+                  disabled={savingPassword}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto"
+                >
+                  {savingPassword && (
+                    <Loader2
+                      size={14}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {savingPassword ? 'Atualizando...' : 'Atualizar senha'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal de confirmação em 2 etapas para exclusão definitiva LGPD */}
       {deleteAccountOpen && !isStaff && (
@@ -800,23 +1558,23 @@ export function AccountProfileView({
             aria-labelledby="lgpd-delete-modal-title"
             data-testid="lgpd-delete-account-modal"
             onClick={(event) => event.stopPropagation()}
-            className={`w-full overflow-hidden rounded-2xl border border-red-400/45 bg-mq-charcoal text-mq-white shadow-2xl ${
+            className={`flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-2xl border border-red-400/45 bg-mq-charcoal text-mq-white shadow-2xl ${
               isDesktop ? 'max-w-xl' : 'max-w-md'
             }`}
           >
-            <div className="border-b border-mq-border bg-mq-black px-5 py-4">
+            <div className="shrink-0 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5 sm:py-4">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-red-300">
                 Etapa {deleteStep} de 2 · Conformidade LGPD
               </p>
               <h2
                 id="lgpd-delete-modal-title"
-                className="mt-1 font-display text-lg font-semibold text-mq-white"
+                className="mt-1 font-display text-base font-semibold text-mq-white sm:text-lg"
               >
                 Excluir minha conta e apagar meus dados
               </h2>
             </div>
 
-            <div className="space-y-3 px-5 py-4 text-xs leading-relaxed">
+            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 px-4 py-4 text-xs leading-relaxed sm:px-5">
               {deleteAccountError && (
                 <div
                   role="alert"
@@ -831,7 +1589,12 @@ export function AccountProfileView({
                   <p className="text-mq-white/90">
                     Ao confirmar a exclusão definitiva, todos os seus dados
                     pessoais identificáveis (nome, e-mail, CPF, telefone e
-                    credenciais de acesso) serão apagados de forma irreversível.
+                    credenciais de acesso) e{' '}
+                    <strong className="text-red-200">
+                      todo o histórico de mensagens trocadas com a administração
+                      também será excluído
+                    </strong>{' '}
+                    de forma irreversível.
                   </p>
                   <p className="rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-2 text-mq-white/90">
                     Para fins fiscais e operacionais previstos na LGPD, o
@@ -860,8 +1623,13 @@ export function AccountProfileView({
                 <>
                   <p className="text-mq-white/90">
                     Esta ação não pode ser desfeita. Sua sessão será encerrada
-                    imediatamente e será necessário criar uma nova conta caso
-                    deseje agendar novamente no futuro.
+                    imediatamente,{' '}
+                    <strong className="text-red-200">
+                      todo o histórico de mensagens com a administração será
+                      excluído definitivamente
+                    </strong>{' '}
+                    e será necessário criar uma nova conta caso deseje agendar
+                    novamente no futuro.
                   </p>
                   <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
                     <input
@@ -874,15 +1642,16 @@ export function AccountProfileView({
                       className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
                     />
                     <span className="text-xs text-mq-white">
-                      Confirmo que desejo excluir definitivamente minha conta e
-                      apagar todos os meus dados pessoais.
+                      Confirmo que desejo excluir definitivamente minha conta,
+                      apagar todos os meus dados pessoais e excluir todo o meu
+                      histórico de mensagens com a administração.
                     </span>
                   </label>
                 </>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-5 py-3">
+            <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-mq-border bg-mq-black px-4 py-3 sm:flex-row sm:items-center sm:justify-end sm:px-5">
               <button
                 type="button"
                 disabled={deletingAccount}
@@ -893,7 +1662,7 @@ export function AccountProfileView({
                     setDeleteAccountOpen(false);
                   }
                 }}
-                className="inline-flex h-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-white disabled:opacity-50"
+                className="inline-flex min-h-[40px] w-full items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-white disabled:opacity-50 sm:w-auto"
               >
                 {deleteStep === 2 ? 'Voltar' : 'Cancelar'}
               </button>
@@ -903,7 +1672,7 @@ export function AccountProfileView({
                   type="button"
                   data-testid="lgpd-delete-next-step-btn"
                   onClick={() => setDeleteStep(2)}
-                  className="inline-flex h-9 items-center justify-center rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                  className="inline-flex min-h-[40px] w-full items-center justify-center rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 sm:w-auto"
                 >
                   Continuar para confirmação
                 </button>
@@ -915,7 +1684,7 @@ export function AccountProfileView({
                   onClick={() => {
                     void handleDeleteAccount();
                   }}
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
                 >
                   <Trash2 size={13} aria-hidden="true" />
                   <span>
@@ -930,12 +1699,12 @@ export function AccountProfileView({
         </div>
       )}
 
-      <TermsModal
-        isOpen={termsModalOpen}
-        terms={terms ?? FALLBACK_LGPD_TERMS}
-        loading={termsLoading}
-        onClose={() => setTermsModalOpen(false)}
-        onAccept={() => setTermsModalOpen(false)}
+      <LegalDocumentsModal
+        isOpen={legalModalOpen}
+        initialTab={legalModalTab}
+        legacyTerms={terms ?? FALLBACK_LGPD_TERMS}
+        legacyLoading={termsLoading}
+        onClose={() => setLegalModalOpen(false)}
       />
     </div>
   );

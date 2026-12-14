@@ -307,7 +307,11 @@ describe('Motor de Especificação PDF Profissional (Todos os Compartimentos)', 
     };
     const invSpec = buildInventoryPdfSpec([invItem], [invMove], fixedNow);
     assert.equal(invSpec.filename, 'estoque-estudio-2026-12-10.pdf');
-    assert.ok(invSpec.sections.some((s) => s.title.includes('Prioritária')));
+    assert.ok(
+      invSpec.sections.some(
+        (s) => s.kind === 'table' && s.title.includes('Prioritária'),
+      ),
+    );
 
     const archiveItem: ArchiveItem = {
       id: 'arq-1',

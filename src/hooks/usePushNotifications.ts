@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAutoDismiss } from './useAutoDismiss';
 import { getSupabaseClient } from '../lib/supabase';
+import { getRealtimeNotificationsStatus } from '../services/notificationsService';
 import {
   dispatchPushNotification,
   resolvePublicVapidKey,
 } from '../services/pushService';
+import { toast } from '../utils/toastBus';
 import {
   applyCategoryOptionToggle,
   DEFAULT_PUSH_PREFERENCES,
@@ -115,6 +117,13 @@ export interface UsePushNotificationsParams {
   readonly adminSessionToken?: string | null;
 }
 
+export type ServiceWorkerDiagnosticStatus =
+  | 'active'
+  | 'registering'
+  | 'unavailable';
+
+export type VapidDiagnosticStatus = 'configured' | 'local_only' | 'checking';
+
 export interface UsePushNotificationsResult {
   readonly deviceFingerprint: string;
   readonly deviceType: PushDeviceType;
@@ -123,6 +132,9 @@ export interface UsePushNotificationsResult {
   readonly supportsWebPush: boolean;
   readonly isIosSafariPromptRequired: boolean;
   readonly isPreviewMode: boolean;
+  readonly swStatus: ServiceWorkerDiagnosticStatus;
+  readonly vapidStatus: VapidDiagnosticStatus;
+  readonly realtimeStatus: 'connected' | 'local';
   readonly isSubscribed: boolean;
   readonly isEnabled: boolean;
   readonly soundEnabled: boolean;
@@ -196,9 +208,55 @@ export function usePushNotifications({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [swStatus, setSwStatus] = useState<ServiceWorkerDiagnosticStatus>(() =>
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? 'registering'
+      : 'unavailable',
+  );
+  const [vapidStatus, setVapidStatus] =
+    useState<VapidDiagnosticStatus>('checking');
+  const [realtimeStatus, setRealtimeStatus] = useState<'connected' | 'local'>(
+    () => getRealtimeNotificationsStatus(),
+  );
 
   useAutoDismiss(feedback, () => setFeedback(null));
   useAutoDismiss(error, () => setError(null), 6000);
+
+  // Diagnóstico leve do Service Worker, chave pública VAPID e canal Realtime
+  useEffect(() => {
+    let active = true;
+    const inspectDiagnostics = async () => {
+      if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+        if (active) setSwStatus('unavailable');
+      } else {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (active) {
+            setSwStatus(reg?.active ? 'active' : 'registering');
+          }
+        } catch {
+          if (active) setSwStatus('unavailable');
+        }
+      }
+
+      try {
+        const key = await resolvePublicVapidKey();
+        if (active) {
+          setVapidStatus(key ? 'configured' : 'local_only');
+        }
+      } catch {
+        if (active) setVapidStatus('local_only');
+      }
+
+      if (active) {
+        setRealtimeStatus(getRealtimeNotificationsStatus());
+      }
+    };
+    void inspectDiagnostics();
+    return () => {
+      active = false;
+    };
+  }, [isSubscribed, isEnabled]);
 
   const clearMessages = useCallback(() => {
     setFeedback(null);
@@ -657,9 +715,9 @@ export function usePushNotifications({
       const isLocalOnly = !client || activeEndpoint?.startsWith('local://');
       if (isLocalOnly) {
         await triggerNativeLocalTest();
-        setFeedback(
-          'Notificação de teste disparada neste dispositivo.',
-        );
+        const msg = 'Notificação de teste disparada neste dispositivo.';
+        setFeedback(msg);
+        toast.success(msg);
         return;
       }
 
@@ -678,26 +736,33 @@ export function usePushNotifications({
       );
 
       if (!result.ok) {
-        setError(
+        const errMsg =
           result.error ??
-            'Não foi possível enviar a notificação de teste agora.',
-        );
+          'Não foi possível enviar a notificação de teste agora.';
+        setError(errMsg);
+        toast.error(errMsg);
         return;
       }
 
       if (result.configured === false) {
         await triggerNativeLocalTest();
-        setFeedback(
-          'Notificação de teste exibida neste dispositivo. Configure VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no Vercel para entregas em segundo plano.',
-        );
+        const msg =
+          'Notificação de teste exibida neste dispositivo. Alertas em tempo real estão ativos.';
+        setFeedback(msg);
+        toast.info(msg);
         return;
       }
 
-      setFeedback(
+      const sentMsg =
         result.sent && result.sent > 0
           ? 'Notificação de teste enviada para este dispositivo.'
-          : 'Nenhum dispositivo ativo encontrado para este navegador. Tente reativar acima.',
-      );
+          : 'Nenhum dispositivo ativo encontrado para este navegador. Tente reativar acima.';
+      setFeedback(sentMsg);
+      if (result.sent && result.sent > 0) {
+        toast.success(sentMsg);
+      } else {
+        toast.warning(sentMsg);
+      }
     } finally {
       setBusy(false);
     }
@@ -711,6 +776,9 @@ export function usePushNotifications({
     supportsWebPush,
     isIosSafariPromptRequired,
     isPreviewMode,
+    swStatus,
+    vapidStatus,
+    realtimeStatus,
     isSubscribed,
     isEnabled,
     soundEnabled,

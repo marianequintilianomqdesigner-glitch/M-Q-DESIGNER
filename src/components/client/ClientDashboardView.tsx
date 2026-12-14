@@ -2,12 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck,
   CalendarPlus,
+  Check,
+  Copy,
   Instagram,
   Mail,
   MessageCircle,
   ReceiptText,
   Sparkles,
   Star,
+  Tag,
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
@@ -21,6 +24,7 @@ import {
   type ClientPaidReceipt,
   type ClientPendingPayment,
 } from '../../services/financeService';
+import { LOYALTY_CONFIG_UPDATED_EVENT } from '../../services/loyaltyAdminService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
 import { getLiveWhatsappConfig } from '../../services/whatsappService';
 import type { AppNavId } from '../../types/layout';
@@ -30,8 +34,8 @@ import {
   formatPaymentMethodLabel,
   PAYMENT_TYPE_LABELS,
 } from '../../utils/crmFinance';
+import type { PublicClientPromotion } from '../../utils/loyaltyCampaigns';
 import {
-  computeLoyaltyProgress,
   findNextPendingReviewAppointment,
   type ClientReviewRecord,
   type LoyaltyProgressSummary,
@@ -78,10 +82,16 @@ export function ClientDashboardView({
   const [pendingPayments, setPendingPayments] = useState<ClientPendingPayment[]>(
     () => cachedPayments?.pendingPayments ?? [],
   );
+  const [loyaltyAuthorized, setLoyaltyAuthorized] = useState<boolean>(false);
+  const [loyaltyProgramTitle, setLoyaltyProgramTitle] = useState<string | null>(
+    null,
+  );
   const [loyaltyProgress, setLoyaltyProgress] =
-    useState<LoyaltyProgressSummary>(() =>
-      computeLoyaltyProgress(cachedApts?.appointments ?? []),
-    );
+    useState<LoyaltyProgressSummary | null>(null);
+  const [promotions, setPromotions] = useState<readonly PublicClientPromotion[]>(
+    [],
+  );
+  const [copiedPromoCode, setCopiedPromoCode] = useState<string | null>(null);
   const [reviews, setReviews] = useState<ClientReviewRecord[]>([]);
   const [reviewTarget, setReviewTarget] = useState<{
     readonly id: string;
@@ -100,7 +110,7 @@ export function ClientDashboardView({
   const [loading, setLoading] = useState<boolean>(!cachedApts);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [mobileTab, setMobileTab] = useState<'loyalty' | 'history' | 'receipts'>(
-    'loyalty',
+    'history',
   );
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
@@ -122,7 +132,10 @@ export function ClientDashboardView({
         setAppointments(aptRes.appointments);
         setReceipts(payOverview.receipts);
         setPendingPayments(payOverview.pendingPayments);
+        setLoyaltyAuthorized(loyaltyRes.loyaltyAuthorized);
+        setLoyaltyProgramTitle(loyaltyRes.programTitle);
         setLoyaltyProgress(loyaltyRes.progress);
+        setPromotions(loyaltyRes.promotions);
         setReviews(loyaltyRes.reviews);
         if (aptRes.settings.phoneWhatsapp) {
           setStudioPhone(aptRes.settings.phoneWhatsapp);
@@ -151,8 +164,14 @@ export function ClientDashboardView({
       }
     };
     void loadAll();
+
+    const onConfigUpdated = () => {
+      void loadAll();
+    };
+    window.addEventListener(LOYALTY_CONFIG_UPDATED_EVENT, onConfigUpdated);
     return () => {
       active = false;
+      window.removeEventListener(LOYALTY_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -227,6 +246,101 @@ export function ClientDashboardView({
     setReviewTarget(null);
   };
 
+  const hasAuthorizedBenefits =
+    (loyaltyAuthorized && Boolean(loyaltyProgress)) || promotions.length > 0;
+  const effectiveMobileTab =
+    mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
+
+  const handleCopyCoupon = (code: string) => {
+    if (!code) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(code).catch(() => undefined);
+    }
+    setCopiedPromoCode(code);
+    window.setTimeout(() => {
+      setCopiedPromoCode((prev) => (prev === code ? null : prev));
+    }, 2500);
+  };
+
+  const renderAuthorizedPromotionsSection = (compact = false) => {
+    if (promotions.length === 0) return null;
+    return (
+      <section
+        aria-label="Promoções disponíveis"
+        data-testid="client-promotions-section"
+        className={`shrink-0 rounded-xl border border-mq-gold/45 bg-mq-charcoal ${
+          compact ? 'p-3' : 'p-3.5'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+            <Tag size={13} aria-hidden="true" />
+            <span>Promoções e Benefícios</span>
+          </div>
+          <span className="font-mono text-[10px] text-mq-muted">
+            {promotions.length}{' '}
+            {promotions.length === 1 ? 'ativa' : 'ativas'}
+          </span>
+        </div>
+
+        <div
+          className={`mt-2 grid gap-2 ${
+            compact && promotions.length > 1
+              ? 'grid-cols-1 sm:grid-cols-2'
+              : 'grid-cols-1'
+          }`}
+        >
+          {promotions.map((promo) => (
+            <div
+              key={promo.id}
+              data-testid={`client-promotion-card-${promo.id}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-gold/30 bg-mq-black/75 px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-mq-white">
+                  {promo.title}
+                </p>
+                <p className="text-[11px] font-semibold text-mq-gold">
+                  {promo.benefitLabel}
+                </p>
+                {promo.description && (
+                  <p className="mt-0.5 line-clamp-2 text-[11px] text-mq-muted">
+                    {promo.description}
+                  </p>
+                )}
+                {promo.endsAt && (
+                  <p className="mt-0.5 font-mono text-[10px] text-mq-muted/90">
+                    Válido até {formatDateBR(promo.endsAt)}
+                  </p>
+                )}
+              </div>
+
+              {promo.couponCode && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyCoupon(promo.couponCode)}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 font-mono text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                >
+                  {copiedPromoCode === promo.couponCode ? (
+                    <>
+                      <Check size={12} aria-hidden="true" />
+                      <span>Copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12} aria-hidden="true" />
+                      <span>{promo.couponCode}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div
       data-testid="client-dashboard-view"
@@ -239,7 +353,9 @@ export function ClientDashboardView({
             Olá, {firstName}
           </h1>
           <p className="truncate text-[11px] text-mq-muted">
-            Acompanhe seu próximo horário, cartão fidelidade, avaliações e recibos.
+            {hasAuthorizedBenefits
+              ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
+              : 'Acompanhe seu próximo horário, avaliações e recibos.'}
           </p>
         </div>
 
@@ -253,12 +369,16 @@ export function ClientDashboardView({
         </button>
       </header>
 
-      {/* Linha Hero: Próximo Agendamento + Cartão Fidelidade (lado a lado no Desktop) */}
+      {/* Linha Hero: Próximo Agendamento + Benefícios autorizados (lado a lado no Desktop) */}
       <div className="grid shrink-0 grid-cols-1 gap-2.5 lg:grid-cols-12 lg:gap-3">
         <section
           aria-label="Próximo agendamento"
           data-testid="client-next-appointment-card"
-          className="flex flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:col-span-6 lg:p-4"
+          className={`flex flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:p-4 ${
+            !isMobile && hasAuthorizedBenefits
+              ? 'lg:col-span-6'
+              : 'lg:col-span-12'
+          }`}
         >
           {loading ? (
             <p className="text-xs text-mq-muted">
@@ -336,13 +456,29 @@ export function ClientDashboardView({
           )}
         </section>
 
-        {/* Cartão Fidelidade Digital sempre visível no Desktop */}
-        {!isMobile && (
+        {/* Cartão Fidelidade Digital OU Promoções no Desktop — SOMENTE quando autorizado pelo Admin */}
+        {!isMobile && loyaltyAuthorized && loyaltyProgress && (
           <div className="lg:col-span-6">
-            <LoyaltyStampCard progress={loyaltyProgress} compact />
+            <LoyaltyStampCard
+              progress={loyaltyProgress}
+              title={loyaltyProgramTitle}
+              compact
+            />
+          </div>
+        )}
+        {!isMobile && !loyaltyAuthorized && promotions.length > 0 && (
+          <div className="lg:col-span-6">
+            {renderAuthorizedPromotionsSection(true)}
           </div>
         )}
       </div>
+
+      {/* Desktop: Promoções autorizadas quando o Cartão Fidelidade também está ativo */}
+      {!isMobile &&
+        loyaltyAuthorized &&
+        loyaltyProgress &&
+        promotions.length > 0 &&
+        renderAuthorizedPromotionsSection(true)}
 
       {/* Atalhos Rápidos */}
       <section
@@ -410,27 +546,33 @@ export function ClientDashboardView({
         </a>
       </section>
 
-      {/* Alternador Mobile: Fidelidade vs Histórico vs Recibos Pagos */}
+      {/* Alternador Mobile: Benefícios (somente quando autorizado) vs Histórico vs Recibos Pagos */}
       {isMobile && (
-        <div className="grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
-          <button
-            type="button"
-            data-testid="mobile-client-tab-loyalty"
-            onClick={() => setMobileTab('loyalty')}
-            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-              mobileTab === 'loyalty'
-                ? 'bg-mq-gold text-mq-black'
-                : 'text-mq-muted hover:text-mq-white'
-            }`}
-          >
-            Fidelidade
-          </button>
+        <div
+          className={`grid shrink-0 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 ${
+            hasAuthorizedBenefits ? 'grid-cols-3' : 'grid-cols-2'
+          }`}
+        >
+          {hasAuthorizedBenefits && (
+            <button
+              type="button"
+              data-testid="mobile-client-tab-loyalty"
+              onClick={() => setMobileTab('loyalty')}
+              className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
+                effectiveMobileTab === 'loyalty'
+                  ? 'bg-mq-gold text-mq-black'
+                  : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Benefícios
+            </button>
+          )}
           <button
             type="button"
             data-testid="mobile-client-tab-history"
             onClick={() => setMobileTab('history')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-              mobileTab === 'history'
+              effectiveMobileTab === 'history'
                 ? 'bg-mq-gold text-mq-black'
                 : 'text-mq-muted hover:text-mq-white'
             }`}
@@ -442,7 +584,7 @@ export function ClientDashboardView({
             data-testid="mobile-client-tab-receipts"
             onClick={() => setMobileTab('receipts')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-              mobileTab === 'receipts'
+              effectiveMobileTab === 'receipts'
                 ? 'bg-mq-gold text-mq-black'
                 : 'text-mq-muted hover:text-mq-white'
             }`}
@@ -452,17 +594,25 @@ export function ClientDashboardView({
         </div>
       )}
 
-      {/* Mobile: Cartão Fidelidade dedicado na aba Fidelidade */}
-      {isMobile && mobileTab === 'loyalty' && (
-        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pb-1">
-          <LoyaltyStampCard progress={loyaltyProgress} />
-        </div>
-      )}
+      {/* Mobile: Benefícios autorizados (Cartão Fidelidade e/ou Promoções) */}
+      {isMobile &&
+        effectiveMobileTab === 'loyalty' &&
+        hasAuthorizedBenefits && (
+          <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pb-1">
+            {loyaltyAuthorized && loyaltyProgress && (
+              <LoyaltyStampCard
+                progress={loyaltyProgress}
+                title={loyaltyProgramTitle}
+              />
+            )}
+            {renderAuthorizedPromotionsSection(false)}
+          </div>
+        )}
 
       {/* Área inferior em 2 colunas (Desktop) ou Aba ativa (Mobile) */}
-      {(!isMobile || mobileTab !== 'loyalty') && (
+      {(!isMobile || effectiveMobileTab !== 'loyalty') && (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-2">
-          {(!isMobile || mobileTab === 'history') && (
+          {(!isMobile || effectiveMobileTab === 'history') && (
             <section
               aria-label="Histórico de atendimentos"
               className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
@@ -560,7 +710,7 @@ export function ClientDashboardView({
             </section>
           )}
 
-          {(!isMobile || mobileTab === 'receipts') && (
+          {(!isMobile || effectiveMobileTab === 'receipts') && (
             <section
               aria-label="Meus recibos pagos"
               data-testid="client-paid-receipts-section"

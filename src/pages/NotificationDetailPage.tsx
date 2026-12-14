@@ -10,12 +10,16 @@ import {
   CheckCircle2,
   Clock,
   ClockAlert,
+  Loader2,
   MessageCircle,
+  MessageSquare,
   Package,
   ReceiptText,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Star,
+  UserCheck,
   Wallet,
   XCircle,
 } from 'lucide-react';
@@ -45,7 +49,19 @@ import {
 import { formatPriceBRL } from '../utils/catalog';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
-import { buildWhatsappUrl } from '../utils/whatsapp';
+import {
+  buildWhatsappUrl,
+  openExternalMessengerLink,
+} from '../utils/whatsapp';
+import { prepareAdminWhatsappVerificationSend } from '../services/whatsappVerificationService';
+import { toast } from '../utils/toastBus';
+import {
+  formatPhoneDisplayBR,
+  getDispatchModeLabel,
+  getVerificationStatusLabel,
+  type WhatsappOtpDispatchMode,
+  type WhatsappVerificationStatus,
+} from '../utils/whatsappVerification';
 
 export interface NotificationDetailPageProps {
   readonly isStaff: boolean;
@@ -55,6 +71,7 @@ export interface NotificationDetailPageProps {
   readonly onBack: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onOpenConversation?: (conversationId?: string | null) => void;
 }
 
 function asObj(value: unknown): Record<string, unknown> {
@@ -122,6 +139,18 @@ function parsePaymentStatus(raw: string | null): PaymentStatus {
 
 function renderKindHeroIcon(kind: NotificationDetailKind) {
   switch (kind) {
+    case 'whatsapp_login_code':
+      return <MessageCircle size={20} className="text-emerald-300" aria-hidden="true" />;
+    case 'whatsapp_verification':
+      return <ShieldCheck size={20} className="text-mq-gold" aria-hidden="true" />;
+    case 'direct_message':
+      return <MessageSquare size={20} className="text-mq-gold" aria-hidden="true" />;
+    case 'account_moderation':
+      return <ShieldAlert size={20} className="text-amber-300" aria-hidden="true" />;
+    case 'preregistration':
+      return <UserCheck size={20} className="text-emerald-300" aria-hidden="true" />;
+    case 'pendency':
+      return <ClockAlert size={20} className="text-amber-300" aria-hidden="true" />;
     case 'new_booking':
       return <CalendarCheck size={20} className="text-emerald-300" aria-hidden="true" />;
     case 'cancellation':
@@ -173,11 +202,14 @@ export function NotificationDetailPage({
   onBack,
   onNavigateSlot,
   onOpenArchiveRecord,
+  onOpenConversation,
 }: NotificationDetailPageProps) {
   const [detail, setDetail] = useState<NotificationDetailResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState<boolean>(false);
+  const [sendingVerificationCode, setSendingVerificationCode] =
+    useState<boolean>(false);
 
   const fetchDetail = useCallback(async () => {
     setLoading(true);
@@ -222,6 +254,7 @@ export function NotificationDetailPage({
   const archiveObj = useMemo(() => asObj(related.archive), [related]);
   const inventoryObj = useMemo(() => asObj(related.product ?? related.inventory), [related]);
   const reviewObj = useMemo(() => asObj(related.review ?? related.loyalty), [related]);
+  const verificationObj = useMemo(() => asObj(related.verification), [related]);
 
   const sources = useMemo(
     () => [
@@ -232,6 +265,7 @@ export function NotificationDetailPage({
       archiveObj,
       inventoryObj,
       reviewObj,
+      verificationObj,
       clientObj,
       related,
       meta,
@@ -247,6 +281,7 @@ export function NotificationDetailPage({
       related,
       renewalObj,
       reviewObj,
+      verificationObj,
     ],
   );
 
@@ -369,6 +404,18 @@ export function NotificationDetailPage({
             'archive_reason',
             'total_appointments',
             'total_financial',
+            'otp_code',
+            'request_ref',
+            'expires_at',
+            'expires_in_minutes',
+            'whatsapp_dispatch_url',
+            'whatsapp_message',
+            'client_phone',
+            'client_email',
+            'phone',
+            'expiry_minutes',
+            'verified_at',
+            'approved_manually',
           ];
     return formatPayloadEntries(notification.metadata, skipForStructured);
   }, [kind, notification]);
@@ -384,14 +431,33 @@ export function NotificationDetailPage({
   );
 
   const whatsappHref = useMemo(() => {
-    if (!isStaff || !clientPhoneForWhatsapp || !notification) return null;
+    if (!isStaff || !notification) return null;
+    const directDispatchUrl = readStr(sources, 'whatsapp_dispatch_url');
+    if (
+      kind === 'whatsapp_login_code' &&
+      directDispatchUrl &&
+      directDispatchUrl.startsWith('https://wa.me/')
+    ) {
+      return directDispatchUrl;
+    }
+    if (!clientPhoneForWhatsapp) return null;
     const clientName =
       readStr(sources, 'client_name', 'full_name', 'first_name') ?? 'cliente';
+    if (kind === 'whatsapp_login_code') {
+      const otpCodeMeta = readStr(sources, 'otp_code');
+      const requestRefMeta = readStr(sources, 'request_ref');
+      if (otpCodeMeta) {
+        return buildWhatsappUrl(
+          clientPhoneForWhatsapp,
+          `Olá, ${clientName}! Seu código de confirmação de login no app Mariane Quintiliano — Nail Designer é: *${otpCodeMeta}*${requestRefMeta ? ` (Ref. ${requestRefMeta})` : ''}. Válido por 10 minutos.`,
+        );
+      }
+    }
     return buildWhatsappUrl(
       clientPhoneForWhatsapp,
       `Olá ${clientName}, sobre a atualização "${notification.title}" no estúdio Mariane Quintiliano — Nail Designer.`,
     );
-  }, [clientPhoneForWhatsapp, isStaff, notification, sources]);
+  }, [clientPhoneForWhatsapp, isStaff, kind, notification, sources]);
 
   const archiveTargetId = useMemo(
     () =>
@@ -974,6 +1040,279 @@ export function NotificationDetailPage({
                 </div>
               )}
 
+              {/* 8B. Mensagem Direta */}
+              {kind === 'direct_message' && (
+                <div className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Remetente"
+                      value={
+                        readStr(sources, 'sender_name', 'client_name', 'full_name') ??
+                        (isStaff ? 'Cliente' : 'Equipe Mariane Quintiliano')
+                      }
+                    />
+                    <DetailTile
+                      label="Canal"
+                      value="Central de Mensagens"
+                      gold
+                    />
+                  </div>
+                  {(readStr(sources, 'message_preview', 'content') ||
+                    notification.message) && (
+                    <div className="mt-3 rounded-lg border border-mq-border bg-mq-black p-3.5 text-sm leading-relaxed text-mq-white/95">
+                      {readStr(sources, 'message_preview', 'content') ??
+                        notification.message}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 8C. Segurança e Moderação de Conta */}
+              {kind === 'account_moderation' && (
+                <div className="rounded-xl border border-amber-400/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name', 'anonymized_label') ??
+                        'Conta de cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="Cláusula da Política"
+                      value={
+                        readStr(sources, 'clause_code', 'violated_clause_code') ??
+                        'Política de Privacidade'
+                      }
+                      mono
+                      gold
+                    />
+                    {readStr(sources, 'blocked_until') && (
+                      <DetailTile
+                        label="Liberação prevista"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'blocked_until'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'clause_title', 'reason') && (
+                      <DetailTile
+                        label="Motivo registrado"
+                        value={readStr(sources, 'clause_title', 'reason')!}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 8D. Pré-Cadastro Concluído */}
+              {kind === 'preregistration' && (
+                <div className="rounded-xl border border-emerald-400/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente cadastrada"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                      gold
+                    />
+                    <DetailTile
+                      label="Situação"
+                      value="Pré-cadastro migrado para conta oficial"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* 8E. Pendências (Serviço ou Pagamento Posterior) */}
+              {kind === 'pendency' && (
+                <div className="rounded-xl border border-amber-400/50 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="Serviço"
+                      value={
+                        readStr(sources, 'service_name', 'service_snapshot_name') ??
+                        'Atendimento'
+                      }
+                    />
+                    {readNum(sources, 'amount', 'remaining_amount', 'total_price') !==
+                      null && (
+                      <DetailTile
+                        label="Valor pendente"
+                        value={formatPriceBRL(
+                          readNum(
+                            sources,
+                            'amount',
+                            'remaining_amount',
+                            'total_price',
+                          )!,
+                        )}
+                        mono
+                        gold
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 8F. Código de Confirmação de Login via WhatsApp Business (Admin) */}
+              {isStaff && kind === 'whatsapp_login_code' && (
+                <div className="rounded-xl border border-emerald-500/45 bg-mq-charcoal p-4 sm:p-5">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-300">
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>Confirmação de Login — WhatsApp Business</span>
+                    </h2>
+                    {readStr(sources, 'request_ref') && (
+                      <span className="font-mono text-xs font-semibold text-mq-gold">
+                        {readStr(sources, 'request_ref')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="WhatsApp cadastrado"
+                      value={
+                        readStr(sources, 'client_phone', 'phone') ??
+                        'Não informado'
+                      }
+                      mono
+                    />
+                    {readStr(sources, 'otp_code') && (
+                      <DetailTile
+                        label="Código de confirmação (6 dígitos)"
+                        value={readStr(sources, 'otp_code')!}
+                        mono
+                        gold
+                      />
+                    )}
+                    {readStr(sources, 'expires_at') && (
+                      <DetailTile
+                        label="Validade do código"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'expires_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                  </div>
+                  <p className="mt-3 text-xs leading-relaxed text-mq-muted">
+                    Toque em{' '}
+                    <strong className="text-emerald-300">
+                      Enviar código no WhatsApp Business
+                    </strong>{' '}
+                    abaixo para encaminhar a mensagem pronta diretamente para o
+                    WhatsApp da cliente.
+                  </p>
+                </div>
+              )}
+
+              {/* 8G. Verificação de WhatsApp Business (1º Login) */}
+              {kind === 'whatsapp_verification' && (
+                <div
+                  data-testid="notification-whatsapp-verification-card"
+                  className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 sm:p-5"
+                >
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-mq-gold">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>Verificação de WhatsApp — 1º Login</span>
+                    </h2>
+                    <span className="rounded-md border border-mq-gold/35 bg-mq-gold/10 px-2 py-0.5 text-[11px] font-semibold text-mq-gold">
+                      {getVerificationStatusLabel(
+                        (readStr(sources, 'status') ??
+                          (notification.eventType ===
+                          'whatsapp_verification_completed'
+                            ? 'verified'
+                            : 'pending')) as WhatsappVerificationStatus,
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="WhatsApp cadastrado"
+                      value={formatPhoneDisplayBR(
+                        readStr(
+                          sources,
+                          'phone',
+                          'registered_phone',
+                          'client_phone',
+                          'whatsapp_verified_phone',
+                        ),
+                      )}
+                      mono
+                      gold
+                    />
+                    {readStr(sources, 'client_email') && (
+                      <DetailTile
+                        label="E-mail"
+                        value={readStr(sources, 'client_email')!}
+                      />
+                    )}
+                    {readStr(sources, 'expires_at') && (
+                      <DetailTile
+                        label="Validade do código"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'expires_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'verified_at', 'whatsapp_verified_at') && (
+                      <DetailTile
+                        label="Confirmado em"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'verified_at', 'whatsapp_verified_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'dispatch_mode') && (
+                      <DetailTile
+                        label="Modo de envio"
+                        value={getDispatchModeLabel(
+                          readStr(sources, 'dispatch_mode') as WhatsappOtpDispatchMode,
+                        )}
+                      />
+                    )}
+                  </div>
+
+                  {isStaff &&
+                    notification.eventType ===
+                      'whatsapp_verification_requested' && (
+                      <p className="mt-3 text-xs leading-relaxed text-mq-muted">
+                        Use{' '}
+                        <strong className="text-mq-gold">
+                          Enviar Código no WhatsApp
+                        </strong>{' '}
+                        para abrir o WhatsApp Business já com a mensagem e o
+                        código de 6 dígitos prontos, ou abra a fila de
+                        Verificações para aprovar manualmente.
+                      </p>
+                    )}
+                </div>
+              )}
+
               {/* 9. Geral / Convite / Segurança / Informações Complementares traduzidas */}
               {extraHumanEntries.length > 0 && (
                 <div className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5">
@@ -1002,6 +1341,49 @@ export function NotificationDetailPage({
       {notification && !loading && (
         <footer className="shrink-0 border-t border-mq-border bg-mq-charcoal px-3 py-3 sm:px-5">
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-end gap-2">
+            {/* Ação: Abrir Conversa */}
+            {(kind === 'direct_message' ||
+              actionsSet.has('open_conversation') ||
+              Boolean(readStr(sources, 'conversation_id'))) && (
+              <button
+                type="button"
+                data-testid="notification-open-conversation-btn"
+                onClick={() => {
+                  const convId = readStr(sources, 'conversation_id');
+                  if (onOpenConversation) {
+                    onOpenConversation(convId);
+                  } else {
+                    onNavigateSlot('mensagens');
+                  }
+                }}
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+              >
+                <MessageSquare size={15} aria-hidden="true" />
+                <span>Abrir Conversa</span>
+              </button>
+            )}
+
+            {/* Ação: Resolver Pendência (Admin) */}
+            {isStaff &&
+              (kind === 'pendency' || actionsSet.has('resolve_pendency')) && (
+                <button
+                  type="button"
+                  data-testid="notification-resolve-pendency-btn"
+                  onClick={() => {
+                    const pendencyId = readStr(sources, 'pendency_id');
+                    window.dispatchEvent(
+                      new CustomEvent('mq:open-pendency-modal', {
+                        detail: { pendencyId },
+                      }),
+                    );
+                  }}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+                >
+                  <ClockAlert size={15} aria-hidden="true" />
+                  <span>Resolver Pendência</span>
+                </button>
+              )}
+
             {/* Ação: Abrir Recibo em Imagem (PNG) */}
             {receiptCandidate && (
               <button
@@ -1089,8 +1471,94 @@ export function NotificationDetailPage({
                 </button>
               )}
 
-            {/* Ação: Avisar no WhatsApp (Admin com telefone) */}
-            {whatsappHref && (
+            {/* Ações: Verificação de WhatsApp (1º Login) para Admin */}
+            {isStaff &&
+              (kind === 'whatsapp_verification' ||
+                actionsSet.has('open_whatsapp_verifications')) && (
+                <>
+                  {notification.eventType !==
+                    'whatsapp_verification_completed' &&
+                    (readStr([verificationObj, meta], 'id', 'verification_id') ||
+                      notification.relatedEntityId) && (
+                      <button
+                        type="button"
+                        data-testid="notification-send-whatsapp-otp-btn"
+                        disabled={sendingVerificationCode}
+                        onClick={async () => {
+                          const verifId =
+                            readStr(
+                              [verificationObj, meta],
+                              'id',
+                              'verification_id',
+                            ) ?? notification.relatedEntityId;
+                          if (!verifId || sendingVerificationCode) return;
+                          setSendingVerificationCode(true);
+                          try {
+                            const res =
+                              await prepareAdminWhatsappVerificationSend(
+                                verifId,
+                                sessionToken,
+                              );
+                            if (!res.ok || !res.whatsappSendUrl) {
+                              toast.error(
+                                res.error ||
+                                  'Não foi possível preparar o envio do código no WhatsApp.',
+                              );
+                              return;
+                            }
+                            openExternalMessengerLink(res.whatsappSendUrl);
+                            toast.success(
+                              'Mensagem com código pronta no WhatsApp Business!',
+                            );
+                          } finally {
+                            setSendingVerificationCode(false);
+                          }
+                        }}
+                        className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-60"
+                      >
+                        {sendingVerificationCode ? (
+                          <Loader2
+                            size={15}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <MessageCircle size={15} aria-hidden="true" />
+                        )}
+                        <span>Enviar Código no WhatsApp</span>
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    data-testid="notification-open-verifications-btn"
+                    onClick={() => {
+                      if (typeof window !== 'undefined') {
+                        const url = new URL(window.location.href);
+                        url.searchParams.set('aba', 'verificacoes');
+                        window.history.replaceState(
+                          {},
+                          '',
+                          `${url.pathname}${url.search}${url.hash}`,
+                        );
+                      }
+                      onNavigateSlot('admin-crm');
+                      window.setTimeout(() => {
+                        window.dispatchEvent(
+                          new CustomEvent('mq:open-crm-verifications'),
+                        );
+                      }, 60);
+                    }}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                  >
+                    <ShieldCheck size={15} aria-hidden="true" />
+                    <span>Abrir Verificações</span>
+                  </button>
+                </>
+              )}
+
+            {/* Ação: Avisar / Enviar Código no WhatsApp Business (Admin com telefone) */}
+            {whatsappHref && kind !== 'whatsapp_verification' && (
               <a
                 href={whatsappHref}
                 target="_blank"
@@ -1098,7 +1566,11 @@ export function NotificationDetailPage({
                 className="inline-flex h-10 items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-950/50 px-4 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-900/60"
               >
                 <MessageCircle size={15} aria-hidden="true" />
-                <span>Avisar no WhatsApp</span>
+                <span>
+                  {kind === 'whatsapp_login_code'
+                    ? 'Enviar código no WhatsApp Business'
+                    : 'Avisar no WhatsApp'}
+                </span>
               </a>
             )}
           </div>

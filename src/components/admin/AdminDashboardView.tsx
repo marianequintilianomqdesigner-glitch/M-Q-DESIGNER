@@ -5,13 +5,16 @@ import {
   CheckCheck,
   Clock,
   FileText,
+  MessageCircle,
   ReceiptText,
   RefreshCw,
+  ShieldCheck,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
@@ -22,6 +25,11 @@ import {
   type AdminDashboardPayload,
   type DashboardQueueItem,
 } from '../../services/financeService';
+import { subscribeNotificationsSync } from '../../services/notificationsService';
+import {
+  listPendingWhatsappVerifications,
+  subscribeWhatsappVerificationsChanged,
+} from '../../services/whatsappVerificationService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
 import { filterActiveTodayQueue } from '../../utils/crmFinance';
@@ -75,6 +83,8 @@ export function AdminDashboardView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const [pendingVerificationsCount, setPendingVerificationsCount] =
+    useState<number>(0);
   const lastFetchedAtRef = useRef<number>(0);
 
   useAutoDismiss(pdfNotice, () => setPdfNotice(null));
@@ -151,6 +161,13 @@ export function AdminDashboardView({
     };
   }, [loadDashboard]);
 
+  useFinancialSync({
+    enabled: true,
+    onRefresh: () => {
+      void loadDashboard(true);
+    },
+  });
+
   useSyncOverdueAppointments({
     sessionToken,
     enabled: true,
@@ -158,6 +175,40 @@ export function AdminDashboardView({
       void loadDashboard(true);
     },
   });
+
+  useEffect(() => {
+    let active = true;
+    const syncPending = async () => {
+      const res = await listPendingWhatsappVerifications(sessionToken);
+      if (active) {
+        setPendingVerificationsCount(res.pendingCount);
+      }
+    };
+    void syncPending();
+    const unsubVerif = subscribeWhatsappVerificationsChanged(() => {
+      void syncPending();
+    });
+    const unsubNotif = subscribeNotificationsSync(() => {
+      void syncPending();
+    });
+    return () => {
+      active = false;
+      unsubVerif();
+      unsubNotif();
+    };
+  }, [sessionToken]);
+
+  const handleOpenPendingVerifications = () => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('aba', 'verificacoes');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+    onNavigateSlot('admin-crm');
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('mq:open-crm-verifications'));
+    }, 60);
+  };
 
   // Garantia adicional no cliente: Fila de Hoje exibe APENAS atendimentos ativos da data de hoje
   const activeTodayIso = payload?.todayDate ?? clock.todayIso;
@@ -265,6 +316,38 @@ export function AdminDashboardView({
           className="shrink-0 rounded-lg border border-mq-gold/50 bg-mq-gold/10 px-3 py-1.5 text-xs text-mq-white"
         >
           {pdfNotice}
+        </div>
+      )}
+
+      {pendingVerificationsCount > 0 && (
+        <div
+          data-testid="dashboard-whatsapp-verifications-shortcut"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-charcoal px-3.5 py-2.5"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/35 bg-mq-gold/10 text-mq-gold">
+              <ShieldCheck size={16} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-mq-white">
+                {pendingVerificationsCount === 1
+                  ? '1 cliente aguardando código de WhatsApp (1º Login)'
+                  : `${pendingVerificationsCount} clientes aguardando código de WhatsApp (1º Login)`}
+              </p>
+              <p className="truncate text-[11px] text-mq-muted">
+                Envie o código em 1 toque pelo WhatsApp Business ou aprove manualmente.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenPendingVerifications}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-95 whitespace-nowrap"
+          >
+            <MessageCircle size={13} aria-hidden="true" />
+            <span>Ver Verificações</span>
+          </button>
         </div>
       )}
 

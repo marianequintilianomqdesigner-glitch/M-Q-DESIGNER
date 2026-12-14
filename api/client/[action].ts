@@ -1,9 +1,11 @@
 import {
   extractBearerToken,
   extractRequestIp,
+  generateNumericOtp6,
   getAdminPortalSlug,
   getAppBaseUrl,
   hashClientIp,
+  hashLoginCode,
   sha256Hex,
   timingSafeEqualHex,
 } from '../../server/lib/adminAuth.ts';
@@ -35,6 +37,14 @@ import {
   stripSensitiveFieldsDeep,
   validateClientReviewInput,
 } from '../../src/utils/loyaltyPrivacy.ts';
+import { buildPublicClientLoyaltyAndPromotions } from '../../src/utils/loyaltyCampaigns.ts';
+import {
+  loadClientReviewsMerged,
+  loadLoyaltyConfig,
+  loadLoyaltyRedemptions,
+  loadPromotionalCampaigns,
+  recordClientReviewFallback,
+} from '../../server/lib/studioConfigStore.ts';
 import {
   addMinutesToTime,
   canClientCancelAppointment,
@@ -54,14 +64,28 @@ import {
 } from '../../src/utils/scheduling.ts';
 import { normalizeAllowedPeriods } from '../../src/utils/catalog.ts';
 import {
+  encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidEmail,
   isValidPhone,
+  maskPhoneDisplay,
   stripDigits,
+  validateClientPassword,
   validatePasswordStrength,
 } from '../../src/utils/validators.ts';
+import {
+  buildAdminSendWhatsappLoginCodeMessage,
+  buildAdminSendWhatsappLoginCodeUrl,
+  buildClientRequestWhatsappLoginCodeUrl,
+  extractSafeFirstName,
+  maskEmailForWhatsapp,
+  parseClientOtpIdentifier,
+  WHATSAPP_OTP_LENGTH,
+  WHATSAPP_OTP_TTL_MINUTES,
+} from '../../src/utils/whatsappOtp.ts';
+import { normalizeWhatsappPhone } from '../../src/utils/whatsapp.ts';
 import {
   applyApiSecurityHeaders,
   readJsonBody,
@@ -79,11 +103,19 @@ interface SignupBody {
   email?: string;
   password?: string;
   termsVersionId?: string | null;
+  lgpdAccepted?: boolean;
+  privacyAccepted?: boolean;
+  lgpdDocumentId?: string | null;
+  privacyDocumentId?: string | null;
 }
 
 interface RecordConsentBody {
   termsVersionId?: string | null;
   consentGiven?: boolean;
+  lgpdAccepted?: boolean;
+  privacyAccepted?: boolean;
+  lgpdDocumentId?: string | null;
+  privacyDocumentId?: string | null;
 }
 
 const UUID_PATTERN =
@@ -236,6 +268,11 @@ async function handleClientAction(
     return;
   }
 
+  if (action === 'whatsapp-otp') {
+    await handleClientWhatsappOtp(req, res);
+    return;
+  }
+
   if (action === 'record-consent') {
     await handleRecordConsent(req, res);
     return;
@@ -278,6 +315,11 @@ async function handleClientAction(
 
   if (action === 'privacy-export') {
     await handleClientPrivacyExport(req, res);
+    return;
+  }
+
+  if (action === 'direct-messages') {
+    await handleClientDirectMessages(req, res);
     return;
   }
 
@@ -394,11 +436,12 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     return;
   }
 
-  const passwordCheck = validatePasswordStrength(password);
+  const passwordCheck = validateClientPassword(password);
   if (!passwordCheck.valid) {
     res.status(400).json({ error: passwordCheck.reason ?? 'Senha inválida.' });
     return;
   }
+  const supabaseAuthPassword = encodeClientPasswordForSupabase(password);
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
@@ -411,6 +454,32 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
 
   const normalizedCpf = formatCpf(stripDigits(rawCpf));
   const normalizedPhone = formatPhone(rawPhone);
+
+  // Guarda inteligente de identidade (banidos, bloqueados ou já cadastrados)
+  const { data: identityCheckRaw } = await supabaseAdmin.rpc(
+    'check_identity_access',
+    {
+      p_mode: 'signup',
+      p_email: email,
+      p_cpf: normalizedCpf,
+      p_phone: normalizedPhone,
+    },
+  );
+  const identityCheck = toEnginePayload(identityCheckRaw);
+  if (identityCheck.allowed === false) {
+    const status = String(identityCheck.status ?? 'already_exists');
+    const httpCode = status === 'already_exists' ? 409 : 403;
+    res.status(httpCode).json({
+      error:
+        status === 'banned'
+          ? 'Não é possível realizar cadastro com os dados informados.'
+          : status === 'blocked_temporary' || status === 'blocked_indefinite'
+            ? 'Estes dados possuem uma conta com restrição ativa.'
+            : 'Já existe uma conta cadastrada com este e-mail, CPF ou telefone.',
+      restriction: identityCheck,
+    });
+    return;
+  }
 
   const { data: cpfOwner } = await supabaseAdmin
     .from('profiles')
@@ -443,7 +512,7 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const { data: createdAuth, error: createUserError } =
     await supabaseAdmin.auth.admin.createUser({
       email,
-      password,
+      password: supabaseAuthPassword,
       // A conta nasce PENDENTE: a cliente só entra depois de confirmar o e-mail.
       email_confirm: false,
       user_metadata: {
@@ -509,14 +578,46 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     termsVersionId = currentTerms?.id ?? null;
   }
 
+  const ipHashValue = hashClientIp(extractRequestIp(req.headers ?? {}));
+  const { data: legalDocs } = await supabaseAdmin
+    .from('legal_documents')
+    .select('id, doc_type')
+    .eq('is_current', true);
+
+  const lgpdDocId =
+    (typeof body.lgpdDocumentId === 'string' && UUID_PATTERN.test(body.lgpdDocumentId)
+      ? body.lgpdDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'lgpd_terms')?.id ??
+    null;
+  const privacyDocId =
+    (typeof body.privacyDocumentId === 'string' &&
+    UUID_PATTERN.test(body.privacyDocumentId)
+      ? body.privacyDocumentId
+      : null) ??
+    legalDocs?.find((d) => d.doc_type === 'privacy_policy')?.id ??
+    null;
+
   const { error: consentError } = await supabaseAdmin
     .from('consent_records')
-    .insert({
-      user_id: userId,
-      terms_version_id: termsVersionId,
-      consent_given: true,
-      ip_hash: hashClientIp(extractRequestIp(req.headers ?? {})),
-    });
+    .insert([
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        doc_type: 'lgpd_terms',
+        legal_document_id: lgpdDocId,
+        consent_given: true,
+        ip_hash: ipHashValue,
+      },
+      {
+        user_id: userId,
+        terms_version_id: termsVersionId,
+        doc_type: 'privacy_policy',
+        legal_document_id: privacyDocId,
+        consent_given: true,
+        ip_hash: ipHashValue,
+      },
+    ]);
 
   await supabaseAdmin.from('audit_logs').insert({
     user_id: userId,
@@ -2204,7 +2305,9 @@ async function handleCompleteAuthAction(
   if (actionType === 'recovery' || actionType === 'invite') {
     const newPassword =
       typeof body.newPassword === 'string' ? body.newPassword : '';
-    const pwdCheck = validatePasswordStrength(newPassword);
+    const pwdCheck = isAdminAccount
+      ? validatePasswordStrength(newPassword)
+      : validateClientPassword(newPassword);
     if (!pwdCheck.valid) {
       res.status(400).json({
         error: pwdCheck.reason ?? 'A nova senha não atende aos requisitos mínimos.',
@@ -2212,9 +2315,13 @@ async function handleCompleteAuthAction(
       return;
     }
 
+    const authPasswordToPersist = isAdminAccount
+      ? newPassword
+      : encodeClientPasswordForSupabase(newPassword);
+
     const { error: updatePwdError } =
       await supabaseAdmin.auth.admin.updateUserById(user.id, {
-        password: newPassword,
+        password: authPasswordToPersist,
       });
 
     if (updatePwdError) {
@@ -2603,21 +2710,26 @@ async function handleClientLoyalty(
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
 
   if (method === 'GET') {
-    const [aptRes, revRes] = await Promise.all([
-      supabaseAdmin
-        .from('appointments')
-        .select('*')
-        .eq('client_id', userId)
-        .eq('status', 'completed')
-        .order('scheduled_date', { ascending: false })
-        .limit(120),
-      supabaseAdmin
-        .from('appointment_reviews' as never)
-        .select('*')
-        .eq('client_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(120),
-    ]);
+    const [aptRes, paymentsRes, reviews, config, campaigns, redemptions] =
+      await Promise.all([
+        supabaseAdmin
+          .from('appointments')
+          .select('*')
+          .eq('client_id', userId)
+          .eq('status', 'completed')
+          .order('scheduled_date', { ascending: false })
+          .limit(120),
+        supabaseAdmin
+          .from('payments')
+          .select('amount_paid, status')
+          .eq('client_id', userId)
+          .eq('status', 'paid')
+          .limit(300),
+        loadClientReviewsMerged(supabaseAdmin, userId),
+        loadLoyaltyConfig(supabaseAdmin),
+        loadPromotionalCampaigns(supabaseAdmin),
+        loadLoyaltyRedemptions(supabaseAdmin),
+      ]);
 
     const completedAppointments = (aptRes.data ?? []).map((raw) => {
       const row = normalizeAppointmentDbRow(raw as Record<string, unknown>);
@@ -2629,23 +2741,29 @@ async function handleClientLoyalty(
       };
     });
 
-    const reviews = revRes.error
-      ? []
-      : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
-          id: String(r.id ?? ''),
-          appointmentId: String(r.appointment_id ?? ''),
-          serviceName: String(r.service_name ?? 'Atendimento'),
-          scheduledDate: String(r.scheduled_date ?? ''),
-          rating: Number(r.rating) || 5,
-          testimonial: String(r.testimonial ?? ''),
-          createdAt: String(r.created_at ?? new Date().toISOString()),
-        }));
+    const totalSpent = ((paymentsRes.data ?? []) as Record<string, unknown>[]).reduce(
+      (acc, pay) => acc + Math.max(0, Number(pay.amount_paid) || 0),
+      0,
+    );
 
-    const progress = computeLoyaltyProgress(completedAppointments);
+    const redeemedCount = redemptions.filter((r) => r.clientId === userId).length;
+
+    const publicPayload = buildPublicClientLoyaltyAndPromotions({
+      config,
+      campaigns,
+      clientId: userId,
+      completedAppointments,
+      totalSpent,
+      redeemedCount,
+      todayIso: getManausIsoDate(),
+    });
 
     res.status(200).json({
       ok: true,
-      progress,
+      loyaltyAuthorized: publicPayload.loyaltyAuthorized,
+      programTitle: publicPayload.programTitle,
+      progress: publicPayload.progress,
+      promotions: publicPayload.promotions,
       reviews,
     });
     return;
@@ -2733,16 +2851,42 @@ async function handleClientLoyalty(
   });
 
   const savedRow = inserted as Record<string, unknown> | null;
+  const savedReviewId = savedRow
+    ? String(savedRow.id ?? `rev-${appointmentId}`)
+    : `rev-${appointmentId}`;
+  const savedCreatedAt = savedRow
+    ? String(savedRow.created_at ?? nowIso)
+    : nowIso;
+
+  // Garante espelhamento seguro caso a tabela appointment_reviews ainda não exista no banco
+  if (!persistedInTable) {
+    await recordClientReviewFallback(
+      supabaseAdmin,
+      {
+        id: savedReviewId,
+        appointmentId,
+        clientId: userId,
+        serviceName: apt.service_name,
+        scheduledDate: apt.scheduled_date,
+        rating: validation.rating,
+        testimonial: validation.testimonial,
+        createdAt: savedCreatedAt,
+      },
+      userId,
+      ipHash,
+    );
+  }
+
   res.status(201).json({
     ok: true,
     review: {
-      id: savedRow ? String(savedRow.id ?? `rev-${appointmentId}`) : `rev-${appointmentId}`,
+      id: savedReviewId,
       appointmentId,
       serviceName: apt.service_name,
       scheduledDate: apt.scheduled_date,
       rating: validation.rating,
       testimonial: validation.testimonial,
-      createdAt: savedRow ? String(savedRow.created_at ?? nowIso) : nowIso,
+      createdAt: savedCreatedAt,
     },
   });
 }
@@ -2936,3 +3080,708 @@ async function handleClientPrivacyExport(
     exportData: exportPayload,
   });
 }
+
+async function handleClientDirectMessages(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para gerenciar suas conversas.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço de mensagens indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada. Entre novamente.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const body = readJsonBody<{
+    operation?: string;
+    conversationId?: string;
+    messageId?: string;
+  }>(req);
+  const operation = typeof body.operation === 'string' ? body.operation.trim() : '';
+  const nowIso = new Date().toISOString();
+
+  if (operation === 'delete-conversation-for-me') {
+    const conversationId =
+      typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+    if (!UUID_PATTERN.test(conversationId)) {
+      res.status(400).json({ error: 'Identificador da conversa inválido.' });
+      return;
+    }
+
+    const { data: conv } = await supabaseAdmin
+      .from('direct_conversations')
+      .select('id, client_id')
+      .eq('id', conversationId)
+      .maybeSingle();
+
+    if (!conv) {
+      res.status(200).json({ ok: true, conversationId });
+      return;
+    }
+
+    if (conv.client_id !== userId) {
+      res.status(403).json({ error: 'Você só pode excluir suas próprias conversas.' });
+      return;
+    }
+
+    const { error: hideErr } = await supabaseAdmin
+      .from('direct_messages')
+      .update({
+        deleted_for_client_at: nowIso,
+      })
+      .eq('conversation_id', conversationId)
+      .is('deleted_for_client_at', null);
+
+    if (hideErr) {
+      res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
+      return;
+    }
+
+    // Marca como lidas apenas mensagens enviadas pela administração (nunca altera o status de leitura do lado do admin)
+    await supabaseAdmin
+      .from('direct_messages')
+      .update({
+        is_read_by_recipient: true,
+        read_at: nowIso,
+        read_by_client_at: nowIso,
+      })
+      .eq('conversation_id', conversationId)
+      .in('sender_role', ['admin', 'owner'])
+      .eq('is_read_by_recipient', false);
+
+    const { count: remainingForAdmin } = await supabaseAdmin
+      .from('direct_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('conversation_id', conversationId)
+      .is('deleted_for_admin_at', null);
+
+    if ((remainingForAdmin ?? 0) === 0) {
+      await supabaseAdmin
+        .from('direct_conversations')
+        .delete()
+        .eq('id', conversationId);
+    }
+
+    res.status(200).json({ ok: true, conversationId });
+    return;
+  }
+
+  if (operation === 'delete-message-for-me') {
+    const messageId =
+      typeof body.messageId === 'string' ? body.messageId.trim() : '';
+    if (!UUID_PATTERN.test(messageId)) {
+      res.status(400).json({ error: 'Identificador da mensagem inválido.' });
+      return;
+    }
+
+    const { data: msg } = await supabaseAdmin
+      .from('direct_messages')
+      .select('id, conversation_id')
+      .eq('id', messageId)
+      .maybeSingle();
+
+    if (!msg) {
+      res.status(200).json({ ok: true, messageId });
+      return;
+    }
+
+    const { data: conv } = await supabaseAdmin
+      .from('direct_conversations')
+      .select('id, client_id')
+      .eq('id', msg.conversation_id)
+      .maybeSingle();
+
+    if (!conv || conv.client_id !== userId) {
+      res.status(403).json({ error: 'Você só pode excluir mensagens da sua conversa.' });
+      return;
+    }
+
+    const { error: delErr } = await supabaseAdmin
+      .from('direct_messages')
+      .update({ deleted_for_client_at: nowIso })
+      .eq('id', messageId);
+
+    if (delErr) {
+      res.status(500).json({ error: 'Não foi possível excluir a mensagem.' });
+      return;
+    }
+
+    res.status(200).json({ ok: true, messageId });
+    return;
+  }
+
+  res.status(400).json({ error: 'Operação de mensagem inválida.' });
+}
+
+interface ClientWhatsappOtpBody {
+  operation?: 'request' | 'verify';
+  identifier?: string;
+  code?: string;
+}
+
+const CLIENT_WA_OTP_MAX_REQUESTS_15M = 5;
+const CLIENT_WA_OTP_MAX_ATTEMPTS = 5;
+
+async function findClientProfileByOtpIdentifier(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  rawIdentifier: string,
+): Promise<{
+  readonly parsed: ReturnType<typeof parseClientOtpIdentifier>;
+  readonly profile: {
+    readonly id: string;
+    readonly role: string;
+    readonly full_name: string;
+    readonly email: string;
+    readonly phone: string;
+    readonly is_active: boolean;
+  } | null;
+}> {
+  const parsed = parseClientOtpIdentifier(rawIdentifier);
+  if (!parsed.ok) {
+    return { parsed, profile: null };
+  }
+
+  if (parsed.kind === 'email') {
+    const { data } = await supabaseAdmin
+      .from('profiles')
+      .select('id, role, full_name, email, phone, is_active')
+      .eq('email', parsed.normalized)
+      .maybeSingle();
+    return {
+      parsed,
+      profile: data
+        ? {
+            id: String(data.id),
+            role: String(data.role ?? 'client'),
+            full_name: String(data.full_name ?? ''),
+            email: String(data.email ?? '').trim().toLowerCase(),
+            phone: String(data.phone ?? ''),
+            is_active: data.is_active !== false,
+          }
+        : null,
+    };
+  }
+
+  const phoneCandidates = Array.from(
+    new Set(
+      [
+        formatPhone(parsed.localDigits),
+        formatPhone(`+${parsed.digits}`),
+        parsed.localDigits,
+        parsed.digits,
+        `+${parsed.digits}`,
+      ].filter((v) => v.length > 0),
+    ),
+  );
+
+  const { data } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, full_name, email, phone, is_active')
+    .in('phone', phoneCandidates)
+    .limit(1)
+    .maybeSingle();
+
+  return {
+    parsed,
+    profile: data
+      ? {
+          id: String(data.id),
+          role: String(data.role ?? 'client'),
+          full_name: String(data.full_name ?? ''),
+          email: String(data.email ?? '').trim().toLowerCase(),
+          phone: String(data.phone ?? ''),
+          is_active: data.is_active !== false,
+        }
+      : null,
+  };
+}
+
+async function tryDispatchWhatsappCloudApiText(params: {
+  readonly destinationPhoneDigits: string;
+  readonly message: string;
+}): Promise<boolean> {
+  const token = cleanEnvValue(process.env.WHATSAPP_CLOUD_API_TOKEN);
+  const phoneNumberId = cleanEnvValue(
+    process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID,
+  );
+  if (!token || !phoneNumberId || !params.destinationPhoneDigits) {
+    return false;
+  }
+
+  // Valida formato numérico estrito do Phone Number ID antes de montar URL Graph API
+  if (!/^\d{5,30}$/.test(phoneNumberId)) {
+    return false;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: params.destinationPhoneDigits,
+          type: 'text',
+          text: {
+            preview_url: false,
+            body: params.message,
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * POST /api/client/whatsapp-otp
+ *
+ * - operation = 'request':
+ *   Gera código numérico de 6 dígitos (TTL 10 min, armazenado somente como hash em audit_logs),
+ *   tenta envio automático via WhatsApp Business Cloud API quando configurado e, no modo
+ *   gratuito WhatsApp Business (`wa_me_business`), cria notificação em tempo real para a
+ *   administração enviar em 1 toque + retorna link direto para o WhatsApp Business do estúdio.
+ *   Nunca expõe o código OTP na resposta pública do cliente.
+ *
+ * - operation = 'verify':
+ *   Valida o código de 6 dígitos em tempo constante (máx. 5 tentativas, uso único),
+ *   confirma o e-mail da conta no Supabase Auth caso pendente e retorna tokenHash de uso
+ *   único (magiclink) para autenticar a sessão oficial do cliente no navegador.
+ */
+async function handleClientWhatsappOtp(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const body = readJsonBody<ClientWhatsappOtpBody>(req);
+  const operation = body?.operation === 'verify' ? 'verify' : 'request';
+  const rawIdentifier =
+    typeof body?.identifier === 'string' ? body.identifier.trim() : '';
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de confirmação via WhatsApp indisponível no momento.',
+    });
+    return;
+  }
+
+  const { parsed, profile } = await findClientProfileByOtpIdentifier(
+    supabaseAdmin,
+    rawIdentifier,
+  );
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.reason });
+    return;
+  }
+
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const window15mIso = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
+
+  // Proteção anti-abuso por IP
+  const { count: recentIpCount } = await supabaseAdmin
+    .from('audit_logs')
+    .select('id', { count: 'exact', head: true })
+    .eq('resource', 'client_whatsapp_auth')
+    .eq('action', 'client_whatsapp_otp_issued')
+    .eq('ip_address', ipHash)
+    .gte('created_at', window15mIso);
+
+  if (
+    operation === 'request' &&
+    (recentIpCount ?? 0) >= CLIENT_WA_OTP_MAX_REQUESTS_15M
+  ) {
+    res.status(429).json({
+      error:
+        'Muitas solicitações de código em pouco tempo. Aguarde alguns minutos e tente novamente.',
+    });
+    return;
+  }
+
+  // Somente contas de cliente ativas podem usar confirmação via WhatsApp Business
+  if (!profile || profile.role !== 'client' || !profile.is_active) {
+    if (operation === 'verify') {
+      res.status(401).json({
+        error: 'Código inválido ou expirado. Solicite um novo código pelo WhatsApp Business.',
+      });
+      return;
+    }
+
+    // Resposta segura sem enumeração de contas inexistentes/administrativas
+    const settingsRow = await getCachedNormalizedSettingsRow(supabaseAdmin);
+    const neutralRef = `MQ-${sha256Hex(`${rawIdentifier}:${nowIso}`).slice(0, 4).toUpperCase()}`;
+    const studioLink = buildClientRequestWhatsappLoginCodeUrl({
+      studioPhone: settingsRow.phone_whatsapp,
+      clientFirstName: 'Cliente',
+      maskedEmail:
+        parsed.kind === 'email' ? maskEmailForWhatsapp(parsed.normalized) : null,
+      requestRef: neutralRef,
+    });
+    res.status(200).json({
+      ok: true,
+      mode: 'wa_me_business',
+      dispatchedAutomatically: false,
+      requestRef: neutralRef,
+      expiresInMinutes: WHATSAPP_OTP_TTL_MINUTES,
+      maskedPhone: null,
+      maskedEmail:
+        parsed.kind === 'email' ? maskEmailForWhatsapp(parsed.normalized) : null,
+      studioWhatsappDisplay: studioLink.studioPhoneDisplay,
+      studioWhatsappUrl: studioLink.url,
+      message:
+        'Se existir uma conta de cliente vinculada a estes dados, geramos o código. Toque no botão abaixo para confirmar pelo WhatsApp Business do estúdio.',
+    });
+    return;
+  }
+
+  // Verifica restrições de identidade (bloqueio/banimento) antes de emitir ou confirmar
+  const { data: identityCheckRaw } = await supabaseAdmin.rpc(
+    'check_identity_access',
+    {
+      p_mode: 'login',
+      p_email: profile.email,
+      p_cpf: null,
+      p_phone: profile.phone,
+    },
+  );
+  const identityCheck = toEnginePayload(identityCheckRaw);
+  if (identityCheck.allowed === false) {
+    res.status(403).json({
+      error:
+        'Esta conta possui uma restrição ativa e não pode confirmar acesso no momento.',
+      restriction: identityCheck,
+    });
+    return;
+  }
+
+  if (operation === 'request') {
+    // Limite de solicitações por usuário nos últimos 15 minutos
+    const { count: recentUserCount } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', profile.id)
+      .eq('resource', 'client_whatsapp_auth')
+      .eq('action', 'client_whatsapp_otp_issued')
+      .gte('created_at', window15mIso);
+
+    if ((recentUserCount ?? 0) >= CLIENT_WA_OTP_MAX_REQUESTS_15M) {
+      res.status(429).json({
+        error:
+          'Você atingiu o limite de envios recentes. Aguarde alguns minutos antes de solicitar um novo código.',
+      });
+      return;
+    }
+
+    const code = generateNumericOtp6();
+    const codeHash = hashLoginCode(code);
+    const expiresAt = new Date(
+      now.getTime() + WHATSAPP_OTP_TTL_MINUTES * 60 * 1000,
+    ).toISOString();
+    const challengeId = sha256Hex(
+      `${profile.id}:${nowIso}:${generateNumericOtp6()}`,
+    ).slice(0, 32);
+    const requestRef = `MQ-${challengeId.slice(0, 4).toUpperCase()}`;
+
+    const settingsRow = await getCachedNormalizedSettingsRow(supabaseAdmin);
+    const clientWhatsappDigits = normalizeWhatsappPhone(profile.phone);
+    const adminDispatch = buildAdminSendWhatsappLoginCodeUrl({
+      clientPhone: profile.phone,
+      clientName: profile.full_name,
+      code,
+      expiresInMinutes: WHATSAPP_OTP_TTL_MINUTES,
+      requestRef,
+    });
+    const cloudMessage = buildAdminSendWhatsappLoginCodeMessage({
+      clientName: profile.full_name,
+      code,
+      expiresInMinutes: WHATSAPP_OTP_TTL_MINUTES,
+      requestRef,
+    });
+
+    let dispatchedAutomatically = false;
+    if (
+      settingsRow.whatsapp_mode === 'cloud_api' &&
+      clientWhatsappDigits
+    ) {
+      dispatchedAutomatically = await tryDispatchWhatsappCloudApiText({
+        destinationPhoneDigits: clientWhatsappDigits,
+        message: cloudMessage,
+      });
+    }
+
+    // Persiste o desafio com o hash do código (nunca em texto puro em audit_logs)
+    const { error: auditErr } = await supabaseAdmin.from('audit_logs').insert({
+      user_id: profile.id,
+      action: 'client_whatsapp_otp_issued',
+      resource: 'client_whatsapp_auth',
+      details: {
+        challenge_id: challengeId,
+        code_hash: codeHash,
+        expires_at: expiresAt,
+        request_ref: requestRef,
+        channel: dispatchedAutomatically ? 'cloud_api' : 'wa_me_business',
+      },
+      ip_address: ipHash,
+    });
+
+    if (auditErr) {
+      res.status(500).json({
+        error: 'Não foi possível gerar o código de confirmação agora. Tente novamente.',
+      });
+      return;
+    }
+
+    // No modo WhatsApp Business gratuito (ou fallback), notifica o painel administrativo
+    // em tempo real para Mariane enviar o código em 1 toque pelo WhatsApp Business oficial.
+    if (!dispatchedAutomatically) {
+      const firstName = extractSafeFirstName(profile.full_name);
+      await supabaseAdmin.from('notification_events').insert({
+        recipient_role: 'admin',
+        event_type: 'whatsapp_login_code_request',
+        title: `Código de login WhatsApp · ${firstName}`,
+        message: `${profile.full_name || firstName} solicitou confirmação de login pelo WhatsApp Business (Ref. ${requestRef}). Código válido por ${WHATSAPP_OTP_TTL_MINUTES} min.`,
+        metadata: {
+          category: 'accounts',
+          client_id: profile.id,
+          client_name: profile.full_name,
+          client_phone: profile.phone,
+          client_email: profile.email,
+          otp_code: code,
+          request_ref: requestRef,
+          expires_at: expiresAt,
+          expires_in_minutes: WHATSAPP_OTP_TTL_MINUTES,
+          whatsapp_dispatch_url: adminDispatch.url,
+          whatsapp_message: adminDispatch.message,
+        },
+        is_read: false,
+      });
+    }
+
+    const studioLink = buildClientRequestWhatsappLoginCodeUrl({
+      studioPhone: settingsRow.phone_whatsapp,
+      clientFirstName: profile.full_name,
+      maskedEmail: maskEmailForWhatsapp(profile.email),
+      requestRef,
+    });
+
+    res.status(200).json({
+      ok: true,
+      mode: dispatchedAutomatically ? 'cloud_api' : 'wa_me_business',
+      dispatchedAutomatically,
+      requestRef,
+      expiresInMinutes: WHATSAPP_OTP_TTL_MINUTES,
+      maskedPhone: profile.phone ? maskPhoneDisplay(profile.phone) : null,
+      maskedEmail: maskEmailForWhatsapp(profile.email),
+      studioWhatsappDisplay: studioLink.studioPhoneDisplay,
+      studioWhatsappUrl: studioLink.url,
+      message: dispatchedAutomatically
+        ? `Enviamos seu código de 6 dígitos pelo WhatsApp Business para ${maskPhoneDisplay(profile.phone)}. Digite-o abaixo para entrar.`
+        : `Solicitação ${requestRef} registrada! Toque em "Abrir WhatsApp Business" para receber seu código de 6 dígitos pelo WhatsApp do estúdio (${studioLink.studioPhoneDisplay}) e digite-o abaixo.`,
+    });
+    return;
+  }
+
+  // operation === 'verify'
+  const cleanCode = stripDigits(typeof body?.code === 'string' ? body.code : '');
+  if (cleanCode.length !== WHATSAPP_OTP_LENGTH) {
+    res.status(400).json({
+      error: `Digite os ${WHATSAPP_OTP_LENGTH} dígitos do código recebido no WhatsApp Business.`,
+    });
+    return;
+  }
+
+  const { data: latestIssuedRows } = await supabaseAdmin
+    .from('audit_logs')
+    .select('id, details, created_at')
+    .eq('user_id', profile.id)
+    .eq('resource', 'client_whatsapp_auth')
+    .eq('action', 'client_whatsapp_otp_issued')
+    .gte('created_at', window15mIso)
+    .order('created_at', { ascending: false })
+    .limit(1);
+
+  const latestIssued = latestIssuedRows?.[0];
+  const issuedDetails =
+    latestIssued?.details && typeof latestIssued.details === 'object'
+      ? (latestIssued.details as Record<string, unknown>)
+      : null;
+
+  const challengeId =
+    typeof issuedDetails?.challenge_id === 'string'
+      ? issuedDetails.challenge_id
+      : '';
+  const storedCodeHash =
+    typeof issuedDetails?.code_hash === 'string' ? issuedDetails.code_hash : '';
+  const expiresAt =
+    typeof issuedDetails?.expires_at === 'string'
+      ? issuedDetails.expires_at
+      : '';
+
+  if (
+    !latestIssued ||
+    !challengeId ||
+    !storedCodeHash ||
+    !expiresAt ||
+    expiresAt <= nowIso
+  ) {
+    res.status(401).json({
+      error:
+        'Código expirado ou não encontrado. Solicite um novo código pelo WhatsApp Business.',
+    });
+    return;
+  }
+
+  // Verifica se o desafio já foi consumido (uso único)
+  const { data: priorEvents } = await supabaseAdmin
+    .from('audit_logs')
+    .select('action, details')
+    .eq('user_id', profile.id)
+    .eq('resource', 'client_whatsapp_auth')
+    .in('action', ['client_whatsapp_otp_verified', 'client_whatsapp_otp_failed'])
+    .gte('created_at', latestIssued.created_at);
+
+  const alreadyVerified = (priorEvents ?? []).some((row) => {
+    const det =
+      row.details && typeof row.details === 'object'
+        ? (row.details as Record<string, unknown>)
+        : null;
+    return (
+      row.action === 'client_whatsapp_otp_verified' &&
+      det?.challenge_id === challengeId
+    );
+  });
+
+  if (alreadyVerified) {
+    res.status(401).json({
+      error:
+        'Este código já foi utilizado. Solicite um novo código pelo WhatsApp Business.',
+    });
+    return;
+  }
+
+  const failedCount = (priorEvents ?? []).filter((row) => {
+    const det =
+      row.details && typeof row.details === 'object'
+        ? (row.details as Record<string, unknown>)
+        : null;
+    return (
+      row.action === 'client_whatsapp_otp_failed' &&
+      det?.challenge_id === challengeId
+    );
+  }).length;
+
+  if (failedCount >= CLIENT_WA_OTP_MAX_ATTEMPTS) {
+    res.status(429).json({
+      error:
+        'Limite de tentativas excedido para este código. Solicite um novo código pelo WhatsApp Business.',
+    });
+    return;
+  }
+
+  const providedHash = hashLoginCode(cleanCode);
+  if (!timingSafeEqualHex(providedHash, storedCodeHash)) {
+    const remaining = Math.max(0, CLIENT_WA_OTP_MAX_ATTEMPTS - (failedCount + 1));
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: profile.id,
+      action: 'client_whatsapp_otp_failed',
+      resource: 'client_whatsapp_auth',
+      details: { challenge_id: challengeId, remaining },
+      ip_address: ipHash,
+    });
+    res.status(401).json({
+      error:
+        remaining > 0
+          ? `Código incorreto. Você ainda tem ${remaining} tentativa(s).`
+          : 'Código incorreto. Limite de tentativas atingido — solicite um novo código.',
+    });
+    return;
+  }
+
+  // Marca o código como utilizado (uso único)
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: profile.id,
+    action: 'client_whatsapp_otp_verified',
+    resource: 'client_whatsapp_auth',
+    details: {
+      challenge_id: challengeId,
+      request_ref:
+        typeof issuedDetails?.request_ref === 'string'
+          ? issuedDetails.request_ref
+          : null,
+    },
+    ip_address: ipHash,
+  });
+
+  // Garante que a conta esteja confirmada no Supabase Auth (ativa novos cadastros imediatamente)
+  await supabaseAdmin.auth.admin
+    .updateUserById(profile.id, { email_confirm: true })
+    .catch(() => undefined);
+
+  // Gera token único de autenticação do Supabase para iniciar a sessão oficial no navegador
+  const { data: linkData, error: linkErr } =
+    await supabaseAdmin.auth.admin.generateLink({
+      type: 'magiclink',
+      email: profile.email,
+    });
+
+  const tokenHash = linkData?.properties?.hashed_token ?? null;
+  if (linkErr || !tokenHash) {
+    res.status(200).json({
+      ok: true,
+      confirmedOnly: true,
+      email: profile.email,
+      message:
+        'Acesso confirmado pelo WhatsApp Business! Agora basta entrar com seu e-mail e senha.',
+    });
+    return;
+  }
+
+  res.status(200).json({
+    ok: true,
+    confirmedOnly: false,
+    email: profile.email,
+    tokenHash,
+    message: 'Código confirmado pelo WhatsApp Business! Liberando seu acesso...',
+  });
+}
+
+

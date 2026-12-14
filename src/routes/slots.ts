@@ -87,10 +87,10 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     id: 'mensagens',
     label: 'Mensagens',
     path: '#mensagens',
-    icon: 'mail',
+    icon: 'message-square',
     showInMobileBottomBar: false,
-    stageLabel: 'Mensagens e Recibos',
-    summary: 'Agradecimentos do estúdio, detalhes dos serviços, valores, horários e recibos oficiais.',
+    stageLabel: 'Mensagens',
+    summary: 'Converse direto com o estúdio e acesse agradecimentos e recibos oficiais.',
   },
   {
     id: 'notificacoes',
@@ -180,6 +180,34 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
   },
   {
+    id: 'admin-fidelizacao',
+    label: 'Fidelização',
+    path: '#admin-fidelizacao',
+    icon: 'award',
+    showInMobileBottomBar: false,
+    stageLabel: 'Fidelização e Promoções',
+    summary:
+      'Autorize cartão fidelidade, campanhas promocionais e segmentação exclusiva.',
+  },
+  {
+    id: 'admin-avaliacoes',
+    label: 'Avaliações',
+    path: '#admin-avaliacoes',
+    icon: 'star',
+    showInMobileBottomBar: false,
+    stageLabel: 'Avaliações Pós-Atendimento',
+    summary: 'Média de satisfação, depoimentos e controle de publicação.',
+  },
+  {
+    id: 'admin-metas',
+    label: 'Metas',
+    path: '#admin-metas',
+    icon: 'target',
+    showInMobileBottomBar: false,
+    stageLabel: 'Metas Mensais',
+    summary: 'Metas de faturamento e atendimentos com comparativo mensal.',
+  },
+  {
     id: 'admin-servicos',
     label: 'Serviços',
     path: '#admin-servicos',
@@ -196,6 +224,15 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     showInMobileBottomBar: false,
     stageLabel: 'Horários do Estúdio',
     summary: 'Configure turnos, intervalos e regras de cancelamento.',
+  },
+  {
+    id: 'mensagens',
+    label: 'Mensagens',
+    path: '#mensagens',
+    icon: 'message-square',
+    showInMobileBottomBar: false,
+    stageLabel: 'Central de Mensagens',
+    summary: 'Chat direto somente texto com clientes cadastradas e envio rápido para pré-cadastros.',
   },
   {
     id: 'notificacoes',
@@ -227,7 +264,7 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
 ] as const;
 
 export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
-  ...ADMIN_NAV_SLOTS.slice(0, 8),
+  ...ADMIN_NAV_SLOTS.slice(0, 11),
   {
     id: 'admin-equipe',
     label: 'Equipe',
@@ -237,7 +274,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
     stageLabel: 'Equipe e Convites',
     summary: 'Emita e gerencie convites temporários de administradoras.',
   },
-  ...ADMIN_NAV_SLOTS.slice(8),
+  ...ADMIN_NAV_SLOTS.slice(11),
 ] as const;
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
@@ -269,5 +306,7 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
   if (normalized === '#conta') return 'perfil';
   if (normalized === '#admin-notificacoes') return 'notificacoes';
   if (normalized === '#admin-arquivos') return 'arquivos';
+  if (normalized === '#admin-mensagens' || normalized === '#mensagens') return 'mensagens';
+  if (normalized === '#admin-moderacao') return 'admin-crm';
   return getDefaultSlotForRole(role);
 }

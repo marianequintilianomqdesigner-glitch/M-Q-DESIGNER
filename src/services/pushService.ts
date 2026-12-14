@@ -10,7 +10,10 @@ export type PushNotificationCategory =
   | 'late_suspensions'
   | 'renewal_requests'
   | 'payments'
-  | 'reminders';
+  | 'reminders'
+  | 'messages'
+  | 'accounts'
+  | 'verifications';
 
 export interface DispatchPushParams {
   readonly event_type: string;

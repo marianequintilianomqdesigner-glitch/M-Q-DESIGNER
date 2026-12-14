@@ -39,7 +39,10 @@ export function DesktopShell({
     user,
     adminSessionToken,
   );
-  const unreadClientMessages = useUnreadClientMessagesCount(user);
+  const unreadClientMessages = useUnreadClientMessagesCount(
+    user,
+    adminSessionToken,
+  );
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
   const firstName =

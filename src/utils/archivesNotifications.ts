@@ -25,6 +25,12 @@ export type NotificationDetailKind =
   | 'inventory_low_stock'
   | 'review_loyalty'
   | 'archive_lgpd'
+  | 'direct_message'
+  | 'account_moderation'
+  | 'preregistration'
+  | 'pendency'
+  | 'whatsapp_login_code'
+  | 'whatsapp_verification'
   | 'general';
 
 export interface ArchiveCategoryMeta {
@@ -236,8 +242,49 @@ export function classifyNotificationDetailKind(
   const evt = (eventType || '').toLowerCase();
   const cat = (category || '').toLowerCase();
 
+  if (evt.includes('whatsapp_login_code')) {
+    return 'whatsapp_login_code';
+  }
+  if (evt.includes('whatsapp_verification') || cat === 'verifications') {
+    return 'whatsapp_verification';
+  }
+  if (
+    evt.includes('direct_message') ||
+    evt.includes('message_received') ||
+    evt.includes('chat_message') ||
+    cat === 'messages'
+  ) {
+    return 'direct_message';
+  }
+  if (
+    evt.includes('preregistration') ||
+    evt.includes('pre_registration') ||
+    evt.includes('claimed')
+  ) {
+    return 'preregistration';
+  }
+  if (
+    evt.includes('account_blocked') ||
+    evt.includes('account_unblocked') ||
+    evt.includes('account_banned') ||
+    evt.includes('moderation') ||
+    cat === 'moderation' ||
+    cat === 'accounts'
+  ) {
+    return 'account_moderation';
+  }
+  if (
+    evt.includes('pendency') ||
+    evt.includes('deferred_payment_due') ||
+    evt.includes('service_pendency_due') ||
+    cat === 'pendencies'
+  ) {
+    return 'pendency';
+  }
   if (
     evt.includes('account_deleted') ||
+    evt.includes('account_self_deleted') ||
+    evt.includes('deleted_messages') ||
     evt.includes('record_archived') ||
     evt.includes('archive') ||
     cat === 'archives' ||
@@ -313,6 +360,18 @@ export interface NotificationCategoryOption {
 export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
   {
+    id: 'verifications',
+    label: 'Verificações WhatsApp',
+    matchCategories: ['verifications'],
+    matchEventHints: ['whatsapp_verification'],
+  },
+  {
+    id: 'messages',
+    label: 'Mensagens',
+    matchCategories: ['messages'],
+    matchEventHints: ['direct_message', 'message_received', 'deleted_messages'],
+  },
+  {
     id: 'bookings',
     label: 'Agendamentos',
     matchCategories: ['bookings', 'appointments', 'new_booking'],
@@ -332,9 +391,9 @@ export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[
   },
   {
     id: 'renewals',
-    label: 'Atrasos / Renovações',
-    matchCategories: ['renewals', 'late_suspensions', 'delays'],
-    matchEventHints: ['suspend', 'renewal'],
+    label: 'Atrasos / Pendências',
+    matchCategories: ['renewals', 'late_suspensions', 'delays', 'pendencies'],
+    matchEventHints: ['suspend', 'renewal', 'pendency', 'deferred_payment'],
   },
   {
     id: 'payments',
@@ -350,14 +409,27 @@ export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[
   },
   {
     id: 'archives',
-    label: 'Arquivos / LGPD',
-    matchCategories: ['archives', 'lgpd'],
-    matchEventHints: ['archive', 'account_deleted', 'lgpd'],
+    label: 'Contas / LGPD',
+    matchCategories: ['archives', 'lgpd', 'accounts', 'moderation'],
+    matchEventHints: [
+      'archive',
+      'account_deleted',
+      'account_blocked',
+      'account_banned',
+      'preregistration',
+      'lgpd',
+    ],
   },
 ];
 
 export const CLIENT_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
+  {
+    id: 'messages',
+    label: 'Mensagens',
+    matchCategories: ['messages'],
+    matchEventHints: ['direct_message', 'message_received'],
+  },
   {
     id: 'bookings',
     label: 'Meus Agendamentos',
@@ -443,6 +515,18 @@ export function getNotificationCategoryLabel(
 ): string {
   const kind = classifyNotificationDetailKind(eventType, category);
   switch (kind) {
+    case 'whatsapp_login_code':
+      return 'Código de Login (WhatsApp)';
+    case 'whatsapp_verification':
+      return 'Verificação de WhatsApp (1º Login)';
+    case 'direct_message':
+      return 'Mensagem Direta';
+    case 'account_moderation':
+      return 'Segurança e Moderação';
+    case 'preregistration':
+      return 'Pré-Cadastro Concluído';
+    case 'pendency':
+      return 'Pendência do Estúdio';
     case 'new_booking':
       return 'Agendamento';
     case 'cancellation':
@@ -524,6 +608,12 @@ const HUMAN_FIELD_LABELS: Record<string, string> = {
   invite_email: 'E-mail convidado',
   invited_role: 'Perfil convidado',
   expires_at: 'Validade',
+  expiry_minutes: 'Tempo de validade (min)',
+  registered_phone: 'WhatsApp cadastrado',
+  client_email: 'E-mail da cliente',
+  approved_manually: 'Aprovação manual',
+  dispatch_mode: 'Modo de envio',
+  verified_at: 'Confirmado em',
   ip_region: 'Origem do acesso',
   channel: 'Canal de envio',
 };
@@ -532,6 +622,7 @@ const HIDDEN_TECHNICAL_KEYS = new Set([
   'id',
   'user_id',
   'client_id',
+  'verification_id',
   'pre_registered_client_id',
   'service_id',
   'appointment_id',

@@ -29,7 +29,13 @@
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
     "vite-plugin-pwa": "^2.0.0",
-    "web-push": "^4.0.0"
+    "web-push": "^4.0.0",
+    "workbox-cacheable-response": "^7.4.1",
+    "workbox-core": "^7.4.1",
+    "workbox-expiration": "^7.4.1",
+    "workbox-precaching": "^7.4.1",
+    "workbox-routing": "^7.4.1",
+    "workbox-strategies": "^7.4.1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

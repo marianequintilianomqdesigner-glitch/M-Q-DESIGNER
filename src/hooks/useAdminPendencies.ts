@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFinancialSync } from './useFinancialSync';
 import {
   subscribePendenciesUpdated,
   syncAndGetAdminPendencies,
@@ -115,6 +116,7 @@ export function useAdminPendencies({
 
     window.addEventListener('focus', handleFocus);
     window.addEventListener('mq:refresh-pendencies', handleRefreshEvent);
+    window.addEventListener('mq:finance-updated', handleRefreshEvent);
     window.addEventListener(
       'mq:open-pendency-modal',
       handleOpenPendencyModalEvent,
@@ -127,6 +129,7 @@ export function useAdminPendencies({
     return () => {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('mq:refresh-pendencies', handleRefreshEvent);
+      window.removeEventListener('mq:finance-updated', handleRefreshEvent);
       window.removeEventListener(
         'mq:open-pendency-modal',
         handleOpenPendencyModalEvent,
@@ -135,6 +138,13 @@ export function useAdminPendencies({
       unsubscribe();
     };
   }, [enabled, refresh]);
+
+  useFinancialSync({
+    enabled,
+    onRefresh: () => {
+      void refresh({ silent: true });
+    },
+  });
 
   const openModal = useCallback((pendencyId?: string | null) => {
     setFocusedPendencyId(pendencyId ?? null);

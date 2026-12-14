@@ -206,6 +206,12 @@ export interface SafeBusinessSettingsApiRow {
   readonly studio_name: string;
   readonly phone_whatsapp: string;
   readonly whatsapp_mode: 'wa_me_business' | 'cloud_api';
+  readonly require_whatsapp_first_login: boolean;
+  readonly whatsapp_otp_dispatch_mode:
+    | 'free_assisted'
+    | 'selfhosted_webhook'
+    | 'meta_cloud_api';
+  readonly whatsapp_otp_expiry_minutes: number;
   readonly cancellation_limit_hours: number;
   readonly late_tolerance_minutes: number;
   readonly slot_interval_minutes: number;
@@ -226,6 +232,9 @@ export function normalizeBusinessSettingsDbRow(
       studio_name: DEFAULT_BUSINESS_SETTINGS.studioName,
       phone_whatsapp: DEFAULT_BUSINESS_SETTINGS.phoneWhatsapp,
       whatsapp_mode: DEFAULT_BUSINESS_SETTINGS.whatsappMode,
+      require_whatsapp_first_login: true,
+      whatsapp_otp_dispatch_mode: 'free_assisted',
+      whatsapp_otp_expiry_minutes: 15,
       cancellation_limit_hours: DEFAULT_BUSINESS_SETTINGS.cancellationLimitHours,
       late_tolerance_minutes: DEFAULT_BUSINESS_SETTINGS.lateToleranceMinutes,
       slot_interval_minutes: DEFAULT_BUSINESS_SETTINGS.slotIntervalMinutes,
@@ -238,6 +247,18 @@ export function normalizeBusinessSettingsDbRow(
     };
   }
 
+  const rawOtpMode = readString(raw, ['whatsapp_otp_dispatch_mode']);
+  const otpDispatchMode =
+    rawOtpMode === 'selfhosted_webhook' || rawOtpMode === 'meta_cloud_api'
+      ? rawOtpMode
+      : 'free_assisted';
+
+  const rawExpiry = Math.round(
+    readNumber(raw, ['whatsapp_otp_expiry_minutes'], 15),
+  );
+  const otpExpiryMinutes =
+    rawExpiry >= 5 && rawExpiry <= 60 ? rawExpiry : 15;
+
   return {
     id: readString(raw, ['id']) ?? undefined,
     studio_name:
@@ -247,6 +268,9 @@ export function normalizeBusinessSettingsDbRow(
       readString(raw, ['whatsapp_mode']) === 'cloud_api'
         ? 'cloud_api'
         : 'wa_me_business',
+    require_whatsapp_first_login: raw.require_whatsapp_first_login !== false,
+    whatsapp_otp_dispatch_mode: otpDispatchMode,
+    whatsapp_otp_expiry_minutes: otpExpiryMinutes,
     cancellation_limit_hours: Math.max(
       0,
       Math.round(
@@ -295,6 +319,9 @@ export function businessSettingsRowToData(
     studioName: row.studio_name,
     phoneWhatsapp: row.phone_whatsapp,
     whatsappMode: row.whatsapp_mode,
+    requireWhatsappFirstLogin: row.require_whatsapp_first_login,
+    whatsappOtpDispatchMode: row.whatsapp_otp_dispatch_mode,
+    whatsappOtpExpiryMinutes: row.whatsapp_otp_expiry_minutes,
     cancellationLimitHours: row.cancellation_limit_hours,
     lateToleranceMinutes: row.late_tolerance_minutes,
     slotIntervalMinutes: row.slot_interval_minutes,

@@ -12,10 +12,13 @@ import type {
 } from '../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
+  computeAppointmentPaymentStateFromPayments,
   computeDailyCashSummary,
   computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
+  filterNonMirroredCashTransactions,
+  findMirroredCashTransactionIdsForPayment,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -99,6 +102,14 @@ export interface AdminClientDetailPayload {
     readonly phone: string;
     readonly email: string;
     readonly isActiveAccount: boolean;
+    readonly accountStatus?: 'active' | 'blocked_temporary' | 'blocked_indefinite';
+    readonly blockedUntil?: string | null;
+    readonly blockedClauseCode?: string | null;
+    readonly blockedReasonNote?: string | null;
+    readonly blockedAt?: string | null;
+    readonly whatsappVerified?: boolean;
+    readonly whatsappVerifiedAt?: string | null;
+    readonly whatsappVerifiedPhone?: string | null;
     readonly createdAt: string;
   };
   readonly appointments: AppointmentRecord[];
@@ -154,8 +165,13 @@ export interface ClientPaymentsOverview {
 
 export function invalidateFinanceCaches(): void {
   invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  invalidateQueryCache('appointments:');
+  invalidateQueryCache('goals:');
+  invalidateQueryCache('pendencies:');
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+    window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));
   }
 }
 
@@ -221,6 +237,9 @@ interface PreviewFinanceState {
     phone: string;
     email: string;
     isActiveAccount: boolean;
+    whatsappVerified: boolean;
+    whatsappVerifiedAt: string | null;
+    whatsappVerifiedPhone: string | null;
     createdAt: string;
   }[];
   appointments: AppointmentRecord[];
@@ -270,6 +289,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99111-2222',
       email: 'camila@cliente.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${twoDaysAgoIso}T11:20:00.000Z`,
+      whatsappVerifiedPhone: '5569991112222',
       createdAt: `${oldDateIso}T10:00:00.000Z`,
     },
     {
@@ -279,6 +301,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99222-3344',
       email: 'beatriz.o@email.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${yesterdayIso}T14:05:00.000Z`,
+      whatsappVerifiedPhone: '5569992223344',
       createdAt: `${oldDateIso}T14:20:00.000Z`,
     },
     {
@@ -288,7 +313,10 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99333-4455',
       email: 'larissa.m@email.com',
       isActiveAccount: true,
-      createdAt: `${oldDateIso}T16:10:00.000Z`,
+      whatsappVerified: false,
+      whatsappVerifiedAt: null,
+      whatsappVerifiedPhone: null,
+      createdAt: `${todayIso}T09:10:00.000Z`,
     },
     {
       id: 'preview-client-4',
@@ -297,7 +325,10 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99444-5566',
       email: 'fernanda.costa@email.com',
       isActiveAccount: true,
-      createdAt: `${oldDateIso}T11:30:00.000Z`,
+      whatsappVerified: false,
+      whatsappVerifiedAt: null,
+      whatsappVerifiedPhone: null,
+      createdAt: `${todayIso}T08:45:00.000Z`,
     },
     {
       id: 'preview-client-5',
@@ -306,6 +337,9 @@ function ensurePreviewState(): PreviewFinanceState {
       phone: '(69) 99555-6677',
       email: 'juliana.r@email.com',
       isActiveAccount: true,
+      whatsappVerified: true,
+      whatsappVerifiedAt: `${oldDateIso}T09:30:00.000Z`,
+      whatsappVerifiedPhone: '5569995556677',
       createdAt: `${oldDateIso}T09:15:00.000Z`,
     },
   ];
@@ -501,6 +535,16 @@ function ensurePreviewState(): PreviewFinanceState {
 
   previewState.transactions = [
     {
+      id: 'tx-preview-mirror-1',
+      type: 'income',
+      category: 'Atendimento',
+      description: 'Alongamento em Fibra de Vidro — Camila Ferreira',
+      amount: 220,
+      transactionDate: todayIso,
+      createdBy: 'preview-owner-id',
+      createdAt: `${todayIso}T11:35:00.000Z`,
+    },
+    {
       id: 'tx-preview-1',
       type: 'expense',
       category: 'Insumos e géis',
@@ -661,7 +705,11 @@ function buildPreviewDashboard(): AdminDashboardPayload {
   let weekCashIn = 0;
   let weekCashOut = 0;
 
-  for (const tx of st.transactions) {
+  const dedupedPreviewTx = filterNonMirroredCashTransactions(
+    st.transactions,
+    st.payments,
+  );
+  for (const tx of dedupedPreviewTx) {
     const inWeek =
       tx.transactionDate >= weekRange.startIso &&
       tx.transactionDate <= weekRange.endIso;
@@ -1192,6 +1240,7 @@ export async function fetchAdminCashFlow(
         {
           method: 'GET',
           credentials: 'same-origin',
+          cache: 'no-store',
           headers,
         },
       );
@@ -1364,7 +1413,40 @@ export async function deleteAdminPayment(
 ): Promise<void> {
   if (isPreviewMode(sessionToken)) {
     const st = ensurePreviewState();
-    st.payments = st.payments.filter((p) => p.id !== paymentId);
+    const target = st.payments.find((p) => p.id === paymentId);
+    if (target) {
+      const mirroredIds = findMirroredCashTransactionIdsForPayment(
+        target,
+        st.transactions,
+        {
+          serviceName: target.serviceName,
+          clientName: target.clientName,
+        },
+      );
+      if (mirroredIds.length > 0) {
+        st.transactions = st.transactions.filter(
+          (tx) => !mirroredIds.includes(tx.id),
+        );
+      }
+      st.payments = st.payments.filter((p) => p.id !== paymentId);
+      if (target.appointmentId) {
+        const remainingForApt = st.payments.filter(
+          (p) => p.appointmentId === target.appointmentId,
+        );
+        const nextState = computeAppointmentPaymentStateFromPayments(remainingForApt);
+        st.appointments = st.appointments.map((apt) =>
+          apt.id === target.appointmentId
+            ? {
+                ...apt,
+                paymentStatus: nextState.paymentStatus,
+                paymentDueDate: nextState.paymentDueDate,
+              }
+            : apt,
+        );
+      }
+    } else {
+      st.payments = st.payments.filter((p) => p.id !== paymentId);
+    }
     invalidateFinanceCaches();
     return;
   }
@@ -1375,6 +1457,7 @@ export async function deleteAdminPayment(
     {
       method: 'DELETE',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers,
     },
   );
@@ -1469,6 +1552,7 @@ export async function deleteAdminCashTransaction(
     {
       method: 'DELETE',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers,
     },
   );
@@ -1484,6 +1568,94 @@ export async function deleteAdminCashTransaction(
     );
   }
   invalidateFinanceCaches();
+}
+
+export function isFinancePreviewMode(sessionToken?: string | null): boolean {
+  return isPreviewMode(sessionToken);
+}
+
+export function getPreviewFinanceSnapshot(): {
+  readonly payments: readonly PaymentRecord[];
+  readonly transactions: readonly CashTransactionRecord[];
+  readonly appointments: readonly AppointmentRecord[];
+} {
+  const st = ensurePreviewState();
+  return {
+    payments: st.payments,
+    transactions: st.transactions,
+    appointments: st.appointments,
+  };
+}
+
+export function deletePreviewFinancialEntryState(
+  entryType: 'payment' | 'cash_transaction',
+  entryId: string,
+): {
+  readonly removedAmount: number;
+  readonly appointmentId: string | null;
+  readonly appointmentPaymentStatus: string | null;
+} {
+  const st = ensurePreviewState();
+
+  if (entryType === 'cash_transaction') {
+    const targetTx = st.transactions.find((tx) => tx.id === entryId);
+    if (!targetTx) {
+      throw new Error('Lançamento do caixa não encontrado.');
+    }
+    const removedAmount = targetTx.amount;
+    st.transactions = st.transactions.filter((tx) => tx.id !== entryId);
+    invalidateFinanceCaches();
+    return {
+      removedAmount,
+      appointmentId: null,
+      appointmentPaymentStatus: null,
+    };
+  }
+
+  const targetPay = st.payments.find((p) => p.id === entryId);
+  if (!targetPay) {
+    throw new Error('Lançamento de pagamento não encontrado.');
+  }
+  const removedAmount = targetPay.amountPaid;
+  const mirroredIds = findMirroredCashTransactionIdsForPayment(
+    targetPay,
+    st.transactions,
+    {
+      serviceName: targetPay.serviceName,
+      clientName: targetPay.clientName,
+    },
+  );
+  if (mirroredIds.length > 0) {
+    st.transactions = st.transactions.filter(
+      (tx) => !mirroredIds.includes(tx.id),
+    );
+  }
+  st.payments = st.payments.filter((p) => p.id !== entryId);
+
+  let nextStatus: string | null = null;
+  if (targetPay.appointmentId) {
+    const remaining = st.payments.filter(
+      (p) => p.appointmentId === targetPay.appointmentId,
+    );
+    const nextState = computeAppointmentPaymentStateFromPayments(remaining);
+    nextStatus = nextState.paymentStatus;
+    st.appointments = st.appointments.map((apt) =>
+      apt.id === targetPay.appointmentId
+        ? {
+            ...apt,
+            paymentStatus: nextState.paymentStatus,
+            paymentDueDate: nextState.paymentDueDate,
+          }
+        : apt,
+    );
+  }
+
+  invalidateFinanceCaches();
+  return {
+    removedAmount,
+    appointmentId: targetPay.appointmentId,
+    appointmentPaymentStatus: nextStatus,
+  };
 }
 
 /**

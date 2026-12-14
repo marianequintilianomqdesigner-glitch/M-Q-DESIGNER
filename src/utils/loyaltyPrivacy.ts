@@ -94,15 +94,26 @@ export interface ClientPrivacyExportPayload {
 export function computeLoyaltyProgress(
   appointments: readonly LoyaltyCompletedAppointmentInput[],
   redeemedRewardsCount = 0,
+  options?: {
+    readonly stampsRequired?: number;
+    readonly rewardTitle?: string;
+    readonly programTitle?: string;
+  },
 ): LoyaltyProgressSummary {
+  const stampsRequired = Math.max(
+    2,
+    Math.min(20, Math.trunc(options?.stampsRequired ?? LOYALTY_STAMPS_PER_REWARD)),
+  );
+  const rewardTitle =
+    options?.rewardTitle?.trim() ||
+    'Hidratação de Cutículas Premium ou 15% de benefício no próximo atendimento';
+
   const completed = appointments
     .filter((apt) => apt.status === 'completed')
     .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
 
   const completedCount = completed.length;
-  const totalCyclesCompleted = Math.floor(
-    completedCount / LOYALTY_STAMPS_PER_REWARD,
-  );
+  const totalCyclesCompleted = Math.floor(completedCount / stampsRequired);
   const safeRedeemed = Math.max(
     0,
     Math.min(totalCyclesCompleted, Math.floor(redeemedRewardsCount)),
@@ -110,23 +121,23 @@ export function computeLoyaltyProgress(
   const rewardsUnlocked = Math.max(0, totalCyclesCompleted - safeRedeemed);
   const hasAvailableReward = rewardsUnlocked > 0;
 
-  // Quando a cliente fecha exatamente um ciclo (5, 10, 15...) com benefício disponível,
-  // exibimos os 5 carimbos dourados preenchidos para celebrar a conquista.
-  const remainder = completedCount % LOYALTY_STAMPS_PER_REWARD;
+  // Quando a cliente fecha exatamente um ciclo com benefício disponível,
+  // exibimos todos os carimbos dourados preenchidos para celebrar a conquista.
+  const remainder = completedCount % stampsRequired;
   const currentStamps =
     completedCount > 0 && remainder === 0 && hasAvailableReward
-      ? LOYALTY_STAMPS_PER_REWARD
+      ? stampsRequired
       : remainder;
 
   const remainingForNextReward = hasAvailableReward
     ? 0
-    : LOYALTY_STAMPS_PER_REWARD - currentStamps;
+    : stampsRequired - currentStamps;
 
   const sliceStart = Math.max(0, completedCount - currentStamps);
   const activeCycleAppointments = completed.slice(sliceStart);
 
   const slots: LoyaltyStampSlot[] = Array.from(
-    { length: LOYALTY_STAMPS_PER_REWARD },
+    { length: stampsRequired },
     (_, idx) => {
       const earned = activeCycleAppointments[idx] ?? null;
       return {
@@ -140,17 +151,17 @@ export function computeLoyaltyProgress(
   );
 
   const rewardVoucherCode = hasAvailableReward
-    ? `FID-MQ-${String(totalCyclesCompleted * LOYALTY_STAMPS_PER_REWARD).padStart(3, '0')}`
+    ? `FID-MQ-${String(totalCyclesCompleted * stampsRequired).padStart(3, '0')}`
     : null;
 
   return {
-    stampsRequired: LOYALTY_STAMPS_PER_REWARD,
+    stampsRequired,
     completedCount,
     currentStamps,
     remainingForNextReward,
     rewardsUnlocked,
     hasAvailableReward,
-    rewardTitle: 'Hidratação de Cutículas Premium ou 15% de benefício no próximo atendimento',
+    rewardTitle,
     rewardVoucherCode,
     slots,
   };

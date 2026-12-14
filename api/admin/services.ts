@@ -271,22 +271,196 @@ async function handleAdminServices(
       const [{ data: profiles }, { data: preRegistered }] = await Promise.all([
         supabaseAdmin
           .from('profiles')
-          .select('id, full_name, phone, email, role, is_active')
+          .select('id, full_name, phone, email, cpf, role, is_active, account_status')
+          .eq('role', 'client')
+          .eq('is_active', true)
           .order('full_name', { ascending: true })
           .limit(300),
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
+          .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
 
+      const selectableClients = (profiles ?? []).filter((p) => {
+        const row = p as Record<string, unknown>;
+        const role = String(row.role ?? '').toLowerCase();
+        const status = String(row.account_status ?? 'active').toLowerCase();
+        return (
+          role === 'client' &&
+          row.is_active !== false &&
+          status === 'active'
+        );
+      });
+
       res.status(200).json({
         ok: true,
-        clients: profiles ?? [],
+        clients: selectableClients,
         preRegisteredClients: (preRegistered ?? []).map((row) =>
           normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
         ),
+      });
+      return;
+    }
+
+    if (resource === 'direct-conversations') {
+      const search = readQueryParam(req, 'search').trim().toLowerCase();
+      const [{ data: convs }, { data: preRows }] = await Promise.all([
+        supabaseAdmin
+          .from('direct_conversations')
+          .select('*')
+          .order('last_message_at', { ascending: false, nullsFirst: false })
+          .limit(200),
+        supabaseAdmin
+          .from('pre_registered_clients')
+          .select('*')
+          .is('claimed_user_id', null)
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ]);
+
+      const convIds = (convs ?? []).map((c) => c.id);
+      const { data: visibleMsgRows } =
+        convIds.length > 0
+          ? await supabaseAdmin
+              .from('direct_messages')
+              .select('conversation_id, content, created_at, sender_role, is_read_by_recipient')
+              .in('conversation_id', convIds)
+              .is('deleted_for_admin_at', null)
+              .order('created_at', { ascending: false })
+          : { data: [] };
+
+      const unreadByConv = new Map<string, number>();
+      const latestByConv = new Map<string, { content: string; createdAt: string }>();
+      for (const row of visibleMsgRows ?? []) {
+        if (!latestByConv.has(row.conversation_id)) {
+          latestByConv.set(row.conversation_id, {
+            content: String(row.content ?? '').slice(0, 140),
+            createdAt: String(row.created_at ?? ''),
+          });
+        }
+        if (row.sender_role === 'client' && !row.is_read_by_recipient) {
+          unreadByConv.set(
+            row.conversation_id,
+            (unreadByConv.get(row.conversation_id) ?? 0) + 1,
+          );
+        }
+      }
+
+      const items = (convs ?? [])
+        .filter((c) => latestByConv.has(c.id))
+        .map((c) => {
+          const latest = latestByConv.get(c.id);
+          return {
+            id: c.id,
+            clientId: c.client_id ?? null,
+            adminId: c.admin_id,
+            counterpartName: c.client_account_deleted
+              ? 'Conta excluída pelo cliente'
+              : c.client_name_snapshot || 'Cliente',
+            clientAccountDeleted: Boolean(c.client_account_deleted),
+            clientDeletedAt: c.client_deleted_at ?? null,
+            lastMessagePreview: latest?.content ?? c.last_message_preview ?? null,
+            lastMessageAt: latest?.createdAt ?? c.last_message_at ?? null,
+            unreadCount: unreadByConv.get(c.id) ?? 0,
+          };
+        })
+        .filter(
+          (item) =>
+            !search ||
+            `${item.counterpartName} ${item.lastMessagePreview ?? ''}`
+              .toLowerCase()
+              .includes(search),
+        );
+
+      const preRegisteredClients = (preRows ?? [])
+        .map((row) => {
+          const norm = normalizePreRegisteredClientDbRow(
+            row as Record<string, unknown>,
+          );
+          return {
+            id: norm.id,
+            firstName: norm.first_name,
+            phone: norm.phone,
+            contactChannel: norm.contact_channel,
+            status: 'pending',
+            createdAt: norm.created_at,
+            lastAppointment: null,
+          };
+        })
+        .filter(
+          (p) =>
+            !search ||
+            `${p.firstName} ${p.phone ?? ''} ${p.contactChannel}`
+              .toLowerCase()
+              .includes(search),
+        );
+
+      res.status(200).json({
+        ok: true,
+        items,
+        unreadCount: items.reduce((acc, item) => acc + item.unreadCount, 0),
+        preRegisteredClients,
+      });
+      return;
+    }
+
+    if (resource === 'direct-messages') {
+      const conversationId = readQueryParam(req, 'conversationId').trim();
+      if (!isUuid(conversationId)) {
+        res.status(400).json({ error: 'Identificador de conversa inválido.' });
+        return;
+      }
+
+      const { data: conv } = await supabaseAdmin
+        .from('direct_conversations')
+        .select('*')
+        .eq('id', conversationId)
+        .maybeSingle();
+
+      if (!conv) {
+        res.status(404).json({ error: 'Conversa não encontrada.' });
+        return;
+      }
+
+      await supabaseAdmin
+        .from('direct_messages')
+        .update({ is_read_by_recipient: true, read_at: new Date().toISOString() })
+        .eq('conversation_id', conversationId)
+        .eq('sender_role', 'client')
+        .eq('is_read_by_recipient', false)
+        .is('deleted_for_admin_at', null);
+
+      const { data: msgs } = await supabaseAdmin
+        .from('direct_messages')
+        .select('*')
+        .eq('conversation_id', conversationId)
+        .is('deleted_for_admin_at', null)
+        .order('created_at', { ascending: true })
+        .limit(500);
+
+      res.status(200).json({
+        ok: true,
+        conversationId: conv.id,
+        adminId: conv.admin_id,
+        clientId: conv.client_id ?? null,
+        counterpartName: conv.client_account_deleted
+          ? 'Conta excluída pelo cliente'
+          : conv.client_name_snapshot || 'Cliente',
+        clientAccountDeleted: Boolean(conv.client_account_deleted),
+        scope: 'staff',
+        items: (msgs ?? []).map((m) => ({
+          id: m.id,
+          senderId: m.sender_id ?? null,
+          senderRole: m.sender_role === 'admin' ? 'admin' : 'client',
+          content: m.content,
+          isReadByRecipient: Boolean(m.is_read_by_recipient),
+          readAt: m.read_at ?? null,
+          createdAt: m.created_at,
+        })),
+        total: (msgs ?? []).length,
       });
       return;
     }
@@ -614,7 +788,7 @@ async function handleAdminServices(
         fetchAppointmentsResilient(),
         supabaseAdmin
           .from('profiles')
-          .select('id, full_name, phone, email, role')
+          .select('id, full_name, phone, email, role, is_active, account_status')
           .order('full_name', { ascending: true })
           .limit(300),
         supabaseAdmin
@@ -745,10 +919,21 @@ async function handleAdminServices(
         };
       });
 
+      const selectableClients = profiles.filter((p) => {
+        const row = p as Record<string, unknown>;
+        const role = String(row.role ?? '').toLowerCase();
+        const status = String(row.account_status ?? 'active').toLowerCase();
+        return (
+          role === 'client' &&
+          row.is_active !== false &&
+          status === 'active'
+        );
+      });
+
       res.status(200).json({
         ok: true,
         appointments: enriched,
-        clients: profiles,
+        clients: selectableClients,
         preRegisteredClients: normalizedPreClients,
         renewalRequests: enrichedRenewals,
         services,
@@ -2443,22 +2628,96 @@ async function handleAdminServices(
         .join(' · ')
         .slice(0, 180);
 
+      const nowIso = new Date().toISOString();
+      let conversationId: string | null = null;
+      let directMessageId: string | null = null;
+
+      // Sincroniza também na nova Central de Mensagens (direct_conversations + direct_messages)
+      if (/[A-Za-zÀ-ÿ]/.test(message)) {
+        try {
+          const { data: existingConv } = await supabaseAdmin
+            .from('direct_conversations')
+            .select('id')
+            .eq('client_id', clientId)
+            .eq('admin_id', auth.context.profile.id)
+            .maybeSingle();
+
+          conversationId = existingConv?.id ?? null;
+
+          if (!conversationId) {
+            const { data: createdConv } = await supabaseAdmin
+              .from('direct_conversations')
+              .insert({
+                client_id: clientId,
+                admin_id: auth.context.profile.id,
+                client_name_snapshot: targetProfile.full_name || 'Cliente',
+                client_account_deleted: false,
+                last_message_preview: message.slice(0, 140),
+                last_message_at: nowIso,
+              })
+              .select('id')
+              .single();
+            conversationId = createdConv?.id ?? null;
+          }
+
+          if (conversationId) {
+            const { data: createdMsg } = await supabaseAdmin
+              .from('direct_messages')
+              .insert({
+                conversation_id: conversationId,
+                sender_id: auth.context.profile.id,
+                sender_role: 'admin',
+                content: message,
+                is_read_by_recipient: false,
+              })
+              .select('id')
+              .single();
+            directMessageId = createdMsg?.id ?? null;
+
+            await supabaseAdmin
+              .from('direct_conversations')
+              .update({
+                client_name_snapshot: targetProfile.full_name || 'Cliente',
+                last_message_preview: message.slice(0, 140),
+                last_message_at: nowIso,
+                updated_at: nowIso,
+              })
+              .eq('id', conversationId);
+          }
+        } catch (directErr) {
+          console.warn(
+            '[admin/services] Aviso ao sincronizar direct_messages:',
+            directErr,
+          );
+        }
+      }
+
       const { data: insertedEvent, error: insertNotifErr } = await supabaseAdmin
         .from('notification_events')
         .insert({
           recipient_role: 'client',
           recipient_user_id: clientId,
-          event_type: 'studio_direct_message',
-          category: paymentId ? 'payments' : 'bookings',
+          event_type: paymentId ? 'studio_direct_message' : 'direct_message_received',
+          category: paymentId ? 'payments' : 'messages',
           severity: 'success',
           title,
           message,
-          summary_short: summaryShort || null,
-          related_entity_type: paymentId ? 'payment' : appointmentId ? 'appointment' : null,
-          related_entity_id: paymentId ?? appointmentId ?? null,
-          action_url: '/#mensagens',
+          summary_short: summaryShort || message.slice(0, 120),
+          related_entity_type: conversationId
+            ? 'direct_conversation'
+            : paymentId
+              ? 'payment'
+              : appointmentId
+                ? 'appointment'
+                : null,
+          related_entity_id: conversationId ?? paymentId ?? appointmentId ?? null,
+          action_url: conversationId
+            ? `/mensagens?conversa=${conversationId}`
+            : '/mensagens',
           metadata: {
             kind,
+            conversation_id: conversationId,
+            message_id: directMessageId,
             service_name: serviceName,
             service_category: serviceCategory,
             scheduled_date: scheduledDate,
@@ -2477,16 +2736,22 @@ async function handleAdminServices(
             notes,
             paid_at: paidAt,
             sender_name: auth.context.profile.full_name || 'Mariane Quintiliano',
-            sent_at: new Date().toISOString(),
+            sent_at: nowIso,
           },
           is_read: false,
         })
         .select('id, created_at')
         .single();
 
-      if (insertNotifErr || !insertedEvent) {
+      if ((insertNotifErr || !insertedEvent) && !directMessageId) {
+        console.error(
+          '[admin/services] Erro ao registrar mensagem no portal da cliente:',
+          insertNotifErr?.message ?? 'unknown',
+        );
         res.status(500).json({
-          error: 'Não foi possível registrar a mensagem no portal da cliente.',
+          error:
+            insertNotifErr?.message ||
+            'Não foi possível registrar a mensagem no portal da cliente.',
         });
         return;
       }
@@ -2494,9 +2759,11 @@ async function handleAdminServices(
       await supabaseAdmin.from('audit_logs').insert({
         user_id: auth.context.profile.id,
         action: 'client_portal_message_sent',
-        resource: 'notification_events',
+        resource: directMessageId ? 'direct_messages' : 'notification_events',
         details: {
-          notification_id: insertedEvent.id,
+          notification_id: insertedEvent?.id ?? null,
+          conversation_id: conversationId,
+          message_id: directMessageId,
           client_id: clientId,
           kind,
           payment_id: paymentId,
@@ -2507,9 +2774,102 @@ async function handleAdminServices(
 
       res.status(201).json({
         ok: true,
-        id: insertedEvent.id,
-        createdAt: insertedEvent.created_at,
+        id: insertedEvent?.id ?? directMessageId ?? `msg-${Date.now()}`,
+        conversationId,
+        messageId: directMessageId,
+        createdAt: insertedEvent?.created_at ?? nowIso,
       });
+      return;
+    }
+
+    if (action === 'delete-direct-message-for-me') {
+      const messageId = typeof body.messageId === 'string' ? body.messageId.trim() : '';
+      if (!isUuid(messageId)) {
+        res.status(400).json({ error: 'Identificador da mensagem inválido.' });
+        return;
+      }
+      const { error: delErr } = await supabaseAdmin
+        .from('direct_messages')
+        .update({ deleted_for_admin_at: new Date().toISOString() })
+        .eq('id', messageId);
+
+      if (delErr) {
+        res.status(500).json({ error: 'Não foi possível excluir a mensagem.' });
+        return;
+      }
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (action === 'delete-direct-conversation-for-me') {
+      const conversationId =
+        typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+      if (!isUuid(conversationId)) {
+        res.status(400).json({ error: 'Identificador da conversa inválido.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: conv } = await supabaseAdmin
+        .from('direct_conversations')
+        .select('id, client_account_deleted')
+        .eq('id', conversationId)
+        .maybeSingle();
+
+      if (!conv) {
+        res.status(200).json({ ok: true, deletedConversation: true });
+        return;
+      }
+
+      const { error: hideErr } = await supabaseAdmin
+        .from('direct_messages')
+        .update({
+          deleted_for_admin_at: nowIso,
+        })
+        .eq('conversation_id', conversationId)
+        .is('deleted_for_admin_at', null);
+
+      if (hideErr) {
+        res.status(500).json({ error: 'Não foi possível excluir esta conversa.' });
+        return;
+      }
+
+      // Marca como lidas apenas mensagens enviadas pela cliente (nunca altera o status de leitura do lado da cliente)
+      await supabaseAdmin
+        .from('direct_messages')
+        .update({
+          is_read_by_recipient: true,
+          read_at: nowIso,
+          read_by_admin_at: nowIso,
+        })
+        .eq('conversation_id', conversationId)
+        .eq('sender_role', 'client')
+        .eq('is_read_by_recipient', false);
+
+      // Se a conta da cliente já foi excluída ou não restam mensagens visíveis para a cliente,
+      // remove também o cabeçalho vazio da conversa.
+      const { count: remainingForClient } = await supabaseAdmin
+        .from('direct_messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('conversation_id', conversationId)
+        .is('deleted_for_client_at', null);
+
+      if (conv.client_account_deleted || (remainingForClient ?? 0) === 0) {
+        await supabaseAdmin
+          .from('direct_conversations')
+          .delete()
+          .eq('id', conversationId);
+      }
+
+      await supabaseAdmin.from('audit_logs').insert({
+        user_id: auth.context.profile.id,
+        action: 'admin_direct_conversation_deleted_for_me',
+        resource: 'direct_conversations',
+        details: { conversation_id: conversationId },
+        ip_address: ipHash,
+      });
+
+      res.status(200).json({ ok: true, conversationId });
       return;
     }
 
