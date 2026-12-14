@@ -1842,7 +1842,7 @@ async function handleClientAppointments(
   if (result.ok !== true) {
     const failure = mapCancelFailure(result.code);
     const deadlineExpired = result.code === 'deadline_expired';
-    let missedRow = null;
+    let missedRow: ReturnType<typeof normalizeAppointmentDbRow> | null = null;
     if (deadlineExpired) {
       const { data: refreshedRaw } = await supabaseAdmin
         .from('appointments')

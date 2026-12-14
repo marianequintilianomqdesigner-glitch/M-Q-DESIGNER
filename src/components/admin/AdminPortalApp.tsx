@@ -841,26 +841,26 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     );
   }
 
-  // Tela Minimalista de Entrada e 2FA (Sem qualquer menção a cadastro público)
+  // Tela Minimalista de Entrada e 2FA (Zero rolagem em 100dvh — Mobile e Desktop)
   return (
     <div
       data-testid="admin-portal-login"
-      className="flex h-dvh w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5"
     >
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         {/* Identidade Executiva Preto e Dourado com logotipo oficial */}
-        <header className="flex flex-col items-center border-b border-mq-border bg-mq-black px-6 py-5 text-center sm:py-6">
-          <BrandLogo size="lg" />
-          <h1 className="mt-3 text-xl font-semibold text-mq-white">
+        <header className="flex flex-col items-center border-b border-mq-border bg-mq-black px-4 py-3.5 text-center sm:px-6 sm:py-4">
+          <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
+          <h1 className="mt-2 font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
             {authStep === 'credentials' && 'Acesso Administrativo'}
             {authStep === 'otp' && 'Verificação em Duas Etapas'}
             {authStep === 'forgot' && 'Redefinição de Credencial'}
           </h1>
         </header>
 
-        <div className="px-6 py-6">
+        <div className="p-4 sm:p-6">
           {checkingSession ? (
-            <p className="py-6 text-center text-sm text-mq-muted">
+            <p className="py-5 text-center text-sm text-mq-muted">
               Verificando sessão...
             </p>
           ) : (
@@ -868,7 +868,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
               {feedback && (
                 <div
                   role="alert"
-                  className={`mb-4 flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-xs leading-relaxed ${
+                  className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-snug ${
                     feedback.type === 'error'
                       ? 'border-red-400/50 bg-red-950/40 text-red-200'
                       : feedback.type === 'success'
@@ -878,13 +878,13 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                 >
                   {feedback.type === 'error' ? (
                     <AlertCircle
-                      size={16}
+                      size={15}
                       className="mt-0.5 shrink-0 text-red-300"
                       aria-hidden="true"
                     />
                   ) : (
                     <CheckCircle2
-                      size={16}
+                      size={15}
                       className="mt-0.5 shrink-0 text-mq-gold"
                       aria-hidden="true"
                     />
@@ -900,7 +900,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                     void handleCredentialsSubmit(event);
                   }}
                   noValidate
-                  className="space-y-4"
+                  className="space-y-2.5 sm:space-y-3"
                 >
                   <div>
                     <label
@@ -918,7 +918,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
                       placeholder="admin@estudio.com"
-                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                     />
                   </div>
 
@@ -929,7 +929,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                     >
                       Senha
                     </label>
-                    <div className="relative mt-1.5">
+                    <div className="relative mt-1">
                       <input
                         id="admin-password"
                         name="password"
@@ -939,7 +939,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
                         placeholder="Digite sua senha"
-                        className="h-11 w-full rounded-lg border border-mq-border bg-mq-black pr-11 pl-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                        className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                       />
                       <button
                         type="button"
@@ -947,12 +947,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                         aria-label={
                           showPassword ? 'Ocultar senha' : 'Mostrar senha'
                         }
-                        className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-mq-muted hover:text-mq-gold"
+                        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-mq-muted hover:text-mq-gold"
                       >
                         {showPassword ? (
-                          <EyeOff size={16} aria-hidden="true" />
+                          <EyeOff size={15} aria-hidden="true" />
                         ) : (
-                          <Eye size={16} aria-hidden="true" />
+                          <Eye size={15} aria-hidden="true" />
                         )}
                       </button>
                     </div>
@@ -961,19 +961,19 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    className="mt-1 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
                   >
                     {submitting ? 'Validando credenciais...' : 'Entrar'}
                   </button>
 
-                  <div className="pt-1 text-center">
+                  <div className="text-center">
                     <button
                       type="button"
                       onClick={() => {
                         setFeedback(null);
                         setAuthStep('forgot');
                       }}
-                      className="min-h-[40px] text-xs font-medium text-mq-muted transition-colors hover:text-mq-gold"
+                      className="py-1 text-xs font-medium text-mq-muted transition-colors hover:text-mq-gold"
                     >
                       Esqueci minha senha
                     </button>
@@ -988,12 +988,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                     void handleVerifyOtpSubmit(event);
                   }}
                   noValidate
-                  className="space-y-4"
+                  className="space-y-3"
                 >
-                  <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-4 py-3">
+                  <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
                     <div className="flex items-center gap-2 text-xs text-mq-muted">
                       <Clock
-                        size={15}
+                        size={14}
                         className={
                           secondsLeft <= 60 ? 'text-red-300' : 'text-mq-gold'
                         }
@@ -1002,7 +1002,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                       <span>Expira em</span>
                     </div>
                     <span
-                      className={`font-mono text-base font-semibold tabular-nums ${
+                      className={`font-mono text-sm font-semibold tabular-nums sm:text-base ${
                         secondsLeft <= 60 ? 'text-red-300' : 'text-mq-gold'
                       }`}
                     >
@@ -1013,7 +1013,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                   <div>
                     <label
                       htmlFor="admin-2fa-code"
-                      className="block text-xs font-medium text-mq-white"
+                      className="block truncate text-xs font-medium text-mq-white"
                     >
                       Código de 6 dígitos enviado para {email}
                     </label>
@@ -1028,21 +1028,19 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                         setOtpCode(stripDigits(event.target.value).slice(0, 6))
                       }
                       placeholder="000000"
-                      className="mt-1.5 h-12 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-2xl font-semibold tracking-[0.45em] text-mq-gold tabular-nums placeholder:text-mq-muted/40 focus:border-mq-gold focus:outline-none disabled:opacity-45"
+                      className="mt-1 h-11 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-xl font-semibold tracking-[0.45em] text-mq-gold tabular-nums placeholder:text-mq-muted/40 focus:border-mq-gold focus:outline-none disabled:opacity-45 sm:h-12 sm:text-2xl"
                     />
-                    <p className="mt-1.5 flex items-center justify-between text-[11px] text-mq-muted tabular-nums">
-                      <span>
-                        {secondsLeft <= 0
-                          ? 'Tempo esgotado — acesso bloqueado.'
-                          : `Tentativas restantes: ${attemptsRemaining} de 3`}
-                      </span>
+                    <p className="mt-1 text-[11px] text-mq-muted tabular-nums">
+                      {secondsLeft <= 0
+                        ? 'Tempo esgotado — acesso bloqueado.'
+                        : `Tentativas restantes: ${attemptsRemaining} de 3`}
                     </p>
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting || otpLocked || secondsLeft <= 0}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-45 whitespace-nowrap"
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-45 whitespace-nowrap sm:h-11"
                   >
                     {submitting
                       ? 'Validando código...'
@@ -1051,7 +1049,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                         : 'Confirmar código 2FA'}
                   </button>
 
-                  <div className="pt-1 text-center">
+                  <div className="text-center">
                     <button
                       type="button"
                       onClick={() => {
@@ -1060,7 +1058,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                         setOtpLocked(false);
                         setAuthStep('credentials');
                       }}
-                      className="min-h-[40px] text-xs font-medium text-mq-muted transition-colors hover:text-mq-gold"
+                      className="py-1 text-xs font-medium text-mq-muted transition-colors hover:text-mq-gold"
                     >
                       Voltar e solicitar novo código
                     </button>
@@ -1075,11 +1073,11 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                     void handleForgotSubmit(event);
                   }}
                   noValidate
-                  className="space-y-4"
+                  className="space-y-3"
                 >
-                  <div className="flex items-start gap-2.5 rounded-lg border border-mq-border bg-mq-black p-3.5 text-xs leading-relaxed text-mq-muted">
+                  <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-xs leading-snug text-mq-muted">
                     <KeyRound
-                      size={16}
+                      size={15}
                       className="mt-0.5 shrink-0 text-mq-gold"
                       aria-hidden="true"
                     />
@@ -1103,26 +1101,26 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
                       placeholder="admin@estudio.com"
-                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
                   >
                     {submitting ? 'Enviando...' : 'Enviar link de redefinição'}
                   </button>
 
-                  <div className="pt-1 text-center">
+                  <div className="text-center">
                     <button
                       type="button"
                       onClick={() => {
                         setFeedback(null);
                         setAuthStep('credentials');
                       }}
-                      className="min-h-[40px] text-xs font-medium text-mq-muted hover:text-mq-gold"
+                      className="py-1 text-xs font-medium text-mq-muted hover:text-mq-gold"
                     >
                       Voltar ao acesso
                     </button>

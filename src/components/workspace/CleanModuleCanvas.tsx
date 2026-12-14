@@ -10,6 +10,7 @@ import type {
 import { isStaffRole } from '../../utils/scheduling';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
+import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
 const ArchivesPage = lazy(() =>
@@ -86,11 +87,6 @@ const AdminScheduleSettingsManager = lazy(() =>
 const AdminServicesManager = lazy(() =>
   import('../admin/AdminServicesManager').then((m) => ({
     default: m.AdminServicesManager,
-  })),
-);
-const PublicServicesShowcase = lazy(() =>
-  import('../catalog/PublicServicesShowcase').then((m) => ({
-    default: m.PublicServicesShowcase,
   })),
 );
 const ClientAppointmentsView = lazy(() =>

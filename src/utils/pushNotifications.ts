@@ -214,7 +214,17 @@ export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuf
   if (typeof atob === 'function') {
     rawData = atob(base64);
   } else {
-    rawData = Buffer.from(base64, 'base64').toString('binary');
+    const maybeBuffer = (
+      globalThis as unknown as {
+        Buffer?: {
+          from(input: string, encoding: string): { toString(enc: string): string };
+        };
+      }
+    ).Buffer;
+    if (!maybeBuffer) {
+      throw new Error('Decodificador Base64 indisponível neste ambiente.');
+    }
+    rawData = maybeBuffer.from(base64, 'base64').toString('binary');
   }
 
   const buffer = new ArrayBuffer(rawData.length);

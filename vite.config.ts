@@ -76,6 +76,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         injectManifest: {
+          rollupFormat: 'iife',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         },

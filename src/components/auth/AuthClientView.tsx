@@ -137,7 +137,7 @@ async function persistDualLegalConsents(
 
 export function AuthClientView({
   initialMode = 'login',
-  isMobile,
+  isMobile: _isMobile,
   terms,
   termsLoading,
   initialRestriction = null,
@@ -353,13 +353,13 @@ export function AuthClientView({
     event.preventDefault();
     setFeedback(null);
 
-    if (isMobile && mobileSignupStep === 1) {
+    if (mobileSignupStep === 1) {
       handleNextSignupStep();
       return;
     }
 
     if (!validatePersonalStep()) {
-      if (isMobile) setMobileSignupStep(1);
+      setMobileSignupStep(1);
       return;
     }
 
@@ -857,44 +857,39 @@ export function AuthClientView({
     }
   };
 
-  const cardWidthClass =
-    mode === 'signup' && !isMobile ? 'max-w-xl' : 'max-w-md';
+  const cardWidthClass = 'max-w-md';
 
   return (
     <div
       data-testid="client-auth-screen"
-      className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       {onBack && (
-        <header className="flex h-[52px] shrink-0 items-center justify-between px-4 sm:px-6">
+        <header className="flex h-11 shrink-0 items-center justify-between px-3 sm:h-12 sm:px-5">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-xs font-medium text-mq-muted transition-colors duration-150 hover:text-mq-gold whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-mq-muted transition-colors duration-150 hover:text-mq-gold whitespace-nowrap shrink-0"
           >
-            <ArrowLeft size={16} aria-hidden="true" />
+            <ArrowLeft size={15} aria-hidden="true" />
             <span>{backLabel}</span>
           </button>
         </header>
       )}
 
-      {/* Área central perfeitamente enquadrada em 100dvh sem qualquer rolagem */}
-      <main
-        className={`flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 ${
-          onBack ? 'pb-5' : 'py-4'
-        }`}
-      >
+      {/* Área central rigidamente enquadrada em 100dvh — ZERO rolagem vertical ou horizontal */}
+      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
         <div
-          className={`max-h-full w-full ${cardWidthClass} overflow-y-auto rounded-xl border border-mq-gold/45 bg-mq-charcoal px-5 py-4 shadow-2xl sm:px-7 sm:py-5`}
+          data-testid="client-auth-card"
+          className={`w-full ${cardWidthClass} overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 shadow-2xl sm:p-6`}
         >
           {/* Identidade oficial da marca */}
           <div className="flex flex-col items-center text-center">
             <BrandLogo
-              size={
-                (pendingBooking || mode === 'verify') && isMobile ? 'md' : 'lg'
-              }
+              size="md"
+              className="!h-14 !w-14 sm:!h-16 sm:!w-16"
             />
-            <h1 className="mt-2.5 text-xl font-semibold text-mq-white sm:text-2xl">
+            <h1 className="mt-2 font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
               {mode === 'login' && 'Acesse sua conta'}
               {mode === 'signup' && 'Criar conta'}
               {mode === 'verify' &&
@@ -909,10 +904,10 @@ export function AuthClientView({
           {pendingBooking && (mode === 'login' || mode === 'signup') && (
             <div
               data-testid="preserved-booking-banner"
-              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-mq-gold/45 bg-mq-black px-3.5 py-2.5 text-left"
+              className="mt-2.5 flex items-center justify-between gap-2.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 py-1.5 text-left"
             >
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-mq-gold">
+                <p className="text-[10px] font-medium text-mq-gold">
                   Continuar agendamento
                 </p>
                 <p className="truncate text-xs font-semibold text-mq-white">
@@ -923,7 +918,7 @@ export function AuthClientView({
                 <p className="font-semibold text-mq-gold">
                   {formatPriceBRL(pendingBooking.price)}
                 </p>
-                <p className="text-mq-muted">
+                <p className="text-[10px] text-mq-muted">
                   {formatDuration(pendingBooking.durationMinutes)}
                 </p>
               </div>
@@ -935,14 +930,14 @@ export function AuthClientView({
             <div
               role="tablist"
               aria-label="Alternar entre entrar e criar conta"
-              className="mt-4 grid grid-cols-2 rounded-lg border border-mq-border bg-mq-black p-1"
+              className="mt-3 grid grid-cols-2 rounded-lg border border-mq-border bg-mq-black p-1"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === 'login'}
                 onClick={() => switchMode('login')}
-                className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
                   mode === 'login'
                     ? 'bg-mq-gold text-mq-black'
                     : 'text-mq-muted hover:text-mq-white'
@@ -955,7 +950,7 @@ export function AuthClientView({
                 role="tab"
                 aria-selected={mode === 'signup'}
                 onClick={() => switchMode('signup')}
-                className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
                   mode === 'signup'
                     ? 'bg-mq-gold text-mq-black'
                     : 'text-mq-muted hover:text-mq-white'
@@ -1016,7 +1011,7 @@ export function AuthClientView({
                 void handleLoginSubmit(event);
               }}
               noValidate
-              className="mt-4 space-y-3.5"
+              className="mt-3 space-y-2.5 sm:space-y-3"
             >
               <div>
                 <label
@@ -1034,7 +1029,7 @@ export function AuthClientView({
                   value={loginEmail}
                   onChange={(event) => setLoginEmail(event.target.value)}
                   placeholder="voce@exemplo.com"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                 />
               </div>
 
@@ -1055,7 +1050,7 @@ export function AuthClientView({
                     value={loginPassword}
                     onChange={(event) => setLoginPassword(event.target.value)}
                     placeholder="Digite sua senha"
-                    className="h-11 w-full rounded-lg border border-mq-border bg-mq-black pr-11 pl-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                   />
                   <button
                     type="button"
@@ -1063,12 +1058,12 @@ export function AuthClientView({
                     aria-label={
                       showLoginPassword ? 'Ocultar senha' : 'Mostrar senha'
                     }
-                    className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-mq-muted hover:text-mq-gold"
+                    className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-mq-muted hover:text-mq-gold"
                   >
                     {showLoginPassword ? (
-                      <EyeOff size={16} aria-hidden="true" />
+                      <EyeOff size={15} aria-hidden="true" />
                     ) : (
-                      <Eye size={16} aria-hidden="true" />
+                      <Eye size={15} aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -1077,7 +1072,7 @@ export function AuthClientView({
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
               >
                 {submitting ? 'Entrando...' : 'Entrar'}
               </button>
@@ -1095,20 +1090,20 @@ export function AuthClientView({
                   setWhatsappOtpCode('');
                   switchMode('verify');
                 }}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/45 bg-mq-black px-4 text-xs font-semibold text-emerald-300 transition-colors duration-150 hover:border-emerald-400 hover:bg-emerald-950/35 whitespace-nowrap"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/45 bg-mq-black px-3 text-xs font-semibold text-emerald-300 transition-colors duration-150 hover:border-emerald-400 hover:bg-emerald-950/35 whitespace-nowrap"
               >
-                <MessageCircle size={15} aria-hidden="true" />
+                <MessageCircle size={14} aria-hidden="true" />
                 <span>Confirmar código pelo WhatsApp Business</span>
               </button>
 
-              <div className="flex items-center justify-between pt-0.5 text-xs">
+              <div className="flex items-center justify-between text-xs">
                 <button
                   type="button"
                   onClick={() => {
                     setResetEmail(loginEmail);
                     switchMode('reset');
                   }}
-                  className="min-h-[36px] font-medium text-mq-muted hover:text-mq-gold"
+                  className="py-1 font-medium text-mq-muted hover:text-mq-gold"
                 >
                   Esqueci minha senha
                 </button>
@@ -1120,7 +1115,7 @@ export function AuthClientView({
                     setVerifyChannel('email');
                     switchMode('verify');
                   }}
-                  className="min-h-[36px] font-medium text-mq-gold hover:underline"
+                  className="py-1 font-medium text-mq-gold hover:underline"
                 >
                   Tenho um código
                 </button>
@@ -1128,30 +1123,31 @@ export function AuthClientView({
             </form>
           )}
 
-          {/* TELA: CRIAR CONTA (2 passos no mobile, grade compacta no desktop — zero scroll) */}
+          {/* TELA: CRIAR CONTA — OBRIGATORIAMENTE EM 2 ETAPAS COMPACTAS (MOBILE E DESKTOP — ZERO SCROLL) */}
           {mode === 'signup' && (
             <form
               onSubmit={(event) => {
                 void handleSignupSubmit(event);
               }}
               noValidate
-              className="mt-3.5 space-y-3"
+              className="mt-3 space-y-2.5 sm:space-y-3"
             >
-              {isMobile && (
-                <div className="flex items-center justify-between text-[11px] font-medium text-mq-muted">
-                  <span>
-                    {mobileSignupStep === 1
-                      ? 'Passo 1 de 2 · Dados pessoais'
-                      : 'Passo 2 de 2 · Acesso e LGPD'}
-                  </span>
-                  <span className="font-mono text-mq-gold tabular-nums">
-                    {mobileSignupStep}/2
-                  </span>
-                </div>
-              )}
+              <div
+                data-testid="signup-step-indicator"
+                className="flex items-center justify-between rounded-lg border border-mq-border/70 bg-mq-black/70 px-3 py-1.5 text-[11px] font-medium text-mq-muted"
+              >
+                <span>
+                  {mobileSignupStep === 1
+                    ? 'Passo 1 de 2 · Dados pessoais'
+                    : 'Passo 2 de 2 · Acesso e LGPD'}
+                </span>
+                <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                  {mobileSignupStep}/2
+                </span>
+              </div>
 
-              {/* Passo 1 (Mobile) ou Bloco Superior (Desktop) */}
-              {(!isMobile || mobileSignupStep === 1) && (
+              {/* Passo 1 de 2: Dados pessoais */}
+              {mobileSignupStep === 1 && (
                 <>
                   <div>
                     <label
@@ -1169,11 +1165,11 @@ export function AuthClientView({
                       value={fullName}
                       onChange={(event) => setFullName(event.target.value)}
                       placeholder="Seu nome completo"
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
                     <div>
                       <label
                         htmlFor="client-cpf"
@@ -1195,15 +1191,15 @@ export function AuthClientView({
                         onBlur={() => setCpfTouched(true)}
                         placeholder="000.000.000-00"
                         aria-invalid={cpfHasError}
-                        className={`mt-1 h-10 w-full rounded-lg border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:outline-none sm:h-11 ${
+                        className={`mt-1 h-10 w-full rounded-lg border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:outline-none sm:h-11 ${
                           cpfHasError
                             ? 'border-red-400 focus:border-red-400'
                             : 'border-mq-border focus:border-mq-gold'
                         }`}
                       />
                       {cpfHasError && (
-                        <p className="mt-1 text-[11px] text-red-300">
-                          CPF inválido pelos dígitos verificadores.
+                        <p className="mt-0.5 text-[10px] text-red-300">
+                          CPF inválido.
                         </p>
                       )}
                     </div>
@@ -1213,7 +1209,7 @@ export function AuthClientView({
                         htmlFor="client-phone"
                         className="block text-xs font-medium text-mq-white"
                       >
-                        Telefone
+                        Telefone / WhatsApp
                       </label>
                       <input
                         id="client-phone"
@@ -1226,18 +1222,18 @@ export function AuthClientView({
                         onChange={(event) =>
                           setPhone(formatPhone(event.target.value))
                         }
-                        placeholder="(69) 99999-9999 ou +55..."
-                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                        placeholder="(69) 99999-9999"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                       />
                     </div>
                   </div>
                 </>
               )}
 
-              {/* Passo 2 (Mobile) ou Bloco Inferior (Desktop) */}
-              {(!isMobile || mobileSignupStep === 2) && (
+              {/* Passo 2 de 2: E-mail, Senha e Duplo Aceite LGPD + Privacidade */}
+              {mobileSignupStep === 2 && (
                 <>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
                     <div>
                       <label
                         htmlFor="client-signup-email"
@@ -1254,7 +1250,7 @@ export function AuthClientView({
                         value={signupEmail}
                         onChange={(event) => setSignupEmail(event.target.value)}
                         placeholder="voce@exemplo.com"
-                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                       />
                     </div>
 
@@ -1276,8 +1272,8 @@ export function AuthClientView({
                           onChange={(event) =>
                             setSignupPassword(event.target.value)
                           }
-                          placeholder="Mín. 4 caracteres (letras ou números)"
-                          className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-11 pl-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                          placeholder="Mín. 4 caracteres"
+                          className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                         />
                         <button
                           type="button"
@@ -1289,24 +1285,21 @@ export function AuthClientView({
                               ? 'Ocultar senha'
                               : 'Mostrar senha'
                           }
-                          className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-mq-muted hover:text-mq-gold"
+                          className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-mq-muted hover:text-mq-gold"
                         >
                           {showSignupPassword ? (
-                            <EyeOff size={16} aria-hidden="true" />
+                            <EyeOff size={15} aria-hidden="true" />
                           ) : (
-                            <Eye size={16} aria-hidden="true" />
+                            <Eye size={15} aria-hidden="true" />
                           )}
                         </button>
                       </div>
-                      <p className="mt-1 text-[11px] leading-tight text-mq-muted">
-                        Mínimo 4 caracteres — pode ser só números, só letras ou misto.
-                      </p>
                     </div>
                   </div>
 
                   {/* Duplo Aceite Obrigatório: Termo LGPD + Política de Privacidade */}
-                  <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
-                    <div className="flex items-start gap-2.5">
+                  <div className="space-y-1.5 rounded-lg border border-mq-border bg-mq-black p-2.5">
+                    <div className="flex items-start gap-2">
                       <input
                         id="client-lgpd-consent"
                         data-testid="signup-lgpd-checkbox"
@@ -1317,7 +1310,7 @@ export function AuthClientView({
                         }
                         className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#D4AF55]"
                       />
-                      <p className="min-w-0 text-left text-xs leading-snug text-mq-white/90">
+                      <p className="min-w-0 text-left text-[11px] leading-snug text-mq-white/90">
                         <label
                           htmlFor="client-lgpd-consent"
                           className="cursor-pointer"
@@ -1330,13 +1323,13 @@ export function AuthClientView({
                           onClick={() => openLegalDoc('lgpd')}
                           className="inline text-left font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
                         >
-                          Termo de Consentimento da LGPD
+                          Termo LGPD
                         </button>
                         .
                       </p>
                     </div>
 
-                    <div className="flex items-start gap-2.5 border-t border-mq-border/60 pt-2">
+                    <div className="flex items-start gap-2 border-t border-mq-border/60 pt-1.5">
                       <input
                         id="client-privacy-consent"
                         data-testid="signup-privacy-checkbox"
@@ -1347,7 +1340,7 @@ export function AuthClientView({
                         }
                         className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#D4AF55]"
                       />
-                      <p className="min-w-0 text-left text-xs leading-snug text-mq-white/90">
+                      <p className="min-w-0 text-left text-[11px] leading-snug text-mq-white/90">
                         <label
                           htmlFor="client-privacy-consent"
                           className="cursor-pointer"
@@ -1360,7 +1353,7 @@ export function AuthClientView({
                           onClick={() => openLegalDoc('privacy')}
                           className="inline text-left font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
                         >
-                          Política de Privacidade e Termos de Uso
+                          Política de Privacidade
                         </button>
                         .
                       </p>
@@ -1369,35 +1362,35 @@ export function AuthClientView({
                 </>
               )}
 
-              {/* Ações de submissão */}
-              {isMobile && mobileSignupStep === 1 ? (
+              {/* Ações de submissão em 2 passos (Mobile e Desktop) */}
+              {mobileSignupStep === 1 ? (
                 <button
                   type="button"
+                  data-testid="signup-next-step-btn"
                   onClick={handleNextSignupStep}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:h-11"
                 >
                   Continuar
                 </button>
               ) : (
-                <div className="flex items-center gap-2.5 pt-0.5">
-                  {isMobile && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFeedback(null);
-                        setMobileSignupStep(1);
-                      }}
-                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50 whitespace-nowrap shrink-0"
-                    >
-                      Voltar
-                    </button>
-                  )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="signup-prev-step-btn"
+                    onClick={() => {
+                      setFeedback(null);
+                      setMobileSignupStep(1);
+                    }}
+                    className="inline-flex h-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50 whitespace-nowrap shrink-0 sm:h-11"
+                  >
+                    Voltar
+                  </button>
 
                   <button
                     type="submit"
                     data-testid="signup-submit-btn"
                     disabled={submitting || !lgpdAccepted || !privacyAccepted}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                    className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:h-11"
                   >
                     {submitting ? 'Cadastrando...' : 'Criar conta'}
                   </button>
@@ -1408,7 +1401,7 @@ export function AuthClientView({
 
           {/* TELA: VERIFICAR CÓDIGO (E-MAIL OU WHATSAPP BUSINESS) */}
           {mode === 'verify' && (
-            <div className="mt-4 space-y-3.5">
+            <div className="mt-3 space-y-2.5">
               {/* Seletor de canal: E-mail ou WhatsApp Business */}
               <div
                 role="tablist"
@@ -1424,13 +1417,13 @@ export function AuthClientView({
                     setFeedback(null);
                     setVerifyChannel('email');
                   }}
-                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     verifyChannel === 'email'
                       ? 'bg-mq-gold text-mq-black'
                       : 'text-mq-muted hover:text-mq-white'
                   }`}
                 >
-                  <MailCheck size={14} aria-hidden="true" />
+                  <MailCheck size={13} aria-hidden="true" />
                   <span>E-mail</span>
                 </button>
                 <button
@@ -1445,13 +1438,13 @@ export function AuthClientView({
                     }
                     setVerifyChannel('whatsapp');
                   }}
-                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     verifyChannel === 'whatsapp'
                       ? 'bg-emerald-500 text-mq-black'
                       : 'text-mq-muted hover:text-mq-white'
                   }`}
                 >
-                  <MessageCircle size={14} aria-hidden="true" />
+                  <MessageCircle size={13} aria-hidden="true" />
                   <span>WhatsApp Business</span>
                 </button>
               </div>
@@ -1462,17 +1455,17 @@ export function AuthClientView({
                     void handleVerifyOtpSubmit(event);
                   }}
                   noValidate
-                  className="space-y-3.5"
+                  className="space-y-2.5"
                 >
-                  <div className="flex items-start gap-2.5 rounded-lg border border-mq-border bg-mq-black p-3 text-xs leading-relaxed text-mq-muted">
+                  <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-[11px] leading-snug text-mq-muted">
                     <MailCheck
-                      size={17}
+                      size={15}
                       className="mt-0.5 shrink-0 text-mq-gold"
                       aria-hidden="true"
                     />
                     <span>
-                      Digite o código numérico enviado para o seu e-mail ou
-                      alterne acima para confirmar pelo WhatsApp Business.
+                      Digite o código enviado para o seu e-mail ou alterne para
+                      confirmar pelo WhatsApp Business.
                     </span>
                   </div>
 
@@ -1490,7 +1483,7 @@ export function AuthClientView({
                       value={verifyEmail}
                       onChange={(event) => setVerifyEmail(event.target.value)}
                       placeholder="voce@exemplo.com"
-                      className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
                     />
                   </div>
 
@@ -1512,14 +1505,14 @@ export function AuthClientView({
                         setOtpCode(stripDigits(event.target.value).slice(0, 10))
                       }
                       placeholder="000000"
-                      className="mt-1 h-12 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-xl font-semibold tracking-[0.45em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                      className="mt-1 h-11 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-lg font-semibold tracking-[0.4em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
                   >
                     {submitting ? 'Confirmando...' : 'Confirmar código'}
                   </button>
@@ -1528,7 +1521,7 @@ export function AuthClientView({
                     <button
                       type="button"
                       onClick={() => switchMode('login')}
-                      className="min-h-[36px] text-mq-muted hover:text-mq-white"
+                      className="py-1 text-mq-muted hover:text-mq-white"
                     >
                       Voltar ao login
                     </button>
@@ -1538,7 +1531,7 @@ export function AuthClientView({
                       onClick={() => {
                         void handleResendOtp();
                       }}
-                      className="min-h-[36px] font-medium text-mq-gold hover:underline"
+                      className="py-1 font-medium text-mq-gold hover:underline"
                     >
                       Reenviar código
                     </button>
@@ -1550,19 +1543,19 @@ export function AuthClientView({
                     void handleVerifyWhatsappOtpSubmit(event);
                   }}
                   noValidate
-                  className="space-y-3"
+                  className="space-y-2.5"
                 >
                   {!whatsappSession && (
-                    <div className="flex items-start gap-2.5 rounded-lg border border-emerald-500/35 bg-mq-black p-3 text-xs leading-relaxed text-mq-muted">
+                    <div className="flex items-start gap-2 rounded-lg border border-emerald-500/35 bg-mq-black p-2.5 text-[11px] leading-snug text-mq-muted">
                       <MessageCircle
-                        size={17}
+                        size={15}
                         className="mt-0.5 shrink-0 text-emerald-400"
                         aria-hidden="true"
                       />
                       <span>
                         Solicite o código de 6 dígitos pelo{' '}
                         <strong className="text-mq-white">WhatsApp Business</strong>{' '}
-                        do estúdio e digite-o abaixo para confirmar seu login.
+                        do estúdio e digite-o abaixo.
                       </span>
                     </div>
                   )}
@@ -1584,7 +1577,7 @@ export function AuthClientView({
                           setWhatsappIdentifier(event.target.value)
                         }
                         placeholder="voce@exemplo.com ou (69) 99999-8888"
-                        className="h-11 min-w-0 flex-1 rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                        className="h-10 min-w-0 flex-1 rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                       />
                       <button
                         type="button"
@@ -1593,14 +1586,14 @@ export function AuthClientView({
                         onClick={() => {
                           void handleRequestWhatsappOtp();
                         }}
-                        className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/55 bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-900/60 disabled:opacity-60 whitespace-nowrap"
+                        className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/55 bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-900/60 disabled:opacity-60 whitespace-nowrap sm:h-11"
                       >
-                        <MessageCircle size={14} aria-hidden="true" />
+                        <MessageCircle size={13} aria-hidden="true" />
                         <span>
                           {whatsappRequesting
                             ? 'Enviando...'
                             : whatsappSession
-                              ? 'Novo código'
+                              ? 'Novo'
                               : 'Solicitar'}
                         </span>
                       </button>
@@ -1610,7 +1603,7 @@ export function AuthClientView({
                   {whatsappSession && (
                     <div
                       data-testid="whatsapp-otp-session-card"
-                      className="rounded-lg border border-emerald-500/40 bg-emerald-950/25 p-3 text-xs"
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-950/25 p-2.5 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-200">
                         <span className="font-semibold">
@@ -1621,16 +1614,13 @@ export function AuthClientView({
                         </span>
                       </div>
                       {whatsappSession.dispatchedAutomatically ? (
-                        <p className="mt-1.5 text-xs text-mq-white/90">
-                          Código enviado automaticamente para o seu WhatsApp{' '}
-                          {whatsappSession.maskedPhone ?? 'cadastrado'}.
+                        <p className="mt-1 text-[11px] text-mq-white/90">
+                          Código enviado para {whatsappSession.maskedPhone ?? 'seu WhatsApp'}.
                         </p>
                       ) : (
                         <>
-                          <p className="mt-1.5 leading-snug text-mq-white/90">
-                            Abra o WhatsApp Business do estúdio ·{' '}
-                            {whatsappSession.studioWhatsappDisplay} para receber
-                            seu código de 6 dígitos na hora.
+                          <p className="mt-1 text-[11px] leading-snug text-mq-white/90">
+                            Abra o WhatsApp Business ({whatsappSession.studioWhatsappDisplay}) para receber seu código.
                           </p>
                           {whatsappSession.studioWhatsappUrl && (
                             <button
@@ -1641,11 +1631,11 @@ export function AuthClientView({
                                   whatsappSession.studioWhatsappUrl,
                                 )
                               }
-                              className="mt-2.5 inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                              className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
                             >
-                              <MessageCircle size={15} aria-hidden="true" />
+                              <MessageCircle size={14} aria-hidden="true" />
                               <span>Abrir WhatsApp Business</span>
-                              <ExternalLink size={13} aria-hidden="true" />
+                              <ExternalLink size={12} aria-hidden="true" />
                             </button>
                           )}
                         </>
@@ -1676,7 +1666,7 @@ export function AuthClientView({
                         )
                       }
                       placeholder="000000"
-                      className="mt-1 h-12 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-xl font-semibold tracking-[0.45em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
+                      className="mt-1 h-11 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-lg font-semibold tracking-[0.4em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
                     />
                   </div>
 
@@ -1684,7 +1674,7 @@ export function AuthClientView({
                     type="submit"
                     data-testid="confirm-whatsapp-otp-btn"
                     disabled={submitting || whatsappRequesting}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
                   >
                     {submitting
                       ? 'Confirmando...'
@@ -1695,7 +1685,7 @@ export function AuthClientView({
                     <button
                       type="button"
                       onClick={() => switchMode('login')}
-                      className="min-h-[36px] text-mq-muted hover:text-mq-white"
+                      className="py-1 text-mq-muted hover:text-mq-white"
                     >
                       Voltar ao login
                     </button>
@@ -1705,7 +1695,7 @@ export function AuthClientView({
                         setFeedback(null);
                         setVerifyChannel('email');
                       }}
-                      className="min-h-[36px] font-medium text-mq-gold hover:underline"
+                      className="py-1 font-medium text-mq-gold hover:underline"
                     >
                       Confirmar por e-mail
                     </button>
@@ -1722,11 +1712,11 @@ export function AuthClientView({
                 void handleResetPasswordSubmit(event);
               }}
               noValidate
-              className="mt-4 space-y-3.5"
+              className="mt-3 space-y-2.5 sm:space-y-3"
             >
-              <div className="flex items-start gap-2.5 rounded-lg border border-mq-border bg-mq-black p-3 text-xs leading-relaxed text-mq-muted">
+              <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-xs leading-snug text-mq-muted">
                 <KeyRound
-                  size={17}
+                  size={15}
                   className="mt-0.5 shrink-0 text-mq-gold"
                   aria-hidden="true"
                 />
@@ -1750,14 +1740,14 @@ export function AuthClientView({
                   value={resetEmail}
                   onChange={(event) => setResetEmail(event.target.value)}
                   placeholder="voce@exemplo.com"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
               >
                 {submitting ? 'Enviando...' : 'Enviar link de recuperação'}
               </button>
@@ -1766,14 +1756,14 @@ export function AuthClientView({
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className="min-h-[36px] text-xs font-medium text-mq-muted hover:text-mq-gold"
+                  className="py-1 text-xs font-medium text-mq-muted hover:text-mq-gold"
                 >
                   Voltar ao login
                 </button>
               </div>
             </form>
           )}
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-mq-border/60 pt-2.5 text-[11px] text-mq-muted">
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-mq-border/60 pt-2 text-[11px] text-mq-muted">
             <button
               type="button"
               onClick={() => openLegalDoc('lgpd')}

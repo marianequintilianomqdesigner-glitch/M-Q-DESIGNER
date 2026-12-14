@@ -735,21 +735,21 @@ export function AuthEmailActionScreen({
         <form
           data-testid="auth-action-challenge-form"
           onSubmit={handleChallengeSubmit}
-          className="flex flex-col gap-3.5"
+          className="flex flex-col gap-2.5 sm:gap-3"
           noValidate
         >
-          <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2.5">
+          <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2">
             <div className="flex items-center gap-2">
-              <UserCheck size={16} className="text-mq-gold" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-mq-white">
+              <UserCheck size={15} className="text-mq-gold" aria-hidden="true" />
+              <h2 className="text-xs font-semibold text-mq-white sm:text-sm">
                 Perguntas de Segurança
               </h2>
             </div>
             <span className="text-[11px] font-medium text-mq-gold">
               {challenge.attemptsRemaining}{' '}
               {challenge.attemptsRemaining === 1
-                ? 'tentativa restante'
-                : 'tentativas restantes'}
+                ? 'tentativa'
+                : 'tentativas'}
             </span>
           </div>
 
@@ -759,7 +759,7 @@ export function AuthEmailActionScreen({
               className="flex items-start gap-2 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-2 text-xs text-red-200"
             >
               <AlertCircle
-                size={15}
+                size={14}
                 className="mt-0.5 shrink-0 text-red-300"
                 aria-hidden="true"
               />
@@ -770,7 +770,7 @@ export function AuthEmailActionScreen({
           {challenge.requiresCpf && (
             <label className="flex flex-col gap-1">
               <span className="flex items-center justify-between text-xs font-medium text-mq-white">
-                <span>1. Confirme seu CPF cadastrado</span>
+                <span>1. Confirme seu CPF</span>
                 {challenge.maskedCpf && (
                   <span className="font-mono text-[11px] text-mq-gold">
                     {challenge.maskedCpf}
@@ -786,7 +786,7 @@ export function AuthEmailActionScreen({
                 placeholder="000.000.000-00"
                 maxLength={14}
                 required
-                className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
               />
             </label>
           )}
@@ -795,7 +795,7 @@ export function AuthEmailActionScreen({
             <label className="flex flex-col gap-1">
               <span className="flex items-center justify-between text-xs font-medium text-mq-white">
                 <span>
-                  {challenge.requiresCpf ? '2.' : '1.'} Últimos 4 dígitos do
+                  {challenge.requiresCpf ? '2.' : '1.'} 4 últimos dígitos do
                   telefone
                 </span>
                 {challenge.maskedPhone && (
@@ -815,7 +815,7 @@ export function AuthEmailActionScreen({
                 placeholder="Ex: 9876"
                 maxLength={4}
                 required
-                className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm tracking-[0.25em] text-mq-white placeholder:tracking-normal placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm tracking-[0.25em] text-mq-white placeholder:tracking-normal placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
               />
             </label>
           )}
@@ -841,7 +841,7 @@ export function AuthEmailActionScreen({
                 onChange={(e) => setFirstNameAnswer(e.target.value)}
                 placeholder="Digite seu primeiro nome"
                 required
-                className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
               />
             </label>
           )}
@@ -861,7 +861,7 @@ export function AuthEmailActionScreen({
                 onChange={(e) => setEmailConfirmAnswer(e.target.value)}
                 placeholder="seuemail@exemplo.com"
                 required
-                className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
               />
             </label>
           )}
@@ -869,10 +869,10 @@ export function AuthEmailActionScreen({
           {challenge.needsProfileCompletion &&
             (callback.actionType === 'signup' ||
               callback.actionType === 'invite') && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-2 gap-2">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] font-medium text-mq-muted">
-                    CPF para cadastro (opcional)
+                    CPF (opcional)
                   </span>
                   <input
                     type="text"
@@ -881,7 +881,7 @@ export function AuthEmailActionScreen({
                     onChange={(e) => setCompletionCpf(formatCpf(e.target.value))}
                     placeholder="000.000.000-00"
                     maxLength={14}
-                    className="min-h-[42px] w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
@@ -895,7 +895,7 @@ export function AuthEmailActionScreen({
                       setCompletionPhone(formatPhone(e.target.value))
                     }
                     placeholder="(00) 00000-0000"
-                    className="min-h-[42px] w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
                   />
                 </label>
               </div>
@@ -904,7 +904,7 @@ export function AuthEmailActionScreen({
           <button
             type="submit"
             disabled={submitting}
-            className="mt-1 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60"
+            className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60 sm:h-11"
           >
             <span>
               {submitting
@@ -924,13 +924,13 @@ export function AuthEmailActionScreen({
       <form
         data-testid="auth-action-password-form"
         onSubmit={handlePasswordSubmit}
-        className="flex flex-col gap-3.5"
+        className="flex flex-col gap-2.5 sm:gap-3"
         noValidate
       >
-        <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2">
           <div className="flex items-center gap-2">
-            <KeyRound size={16} className="text-mq-gold" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-mq-white">
+            <KeyRound size={15} className="text-mq-gold" aria-hidden="true" />
+            <h2 className="text-xs font-semibold text-mq-white sm:text-sm">
               Defina sua Nova Senha
             </h2>
           </div>
@@ -952,7 +952,7 @@ export function AuthEmailActionScreen({
             className="flex items-start gap-2 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-2 text-xs text-red-200"
           >
             <AlertCircle
-              size={15}
+              size={14}
               className="mt-0.5 shrink-0 text-red-300"
               aria-hidden="true"
             />
@@ -974,15 +974,15 @@ export function AuthEmailActionScreen({
                   : 'Mínimo 4 caracteres (números ou letras)'
               }
               required
-              className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black pl-3.5 pr-11 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+              className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pl-3 pr-10 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
             />
             <button
               type="button"
               onClick={() => setShowNewPassword((prev) => !prev)}
               aria-label={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
-              className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
+              className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
             >
-              {showNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
           </div>
         </label>
@@ -999,7 +999,7 @@ export function AuthEmailActionScreen({
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Repita a nova senha"
               required
-              className="min-h-[44px] w-full rounded-lg border border-mq-border bg-mq-black pl-3.5 pr-11 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+              className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pl-3 pr-10 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
             />
             <button
               type="button"
@@ -1007,15 +1007,15 @@ export function AuthEmailActionScreen({
               aria-label={
                 showConfirmPassword ? 'Ocultar confirmação' : 'Mostrar confirmação'
               }
-              className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
+              className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
             >
-              {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
           </div>
         </label>
 
         {isAdminPasswordFlow ? (
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
+          <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
             <span
               className={
                 passwordStrengthChecks.length ? 'text-emerald-300' : 'text-mq-muted'
@@ -1053,16 +1053,13 @@ export function AuthEmailActionScreen({
             </span>
           </div>
         ) : (
-          <div className="flex flex-col gap-1 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-1.5 text-[11px]">
             <span
               className={
                 passwordStrengthChecks.min4 ? 'text-emerald-300' : 'text-mq-muted'
               }
             >
-              {passwordStrengthChecks.min4 ? '✓' : '•'} Mínimo de 4 caracteres
-            </span>
-            <span className="text-mq-muted">
-              • Permitido só números, só letras ou qualquer combinação
+              {passwordStrengthChecks.min4 ? '✓' : '•'} Mín. 4 caracteres (letras ou números)
             </span>
           </div>
         )}
@@ -1070,10 +1067,10 @@ export function AuthEmailActionScreen({
         <button
           type="submit"
           disabled={submitting}
-          className="mt-1 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60"
+          className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60 sm:h-11"
         >
-          <Lock size={15} aria-hidden="true" />
-          <span>{submitting ? 'Salvando com segurança...' : copy.submitLabel}</span>
+          <Lock size={14} aria-hidden="true" />
+          <span>{submitting ? 'Salvando...' : copy.submitLabel}</span>
         </button>
       </form>
     );
@@ -1082,12 +1079,12 @@ export function AuthEmailActionScreen({
   return (
     <div
       data-testid="auth-email-action-screen"
-      className="flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      <header className="flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-charcoal px-4 lg:h-14 lg:px-6">
+        <div className="flex min-w-0 items-center gap-2">
           <BrandLogo size="sm" />
-          <span className="truncate font-display text-base font-semibold tracking-wide text-mq-white sm:text-lg">
+          <span className="truncate font-display text-sm font-semibold tracking-wide text-mq-white sm:text-base">
             Mariane Quintiliano
           </span>
         </div>
@@ -1095,14 +1092,14 @@ export function AuthEmailActionScreen({
         <button
           type="button"
           onClick={() => handleSafeExit('/')}
-          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
         >
-          <ArrowLeft size={14} aria-hidden="true" />
+          <ArrowLeft size={13} aria-hidden="true" />
           <span>Início</span>
         </button>
       </header>
 
-      <main className="mq-scroll-isolated flex min-h-0 flex-1 items-center justify-center px-4 py-4 lg:px-8">
+      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
         <div
           className={`w-full overflow-hidden rounded-2xl border border-mq-gold/40 bg-mq-charcoal shadow-2xl ${
             isMobile ? 'max-w-md' : 'max-w-4xl'
@@ -1111,11 +1108,11 @@ export function AuthEmailActionScreen({
           <div className="h-1 w-full bg-gradient-to-r from-[#9E7B2C] via-[#F2D27A] to-[#9E7B2C]" />
 
           {isMobile ? (
-            <div className="flex flex-col gap-4 p-5">
-              <div className="flex items-center gap-3.5 border-b border-mq-border/70 pb-3.5">
-                <BrandLogo size="md" />
+            <div className="flex flex-col gap-3 p-4">
+              <div className="flex items-center gap-3 border-b border-mq-border/70 pb-2.5">
+                <BrandLogo size="md" className="!h-14 !w-14" />
                 <div className="min-w-0 flex-1">
-                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-mq-gold">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-mq-gold">
                     {challenge?.isAdminAccount
                       ? 'ADMINISTRATIVO · SEGURANÇA'
                       : copy.badge}
@@ -1134,38 +1131,38 @@ export function AuthEmailActionScreen({
               {renderRightContent()}
             </div>
           ) : (
-            <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-              <aside className="flex flex-col justify-between border-r border-mq-border/80 bg-mq-black/70 p-8">
+            <div className="grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
+              <aside className="flex flex-col justify-between border-r border-mq-border/80 bg-mq-black/70 p-6">
                 <div>
-                  <div className="flex items-center gap-4">
-                    <BrandLogo size="lg" />
+                  <div className="flex items-center gap-3.5">
+                    <BrandLogo size="md" className="!h-16 !w-16" />
                     <div className="min-w-0">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-mq-gold">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-mq-gold">
                         {challenge?.isAdminAccount
                           ? 'PORTAL ADMINISTRATIVO'
                           : copy.badge}
                       </p>
-                      <h1 className="mt-1 font-display text-2xl font-semibold leading-tight text-mq-white">
+                      <h1 className="mt-0.5 font-display text-xl font-semibold leading-tight text-mq-white">
                         {copy.title}
                       </h1>
                     </div>
                   </div>
 
-                  <p className="mt-5 text-xs leading-relaxed text-mq-muted">
+                  <p className="mt-4 text-xs leading-relaxed text-mq-muted">
                     {copy.subtitle}
                   </p>
 
                   {challenge && (
-                    <div className="mt-5 rounded-xl border border-mq-border bg-mq-charcoal/80 p-3.5">
+                    <div className="mt-4 rounded-xl border border-mq-border bg-mq-charcoal/80 p-3">
                       <div className="flex items-center gap-2 text-xs text-mq-gold">
-                        <MailCheck size={15} aria-hidden="true" />
+                        <MailCheck size={14} aria-hidden="true" />
                         <span className="font-semibold">Conta verificada</span>
                       </div>
                       <p className="mt-1 font-mono text-xs text-mq-white">
                         {challenge.maskedEmail}
                       </p>
                       {challenge.isAdminAccount && (
-                        <p className="mt-2 text-[11px] font-medium text-mq-gold-light">
+                        <p className="mt-1.5 text-[11px] font-medium text-mq-gold-light">
                           Proteção reforçada ativa para conta administrativa.
                         </p>
                       )}
@@ -1173,21 +1170,20 @@ export function AuthEmailActionScreen({
                   )}
                 </div>
 
-                <div className="mt-6 space-y-2 border-t border-mq-border/70 pt-4">
+                <div className="mt-5 space-y-1.5 border-t border-mq-border/70 pt-3">
                   {(phase === 'challenge' || phase === 'new-password') && (
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-mq-gold">
                       Etapa {activeStepNumber} de {totalSteps}
                     </p>
                   )}
                   <p className="text-[11px] leading-relaxed text-mq-muted">
-                    A alteração somente é gravada no banco de dados após
-                    validação no servidor. Após 3 respostas incorretas, o link é
-                    bloqueado automaticamente.
+                    A alteração somente é gravada após validação no servidor.
+                    Após 3 tentativas incorretas, o link é bloqueado.
                   </p>
                 </div>
               </aside>
 
-              <section className="flex flex-col justify-center p-8">
+              <section className="flex flex-col justify-center p-6">
                 {renderRightContent()}
               </section>
             </div>

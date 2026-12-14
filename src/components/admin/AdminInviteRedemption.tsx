@@ -48,6 +48,7 @@ export function AdminInviteRedemption({
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
+  const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activated, setActivated] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -110,15 +111,34 @@ export function AdminInviteRedemption({
     };
   }, [token]);
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleAdvanceStep = () => {
     setErrorMessage(null);
-
     if (!isValidCpf(cpf)) {
       setErrorMessage('Informe seu CPF completo e válido para confirmação.');
       return;
     }
     if (!isValidPhone(phone)) {
+      setErrorMessage('Informe seu telefone completo para confirmação.');
+      return;
+    }
+    setStep(2);
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (step === 1) {
+      handleAdvanceStep();
+      return;
+    }
+    setErrorMessage(null);
+
+    if (!isValidCpf(cpf)) {
+      setStep(1);
+      setErrorMessage('Informe seu CPF completo e válido para confirmação.');
+      return;
+    }
+    if (!isValidPhone(phone)) {
+      setStep(1);
       setErrorMessage('Informe seu telefone completo para confirmação.');
       return;
     }
@@ -165,21 +185,21 @@ export function AdminInviteRedemption({
   };
 
   return (
-    <div className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-4 py-4 text-mq-white">
-      <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
-        <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-6 py-5 text-center">
-          <BrandLogo size="lg" />
-          <p className="mt-3 text-[11px] font-medium tracking-[0.22em] text-mq-gold uppercase">
+    <div className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5">
+      <div className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+        <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-4 py-3.5 text-center sm:px-6 sm:py-4">
+          <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
+          <p className="mt-2 text-[10px] font-medium tracking-[0.2em] text-mq-gold uppercase">
             Ativação de Convite Administrativo
           </p>
-          <h1 className="mt-1 text-xl font-semibold text-mq-white">
+          <h1 className="mt-0.5 text-lg font-semibold text-mq-white sm:text-xl">
             Mariane Quintiliano
           </h1>
         </header>
 
-        <div className="mq-scroll-isolated min-h-0 flex-1 px-6 py-5">
+        <div className="px-4 py-3.5 sm:px-6 sm:py-5">
           {verifying && (
-            <div className="py-10 text-center">
+            <div className="py-8 text-center">
               <p className="text-sm text-mq-muted">
                 Validando autenticidade e prazo do convite...
               </p>
@@ -187,20 +207,20 @@ export function AdminInviteRedemption({
           )}
 
           {!verifying && blockReason && (
-            <div className="space-y-4 py-4 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-red-400/40 bg-red-950/30 text-red-300">
-                <Lock size={22} aria-hidden="true" />
+            <div className="space-y-3 py-2 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-red-400/40 bg-red-950/30 text-red-300">
+                <Lock size={20} aria-hidden="true" />
               </div>
-              <h2 className="text-lg font-semibold text-mq-white">
+              <h2 className="text-base font-semibold text-mq-white sm:text-lg">
                 Convite Indisponível
               </h2>
-              <p className="text-sm leading-relaxed text-mq-muted">
+              <p className="text-xs leading-relaxed text-mq-muted sm:text-sm">
                 {blockReason}
               </p>
               <button
                 type="button"
                 onClick={onNavigateToLogin}
-                className="mt-2 inline-flex min-h-[44px] items-center justify-center rounded-lg border border-mq-gold/60 px-5 text-sm font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                className="mt-1 inline-flex h-10 w-full items-center justify-center rounded-lg border border-mq-gold/60 px-5 text-sm font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap sm:h-11"
               >
                 Ir para o acesso administrativo
               </button>
@@ -208,26 +228,21 @@ export function AdminInviteRedemption({
           )}
 
           {!verifying && activated && (
-            <div className="space-y-4 py-4 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-mq-gold/60 bg-mq-gold/10 text-mq-gold">
-                <CheckCircle2 size={24} aria-hidden="true" />
+            <div className="space-y-3 py-2 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-mq-gold/60 bg-mq-gold/10 text-mq-gold">
+                <CheckCircle2 size={22} aria-hidden="true" />
               </div>
-              <h2 className="text-lg font-semibold text-mq-white">
+              <h2 className="text-base font-semibold text-mq-white sm:text-lg">
                 Conta Administrativa Ativada
               </h2>
-              <p className="text-sm leading-relaxed text-mq-muted">
-                Enviamos um código de confirmação para o seu e-mail. Confirme a
-                mensagem antes de entrar: sem isso o acesso ao portal permanece
-                bloqueado, mesmo com o convite já resgatado.
-              </p>
-              <p className="text-sm leading-relaxed text-mq-muted">
-                Depois de confirmar, use seu e-mail, sua nova senha pessoal e o
-                código 2FA enviado a cada acesso.
+              <p className="text-xs leading-relaxed text-mq-muted sm:text-sm">
+                Confirme o e-mail enviado para liberar o acesso. Depois, entre
+                com seu e-mail, nova senha e código 2FA.
               </p>
               <button
                 type="button"
                 onClick={onNavigateToLogin}
-                className="mt-2 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                className="mt-1 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:h-11"
               >
                 Acessar Portal Administrativo
               </button>
@@ -240,47 +255,24 @@ export function AdminInviteRedemption({
                 void handleSubmit(event);
               }}
               noValidate
-              className="space-y-3.5"
+              className="space-y-2.5 sm:space-y-3"
             >
-              {/* Dados pré-cadastrados pela proprietária */}
-              <div className="rounded-lg border border-mq-border bg-mq-black p-3.5 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-mq-gold">
-                  <ShieldCheck size={15} aria-hidden="true" />
-                  <span>Dados pré-cadastrados pela proprietária</span>
-                </div>
-                <dl className="mt-2.5 space-y-1.5">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-mq-muted">Nome</dt>
-                    <dd className="font-medium text-mq-white">
-                      {invite.fullName}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-mq-muted">E-mail</dt>
-                    <dd className="font-mono text-mq-white">{invite.email}</dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-mq-muted">CPF esperado</dt>
-                    <dd className="font-mono text-mq-gold tabular-nums">
-                      {invite.maskedCpf}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-mq-muted">Telefone esperado</dt>
-                    <dd className="font-mono text-mq-white tabular-nums">
-                      {invite.maskedPhone}
-                    </dd>
-                  </div>
-                </dl>
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span className="text-mq-gold">
+                  {step === 1
+                    ? 'Passo 1 de 2 · Confirmar identidade'
+                    : 'Passo 2 de 2 · Criar senha pessoal'}
+                </span>
+                <span className="text-mq-muted">{step}/2</span>
               </div>
 
               {errorMessage && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2.5 text-xs text-red-200"
+                  className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
                 >
                   <AlertCircle
-                    size={15}
+                    size={14}
                     className="mt-0.5 shrink-0 text-red-300"
                     aria-hidden="true"
                   />
@@ -288,110 +280,162 @@ export function AdminInviteRedemption({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="redeem-cpf"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Confirme seu CPF
-                  </label>
-                  <input
-                    id="redeem-cpf"
-                    type="text"
-                    inputMode="numeric"
-                    required
-                    value={cpf}
-                    onChange={(event) => setCpf(formatCpf(event.target.value))}
-                    placeholder="000.000.000-00"
-                    className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="redeem-phone"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Confirme seu telefone
-                  </label>
-                  <input
-                    id="redeem-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    value={phone}
-                    onChange={(event) =>
-                      setPhone(formatPhone(event.target.value))
-                    }
-                    placeholder="(69) 99999-9999"
-                    className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-              </div>
+              {step === 1 ? (
+                <>
+                  {/* Dados pré-cadastrados pela proprietária */}
+                  <div className="rounded-lg border border-mq-border bg-mq-black p-2.5 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-semibold text-mq-gold">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>Dados pré-cadastrados</span>
+                    </div>
+                    <dl className="mt-1.5 space-y-1">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-mq-muted">Nome</dt>
+                        <dd className="truncate font-medium text-mq-white">
+                          {invite.fullName}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-mq-muted">E-mail</dt>
+                        <dd className="truncate font-mono text-mq-white">
+                          {invite.email}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-mq-muted">CPF / Tel.</dt>
+                        <dd className="font-mono text-mq-gold tabular-nums">
+                          {invite.maskedCpf} · {invite.maskedPhone}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
 
-              <div>
-                <label
-                  htmlFor="redeem-password"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Crie sua senha pessoal
-                </label>
-                <div className="relative mt-1">
-                  <input
-                    id="redeem-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    placeholder="Mínimo 8 caracteres (letras e números)"
-                    className="h-11 w-full rounded-lg border border-mq-border bg-mq-black pr-11 pl-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
+                    <div>
+                      <label
+                        htmlFor="redeem-cpf"
+                        className="block text-xs font-medium text-mq-white"
+                      >
+                        Confirme seu CPF
+                      </label>
+                      <input
+                        id="redeem-cpf"
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={cpf}
+                        onChange={(event) => setCpf(formatCpf(event.target.value))}
+                        placeholder="000.000.000-00"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none sm:h-11"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="redeem-phone"
+                        className="block text-xs font-medium text-mq-white"
+                      >
+                        Confirme seu telefone
+                      </label>
+                      <input
+                        id="redeem-phone"
+                        type="tel"
+                        inputMode="tel"
+                        required
+                        value={phone}
+                        onChange={(event) =>
+                          setPhone(formatPhone(event.target.value))
+                        }
+                        placeholder="(69) 99999-9999"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none sm:h-11"
+                      />
+                    </div>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={
-                      showPassword ? 'Ocultar senha' : 'Mostrar senha'
-                    }
-                    className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-mq-muted hover:text-mq-gold"
+                    onClick={handleAdvanceStep}
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:h-11"
                   >
-                    {showPassword ? (
-                      <EyeOff size={16} aria-hidden="true" />
-                    ) : (
-                      <Eye size={16} aria-hidden="true" />
-                    )}
+                    Continuar
                   </button>
-                </div>
-              </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="redeem-password"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Crie sua senha pessoal
+                    </label>
+                    <div className="relative mt-1">
+                      <input
+                        id="redeem-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        placeholder="Mínimo 8 caracteres (letras e números)"
+                        className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={
+                          showPassword ? 'Ocultar senha' : 'Mostrar senha'
+                        }
+                        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-mq-muted hover:text-mq-gold"
+                      >
+                        {showPassword ? (
+                          <EyeOff size={15} aria-hidden="true" />
+                        ) : (
+                          <Eye size={15} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
 
-              <div>
-                <label
-                  htmlFor="redeem-confirm-password"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Confirmar senha pessoal
-                </label>
-                <input
-                  id="redeem-confirm-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  required
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
-                  placeholder="Repita a senha criada"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                />
-              </div>
+                  <div>
+                    <label
+                      htmlFor="redeem-confirm-password"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Confirmar senha pessoal
+                    </label>
+                    <input
+                      id="redeem-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      value={confirmPassword}
+                      onChange={(event) => setConfirmPassword(event.target.value)}
+                      placeholder="Repita a senha criada"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
+                    />
+                  </div>
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
-              >
-                {submitting
-                  ? 'Ativando acesso...'
-                  : 'Confirmar dados e ativar conta'}
-              </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMessage(null);
+                        setStep(1);
+                      }}
+                      className="inline-flex h-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/60 sm:h-11"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+                    >
+                      {submitting ? 'Ativando acesso...' : 'Ativar conta'}
+                    </button>
+                  </div>
+                </>
+              )}
             </form>
           )}
         </div>
