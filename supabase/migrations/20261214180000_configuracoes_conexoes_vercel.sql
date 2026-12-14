@@ -20,6 +20,14 @@
 -- 1. public.business_settings — colunas exatas + registro ativo
 -- ============================================================================
 
+-- Colunas herdadas das migrações anteriores: redeclaradas só para manter este
+-- arquivo idêntico ao banco de produção (nenhuma delas muda valor ou regra).
+alter table public.business_settings
+  add column if not exists slot_interval_minutes integer default 15,
+  add column if not exists whatsapp_mode text not null default 'wa_me_business',
+  add column if not exists whatsapp_api_enabled boolean not null default false,
+  add column if not exists whatsapp_otp_dispatch_mode text not null default 'free_assisted';
+
 alter table public.business_settings
   add column if not exists studio_name text not null default 'Mariane Quintiliano | Nail Designer',
   add column if not exists phone_whatsapp text default '5569993626777',
@@ -82,6 +90,47 @@ begin
     alter table public.business_settings
       add constraint business_settings_whatsapp_otp_expiry_minutes_check
       check (whatsapp_otp_expiry_minutes between 5 and 60);
+  end if;
+
+  -- Constraints herdadas, já presentes em produção.
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'business_settings_whatsapp_mode_check'
+      and conrelid = 'public.business_settings'::regclass
+  ) then
+    alter table public.business_settings
+      add constraint business_settings_whatsapp_mode_check
+      check (whatsapp_mode in ('wa_me_business', 'cloud_api'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'business_settings_whatsapp_otp_dispatch_mode_check'
+      and conrelid = 'public.business_settings'::regclass
+  ) then
+    alter table public.business_settings
+      add constraint business_settings_whatsapp_otp_dispatch_mode_check
+      check (whatsapp_otp_dispatch_mode in ('free_assisted', 'selfhosted_webhook', 'meta_cloud_api'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'business_settings_whatsapp_official_link_not_blank_check'
+      and conrelid = 'public.business_settings'::regclass
+  ) then
+    alter table public.business_settings
+      add constraint business_settings_whatsapp_official_link_not_blank_check
+      check (char_length(btrim(whatsapp_official_link)) > 0);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'business_settings_late_tolerance_check'
+      and conrelid = 'public.business_settings'::regclass
+  ) then
+    alter table public.business_settings
+      add constraint business_settings_late_tolerance_check
+      check (late_tolerance_minutes between 0 and 180);
   end if;
 end $$;
 
