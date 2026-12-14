@@ -109,6 +109,7 @@ export function PreRegistrationCompleteScreen({
   const [identityRestriction, setIdentityRestriction] =
     useState<IdentityAccessCheckResult | null>(null);
 
+  const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<string>('');
@@ -235,14 +236,11 @@ export function PreRegistrationCompleteScreen({
     };
   }, [token]);
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleAdvanceToStepTwo = () => {
     setErrorMsg(null);
-
     const cleanName = fullName.trim();
     const cpfDigits = stripDigits(cpf);
     const phoneDigits = stripDigits(phone);
-    const cleanEmail = email.trim().toLowerCase();
 
     if (cleanName.split(/\s+/).filter(Boolean).length < 2 || cleanName.length < 5) {
       setErrorMsg('Informe seu nome completo (nome e sobrenome).');
@@ -253,6 +251,38 @@ export function PreRegistrationCompleteScreen({
       return;
     }
     if (!isValidPhone(phoneDigits)) {
+      setErrorMsg('Informe um telefone/WhatsApp válido com DDD.');
+      return;
+    }
+
+    setStep(2);
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (step === 1) {
+      handleAdvanceToStepTwo();
+      return;
+    }
+    setErrorMsg(null);
+
+    const cleanName = fullName.trim();
+    const cpfDigits = stripDigits(cpf);
+    const phoneDigits = stripDigits(phone);
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (cleanName.split(/\s+/).filter(Boolean).length < 2 || cleanName.length < 5) {
+      setStep(1);
+      setErrorMsg('Informe seu nome completo (nome e sobrenome).');
+      return;
+    }
+    if (!isValidCpf(cpfDigits)) {
+      setStep(1);
+      setErrorMsg('CPF inválido. Verifique os 11 dígitos informados.');
+      return;
+    }
+    if (!isValidPhone(phoneDigits)) {
+      setStep(1);
       setErrorMsg('Informe um telefone/WhatsApp válido com DDD.');
       return;
     }
@@ -373,13 +403,13 @@ export function PreRegistrationCompleteScreen({
   return (
     <div
       data-testid="pre-registration-screen"
-      className="flex h-dvh w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       {/* Cabeçalho compacto fixo */}
-      <header className="flex h-[56px] shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
+        <div className="flex min-w-0 items-center gap-2">
           <BrandLogo size="sm" />
-          <span className="truncate font-display text-base font-semibold tracking-wide text-mq-white sm:text-lg">
+          <span className="truncate font-display text-sm font-semibold tracking-wide text-mq-white sm:text-base">
             Mariane Quintiliano
           </span>
         </div>
@@ -387,9 +417,9 @@ export function PreRegistrationCompleteScreen({
         <button
           type="button"
           onClick={() => onExitToHome('/')}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
         >
-          <ArrowLeft size={14} aria-hidden="true" />
+          <ArrowLeft size={13} aria-hidden="true" />
           <span>Início</span>
         </button>
       </header>
@@ -399,10 +429,10 @@ export function PreRegistrationCompleteScreen({
         {status === 'validating' && (
           <div
             data-testid="pre-reg-validating"
-            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-10 text-center"
+            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-border bg-mq-charcoal px-5 py-8 text-center"
           >
-            <BrandLogo size="md" />
-            <p className="mt-4 text-sm font-medium text-mq-white">
+            <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
+            <p className="mt-3 text-sm font-medium text-mq-white">
               Validando seu link exclusivo de cadastro...
             </p>
             <p className="mt-1 text-xs text-mq-muted">
@@ -414,36 +444,35 @@ export function PreRegistrationCompleteScreen({
         {status === 'blocked' && (
           <div
             data-testid="pre-reg-blocked"
-            className="flex w-full max-w-md flex-col items-center rounded-xl border border-red-400/45 bg-mq-charcoal px-6 py-8 text-center shadow-2xl"
+            className="flex w-full max-w-md flex-col items-center rounded-xl border border-red-400/45 bg-mq-charcoal px-5 py-6 text-center shadow-2xl"
           >
-            <span className="flex h-12 w-12 items-center justify-center rounded-full border border-red-400/50 bg-red-950/40 text-red-300">
-              <ShieldAlert size={22} aria-hidden="true" />
+            <span className="flex h-11 w-11 items-center justify-center rounded-full border border-red-400/50 bg-red-950/40 text-red-300">
+              <ShieldAlert size={20} aria-hidden="true" />
             </span>
-            <h1 className="mt-4 font-display text-xl font-semibold text-mq-white">
+            <h1 className="mt-3 font-display text-lg font-semibold text-mq-white sm:text-xl">
               Link Indisponível
             </h1>
             <p
               data-testid="pre-reg-blocked-message"
-              className="mt-2.5 text-sm leading-relaxed text-red-200"
+              className="mt-2 text-xs leading-relaxed text-red-200 sm:text-sm"
             >
               {blockedMessage}
             </p>
-            <p className="mt-2 text-xs text-mq-muted">
+            <p className="mt-1.5 text-xs text-mq-muted">
               Se você já concluiu seu cadastro, acesse normalmente pela tela de login.
-              Caso precise de um novo convite, solicite ao estúdio pelo WhatsApp.
             </p>
-            <div className="mt-6 flex w-full flex-col gap-2 sm:flex-row">
+            <div className="mt-5 flex w-full flex-col gap-2 sm:flex-row">
               <button
                 type="button"
                 onClick={() => onExitToHome('/#entrar')}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 sm:h-11"
               >
                 Ir para o Login
               </button>
               <button
                 type="button"
                 onClick={() => onExitToHome('/')}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/55"
+                className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/55 sm:h-11"
               >
                 Ver Vitrine
               </button>
@@ -454,24 +483,24 @@ export function PreRegistrationCompleteScreen({
         {status === 'completed' && (
           <div
             data-testid="pre-reg-completed"
-            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-gold/55 bg-mq-charcoal px-6 py-8 text-center shadow-2xl"
+            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-gold/55 bg-mq-charcoal px-5 py-6 text-center shadow-2xl"
           >
-            <span className="flex h-12 w-12 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
-              <CheckCircle2 size={24} aria-hidden="true" />
+            <span className="flex h-11 w-11 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
+              <CheckCircle2 size={22} aria-hidden="true" />
             </span>
-            <h1 className="mt-4 font-display text-2xl font-semibold text-mq-white">
+            <h1 className="mt-3 font-display text-xl font-semibold text-mq-white">
               Cadastro Concluído
             </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-mq-white/90">
+            <p className="mt-2 text-xs leading-relaxed text-mq-white/90 sm:text-sm">
               {completedMessage}
             </p>
             {migrationStats &&
               (migrationStats.appointments > 0 || migrationStats.payments > 0) && (
                 <div
                   data-testid="pre-reg-migration-summary"
-                  className="mt-3 w-full rounded-lg border border-mq-gold/35 bg-mq-black px-3 py-2 text-xs text-mq-gold"
+                  className="mt-2.5 w-full rounded-lg border border-mq-gold/35 bg-mq-black px-3 py-2 text-xs text-mq-gold"
                 >
-                  Histórico migrado para sua conta:{' '}
+                  Histórico migrado:{' '}
                   <strong className="font-mono tabular-nums">
                     {migrationStats.appointments}
                   </strong>{' '}
@@ -491,14 +520,10 @@ export function PreRegistrationCompleteScreen({
                   )}
                 </div>
               )}
-            <p className="mt-2 text-xs text-mq-muted">
-              Seu pré-cadastro temporário foi encerrado automaticamente e todo o seu
-              histórico já está unificado na sua conta oficial.
-            </p>
             <button
               type="button"
               onClick={() => onExitToHome('/#entrar')}
-              className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+              className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 sm:h-11"
             >
               Ir para a tela de Login
             </button>
@@ -508,41 +533,43 @@ export function PreRegistrationCompleteScreen({
         {status === 'ready' && preReg && (
           <div
             data-testid="pre-reg-form-card"
-            className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl"
+            className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl sm:max-w-lg"
           >
-            <div className="shrink-0 border-b border-mq-border bg-mq-black px-5 py-4">
-              <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                <Sparkles size={12} aria-hidden="true" />
-                Conclusão de Cadastro Exclusivo
-              </p>
-              <h1 className="mt-1 font-display text-xl font-semibold text-mq-white">
+            <div className="shrink-0 border-b border-mq-border bg-mq-black px-4 py-3 sm:px-5 sm:py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="inline-flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-mq-gold uppercase">
+                  <Sparkles size={11} aria-hidden="true" />
+                  Cadastro Exclusivo
+                </p>
+                <span className="text-[11px] font-semibold text-mq-gold">
+                  Passo {step} de 2
+                </span>
+              </div>
+              <h1 className="mt-0.5 font-display text-lg font-semibold text-mq-white sm:text-xl">
                 Olá, {preReg.firstName}! Complete seu perfil
               </h1>
-              <p className="mt-0.5 text-xs text-mq-muted">
-                Finalize seus dados para acessar seus agendamentos, horários e histórico.
-              </p>
 
-              {preReg.contactChannel === 'instagram' && (
+              {preReg.contactChannel === 'instagram' && step === 1 && (
                 <div
                   data-testid="pre-reg-instagram-notice"
-                  className="mt-2.5 flex items-start gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-2 text-[11px] leading-relaxed text-mq-white/95"
+                  className="mt-2 flex items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-2.5 py-1.5 text-[11px] text-mq-white/95"
                 >
                   <Instagram
-                    size={14}
-                    className="mt-0.5 shrink-0 text-mq-gold"
+                    size={13}
+                    className="shrink-0 text-mq-gold"
                     aria-hidden="true"
                   />
-                  <span>
-                    Pré-cadastro iniciado pelo <strong className="text-mq-gold">Instagram</strong>. Informe seu número de WhatsApp abaixo para ativar sua conta e receber lembretes.
+                  <span className="truncate">
+                    Pré-cadastro pelo <strong className="text-mq-gold">Instagram</strong> — informe seu WhatsApp.
                   </span>
                 </div>
               )}
 
               {preReg.appointment && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-gold/35 bg-mq-charcoal px-3 py-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-mq-gold/35 bg-mq-charcoal px-2.5 py-1.5 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <CalendarClock
-                      size={14}
+                      size={13}
                       className="shrink-0 text-mq-gold"
                       aria-hidden="true"
                     />
@@ -550,7 +577,7 @@ export function PreRegistrationCompleteScreen({
                       {preReg.appointment.serviceName}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-mq-gold tabular-nums">
+                  <span className="shrink-0 font-mono text-[11px] text-mq-gold tabular-nums">
                     {formatDateBR(preReg.appointment.scheduledDate)} ·{' '}
                     {preReg.appointment.startTime} ·{' '}
                     {formatPriceBRL(preReg.appointment.price)}
@@ -564,9 +591,9 @@ export function PreRegistrationCompleteScreen({
                 void handleSubmit(event);
               }}
               noValidate
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              className="flex flex-col overflow-hidden"
             >
-              <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 px-5 py-4">
+              <div className="space-y-2.5 px-4 py-3 sm:space-y-3 sm:px-5 sm:py-4">
                 {identityRestriction && !identityRestriction.allowed && (
                   <IdentityRestrictionCard
                     restriction={identityRestriction}
@@ -589,225 +616,252 @@ export function PreRegistrationCompleteScreen({
                   </div>
                 )}
 
-                <div>
-                  <label
-                    htmlFor="prereg-fullname"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Nome completo
-                  </label>
-                  <input
-                    id="prereg-fullname"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(event) => setFullName(event.target.value)}
-                    placeholder="Nome e sobrenome"
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="prereg-cpf"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      CPF
-                    </label>
-                    <input
-                      id="prereg-cpf"
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      value={cpf}
-                      onChange={(event) => setCpf(formatCpf(event.target.value))}
-                      placeholder="000.000.000-00"
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between gap-1">
+                {step === 1 ? (
+                  <>
+                    <div>
                       <label
-                        htmlFor="prereg-phone"
+                        htmlFor="prereg-fullname"
                         className="block text-xs font-medium text-mq-white"
                       >
-                        WhatsApp / Telefone
+                        Nome completo
                       </label>
-                      {preReg.contactChannel === 'instagram' && (
-                        <span className="text-[10px] font-semibold text-mq-gold">
-                          Obrigatório
-                        </span>
-                      )}
-                    </div>
-                    <input
-                      id="prereg-phone"
-                      data-testid="pre-reg-complete-phone-input"
-                      type="tel"
-                      inputMode="tel"
-                      required
-                      value={phone}
-                      onChange={(event) => setPhone(formatPhone(event.target.value))}
-                      placeholder="(00) 90000-0000"
-                      className={`mt-1 h-10 w-full rounded-lg border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums ${
-                        preReg.contactChannel === 'instagram' && !phone
-                          ? 'border-mq-gold/65'
-                          : 'border-mq-border'
-                      }`}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="prereg-email"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    E-mail
-                  </label>
-                  <input
-                    id="prereg-email"
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    placeholder="voce@email.com"
-                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="prereg-password"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Criar senha
-                    </label>
-                    <div className="relative mt-1">
                       <input
-                        id="prereg-password"
-                        type={showPassword ? 'text' : 'password'}
+                        id="prereg-fullname"
+                        type="text"
                         required
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        placeholder="Mín. 4 caracteres (letras ou números)"
-                        className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-9 pl-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                        value={fullName}
+                        onChange={(event) => setFullName(event.target.value)}
+                        placeholder="Nome e sobrenome"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                        className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-mq-muted hover:text-mq-gold"
-                      >
-                        {showPassword ? (
-                          <EyeOff size={14} aria-hidden="true" />
-                        ) : (
-                          <Eye size={14} aria-hidden="true" />
-                        )}
-                      </button>
                     </div>
-                    <p className="mt-1 text-[11px] leading-tight text-mq-muted">
-                      Mínimo 4 caracteres — só números, só letras ou combinados.
-                    </p>
-                  </div>
 
-                  <div>
-                    <label
-                      htmlFor="prereg-confirm-password"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Confirmar senha
-                    </label>
-                    <input
-                      id="prereg-confirm-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={confirmPassword}
-                      onChange={(event) => setConfirmPassword(event.target.value)}
-                      placeholder="Repita a senha"
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                    />
-                  </div>
-                </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
+                      <div>
+                        <label
+                          htmlFor="prereg-cpf"
+                          className="block text-xs font-medium text-mq-white"
+                        >
+                          CPF
+                        </label>
+                        <input
+                          id="prereg-cpf"
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          value={cpf}
+                          onChange={(event) => setCpf(formatCpf(event.target.value))}
+                          placeholder="000.000.000-00"
+                          className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums sm:h-11"
+                        />
+                      </div>
 
-                <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
-                  <div className="flex items-start gap-2.5">
-                    <input
-                      id="prereg-consent"
-                      data-testid="prereg-lgpd-checkbox"
-                      type="checkbox"
-                      checked={consentGiven}
-                      onChange={(event) => setConsentGiven(event.target.checked)}
-                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
-                    />
-                    <div className="text-[11px] leading-relaxed text-mq-muted">
-                      <label htmlFor="prereg-consent" className="cursor-pointer">
-                        Li e aceito o{' '}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLegalModalTab('lgpd');
-                          setLegalModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
-                      >
-                        <FileText size={11} aria-hidden="true" />
-                        <span>Termo de Consentimento da LGPD</span>
-                      </button>
-                      .
+                      <div>
+                        <div className="flex items-center justify-between gap-1">
+                          <label
+                            htmlFor="prereg-phone"
+                            className="block text-xs font-medium text-mq-white"
+                          >
+                            WhatsApp / Telefone
+                          </label>
+                          {preReg.contactChannel === 'instagram' && (
+                            <span className="text-[10px] font-semibold text-mq-gold">
+                              Obrigatório
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          id="prereg-phone"
+                          data-testid="pre-reg-complete-phone-input"
+                          type="tel"
+                          inputMode="tel"
+                          required
+                          value={phone}
+                          onChange={(event) => setPhone(formatPhone(event.target.value))}
+                          placeholder="(00) 90000-0000"
+                          className={`mt-1 h-10 w-full rounded-lg border bg-mq-black px-3 font-mono text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none tabular-nums sm:h-11 ${
+                            preReg.contactChannel === 'instagram' && !phone
+                              ? 'border-mq-gold/65'
+                              : 'border-mq-border'
+                          }`}
+                        />
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="flex items-start gap-2.5 border-t border-mq-border/60 pt-2">
-                    <input
-                      id="prereg-privacy-consent"
-                      data-testid="prereg-privacy-checkbox"
-                      type="checkbox"
-                      checked={privacyAccepted}
-                      onChange={(event) => setPrivacyAccepted(event.target.checked)}
-                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
-                    />
-                    <div className="text-[11px] leading-relaxed text-mq-muted">
+                  </>
+                ) : (
+                  <>
+                    <div>
                       <label
-                        htmlFor="prereg-privacy-consent"
-                        className="cursor-pointer"
+                        htmlFor="prereg-email"
+                        className="block text-xs font-medium text-mq-white"
                       >
-                        Li e aceito a{' '}
+                        E-mail
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLegalModalTab('privacy');
-                          setLegalModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
-                      >
-                        <FileText size={11} aria-hidden="true" />
-                        <span>Política de Privacidade e Termos de Uso</span>
-                      </button>
-                      .
+                      <input
+                        id="prereg-email"
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        placeholder="voce@email.com"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                      />
                     </div>
-                  </div>
-                </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                      <div>
+                        <label
+                          htmlFor="prereg-password"
+                          className="block text-xs font-medium text-mq-white"
+                        >
+                          Criar senha
+                        </label>
+                        <div className="relative mt-1">
+                          <input
+                            id="prereg-password"
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            value={password}
+                            onChange={(event) => setPassword(event.target.value)}
+                            placeholder="Mín. 4 caract."
+                            className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-9 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                            className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-mq-muted hover:text-mq-gold"
+                          >
+                            {showPassword ? (
+                              <EyeOff size={14} aria-hidden="true" />
+                            ) : (
+                              <Eye size={14} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="prereg-confirm-password"
+                          className="block text-xs font-medium text-mq-white"
+                        >
+                          Confirmar senha
+                        </label>
+                        <input
+                          id="prereg-confirm-password"
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          value={confirmPassword}
+                          onChange={(event) => setConfirmPassword(event.target.value)}
+                          placeholder="Repita a senha"
+                          className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 rounded-lg border border-mq-border bg-mq-black p-2.5">
+                      <div className="flex items-start gap-2">
+                        <input
+                          id="prereg-consent"
+                          data-testid="prereg-lgpd-checkbox"
+                          type="checkbox"
+                          checked={consentGiven}
+                          onChange={(event) => setConsentGiven(event.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
+                        />
+                        <div className="text-[11px] leading-snug text-mq-muted">
+                          <label htmlFor="prereg-consent" className="cursor-pointer">
+                            Aceito o{' '}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLegalModalTab('lgpd');
+                              setLegalModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
+                          >
+                            <FileText size={11} aria-hidden="true" />
+                            <span>Termo LGPD</span>
+                          </button>
+                          .
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-2 border-t border-mq-border/60 pt-1.5">
+                        <input
+                          id="prereg-privacy-consent"
+                          data-testid="prereg-privacy-checkbox"
+                          type="checkbox"
+                          checked={privacyAccepted}
+                          onChange={(event) => setPrivacyAccepted(event.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#D4AF55]"
+                        />
+                        <div className="text-[11px] leading-snug text-mq-muted">
+                          <label
+                            htmlFor="prereg-privacy-consent"
+                            className="cursor-pointer"
+                          >
+                            Aceito a{' '}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLegalModalTab('privacy');
+                              setLegalModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 font-semibold text-mq-gold underline underline-offset-2 hover:opacity-85"
+                          >
+                            <FileText size={11} aria-hidden="true" />
+                            <span>Política de Privacidade</span>
+                          </button>
+                          .
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
-              <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-5 py-3">
-                <span className="inline-flex items-center gap-1 text-[11px] text-mq-muted">
-                  <Lock size={12} className="text-mq-gold" aria-hidden="true" />
-                  Link de uso único
-                </span>
-
-                <button
-                  type="submit"
-                  disabled={submitting || !consentGiven || !privacyAccepted}
-                  data-testid="pre-reg-submit-btn"
-                  className="inline-flex min-h-[42px] items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {submitting ? 'Concluindo cadastro...' : 'Concluir cadastro'}
-                </button>
+              <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-4 py-2.5 sm:px-5 sm:py-3">
+                {step === 1 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-mq-muted">
+                      <Lock size={12} className="text-mq-gold" aria-hidden="true" />
+                      Link de uso único
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAdvanceToStepTwo}
+                      data-testid="pre-reg-next-btn"
+                      className="inline-flex h-10 items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                    >
+                      Continuar
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setStep(1);
+                      }}
+                      className="inline-flex h-10 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/60"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting || !consentGiven || !privacyAccepted}
+                      data-testid="pre-reg-submit-btn"
+                      className="inline-flex h-10 items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {submitting ? 'Concluindo...' : 'Concluir cadastro'}
+                    </button>
+                  </>
+                )}
               </footer>
             </form>
           </div>

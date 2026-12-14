@@ -303,196 +303,190 @@ export function ConfirmWhatsAppPage({
   };
 
   return (
-    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white">
-      <div className="mq-scroll-isolated flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-5 sm:px-6 sm:py-8">
-        <div className="w-full max-w-[440px] rounded-2xl border border-mq-gold/25 bg-mq-charcoal px-5 py-6 shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:px-7 sm:py-7">
-          {/* Cabeçalho com logo oficial e indicador discreto de etapa */}
-          <div className="flex flex-col items-center text-center">
-            <BrandLogo size="lg" className="shadow-[0_0_24px_rgba(212,175,85,0.2)]" />
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-mq-gold">
-              Etapa final do seu primeiro acesso
-            </p>
-            <h1 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-mq-white sm:text-[26px]">
-              Confirmar WhatsApp Business
-            </h1>
-            <p className="mt-1.5 text-sm leading-relaxed text-mq-white/75">
-              Olá, <span className="font-medium text-mq-white">{firstName}</span>.
-              Confirme o seu WhatsApp para proteger sua conta e receber avisos dos
-              seus agendamentos.
-            </p>
-          </div>
+    <div
+      data-testid="confirm-whatsapp-screen"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5"
+    >
+      <div className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-mq-gold/25 bg-mq-charcoal p-4 shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:p-6">
+        {/* Cabeçalho compacto com logo oficial */}
+        <div className="flex flex-col items-center text-center">
+          <BrandLogo
+            size="md"
+            className="!h-14 !w-14 shadow-[0_0_24px_rgba(212,175,85,0.2)] sm:!h-16 sm:!w-16"
+          />
+          <p className="mt-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-mq-gold sm:text-[11px]">
+            Etapa final do primeiro acesso
+          </p>
+          <h1 className="mt-1 font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
+            Confirmar WhatsApp Business
+          </h1>
+          <p className="mt-1 text-xs leading-snug text-mq-white/75">
+            Olá, <span className="font-medium text-mq-white">{firstName}</span>.
+            Confirme seu WhatsApp para proteger sua conta e receber lembretes.
+          </p>
+        </div>
 
-          {/* Número cadastrado + ação discreta "Corrigir número" */}
-          <div className="mt-5 rounded-xl border border-mq-white/10 bg-mq-black/75 px-3.5 py-3 sm:px-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] font-medium uppercase tracking-wider text-mq-white/55 sm:text-[11px]">
-                  WhatsApp cadastrado
-                </p>
-                <p className="mt-0.5 whitespace-nowrap text-[15px] font-semibold tabular-nums text-mq-white sm:text-base">
-                  {formatPhoneDisplayBR(phone)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleOpenEditPhone}
-                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-white/15 bg-mq-charcoal px-2.5 py-1.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold/50 hover:bg-mq-gold/10 sm:min-h-[38px] sm:px-3 sm:text-xs"
-              >
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                Corrigir número
-              </button>
+        {/* Número cadastrado + ação discreta "Corrigir número" */}
+        <div className="mt-3 rounded-xl border border-mq-white/10 bg-mq-black/75 px-3 py-2 sm:px-3.5 sm:py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-mq-white/55">
+                WhatsApp cadastrado
+              </p>
+              <p className="truncate text-sm font-semibold tabular-nums text-mq-white sm:text-[15px]">
+                {formatPhoneDisplayBR(phone)}
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={handleOpenEditPhone}
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-mq-white/15 bg-mq-charcoal px-2.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold/50 hover:bg-mq-gold/10 sm:text-xs"
+            >
+              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+              Corrigir
+            </button>
+          </div>
+        </div>
+
+        {/* Passo 1 — Solicitar Código */}
+        <div className="mt-3">
+          <div className="mb-1.5 flex items-center justify-between text-[11px]">
+            <span className="font-semibold uppercase tracking-wider text-mq-white/70">
+              1. Solicitar código
+            </span>
+            {expiryInfo && codeRequested && (
+              <span
+                className={`inline-flex items-center gap-1 tabular-nums ${
+                  expiryInfo.expired ? 'text-amber-300' : 'text-mq-gold'
+                }`}
+              >
+                <Clock className="h-3 w-3" aria-hidden="true" />
+                {expiryInfo.label}
+              </span>
+            )}
           </div>
 
-          {/* Passo 1 — Solicitar Código */}
-          <div className="mt-5">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-semibold uppercase tracking-wider text-mq-white/70">
-                1. Solicitar código
-              </span>
-              {expiryInfo && codeRequested && (
-                <span
-                  className={`inline-flex items-center gap-1 tabular-nums ${
-                    expiryInfo.expired ? 'text-amber-300' : 'text-mq-gold'
-                  }`}
-                >
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                  {expiryInfo.label}
+          <button
+            type="button"
+            onClick={() => void handleRequestCode()}
+            disabled={requestingCode || cooldownSeconds > 0}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-mq-gold px-4 text-xs font-semibold text-mq-black shadow-[0_8px_24px_rgba(212,175,85,0.22)] transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60 sm:h-11 sm:text-sm"
+          >
+            {requestingCode ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Preparando solicitação...
+              </>
+            ) : cooldownSeconds > 0 ? (
+              <>
+                <Clock className="h-4 w-4" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {formatCooldownLabel(cooldownSeconds)}
                 </span>
-              )}
-            </div>
+              </>
+            ) : (
+              <>
+                <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                {codeRequested
+                  ? 'Reenviar código no WhatsApp Business'
+                  : 'Solicitar código no WhatsApp Business'}
+              </>
+            )}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => void handleRequestCode()}
-              disabled={requestingCode || cooldownSeconds > 0}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl bg-mq-gold px-4 py-3 text-sm font-semibold text-mq-black shadow-[0_8px_24px_rgba(212,175,85,0.22)] transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
+          {/* Aviso contextual compacto após solicitação */}
+          {codeRequested && dispatchMode === 'free_assisted' && whatsappRequestUrl && (
+            <a
+              href={whatsappRequestUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/20"
             >
-              {requestingCode ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Preparando solicitação...
-                </>
-              ) : cooldownSeconds > 0 ? (
-                <>
-                  <Clock className="h-4 w-4" aria-hidden="true" />
-                  <span className="tabular-nums">
-                    {formatCooldownLabel(cooldownSeconds)}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                  {codeRequested
-                    ? 'Reenviar código no WhatsApp Business'
-                    : 'Solicitar código no WhatsApp Business'}
-                </>
-              )}
-            </button>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              Abrir WhatsApp Business do Estúdio
+            </a>
+          )}
 
-            {/* Aviso contextual após solicitação */}
-            {codeRequested && dispatchMode === 'free_assisted' && (
-              <div className="mt-3 rounded-xl border border-mq-gold/30 bg-mq-gold/10 px-3.5 py-3 text-xs leading-relaxed text-mq-white/90">
-                <p>
-                  Mensagem pronta para o estúdio! Assim que receber o código de
-                  6 dígitos no seu WhatsApp Business, digite abaixo.
-                </p>
-                {whatsappRequestUrl && (
-                  <a
-                    href={whatsappRequestUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-2.5 inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black/70 px-3 py-2 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    Abrir WhatsApp Business do Estúdio
-                  </a>
-                )}
-              </div>
-            )}
+          {codeRequested && autoSentNotice && (
+            <div className="mt-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] leading-snug text-emerald-200">
+              Código enviado automaticamente para o seu WhatsApp. Digite abaixo.
+            </div>
+          )}
+        </div>
 
-            {codeRequested && autoSentNotice && (
-              <div className="mt-3 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200">
-                Código enviado automaticamente para o seu WhatsApp cadastrado.
-                Digite os 6 dígitos recebidos abaixo.
-              </div>
-            )}
+        {/* Passo 2 — Digitar Código de 6 Dígitos */}
+        <form onSubmit={(e) => void handleVerifySubmit(e)} className="mt-3">
+          <div className="mb-1.5 flex items-center justify-between text-[11px]">
+            <label
+              htmlFor="mq-otp-box-0"
+              className="font-semibold uppercase tracking-wider text-mq-white/70"
+            >
+              2. Código de 6 dígitos
+            </label>
+            <span className="text-[10px] text-mq-white/50">
+              Cole ou digite os números
+            </span>
           </div>
 
-          {/* Passo 2 — Digitar Código de 6 Dígitos */}
-          <form onSubmit={(e) => void handleVerifySubmit(e)} className="mt-5">
-            <div className="mb-2.5 flex items-center justify-between text-xs">
-              <label
-                htmlFor="mq-otp-box-0"
-                className="font-semibold uppercase tracking-wider text-mq-white/70"
-              >
-                2. Digitar código de 6 dígitos
-              </label>
-              <span className="text-[11px] text-mq-white/50">
-                Cole ou digite os números
-              </span>
-            </div>
-
-            <div className="grid grid-cols-6 gap-2 sm:gap-2.5">
-              {otpDigits.map((digit, index) => (
-                <input
-                  key={index}
-                  id={`mq-otp-box-${index}`}
-                  ref={(el) => {
-                    inputRefs.current[index] = el;
-                  }}
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                  maxLength={OTP_LENGTH}
-                  value={digit}
-                  aria-label={`Dígito ${index + 1} de 6`}
-                  onChange={(e) => handleOtpChange(index, e.target.value)}
-                  onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                  onPaste={(e) => handleOtpPaste(index, e)}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="h-12 w-full rounded-xl border border-mq-white/15 bg-mq-black text-center text-xl font-semibold tabular-nums text-mq-white outline-none transition-colors focus:border-mq-gold focus:ring-2 focus:ring-mq-gold/30 sm:h-13 sm:text-2xl"
-                />
-              ))}
-            </div>
-
-            <button
-              type="submit"
-              disabled={!otpComplete || verifyingCode}
-              className="mt-4 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-mq-gold/40 bg-mq-black px-4 py-3 text-sm font-semibold text-mq-gold transition-all hover:border-mq-gold hover:bg-mq-gold hover:text-mq-black disabled:cursor-not-allowed disabled:border-mq-white/10 disabled:bg-mq-black/50 disabled:text-mq-white/35"
-            >
-              {verifyingCode ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Validando código...
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                  Confirmar e Entrar
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </>
-              )}
-            </button>
-          </form>
-
-          {/* Rodapé discreto para trocar de conta */}
-          <div className="mt-5 flex items-center justify-center border-t border-mq-white/10 pt-4">
-            <button
-              type="button"
-              onClick={() => void handleSignOutClick()}
-              disabled={signingOut}
-              className="inline-flex min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium text-mq-white/60 transition-colors hover:text-mq-white disabled:opacity-50"
-            >
-              {signingOut ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Sair da conta
-            </button>
+          <div className="grid grid-cols-6 gap-1.5 sm:gap-2">
+            {otpDigits.map((digit, index) => (
+              <input
+                key={index}
+                id={`mq-otp-box-${index}`}
+                ref={(el) => {
+                  inputRefs.current[index] = el;
+                }}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                maxLength={OTP_LENGTH}
+                value={digit}
+                aria-label={`Dígito ${index + 1} de 6`}
+                onChange={(e) => handleOtpChange(index, e.target.value)}
+                onKeyDown={(e) => handleOtpKeyDown(index, e)}
+                onPaste={(e) => handleOtpPaste(index, e)}
+                onFocus={(e) => e.currentTarget.select()}
+                className="h-10 w-full rounded-lg border border-mq-white/15 bg-mq-black text-center text-lg font-semibold tabular-nums text-mq-white outline-none transition-colors focus:border-mq-gold focus:ring-2 focus:ring-mq-gold/30 sm:h-11 sm:text-xl"
+              />
+            ))}
           </div>
+
+          <button
+            type="submit"
+            disabled={!otpComplete || verifyingCode}
+            className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-mq-gold/40 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-all hover:border-mq-gold hover:bg-mq-gold hover:text-mq-black disabled:cursor-not-allowed disabled:border-mq-white/10 disabled:bg-mq-black/50 disabled:text-mq-white/35 sm:h-11 sm:text-sm"
+          >
+            {verifyingCode ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Validando código...
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Confirmar e Entrar
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Rodapé discreto para trocar de conta */}
+        <div className="mt-3 flex items-center justify-center border-t border-mq-white/10 pt-2.5">
+          <button
+            type="button"
+            onClick={() => void handleSignOutClick()}
+            disabled={signingOut}
+            className="inline-flex min-h-[32px] items-center gap-1.5 px-3 text-xs font-medium text-mq-white/60 transition-colors hover:text-mq-white disabled:opacity-50"
+          >
+            {signingOut ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Sair da conta
+          </button>
         </div>
       </div>
 
