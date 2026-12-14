@@ -224,6 +224,31 @@ export function buildSecurityAlertEmailHtml(params: {
 }
 
 /**
+ * 4. Confirmação de Cadastro após Conclusão de Pré-cadastro (Backend Gmail SMTP)
+ */
+export function buildClientSignupConfirmEmailHtml(params: {
+  readonly clientName: string;
+  readonly confirmUrl: string;
+  readonly baseUrl?: string;
+}): string {
+  const name = escapeHtml(params.clientName);
+  const confirmUrl = escapeHtml(params.confirmUrl);
+
+  return renderBrandEmailShell({
+    baseUrl: params.baseUrl,
+    preheader: 'Confirme seu e-mail para ativar sua conta na Mariane Quintiliano — Nail Designer.',
+    categoryLabel: 'NAIL DESIGNER · ATIVAÇÃO DE CONTA',
+    headline: 'Confirme seu Cadastro',
+    bodyHtml: `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#F7F7F5;">Olá, <strong>${name}</strong>,</p>
+              <p style="margin:0 0 14px 0;font-size:14px;line-height:1.65;color:#D4D4D0;">Seu cadastro foi concluído e seus agendamentos já foram vinculados à sua conta na plataforma <strong style="color:#F7F7F5;">Mariane Quintiliano — Nail Designer</strong>.</p>
+              <p style="margin:0;font-size:14px;line-height:1.65;color:#D4D4D0;">Clique no botão abaixo para confirmar seu endereço de e-mail e liberar seu acesso:</p>
+              ${renderPrimaryButton(confirmUrl, 'Confirmar meu e-mail')}`,
+    securityNoteHtml:
+      'Este link é pessoal, de uso único e expira em <strong style="color:#F7F7F5;">24 horas</strong>. Caso não tenha solicitado este cadastro, desconsidere esta mensagem com segurança.',
+  });
+}
+
+/**
  * Templates prontos em HTML puro para colar diretamente no painel do Supabase:
  * Authentication -> Emails -> Templates (Go template variables preservadas).
  */

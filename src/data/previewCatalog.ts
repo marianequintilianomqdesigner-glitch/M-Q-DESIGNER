@@ -50,7 +50,7 @@ export const PREVIEW_SERVICES: readonly CatalogServiceItem[] = [
     categoryId: 'cat-manicure',
     categorySlug: 'manicure',
     categoryName: 'Manicure',
-    name: 'Blindagem & Francesinha Dourada',
+    name: 'Blindagem com Francesinha Dourada',
     description:
       'Reforço de brilho e durabilidade sobre a lâmina natural com traço fino artesanal em acabamento perolado.',
     price: 110,
@@ -81,7 +81,7 @@ export const PREVIEW_SERVICES: readonly CatalogServiceItem[] = [
     categoryId: 'cat-pedicure',
     categorySlug: 'pedicure',
     categoryName: 'Pedicure',
-    name: 'Spa dos Pés & Esmaltação em Gel',
+    name: 'Spa dos Pés e Esmaltação em Gel',
     description:
       'Escalda-pés botânico, esfoliação suave, cutilagem precisa e esmaltação de longa duração com brilho intenso.',
     price: 95,
@@ -167,7 +167,7 @@ export const PREVIEW_SERVICES: readonly CatalogServiceItem[] = [
     categoryId: 'cat-cabelo',
     categorySlug: 'cabelo',
     categoryName: 'Cabelo',
-    name: 'Tratamento Nutritivo & Escova Modelada',
+    name: 'Tratamento Nutritivo e Escova Modelada',
     description:
       'Reposição lipídica de brilho espelhado seguida de escova modelada com ondas polidas e proteção térmica.',
     price: 145,

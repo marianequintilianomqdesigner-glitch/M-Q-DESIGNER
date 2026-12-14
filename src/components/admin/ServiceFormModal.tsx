@@ -11,6 +11,13 @@ import {
   type ServicePeriod,
 } from '../../utils/catalog';
 import type { PreparedMediaPayload } from '../../utils/imageCompression';
+import {
+  parseLocalizedNumber,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from '../../utils/numericInput';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { SmartMediaUploader, type QueuedMediaItem } from './SmartMediaUploader';
 
 interface ServiceFormModalProps {
@@ -45,6 +52,8 @@ export function ServiceFormModal({
   onUploadImmediateMedia,
   onDeleteExistingMedia,
 }: ServiceFormModalProps) {
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
   const [name, setName] = useState<string>('');
   const [categoryId, setCategoryId] = useState<string>('');
   const [description, setDescription] = useState<string>('');
@@ -61,6 +70,8 @@ export function ServiceFormModal({
   const [existingMedia, setExistingMedia] = useState<ServiceMediaItem[]>([]);
   const [queuedMedia, setQueuedMedia] = useState<QueuedMediaItem[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useAutoDismiss(errorMessage, () => setErrorMessage(null), 6000);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -137,9 +148,9 @@ export function ServiceFormModal({
     event.preventDefault();
     setErrorMessage(null);
 
-    const parsedPrice = Number(priceText.trim().replace(',', '.'));
-    const parsedDuration = Number(durationText.trim());
-    const parsedBuffer = Number(bufferText.trim());
+    const parsedPrice = parseLocalizedNumber(priceText);
+    const parsedDuration = Math.round(parseLocalizedNumber(durationText));
+    const parsedBuffer = Math.round(parseLocalizedNumber(bufferText));
 
     const draft: ServiceDraftInput = {
       name: name.trim(),
@@ -173,16 +184,22 @@ export function ServiceFormModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="service-form-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'p-6' : 'p-3'
+      }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !saving) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal shadow-2xl">
+      <div
+        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal shadow-2xl ${
+          isDesktop ? 'max-w-4xl' : 'max-w-lg'
+        }`}
+      >
         {/* Cabeçalho fixo */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border px-5 py-4">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-4">
           <div>
             <p className="text-xs font-medium text-mq-gold">
               Gestão do Catálogo
@@ -200,7 +217,7 @@ export function ServiceFormModal({
             disabled={saving}
             onClick={onClose}
             aria-label="Fechar formulário de serviço"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -214,11 +231,11 @@ export function ServiceFormModal({
           noValidate
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 px-5 py-4">
+          <div className="mq-scroll-isolated min-h-0 flex-1 px-5 py-4">
             {errorMessage && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2.5 text-xs text-red-200"
+                className="mb-4 flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2.5 text-xs text-red-200"
               >
                 <AlertCircle
                   size={15}
@@ -229,190 +246,208 @@ export function ServiceFormModal({
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="admin-svc-name"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Nome do serviço
-                </label>
-                <input
-                  id="admin-svc-name"
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Ex: Alongamento em Gel Moldado"
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-svc-category"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Categoria
-                </label>
-                <select
-                  id="admin-svc-category"
-                  value={categoryId}
-                  onChange={(event) => setCategoryId(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                >
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="admin-svc-description"
-                className="block text-xs font-medium text-mq-white"
-              >
-                Resumo descritivo
-              </label>
-              <textarea
-                id="admin-svc-description"
-                rows={2}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Descreva os diferenciais e o acabamento do atendimento..."
-                className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label
-                  htmlFor="admin-svc-price"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Preço (R$)
-                </label>
-                <input
-                  id="admin-svc-price"
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  value={priceText}
-                  onChange={(event) => setPriceText(event.target.value)}
-                  placeholder="150,00"
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-svc-duration"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Duração (minutos)
-                </label>
-                <input
-                  id="admin-svc-duration"
-                  type="number"
-                  min={5}
-                  max={720}
-                  step={5}
-                  required
-                  value={durationText}
-                  onChange={(event) => setDurationText(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="admin-svc-buffer"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Tolerância / Buffer (min)
-                </label>
-                <input
-                  id="admin-svc-buffer"
-                  type="number"
-                  min={0}
-                  max={180}
-                  step={5}
-                  required
-                  value={bufferText}
-                  onChange={(event) => setBufferText(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-mq-white">
-                Períodos autorizados para agendamento
-              </span>
-              <div className="mt-1.5 grid grid-cols-3 gap-2.5">
-                {ALL_SERVICE_PERIODS.map((period) => {
-                  const active = allowedPeriods.includes(period);
-                  return (
-                    <button
-                      key={period}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => togglePeriod(period)}
-                      className={`inline-flex min-h-[44px] items-center justify-center rounded-lg border text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
-                        active
-                          ? 'border-mq-gold bg-mq-gold text-mq-black'
-                          : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
-                      }`}
+            <div className={isDesktop ? 'grid grid-cols-12 gap-6' : 'space-y-4'}>
+              {/* Coluna esquerda: Dados principais do serviço */}
+              <div className={isDesktop ? 'col-span-7 space-y-4' : 'space-y-4'}>
+                <div className={isDesktop ? 'grid grid-cols-2 gap-4' : 'space-y-3'}>
+                  <div>
+                    <label
+                      htmlFor="admin-svc-name"
+                      className="block text-xs font-medium text-mq-white"
                     >
-                      {PERIOD_LABELS[period]}
-                    </button>
-                  );
-                })}
+                      Nome do serviço
+                    </label>
+                    <input
+                      id="admin-svc-name"
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder="Ex: Alongamento em Gel Moldado"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-svc-category"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Categoria
+                    </label>
+                    <select
+                      id="admin-svc-category"
+                      value={categoryId}
+                      onChange={(event) => setCategoryId(event.target.value)}
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-svc-description"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Resumo descritivo
+                  </label>
+                  <textarea
+                    id="admin-svc-description"
+                    rows={isDesktop ? 3 : 2}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    placeholder="Descreva os diferenciais e o acabamento do atendimento..."
+                    className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <div className={isDesktop ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-3'}>
+                  <div>
+                    <label
+                      htmlFor="admin-svc-price"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Preço (R$)
+                    </label>
+                    <input
+                      id="admin-svc-price"
+                      type="text"
+                      inputMode="decimal"
+                      required
+                      value={priceText}
+                      onChange={(event) =>
+                        setPriceText(sanitizeDecimalInput(event.target.value))
+                      }
+                      placeholder="150,00"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-svc-duration"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Duração (min)
+                    </label>
+                    <input
+                      id="admin-svc-duration"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={durationText}
+                      onChange={(event) =>
+                        setDurationText(sanitizeIntegerInput(event.target.value))
+                      }
+                      placeholder="60"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div className={isDesktop ? '' : 'col-span-2'}>
+                    <label
+                      htmlFor="admin-svc-buffer"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      Tolerância / Buffer (min)
+                    </label>
+                    <input
+                      id="admin-svc-buffer"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={bufferText}
+                      onChange={(event) =>
+                        setBufferText(sanitizeIntegerInput(event.target.value))
+                      }
+                      placeholder="0"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-xs font-medium text-mq-white">
+                    Períodos autorizados para agendamento
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-3 gap-2.5">
+                    {ALL_SERVICE_PERIODS.map((period) => {
+                      const active = allowedPeriods.includes(period);
+                      return (
+                        <button
+                          key={period}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => togglePeriod(period)}
+                          className={`inline-flex min-h-[44px] items-center justify-center rounded-lg border text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                            active
+                              ? 'border-mq-gold bg-mq-gold text-mq-black'
+                              : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
+                          }`}
+                        >
+                          {PERIOD_LABELS[period]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
-                <span className="text-xs font-medium text-mq-white">
-                  Publicado na vitrine
-                </span>
-                <input
-                  type="checkbox"
-                  checked={isPublished}
-                  onChange={(event) => setIsPublished(event.target.checked)}
-                  className="h-5 w-5 cursor-pointer accent-[#D4AF55]"
-                />
-              </label>
-
-              <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
-                <span className="text-xs font-medium text-mq-white">
-                  Destacar na vitrine
-                </span>
-                <input
-                  type="checkbox"
-                  checked={isFeatured}
-                  onChange={(event) => setIsFeatured(event.target.checked)}
-                  className="h-5 w-5 cursor-pointer accent-[#D4AF55]"
-                />
-              </label>
-            </div>
-
-            <div className="border-t border-mq-border pt-4">
-              <SmartMediaUploader
-                existingMedia={existingMedia}
-                queuedMedia={queuedMedia}
-                uploading={uploadingMedia}
-                onPreparedFile={handlePreparedMedia}
-                onRemoveExisting={handleRemoveExistingMedia}
-                onRemoveQueued={(tempId) =>
-                  setQueuedMedia((prev) =>
-                    prev.filter((item) => item.tempId !== tempId),
-                  )
+              {/* Coluna direita: Vitrine + Mídia */}
+              <div
+                className={
+                  isDesktop
+                    ? 'col-span-5 space-y-4 border-l border-mq-border pl-6'
+                    : 'space-y-4 border-t border-mq-border pt-4'
                 }
-              />
+              >
+                <div className="grid grid-cols-1 gap-2.5">
+                  <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                    <span className="text-xs font-medium text-mq-white">
+                      Publicado na vitrine
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={isPublished}
+                      onChange={(event) => setIsPublished(event.target.checked)}
+                      className="h-5 w-5 cursor-pointer accent-[#D4AF55]"
+                    />
+                  </label>
+
+                  <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                    <span className="text-xs font-medium text-mq-white">
+                      Destacar na vitrine
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={isFeatured}
+                      onChange={(event) => setIsFeatured(event.target.checked)}
+                      className="h-5 w-5 cursor-pointer accent-[#D4AF55]"
+                    />
+                  </label>
+                </div>
+
+                <div className="border-t border-mq-border pt-3.5">
+                  <SmartMediaUploader
+                    existingMedia={existingMedia}
+                    queuedMedia={queuedMedia}
+                    uploading={uploadingMedia}
+                    onPreparedFile={handlePreparedMedia}
+                    onRemoveExisting={handleRemoveExistingMedia}
+                    onRemoveQueued={(tempId) =>
+                      setQueuedMedia((prev) =>
+                        prev.filter((item) => item.tempId !== tempId),
+                      )
+                    }
+                  />
+                </div>
+              </div>
             </div>
           </div>
 

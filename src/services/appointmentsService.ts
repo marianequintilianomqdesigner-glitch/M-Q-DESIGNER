@@ -2,24 +2,123 @@ import { PREVIEW_SERVICES } from '../data/previewCatalog';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
-  supabase,
 } from '../lib/supabase';
+import type { ServicePeriod } from '../utils/catalog';
 import {
   addMinutesToTime,
+  canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
+  filterSlotsByBlocks,
+  generateAvailableSlots,
   getLocalIsoDate,
+  getManausMinutesNow,
   normalizeTimeHHMM,
+  rangesOverlap,
+  timeToMinutes,
+  type AppointmentBookingOrigin,
   type AppointmentRecord,
+  type AppointmentRenewalRequestRecord,
   type AppointmentStatus,
+  type AvailableTimeSlot,
+  type BlockedTimeDraft,
+  type BlockedTimeRecord,
   type BusinessSettingsData,
+  type NotificationEventRecord,
   type OccupiedSlotWindow,
+  type PreRegisteredClientRecord,
+  type PreRegistrationContactChannel,
+  type RenewalDecisionType,
 } from '../utils/scheduling';
+import { formatPhone, stripDigits } from '../utils/validators';
+import {
+  normalizeSupabasePayload,
+  notifyAdminSessionExpired,
+  SafeSupabaseCallError,
+  safeSupabaseRpc,
+} from '../lib/safeSupabaseCall';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import {
+  fetchWithCache,
+  invalidateQueryCache,
+  peekCachedValue,
+  writeCachedValue,
+} from '../utils/queryCache';
+import { syncLiveWhatsappConfig } from './whatsappService';
+import { dispatchPushNotification } from './pushService';
+import { recordPreviewCompletedAppointmentArchive } from './archivesService';
+
+const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
+const CACHE_ADMIN_SETTINGS = 'settings:admin';
+const CACHE_CLIENT_APPOINTMENTS = 'appointments:client';
+
+export interface AdminAppointmentsPayload {
+  readonly appointments: AppointmentRecord[];
+  readonly clients: AdminClientOption[];
+  readonly preRegisteredClients: PreRegisteredClientRecord[];
+  readonly renewalRequests: AppointmentRenewalRequestRecord[];
+  readonly services: AdminServiceOption[];
+  readonly settings: BusinessSettingsData;
+  readonly blocks: BlockedTimeRecord[];
+}
+
+export interface ClientAppointmentsPayload {
+  readonly appointments: AppointmentRecord[];
+  readonly settings: BusinessSettingsData;
+}
+
+export function peekCachedAdminAppointments(
+  _sessionToken?: string | null,
+): AdminAppointmentsPayload | undefined {
+  return peekCachedValue<AdminAppointmentsPayload>(CACHE_ADMIN_APPOINTMENTS);
+}
+
+export function peekCachedAdminBusinessSettings(
+  _sessionToken?: string | null,
+): BusinessSettingsData | undefined {
+  return peekCachedValue<BusinessSettingsData>(CACHE_ADMIN_SETTINGS);
+}
+
+export function peekCachedClientAppointments(): ClientAppointmentsPayload | undefined {
+  return peekCachedValue<ClientAppointmentsPayload>(CACHE_CLIENT_APPOINTMENTS);
+}
+
+function invalidateSchedulingCaches(): void {
+  invalidateQueryCache('appointments:');
+  invalidateQueryCache('slots:');
+  invalidateQueryCache('finance:');
+  invalidateQueryCache('reports:');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mq:finance-updated'));
+  }
+}
+
+function isLocalPreviewOnly(
+  client: ReturnType<typeof getSupabaseClient>,
+  sessionToken: string | null,
+): boolean {
+  return Boolean(import.meta.env.DEV) && !client && !sessionToken;
+}
+
+export class SchedulingApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(message: string, code = 'unknown', status = 400) {
+    super(message);
+    this.name = 'SchedulingApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
 
 interface RawSettingsRow {
   readonly id?: string;
   readonly studio_name?: string | null;
   readonly phone_whatsapp?: string | null;
+  readonly whatsapp_mode?: 'wa_me_business' | 'cloud_api' | null;
   readonly cancellation_limit_hours?: number | null;
+  readonly late_tolerance_minutes?: number | null;
   readonly slot_interval_minutes?: number | null;
   readonly morning_start?: string | null;
   readonly morning_end?: string | null;
@@ -30,12 +129,47 @@ interface RawSettingsRow {
   readonly updated_at?: string | null;
 }
 
+interface RawRenewalRequestRow {
+  readonly id: string;
+  readonly appointment_id: string;
+  readonly client_id: string;
+  readonly status: 'pending' | 'reschedule_late' | 'require_new_booking' | 'resolved';
+  readonly justification?: string | null;
+  readonly admin_note?: string | null;
+  readonly decided_by?: string | null;
+  readonly decided_at?: string | null;
+  readonly created_at: string;
+  readonly client_name?: string | null;
+  readonly client_phone?: string | null;
+  readonly service_id?: string | null;
+  readonly service_name?: string | null;
+  readonly scheduled_date?: string | null;
+  readonly start_time?: string | null;
+  readonly booking_code?: string | null;
+  readonly duration_minutes?: number | null;
+}
+
+interface RawPreRegisteredClientRow {
+  readonly id: string;
+  readonly first_name: string;
+  readonly phone?: string | null;
+  readonly contact_channel?: string | null;
+  readonly status?: string | null;
+  readonly created_by?: string | null;
+  readonly claimed_user_id?: string | null;
+  readonly claimed_at?: string | null;
+  readonly created_at: string;
+}
+
 interface RawAppointmentRow {
   readonly id: string;
-  readonly client_id: string;
+  readonly client_id: string | null;
+  readonly pre_registered_client_id?: string | null;
+  readonly is_pre_registered?: boolean;
   readonly client_name?: string | null;
   readonly client_phone?: string | null;
   readonly client_email?: string | null;
+  readonly client_contact_channel?: string | null;
   readonly service_id: string | null;
   readonly service_name: string;
   readonly price: number | string;
@@ -46,7 +180,39 @@ interface RawAppointmentRow {
   readonly status: AppointmentStatus;
   readonly notes: string | null;
   readonly cancellation_reason: string | null;
+  readonly booking_code?: string | null;
+  readonly period?: ServicePeriod | null;
+  readonly booking_origin?: AppointmentBookingOrigin | null;
+  readonly rescheduled_from_id?: string | null;
+  readonly suspended_at?: string | null;
+  readonly payment_status?: string | null;
+  readonly payment_due_date?: string | null;
+  readonly payment_pending_amount?: number | string | null;
+  readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
+}
+
+interface RawBlockedTimeRow {
+  readonly id: string;
+  readonly block_type: 'full_day' | 'period' | 'custom_slot';
+  readonly start_date: string;
+  readonly end_date: string;
+  readonly period_name: ServicePeriod | null;
+  readonly start_time: string | null;
+  readonly end_time: string | null;
+  readonly reason: string | null;
+  readonly created_by?: string | null;
+}
+
+interface RawNotificationRow {
+  readonly id: string;
+  readonly recipient_role: string;
+  readonly event_type: string;
+  readonly title: string;
+  readonly message: string;
+  readonly metadata: Record<string, unknown> | null;
+  readonly is_read: boolean;
+  readonly created_at: string;
 }
 
 export interface AdminClientOption {
@@ -65,43 +231,154 @@ export interface AdminServiceOption {
   readonly bufferMinutes: number;
 }
 
+export type CancelWithDeadlineResult =
+  | {
+      readonly outcome: 'cancelled_in_time';
+      readonly appointment: AppointmentRecord;
+    }
+  | {
+      readonly outcome: 'missed_deadline';
+      readonly appointment: AppointmentRecord;
+      readonly cancellationLimitHours: number;
+      readonly message: string;
+    };
+
 function mapSettings(row: RawSettingsRow | null | undefined): BusinessSettingsData {
-  if (!row) return { ...DEFAULT_BUSINESS_SETTINGS };
+  const mapped: BusinessSettingsData = !row
+    ? { ...DEFAULT_BUSINESS_SETTINGS }
+    : {
+        id: row.id,
+        studioName: row.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
+        phoneWhatsapp: row.phone_whatsapp ?? '',
+        whatsappMode:
+          row.whatsapp_mode === 'cloud_api' ? 'cloud_api' : 'wa_me_business',
+        cancellationLimitHours: Number(row.cancellation_limit_hours ?? 24),
+        lateToleranceMinutes: Number(row.late_tolerance_minutes ?? 15),
+        slotIntervalMinutes: Number(row.slot_interval_minutes ?? 30),
+        morningStart: normalizeTimeHHMM(row.morning_start),
+        morningEnd: normalizeTimeHHMM(row.morning_end),
+        afternoonStart: normalizeTimeHHMM(row.afternoon_start),
+        afternoonEnd: normalizeTimeHHMM(row.afternoon_end),
+        nightStart: normalizeTimeHHMM(row.night_start),
+        nightEnd: normalizeTimeHHMM(row.night_end),
+        updatedAt: row.updated_at ?? undefined,
+      };
+  syncLiveWhatsappConfig(mapped);
+  return mapped;
+}
+
+function mapRenewalRequest(
+  row: RawRenewalRequestRow,
+): AppointmentRenewalRequestRecord {
   return {
     id: row.id,
-    studioName: row.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
-    phoneWhatsapp: row.phone_whatsapp ?? '',
-    cancellationLimitHours: Number(row.cancellation_limit_hours ?? 24),
-    slotIntervalMinutes: Number(row.slot_interval_minutes ?? 30),
-    morningStart: normalizeTimeHHMM(row.morning_start),
-    morningEnd: normalizeTimeHHMM(row.morning_end),
-    afternoonStart: normalizeTimeHHMM(row.afternoon_start),
-    afternoonEnd: normalizeTimeHHMM(row.afternoon_end),
-    nightStart: normalizeTimeHHMM(row.night_start),
-    nightEnd: normalizeTimeHHMM(row.night_end),
-    updatedAt: row.updated_at ?? undefined,
+    appointmentId: row.appointment_id,
+    clientId: row.client_id,
+    status: row.status,
+    justification: row.justification ?? '',
+    adminNote: row.admin_note ?? '',
+    decidedAt: row.decided_at ?? null,
+    createdAt: row.created_at,
+    clientName: row.client_name ?? undefined,
+    clientPhone: row.client_phone ?? undefined,
+    serviceId: row.service_id ?? undefined,
+    serviceName: row.service_name ?? undefined,
+    durationMinutes: row.duration_minutes ?? undefined,
+    scheduledDate: row.scheduled_date ?? undefined,
+    startTime: row.start_time
+      ? (normalizeTimeHHMM(row.start_time) ?? row.start_time.slice(0, 5))
+      : undefined,
+    bookingCode: row.booking_code ?? undefined,
+  };
+}
+
+function mapPreRegisteredClient(
+  row: RawPreRegisteredClientRow,
+): PreRegisteredClientRecord {
+  return {
+    id: row.id,
+    firstName: row.first_name,
+    phone: row.phone ?? null,
+    contactChannel: row.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    claimedUserId: row.claimed_user_id ?? null,
+    claimedAt: row.claimed_at ?? null,
+    createdAt: row.created_at,
   };
 }
 
 function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
+  const startTime = normalizeTimeHHMM(row.start_time) ?? row.start_time.slice(0, 5);
+  const endTime = normalizeTimeHHMM(row.end_time) ?? row.end_time.slice(0, 5);
   return {
     id: row.id,
     clientId: row.client_id,
+    preRegisteredClientId: row.pre_registered_client_id ?? null,
+    isPreRegistered:
+      row.is_pre_registered ??
+      Boolean(!row.client_id && row.pre_registered_client_id),
     clientName: row.client_name ?? undefined,
     clientPhone: row.client_phone ?? undefined,
     clientEmail: row.client_email ?? undefined,
+    clientContactChannel:
+      row.client_contact_channel === 'instagram'
+        ? 'instagram'
+        : row.client_contact_channel === 'whatsapp'
+          ? 'whatsapp'
+          : null,
     serviceId: row.service_id,
     serviceName: row.service_name,
     price: Number(row.price) || 0,
     durationMinutes: Number(row.duration_minutes) || 60,
     scheduledDate: row.scheduled_date,
-    startTime: normalizeTimeHHMM(row.start_time) ?? row.start_time.slice(0, 5),
-    endTime: normalizeTimeHHMM(row.end_time) ?? row.end_time.slice(0, 5),
+    startTime,
+    endTime,
     status: row.status,
     notes: row.notes ?? '',
     cancellationReason: row.cancellation_reason ?? '',
+    bookingCode: row.booking_code ?? undefined,
+    period: row.period ?? derivePeriodFromTime(startTime),
+    bookingOrigin: row.booking_origin ?? 'standard',
+    rescheduledFromId: row.rescheduled_from_id ?? null,
+    suspendedAt: row.suspended_at ?? null,
+    paymentStatus: row.payment_status ?? null,
+    paymentDueDate: row.payment_due_date ?? null,
+    paymentPendingAmount: Number(row.payment_pending_amount ?? 0) || 0,
+    renewalRequest: row.renewal_request
+      ? mapRenewalRequest(row.renewal_request)
+      : null,
     createdAt: row.created_at ?? undefined,
   };
+}
+
+function mapBlockedTime(row: RawBlockedTimeRow): BlockedTimeRecord {
+  return {
+    id: row.id,
+    blockType: row.block_type,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    periodName: row.period_name,
+    startTime: normalizeTimeHHMM(row.start_time),
+    endTime: normalizeTimeHHMM(row.end_time),
+    reason: row.reason ?? '',
+    createdBy: row.created_by ?? null,
+  };
+}
+
+function mapNotification(row: RawNotificationRow): NotificationEventRecord {
+  return {
+    id: row.id,
+    recipientRole: row.recipient_role,
+    eventType: row.event_type,
+    title: row.title,
+    message: row.message,
+    metadata: row.metadata ?? null,
+    isRead: Boolean(row.is_read),
+    createdAt: row.created_at,
+  };
+}
+
+async function resolveActiveSupabase() {
+  return getSupabaseClient() ?? (await bootstrapSupabaseClient());
 }
 
 async function resolveBearerToken(
@@ -110,7 +387,7 @@ async function resolveBearerToken(
   if (explicitToken && explicitToken.trim().length > 0) {
     return explicitToken.trim();
   }
-  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  const client = await resolveActiveSupabase();
   if (!client) return null;
   const { data } = await client.auth.getSession();
   let accessToken = data.session?.access_token ?? null;
@@ -140,89 +417,269 @@ async function buildAuthHeaders(
   return headers;
 }
 
+function makePreviewCode(dateIso: string): string {
+  const compact = dateIso.replace(/-/g, '').slice(2);
+  const rand = Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, 'A');
+  return `MQ-${compact}-${rand}`;
+}
+
 // Estado determinístico apenas para preview local quando Supabase não está conectado
 function buildInitialPreviewAppointments(): AppointmentRecord[] {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const nextWeek = new Date();
-  nextWeek.setDate(nextWeek.getDate() + 3);
+  const today = new Date();
+  const soon = new Date(today.getTime() + 3 * 60 * 60 * 1000);
+  const soonHour = String(Math.min(20, Math.max(9, soon.getHours()))).padStart(2, '0');
+  const soonStart = `${soonHour}:00`;
+  const soonDate = getLocalIsoDate(soon);
+
+  const inThreeDays = new Date();
+  inThreeDays.setDate(inThreeDays.getDate() + 3);
+  const inThreeDaysIso = getLocalIsoDate(inThreeDays);
+
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 2);
+  const yesterdayIso = getLocalIsoDate(yesterday);
 
   return [
     {
       id: 'preview-apt-1',
       clientId: 'preview-client-1',
-      clientName: 'Camila Andrade',
-      clientPhone: '(11) 98765-4321',
-      clientEmail: 'camila@exemplo.com',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
       serviceId: PREVIEW_SERVICES[0]?.id ?? null,
       serviceName: 'Alongamento em Gel Moldado',
       price: 180,
       durationMinutes: 120,
-      scheduledDate: getLocalIsoDate(tomorrow),
+      scheduledDate: inThreeDaysIso,
       startTime: '10:00',
       endTime: '12:00',
       status: 'confirmed',
       notes: 'Acabamento rosado translúcido com folha de ouro.',
       cancellationReason: '',
+      bookingCode: 'MQ-261211-A1B2C3D4',
+      period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
     },
     {
       id: 'preview-apt-2',
       clientId: 'preview-client-1',
-      clientName: 'Camila Andrade',
-      clientPhone: '(11) 98765-4321',
-      clientEmail: 'camila@exemplo.com',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
       serviceId: PREVIEW_SERVICES[2]?.id ?? null,
-      serviceName: 'Spa dos Pés & Esmaltação em Gel',
+      serviceName: 'Spa dos Pés e Esmaltação em Gel',
       price: 95,
       durationMinutes: 60,
-      scheduledDate: getLocalIsoDate(nextWeek),
-      startTime: '15:00',
-      endTime: '16:00',
-      status: 'pending',
-      notes: '',
+      scheduledDate: soonDate,
+      startTime: soonStart,
+      endTime: addMinutesToTime(soonStart, 60),
+      status: 'confirmed',
+      notes: 'Reserva próxima para validação da regra de prazo.',
       cancellationReason: '',
+      bookingCode: 'MQ-261208-PRZ98765',
+      period: derivePeriodFromTime(soonStart),
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
     },
     {
       id: 'preview-apt-3',
       clientId: 'preview-client-2',
       clientName: 'Beatriz Oliveira',
-      clientPhone: '(11) 99122-3344',
+      clientPhone: '(69) 99122-3344',
       clientEmail: 'beatriz@exemplo.com',
       serviceId: PREVIEW_SERVICES[1]?.id ?? null,
       serviceName: 'Box Braids Longas com Acabamento',
       price: 320,
       durationMinutes: 240,
-      scheduledDate: getLocalIsoDate(yesterday),
+      scheduledDate: yesterdayIso,
       startTime: '13:00',
       endTime: '17:00',
       status: 'completed',
       notes: 'Cor castanho escuro com anéis dourados.',
       cancellationReason: '',
+      bookingCode: 'MQ-261206-BB112233',
+      period: 'afternoon',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
+    },
+    {
+      id: 'preview-apt-4',
+      clientId: 'preview-client-1',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Manutenção de Gel com Blindagem',
+      price: 130,
+      durationMinutes: 90,
+      scheduledDate: getLocalIsoDate(today),
+      startTime: '09:00',
+      endTime: '10:30',
+      status: 'suspended',
+      notes: 'Atraso superior à tolerância configurada.',
+      cancellationReason: '',
+      bookingCode: 'MQ-261208-SUSP001',
+      period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
+      suspendedAt: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'preview-apt-5',
+      clientId: null,
+      preRegisteredClientId: 'preview-pre-1',
+      isPreRegistered: true,
+      clientName: 'Fernanda',
+      clientPhone: '(69) 99876-5432',
+      clientEmail: '',
+      clientContactChannel: 'whatsapp',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Alongamento em Gel Moldado',
+      price: 180,
+      durationMinutes: 120,
+      scheduledDate: inThreeDaysIso,
+      startTime: '14:00',
+      endTime: '16:00',
+      status: 'confirmed',
+      notes: 'Pré-cadastro rápido aguardando conclusão de cadastro.',
+      cancellationReason: '',
+      bookingCode: 'MQ-261211-PRE0005',
+      period: 'afternoon',
+      bookingOrigin: 'admin_for_preregistered',
+      rescheduledFromId: null,
+    },
+    {
+      id: 'preview-apt-6',
+      clientId: 'preview-client-1',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Alongamento em Fibra de Vidro',
+      price: 220,
+      durationMinutes: 150,
+      scheduledDate: yesterdayIso,
+      startTime: '09:30',
+      endTime: '12:00',
+      status: 'completed',
+      notes: 'Acabamento natural almond com brilho espelhado.',
+      cancellationReason: '',
+      bookingCode: 'MQ-261209-CONC006',
+      period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
     },
   ];
 }
 
-let previewSettingsStore: BusinessSettingsData = { ...DEFAULT_BUSINESS_SETTINGS };
+let previewSettingsStore: BusinessSettingsData = {
+  ...DEFAULT_BUSINESS_SETTINGS,
+  phoneWhatsapp: '5569993626777',
+  whatsappMode: 'wa_me_business',
+  lateToleranceMinutes: 15,
+};
+syncLiveWhatsappConfig(previewSettingsStore);
+
 let previewAppointmentsStore: AppointmentRecord[] = buildInitialPreviewAppointments();
+let previewPreRegisteredClientsStore: PreRegisteredClientRecord[] = [
+  {
+    id: 'preview-pre-1',
+    firstName: 'Fernanda',
+    phone: '(69) 99876-5432',
+    contactChannel: 'whatsapp',
+    claimedUserId: null,
+    claimedAt: null,
+    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+  },
+  {
+    id: 'preview-pre-2',
+    firstName: 'Larissa',
+    phone: null,
+    contactChannel: 'instagram',
+    claimedUserId: null,
+    claimedAt: null,
+    createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+  },
+];
+let previewRenewalRequestsStore: AppointmentRenewalRequestRecord[] = [
+  {
+    id: 'preview-ren-1',
+    appointmentId: 'preview-apt-4',
+    clientId: 'preview-client-1',
+    status: 'pending',
+    justification: 'Peguei trânsito inesperado na avenida, consigo chegar em 20 minutos.',
+    adminNote: '',
+    decidedAt: null,
+    createdAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+    clientName: 'Camila Ferreira',
+    clientPhone: '(69) 99111-2222',
+    serviceName: 'Manutenção de Gel com Blindagem',
+    scheduledDate: getLocalIsoDate(),
+    startTime: '09:00',
+    bookingCode: 'MQ-261208-SUSP001',
+  },
+];
+let previewBlocksStore: BlockedTimeRecord[] = [];
+let previewNotificationsStore: NotificationEventRecord[] = [
+  {
+    id: 'preview-notif-1',
+    recipientRole: 'owner',
+    eventType: 'appointment_created',
+    title: 'Novo agendamento confirmado',
+    message: 'Camila Ferreira reservou Alongamento em Gel Moldado às 10:00 (MQ-261211-A1B2C3D4).',
+    metadata: { booking_code: 'MQ-261211-A1B2C3D4' },
+    isRead: false,
+    createdAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+  },
+  {
+    id: 'preview-notif-2',
+    recipientRole: 'owner',
+    eventType: 'renewal_requested',
+    title: 'Solicitação de renovação pendente',
+    message: 'Camila Ferreira solicitou renovação do agendamento suspenso MQ-261208-SUSP001.',
+    metadata: { booking_code: 'MQ-261208-SUSP001' },
+    isRead: false,
+    createdAt: new Date(Date.now() - 4 * 60 * 1000).toISOString(),
+  },
+];
 
 const PREVIEW_CLIENTS: readonly AdminClientOption[] = [
   {
     id: 'preview-client-1',
-    fullName: 'Camila Andrade',
-    email: 'camila@exemplo.com',
-    phone: '(11) 98765-4321',
+    fullName: 'Camila Ferreira',
+    email: 'camila@cliente.com',
+    phone: '(69) 99111-2222',
     role: 'client',
   },
   {
     id: 'preview-client-2',
     fullName: 'Beatriz Oliveira',
     email: 'beatriz@exemplo.com',
-    phone: '(11) 99122-3344',
+    phone: '(69) 99122-3344',
     role: 'client',
   },
 ];
+
+function pushPreviewNotification(
+  eventType: string,
+  title: string,
+  message: string,
+): void {
+  previewNotificationsStore = [
+    {
+      id: `preview-notif-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      recipientRole: 'owner',
+      eventType,
+      title,
+      message,
+      metadata: null,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    },
+    ...previewNotificationsStore,
+  ];
+}
 
 // --- API DO CLIENTE ---
 
@@ -230,12 +687,13 @@ export async function fetchDateAvailability(date: string): Promise<{
   readonly settings: BusinessSettingsData;
   readonly occupied: OccupiedSlotWindow[];
 }> {
-  if (!supabase) {
+  const client = await resolveActiveSupabase();
+  if (!client) {
     const occupied = previewAppointmentsStore
       .filter(
         (item) =>
           item.scheduledDate === date &&
-          ['pending', 'confirmed', 'completed'].includes(item.status),
+          ['pending', 'confirmed', 'in_progress'].includes(item.status),
       )
       .map((item) => ({ startTime: item.startTime, endTime: item.endTime }));
     return { settings: { ...previewSettingsStore }, occupied };
@@ -250,57 +708,333 @@ export async function fetchDateAvailability(date: string): Promise<{
     },
   );
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     settings?: BusinessSettingsData;
     occupied?: OccupiedSlotWindow[];
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível consultar os horários livres.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível consultar os horários livres.',
+      ),
+    );
   }
 
+  const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+  syncLiveWhatsappConfig(resolvedSettings);
   return {
-    settings: data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS },
+    settings: resolvedSettings,
     occupied: data.occupied ?? [],
   };
 }
 
-export async function fetchClientAppointments(): Promise<{
-  readonly appointments: AppointmentRecord[];
+/**
+ * Consulta os slots exatos reserváveis para uma data e serviço pela RPC
+ * `get_available_slots` (via /api/client/availability?date=...&serviceId=...),
+ * garantindo filtragem autoritativa de turnos ativos, bloqueios, buffer e reservas.
+ */
+export async function fetchServiceAvailableSlots(params: {
+  readonly date: string;
+  readonly serviceId: string;
+  readonly durationMinutes?: number;
+  readonly bufferMinutes?: number;
+  readonly allowedPeriods?: readonly ServicePeriod[];
+  readonly excludeAppointmentId?: string;
+}): Promise<{
   readonly settings: BusinessSettingsData;
+  readonly slots: AvailableTimeSlot[];
 }> {
-  if (!supabase) {
+  const client = await resolveActiveSupabase();
+  if (!client) {
+    const occupied = previewAppointmentsStore
+      .filter(
+        (item) =>
+          item.scheduledDate === params.date &&
+          item.id !== params.excludeAppointmentId &&
+          ['pending', 'confirmed', 'in_progress'].includes(item.status),
+      )
+      .map((item) => ({ startTime: item.startTime, endTime: item.endTime }));
+
+    const todayIso = getLocalIsoDate();
+    const minStartMinutes =
+      params.date === todayIso
+        ? getManausMinutesNow()
+        : undefined;
+
+    const rawSlots = generateAvailableSlots({
+      settings: previewSettingsStore,
+      durationMinutes: params.durationMinutes ?? 60,
+      bufferMinutes:
+        previewSettingsStore.slotIntervalMinutes === 0
+          ? 0
+          : (params.bufferMinutes ?? 15),
+      allowedPeriods:
+        params.allowedPeriods && params.allowedPeriods.length > 0
+          ? params.allowedPeriods
+          : ['morning', 'afternoon', 'night'],
+      occupied,
+      minStartMinutes,
+    });
+
+    const filtered = filterSlotsByBlocks(rawSlots, params.date, previewBlocksStore);
+    return { settings: { ...previewSettingsStore }, slots: filtered };
+  }
+
+  const slotKey = `slots:${params.date}:${params.serviceId}`;
+  return fetchWithCache(
+    slotKey,
+    async () => {
+      const response = await fetch(
+        `/api/client/availability?date=${encodeURIComponent(params.date)}&serviceId=${encodeURIComponent(params.serviceId)}`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        },
+      );
+
+      const data = await readApiJsonSafe<{
+        ok?: boolean;
+        settings?: BusinessSettingsData;
+        slots?: AvailableTimeSlot[];
+        error?: unknown;
+      }>(response);
+
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Não foi possível consultar os horários livres.',
+          ),
+        );
+      }
+
+      const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+      syncLiveWhatsappConfig(resolvedSlotsSettings);
+      return {
+        settings: resolvedSlotsSettings,
+        slots: data.slots ?? [],
+      };
+    },
+    { ttlMs: 20_000 },
+  );
+}
+
+export async function fetchClientAppointments(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<ClientAppointmentsPayload> {
+  const client = await resolveActiveSupabase();
+  if (!client) {
+    syncLiveWhatsappConfig(previewSettingsStore);
+    const renewalMap = new Map(
+      previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
+    );
     return {
-      appointments: previewAppointmentsStore.filter(
-        (item) => item.clientId === 'preview-client-1',
-      ),
+      appointments: previewAppointmentsStore
+        .filter((item) => item.clientId === 'preview-client-1')
+        .map((item) => ({
+          ...item,
+          renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+        })),
       settings: { ...previewSettingsStore },
     };
   }
 
-  const headers = await buildAuthHeaders(null);
-  const response = await fetch('/api/client/appointments', {
-    method: 'GET',
+  return fetchWithCache<ClientAppointmentsPayload>(
+    CACHE_CLIENT_APPOINTMENTS,
+    async () => {
+      const headers = await buildAuthHeaders(null);
+      const response = await fetch('/api/client/appointments', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
+
+      const data = await readApiJsonSafe<{
+        ok?: boolean;
+        appointments?: RawAppointmentRow[];
+        settings?: BusinessSettingsData;
+        error?: unknown;
+      }>(response);
+
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(data, 'Não foi possível carregar suas reservas.'),
+        );
+      }
+
+      const resolvedSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
+      syncLiveWhatsappConfig(resolvedSettings);
+
+      return {
+        appointments: (data.appointments ?? []).map(mapAppointment),
+        settings: resolvedSettings,
+      };
+    },
+    { ttlMs: 15_000, forceRefresh: options.forceRefresh },
+  );
+}
+
+/**
+ * Executa a verificação automática de atrasos (`sync_overdue_appointments`)
+ * sem custos de servidor/cron externo.
+ */
+export async function syncOverdueAppointments(
+  adminSessionToken: string | null = null,
+): Promise<{ readonly suspendedCount: number }> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, adminSessionToken)) {
+    const now = new Date();
+    const todayIso = getLocalIsoDate(now);
+    const nowMinutes = getManausMinutesNow(now);
+    const tolerance = previewSettingsStore.lateToleranceMinutes ?? 15;
+    let count = 0;
+
+    previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+      if (
+        (item.status === 'pending' || item.status === 'confirmed') &&
+        item.scheduledDate === todayIso &&
+        nowMinutes > timeToMinutes(item.startTime) + tolerance
+      ) {
+        count += 1;
+        return {
+          ...item,
+          status: 'suspended' as AppointmentStatus,
+          suspendedAt: now.toISOString(),
+        };
+      }
+      return item;
+    });
+
+    return { suspendedCount: count };
+  }
+
+  if (adminSessionToken) {
+    const headers = await buildAuthHeaders(adminSessionToken, true);
+    const response = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ action: 'sync-overdue' }),
+    });
+    if (!response.ok) return { suspendedCount: 0 };
+    const data = (await response.json()) as { suspendedCount?: number };
+    return { suspendedCount: Number(data.suspendedCount ?? 0) };
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  if (!headers.Authorization) {
+    return { suspendedCount: 0 };
+  }
+  const response = await fetch('/api/client/sync-overdue', {
+    method: 'POST',
     credentials: 'same-origin',
     headers,
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) return { suspendedCount: 0 };
+  const data = (await response.json()) as { suspendedCount?: number };
+  return { suspendedCount: Number(data.suspendedCount ?? 0) };
+}
+
+/**
+ * Módulo 2 (Cliente): Solicita renovação para agendamento suspenso por atraso.
+ */
+export async function requestClientSuspendedRenewal(
+  appointmentId: string,
+  justification?: string,
+): Promise<AppointmentRenewalRequestRecord> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const target = previewAppointmentsStore.find((a) => a.id === appointmentId);
+    if (!target || target.status !== 'suspended') {
+      throw new SchedulingApiError(
+        'Apenas agendamentos suspensos por atraso podem solicitar renovação.',
+        'invalid_status',
+        400,
+      );
+    }
+
+    const existing = previewRenewalRequestsStore.find(
+      (r) => r.appointmentId === appointmentId && r.status === 'pending',
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const created: AppointmentRenewalRequestRecord = {
+      id: `preview-ren-${Date.now()}`,
+      appointmentId,
+      clientId: target.clientId ?? 'preview-client-1',
+      status: 'pending',
+      justification: justification?.trim() ?? '',
+      adminNote: '',
+      decidedAt: null,
+      createdAt: new Date().toISOString(),
+      clientName: target.clientName ?? 'Camila Ferreira',
+      clientPhone: target.clientPhone ?? '(69) 99111-2222',
+      serviceName: target.serviceName,
+      scheduledDate: target.scheduledDate,
+      startTime: target.startTime,
+      bookingCode: target.bookingCode,
+    };
+
+    previewRenewalRequestsStore = [created, ...previewRenewalRequestsStore];
+    pushPreviewNotification(
+      'renewal_requested',
+      'Nova solicitação de renovação',
+      `${created.clientName} solicitou renovação para ${target.serviceName} (${target.bookingCode ?? target.id}).`,
+    );
+    return created;
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  const response = await fetch('/api/client/appointments', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'request-renewal',
+      appointmentId,
+      justification: justification?.trim() ?? '',
+    }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
-    appointments?: RawAppointmentRow[];
-    settings?: BusinessSettingsData;
-    error?: string;
-  };
+    renewalRequest?: RawRenewalRequestRow | null;
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar suas reservas.');
+  if (!response.ok || !data?.ok) {
+    throw new SchedulingApiError(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível enviar sua solicitação de renovação.',
+      ),
+      'renewal_failed',
+      response.status,
+    );
+  }
+
+  invalidateSchedulingCaches();
+  if (data.renewalRequest) {
+    return mapRenewalRequest(data.renewalRequest);
   }
 
   return {
-    appointments: (data.appointments ?? []).map(mapAppointment),
-    settings: data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS },
+    id: `req-${Date.now()}`,
+    appointmentId,
+    clientId: '',
+    status: 'pending',
+    justification: justification?.trim() ?? '',
+    adminNote: '',
+    decidedAt: null,
+    createdAt: new Date().toISOString(),
   };
 }
 
@@ -313,26 +1047,75 @@ export async function createClientAppointment(input: {
   readonly startTime: string;
   readonly notes?: string;
 }): Promise<AppointmentRecord> {
-  if (!supabase) {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
     const duration = input.durationMinutes ?? 60;
+    const endTime = addMinutesToTime(input.startTime, duration);
+    const reqStart = timeToMinutes(input.startTime);
+    const reqEnd = timeToMinutes(endTime);
+
+    const hasConflict = previewAppointmentsStore.some((item) => {
+      if (
+        item.scheduledDate !== input.scheduledDate ||
+        !['pending', 'confirmed', 'in_progress'].includes(item.status)
+      ) {
+        return false;
+      }
+      return rangesOverlap(
+        reqStart,
+        reqEnd,
+        timeToMinutes(item.startTime),
+        timeToMinutes(item.endTime),
+      );
+    });
+
+    if (hasConflict) {
+      throw new SchedulingApiError(
+        'Este horário acabou de ser reservado. Escolha outro horário disponível.',
+        'slot_taken',
+        409,
+      );
+    }
+
+    const bookingCode = makePreviewCode(input.scheduledDate);
     const created: AppointmentRecord = {
       id: `preview-apt-${Date.now()}`,
       clientId: 'preview-client-1',
-      clientName: 'Camila Andrade',
-      clientPhone: '(11) 98765-4321',
-      clientEmail: 'camila@exemplo.com',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      clientEmail: 'camila@cliente.com',
       serviceId: input.serviceId,
       serviceName: input.serviceName ?? 'Serviço do Estúdio',
       price: input.price ?? 120,
       durationMinutes: duration,
       scheduledDate: input.scheduledDate,
       startTime: input.startTime,
-      endTime: addMinutesToTime(input.startTime, duration),
-      status: 'pending',
+      endTime,
+      status: 'confirmed',
       notes: input.notes?.trim() ?? '',
       cancellationReason: '',
+      bookingCode,
+      period: derivePeriodFromTime(input.startTime),
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
     };
+    // Se houver agendamento suspenso da mesma cliente, substitui automaticamente
+    // marcando o anterior como `cancelled_after_suspension` (espelho de `client_book_replacing_suspended`).
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.clientId === 'preview-client-1' && item.status === 'suspended'
+        ? {
+            ...item,
+            status: 'cancelled_after_suspension' as AppointmentStatus,
+            cancellationReason: 'Substituído por novo agendamento realizado pela cliente.',
+          }
+        : item,
+    );
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    pushPreviewNotification(
+      'appointment_created',
+      'Novo agendamento confirmado',
+      `${created.serviceName} em ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
+    );
     return created;
   }
 
@@ -349,36 +1132,89 @@ export async function createClientAppointment(input: {
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
+    code?: string;
     appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível concluir a reserva.');
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new SchedulingApiError(
+      extractApiErrorMessage(data, 'Não foi possível concluir a reserva.'),
+      data?.code ?? 'unknown',
+      response.status,
+    );
   }
 
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
 }
 
-export async function cancelClientAppointment(
+/**
+ * Aciona a regra transacional `cancel_appointment_with_deadline_check`:
+ * - Dentro do prazo -> `{ outcome: 'cancelled_in_time', appointment }` (Fluxo 2)
+ * - Fora do prazo   -> `{ outcome: 'missed_deadline', appointment, ... }` (Fluxo 4)
+ */
+export async function cancelClientAppointmentWithCheck(
   appointmentId: string,
   cancellationReason?: string,
-): Promise<AppointmentRecord> {
-  if (!supabase) {
-    let updated: AppointmentRecord | null = null;
-    previewAppointmentsStore = previewAppointmentsStore.map((item) => {
-      if (item.id !== appointmentId) return item;
-      updated = {
-        ...item,
-        status: 'cancelled',
-        cancellationReason: cancellationReason?.trim() || 'Cancelado pela cliente',
+): Promise<CancelWithDeadlineResult> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const target = previewAppointmentsStore.find((item) => item.id === appointmentId);
+    if (!target) {
+      throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
+    }
+
+    const check = canClientCancelAppointment(
+      target,
+      previewSettingsStore.cancellationLimitHours,
+    );
+
+    if (!check.allowed) {
+      const missed: AppointmentRecord = {
+        ...target,
+        status: 'missed_deadline',
+        cancellationReason:
+          cancellationReason?.trim() ||
+          `Tentativa de cancelamento fora do prazo de ${previewSettingsStore.cancellationLimitHours}h`,
       };
-      return updated;
-    });
-    if (!updated) throw new Error('Reserva não encontrada.');
-    return updated;
+      previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+        item.id === appointmentId ? missed : item,
+      );
+      pushPreviewNotification(
+        'appointment_missed_deadline',
+        'Perda de prazo registrada',
+        `${missed.serviceName} (${missed.bookingCode ?? missed.id}) entrou na fila por prazo expirado.`,
+      );
+      return {
+        outcome: 'missed_deadline',
+        appointment: missed,
+        cancellationLimitHours: previewSettingsStore.cancellationLimitHours,
+        message:
+          check.reason ??
+          `Prazo mínimo de ${previewSettingsStore.cancellationLimitHours}h encerrado.`,
+      };
+    }
+
+    const cancelled: AppointmentRecord = {
+      ...target,
+      status: 'cancelled_in_time',
+      cancellationReason: cancellationReason?.trim() || 'Cancelado pela cliente no prazo',
+    };
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.id === appointmentId ? cancelled : item,
+    );
+    pushPreviewNotification(
+      'appointment_cancelled_in_time',
+      'Cancelamento no prazo',
+      `${cancelled.serviceName} em ${cancelled.scheduledDate} às ${cancelled.startTime} foi liberado.`,
+    );
+    return {
+      outcome: 'cancelled_in_time',
+      appointment: cancelled,
+    };
   }
 
   const headers = await buildAuthHeaders(null, true);
@@ -393,33 +1229,270 @@ export async function cancelClientAppointment(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
-    appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    code?: string;
+    suggestQueue?: boolean;
+    cancellationLimitHours?: number | null;
+    appointment?: RawAppointmentRow | null;
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível cancelar a reserva.');
+  if (data?.code === 'deadline_expired' && data.suggestQueue && data.appointment) {
+    return {
+      outcome: 'missed_deadline',
+      appointment: mapAppointment(data.appointment),
+      cancellationLimitHours:
+        typeof data.cancellationLimitHours === 'number'
+          ? data.cancellationLimitHours
+          : 24,
+      message: extractApiErrorMessage(
+        data,
+        'O prazo regulamentar de cancelamento expirou. Você pode escolher uma nova data pela fila.',
+      ),
+    };
   }
 
-  return mapAppointment(data.appointment);
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new SchedulingApiError(
+      extractApiErrorMessage(data, 'Não foi possível cancelar a reserva.'),
+      data?.code ?? 'unknown',
+      response.status,
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return {
+    outcome: 'cancelled_in_time',
+    appointment: mapAppointment(data.appointment),
+  };
+}
+
+/** Compatibilidade legada */
+export async function cancelClientAppointment(
+  appointmentId: string,
+  cancellationReason?: string,
+): Promise<AppointmentRecord> {
+  const result = await cancelClientAppointmentWithCheck(
+    appointmentId,
+    cancellationReason,
+  );
+  if (result.outcome === 'missed_deadline') {
+    throw new SchedulingApiError(result.message, 'deadline_expired', 400);
+  }
+  return result.appointment;
+}
+
+/**
+ * Fluxo 3 — Reagendamento no Prazo
+ */
+export async function rescheduleClientAppointment(input: {
+  readonly appointmentId: string;
+  readonly serviceId?: string | null;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly notes?: string;
+}): Promise<{
+  readonly appointment: AppointmentRecord;
+  readonly previousAppointment: AppointmentRecord;
+}> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const current = previewAppointmentsStore.find((item) => item.id === input.appointmentId);
+    if (!current) {
+      throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
+    }
+    const endTime = addMinutesToTime(input.startTime, current.durationMinutes);
+    const bookingCode = makePreviewCode(input.scheduledDate);
+    const updatedPrevious: AppointmentRecord = {
+      ...current,
+      status: 'rescheduled',
+      cancellationReason: `Reagendado para ${input.scheduledDate} às ${input.startTime}`,
+    };
+    const created: AppointmentRecord = {
+      ...current,
+      id: `preview-apt-${Date.now()}`,
+      scheduledDate: input.scheduledDate,
+      startTime: input.startTime,
+      endTime,
+      status: 'confirmed',
+      notes: input.notes?.trim() ?? current.notes,
+      cancellationReason: '',
+      bookingCode,
+      period: derivePeriodFromTime(input.startTime),
+      bookingOrigin: 'rescheduled',
+      rescheduledFromId: current.id,
+    };
+    previewAppointmentsStore = [
+      created,
+      ...previewAppointmentsStore.map((item) =>
+        item.id === current.id ? updatedPrevious : item,
+      ),
+    ];
+    pushPreviewNotification(
+      'appointment_rescheduled',
+      'Reagendamento no prazo',
+      `${created.serviceName} reagendado para ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
+    );
+    return { appointment: created, previousAppointment: updatedPrevious };
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  const response = await fetch('/api/client/appointments', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'reschedule',
+      appointmentId: input.appointmentId,
+      serviceId: input.serviceId ?? undefined,
+      scheduledDate: input.scheduledDate,
+      startTime: input.startTime,
+      notes: input.notes ?? '',
+    }),
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    code?: string;
+    appointment?: RawAppointmentRow;
+    previousAppointment?: RawAppointmentRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
+    throw new SchedulingApiError(
+      extractApiErrorMessage(data, 'Não foi possível concluir o reagendamento.'),
+      data?.code ?? 'unknown',
+      response.status,
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return {
+    appointment: mapAppointment(data.appointment),
+    previousAppointment: mapAppointment(data.previousAppointment),
+  };
+}
+
+/**
+ * Fluxo 4 — Nova Reserva pela Fila após Perda de Prazo (`book_from_missed_deadline_queue`)
+ */
+export async function rebookMissedDeadlineQueue(input: {
+  readonly previousAppointmentId: string;
+  readonly serviceId?: string | null;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly notes?: string;
+}): Promise<{
+  readonly appointment: AppointmentRecord;
+  readonly previousAppointment: AppointmentRecord;
+}> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const previous = previewAppointmentsStore.find(
+      (item) => item.id === input.previousAppointmentId,
+    );
+    if (!previous) {
+      throw new SchedulingApiError('Reserva anterior não encontrada.', 'not_found', 404);
+    }
+    const endTime = addMinutesToTime(input.startTime, previous.durationMinutes);
+    const bookingCode = makePreviewCode(input.scheduledDate);
+    const updatedPrevious: AppointmentRecord = {
+      ...previous,
+      status: 'rescheduled',
+      cancellationReason:
+        previous.cancellationReason || 'Reagendado pela fila após perda de prazo',
+    };
+    const created: AppointmentRecord = {
+      ...previous,
+      id: `preview-apt-${Date.now()}`,
+      scheduledDate: input.scheduledDate,
+      startTime: input.startTime,
+      endTime,
+      status: 'confirmed',
+      notes: input.notes?.trim() ?? previous.notes,
+      cancellationReason: '',
+      bookingCode,
+      period: derivePeriodFromTime(input.startTime),
+      bookingOrigin: 'missed_deadline_queue',
+      rescheduledFromId: previous.id,
+    };
+    previewAppointmentsStore = [
+      created,
+      ...previewAppointmentsStore.map((item) =>
+        item.id === previous.id ? updatedPrevious : item,
+      ),
+    ];
+    pushPreviewNotification(
+      'appointment_rebooked_from_queue',
+      'Nova reserva pela fila',
+      `${created.serviceName} remarcado pela fila para ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
+    );
+    return { appointment: created, previousAppointment: updatedPrevious };
+  }
+
+  const headers = await buildAuthHeaders(null, true);
+  const response = await fetch('/api/client/appointments', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'rebook-queue',
+      appointmentId: input.previousAppointmentId,
+      serviceId: input.serviceId ?? undefined,
+      scheduledDate: input.scheduledDate,
+      startTime: input.startTime,
+      notes: input.notes ?? '',
+    }),
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    code?: string;
+    appointment?: RawAppointmentRow;
+    previousAppointment?: RawAppointmentRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.appointment || !data.previousAppointment) {
+    throw new SchedulingApiError(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível concluir a nova marcação pela fila.',
+      ),
+      data?.code ?? 'unknown',
+      response.status,
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return {
+    appointment: mapAppointment(data.appointment),
+    previousAppointment: mapAppointment(data.previousAppointment),
+  };
 }
 
 // --- API DO ADMINISTRADOR ---
 
 export async function fetchAdminAppointments(
   sessionToken: string | null,
-): Promise<{
-  readonly appointments: AppointmentRecord[];
-  readonly clients: AdminClientOption[];
-  readonly services: AdminServiceOption[];
-  readonly settings: BusinessSettingsData;
-}> {
-  if (!supabase && !sessionToken) {
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<AdminAppointmentsPayload> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    syncLiveWhatsappConfig(previewSettingsStore);
+    const renewalMap = new Map(
+      previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
+    );
     return {
-      appointments: [...previewAppointmentsStore],
+      appointments: previewAppointmentsStore.map((item) => ({
+        ...item,
+        renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+      })),
       clients: [...PREVIEW_CLIENTS],
+      preRegisteredClients: [...previewPreRegisteredClientsStore],
+      renewalRequests: [...previewRenewalRequestsStore],
       services: PREVIEW_SERVICES.map((svc) => ({
         id: svc.id,
         name: svc.name,
@@ -428,53 +1501,537 @@ export async function fetchAdminAppointments(
         bufferMinutes: svc.bufferMinutes,
       })),
       settings: { ...previewSettingsStore },
+      blocks: [...previewBlocksStore],
     };
   }
 
+  return fetchWithCache<AdminAppointmentsPayload>(
+    CACHE_ADMIN_APPOINTMENTS,
+    async () => {
+      const headers = await buildAuthHeaders(sessionToken);
+      const response = await fetch('/api/admin/services?resource=appointments', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
+
+      const data = await readApiJsonSafe<{
+        ok?: boolean;
+        appointments?: RawAppointmentRow[];
+        clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
+        preRegisteredClients?: RawPreRegisteredClientRow[];
+        renewalRequests?: RawRenewalRequestRow[];
+        services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
+        settings?: RawSettingsRow | null;
+        blocks?: RawBlockedTimeRow[];
+        error?: unknown;
+      }>(response);
+
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Falha ao carregar agendamentos administrativos.',
+          ),
+        );
+      }
+
+      const mappedSettings = mapSettings(data.settings);
+      writeCachedValue(CACHE_ADMIN_SETTINGS, mappedSettings);
+
+      return {
+        appointments: (data.appointments ?? []).map(mapAppointment),
+        clients: (data.clients ?? []).map((c) => ({
+          id: c.id,
+          fullName: c.full_name,
+          email: c.email,
+          phone: c.phone,
+          role: c.role,
+        })),
+        preRegisteredClients: (data.preRegisteredClients ?? []).map(
+          mapPreRegisteredClient,
+        ),
+        renewalRequests: (data.renewalRequests ?? []).map(mapRenewalRequest),
+        services: (data.services ?? []).map((s) => ({
+          id: s.id,
+          name: s.name,
+          price: Number(s.price) || 0,
+          durationMinutes: Number(s.duration_minutes) || 60,
+          bufferMinutes: s.buffer_minutes ?? 15,
+        })),
+        settings: mappedSettings,
+        blocks: (data.blocks ?? []).map(mapBlockedTime),
+      };
+    },
+    { ttlMs: 15_000, forceRefresh: options.forceRefresh },
+  );
+}
+
+/**
+ * Lista pré-cadastros pendentes para uso na aba Clientes (CRM) e Agenda.
+ */
+export async function fetchAdminPreRegisteredClients(
+  sessionToken: string | null,
+): Promise<PreRegisteredClientRecord[]> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    return [...previewPreRegisteredClientsStore];
+  }
+
   const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch('/api/admin/services?resource=appointments', {
+  const response = await fetch('/api/admin/services?resource=clients', {
     method: 'GET',
     credentials: 'same-origin',
     headers,
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
-    appointments?: RawAppointmentRow[];
-    clients?: { id: string; full_name: string; email: string; phone: string; role: string }[];
-    services?: { id: string; name: string; price: number | string; duration_minutes: number; buffer_minutes: number | null }[];
-    settings?: RawSettingsRow | null;
-    error?: string;
-  };
+    preRegisteredClients?: RawPreRegisteredClientRow[];
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Falha ao carregar agendamentos administrativos.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
+    );
+  }
+
+  return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
+}
+
+/**
+ * Módulo 3: Pré-cadastro rápido pelo Admin (WhatsApp ou Instagram).
+ */
+export async function createAdminPreRegisteredClient(
+  sessionToken: string | null,
+  input: {
+    readonly firstName: string;
+    readonly contactChannel: PreRegistrationContactChannel;
+    readonly phone?: string | null;
+  },
+): Promise<PreRegisteredClientRecord> {
+  const firstName = input.firstName.trim();
+  const contactChannel: PreRegistrationContactChannel =
+    input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
+  const rawPhoneDigits =
+    contactChannel === 'whatsapp' && input.phone
+      ? stripDigits(input.phone)
+      : '';
+  const phoneDigitsOrNull =
+    contactChannel === 'whatsapp' && rawPhoneDigits.length > 0
+      ? rawPhoneDigits
+      : null;
+  const formattedPhone =
+    contactChannel === 'whatsapp' && rawPhoneDigits.length > 0
+      ? formatPhone(rawPhoneDigits)
+      : null;
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const created: PreRegisteredClientRecord = {
+      id: `preview-pre-${Date.now()}`,
+      firstName,
+      phone: formattedPhone,
+      contactChannel,
+      claimedUserId: null,
+      claimedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    previewPreRegisteredClientsStore = [
+      created,
+      ...previewPreRegisteredClientsStore,
+    ];
+    return created;
+  }
+
+  // Tenta RPC direta via Supabase Auth JWT quando sessão autenticada existe
+  if (client) {
+    const { data: sessData } = await client.auth.getSession();
+    if (sessData.session?.access_token) {
+      try {
+        const payload = await safeSupabaseRpc<Record<string, unknown>>(
+          'admin_create_pre_registered_client',
+          normalizeSupabasePayload({
+            p_first_name: firstName,
+            p_contact_channel: contactChannel,
+            p_phone: phoneDigitsOrNull,
+          }),
+          { requireSession: true, emitSessionExpiredOnFail: false },
+        );
+
+        if (payload && typeof payload === 'object') {
+          const id =
+            (typeof payload.id === 'string' && payload.id) ||
+            (typeof payload.pre_client_id === 'string' && payload.pre_client_id) ||
+            (typeof payload.pre_registered_client_id === 'string' &&
+              payload.pre_registered_client_id) ||
+            '';
+          if (id) {
+            invalidateSchedulingCaches();
+            return {
+              id,
+              firstName:
+                typeof payload.first_name === 'string' && payload.first_name.trim()
+                  ? payload.first_name.trim()
+                  : firstName,
+              phone:
+                contactChannel === 'whatsapp'
+                  ? formattedPhone ??
+                    (typeof payload.phone === 'string' ? payload.phone : null)
+                  : null,
+              contactChannel:
+                payload.contact_channel === 'instagram'
+                  ? 'instagram'
+                  : contactChannel,
+              claimedUserId: null,
+              claimedAt: null,
+              createdAt:
+                typeof payload.created_at === 'string'
+                  ? payload.created_at
+                  : new Date().toISOString(),
+            };
+          }
+        }
+      } catch (err) {
+        if (err instanceof SafeSupabaseCallError) {
+          if (err.sessionExpired) throw err;
+          if (
+            err.code &&
+            err.code !== '42883' &&
+            err.code !== 'PGRST202' &&
+            err.code !== '42501' &&
+            err.code !== 'forbidden' &&
+            err.code !== 'unauthorized'
+          ) {
+            throw err;
+          }
+        }
+      }
+    }
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(
+      normalizeSupabasePayload({
+        action: 'create-pre-registered-client',
+        firstName,
+        contactChannel,
+        phone: phoneDigitsOrNull,
+      }),
+    ),
+  });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente para salvar.',
+    );
+  }
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClient?: RawPreRegisteredClientRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.preRegisteredClient) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível salvar o pré-cadastro rápido.',
+      ),
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return mapPreRegisteredClient(data.preRegisteredClient);
+}
+
+/**
+ * Módulo 1 (Admin): edita um pré-cadastro antes da ativação da conta.
+ */
+export async function updateAdminPreRegisteredClient(
+  sessionToken: string | null,
+    input: {
+    readonly preRegisteredClientId: string;
+    readonly firstName: string;
+    readonly contactChannel: PreRegistrationContactChannel;
+    readonly phone?: string | null;
+  },
+): Promise<PreRegisteredClientRecord> {
+  const contactChannel: PreRegistrationContactChannel =
+    input.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
+  const phone =
+    contactChannel === 'whatsapp' && input.phone
+      ? formatPhone(input.phone)
+      : null;
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    let updated: PreRegisteredClientRecord | null = null;
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map((item) => {
+      if (item.id !== input.preRegisteredClientId) return item;
+
+      updated = {
+        ...item,
+        firstName: input.firstName,
+        phone,
+        contactChannel,
+      };
+      return updated;
+    });
+    if (!updated) throw new Error('Pré-cadastro não encontrado.');
+    return updated;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'update-pre-registered-client',
+      preRegisteredClientId: input.preRegisteredClientId,
+      firstName: input.firstName,
+      contactChannel,
+      phone,
+    }),
+  });
+
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
+  }
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClient?: RawPreRegisteredClientRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.preRegisteredClient) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível editar o pré-cadastro.'),
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return mapPreRegisteredClient(data.preRegisteredClient);
+}
+
+/**
+ * Módulo 1 (Admin): exclui um pré-cadastro antes da ativação da conta.
+ */
+export async function deleteAdminPreRegisteredClient(
+  sessionToken: string | null,
+  preRegisteredClientId: string,
+): Promise<void> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
+      (item) => item.id !== preRegisteredClientId,
+    );
+    return;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'delete-pre-registered-client',
+      preRegisteredClientId,
+    }),
+  });
+
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o pré-cadastro.'),
+    );
+  }
+
+  invalidateSchedulingCaches();
+}
+
+/**
+ * Módulo 3: Gera link único criptográfico `/concluir-cadastro?token=...` via servidor.
+ */
+export async function createAdminPreRegistrationToken(
+  sessionToken: string | null,
+  input: {
+    readonly preRegisteredClientId: string;
+    readonly appointmentId?: string | null;
+  },
+): Promise<{ readonly registrationLink: string; readonly expiresAt: string }> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const targetPre = previewPreRegisteredClientsStore.find(
+      (item) => item.id === input.preRegisteredClientId,
+    );
+    const previewToken =
+      targetPre?.contactChannel === 'instagram'
+        ? 'preview-instagram-token'
+        : 'preview-valid-token';
+    return {
+      registrationLink: `${origin}/concluir-cadastro?token=${previewToken}`,
+      expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+    };
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/pre-registration/create-token', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      preRegisteredClientId: input.preRegisteredClientId,
+      appointmentId: input.appointmentId ?? null,
+    }),
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    registrationLink?: string;
+    expiresAt?: string;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.registrationLink) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível gerar o link exclusivo de conclusão de cadastro.',
+      ),
+    );
   }
 
   return {
-    appointments: (data.appointments ?? []).map(mapAppointment),
-    clients: (data.clients ?? []).map((c) => ({
-      id: c.id,
-      fullName: c.full_name,
-      email: c.email,
-      phone: c.phone,
-      role: c.role,
-    })),
-    services: (data.services ?? []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      price: Number(s.price) || 0,
-      durationMinutes: Number(s.duration_minutes) || 60,
-      bufferMinutes: s.buffer_minutes ?? 15,
-    })),
-    settings: mapSettings(data.settings),
+    registrationLink: data.registrationLink,
+    expiresAt: data.expiresAt ?? '',
   };
+}
+
+/**
+ * Módulo 2 (Admin): Decide solicitação de renovação de agendamento suspenso.
+ */
+export async function decideAdminRenewalRequest(
+  sessionToken: string | null,
+  input: {
+    readonly renewalRequestId: string;
+    readonly decision: RenewalDecisionType;
+    readonly newDate?: string;
+    readonly newStartTime?: string;
+    readonly adminNote?: string;
+  },
+): Promise<{ readonly ok: true; readonly newBookingCode?: string }> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const targetReq = previewRenewalRequestsStore.find(
+      (r) => r.id === input.renewalRequestId,
+    );
+    if (!targetReq) {
+      throw new Error('Solicitação de renovação não encontrada.');
+    }
+
+    let newBookingCode: string | undefined;
+    if (input.decision === 'reschedule_late' && input.newDate && input.newStartTime) {
+      const origApt = previewAppointmentsStore.find(
+        (a) => a.id === targetReq.appointmentId,
+      );
+      newBookingCode = makePreviewCode(input.newDate);
+      if (origApt) {
+        const rescheduled: AppointmentRecord = {
+          ...origApt,
+          id: `preview-apt-${Date.now()}`,
+          scheduledDate: input.newDate,
+          startTime: input.newStartTime,
+          endTime: addMinutesToTime(input.newStartTime, origApt.durationMinutes),
+          status: 'confirmed',
+          bookingCode: newBookingCode,
+          period: derivePeriodFromTime(input.newStartTime),
+          bookingOrigin: 'rescheduled',
+          rescheduledFromId: origApt.id,
+          suspendedAt: null,
+        };
+        previewAppointmentsStore = [
+          rescheduled,
+          ...previewAppointmentsStore.map((a) =>
+            a.id === origApt.id
+              ? { ...a, status: 'rescheduled' as AppointmentStatus }
+              : a,
+          ),
+        ];
+      }
+    }
+
+    previewRenewalRequestsStore = previewRenewalRequestsStore.map((r) =>
+      r.id === input.renewalRequestId
+        ? {
+            ...r,
+            status:
+              input.decision === 'reschedule_late'
+                ? 'reschedule_late'
+                : 'require_new_booking',
+            adminNote: input.adminNote?.trim() ?? '',
+            decidedAt: new Date().toISOString(),
+          }
+        : r,
+    );
+
+    return { ok: true, newBookingCode };
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'decide-renewal',
+      renewalRequestId: input.renewalRequestId,
+      decision: input.decision,
+      newDate: input.newDate ?? null,
+      newStartTime: input.newStartTime ?? null,
+      adminNote: input.adminNote?.trim() ?? null,
+    }),
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    result?: { booking_code?: string };
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível registrar a decisão de renovação.',
+      ),
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return { ok: true, newBookingCode: data.result?.booking_code };
 }
 
 export async function createAdminAppointment(
   sessionToken: string | null,
   payload: {
-    readonly clientId: string;
+    readonly clientId?: string | null;
+    readonly preRegisteredClientId?: string | null;
     readonly serviceId: string | null;
     readonly serviceName: string;
     readonly price: number;
@@ -486,14 +2043,25 @@ export async function createAdminAppointment(
     readonly notes: string;
   },
 ): Promise<AppointmentRecord> {
-  if (!supabase && !sessionToken) {
-    const client = PREVIEW_CLIENTS.find((c) => c.id === payload.clientId);
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const cli = payload.clientId
+      ? PREVIEW_CLIENTS.find((c) => c.id === payload.clientId)
+      : undefined;
+    const preCli = payload.preRegisteredClientId
+      ? previewPreRegisteredClientsStore.find(
+          (p) => p.id === payload.preRegisteredClientId,
+        )
+      : undefined;
+
     const created: AppointmentRecord = {
       id: `preview-apt-${Date.now()}`,
-      clientId: payload.clientId,
-      clientName: client?.fullName ?? 'Cliente',
-      clientPhone: client?.phone ?? '',
-      clientEmail: client?.email ?? '',
+      clientId: payload.clientId ?? null,
+      preRegisteredClientId: payload.preRegisteredClientId ?? null,
+      isPreRegistered: Boolean(!payload.clientId && payload.preRegisteredClientId),
+      clientName: cli?.fullName ?? preCli?.firstName ?? 'Cliente',
+      clientPhone: cli?.phone ?? preCli?.phone ?? '',
+      clientEmail: cli?.email ?? '',
       serviceId: payload.serviceId,
       serviceName: payload.serviceName,
       price: payload.price,
@@ -504,8 +2072,13 @@ export async function createAdminAppointment(
       status: payload.status,
       notes: payload.notes,
       cancellationReason: '',
+      bookingCode: makePreviewCode(payload.scheduledDate),
+      period: derivePeriodFromTime(payload.startTime),
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
     };
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    invalidateSchedulingCaches();
     return created;
   }
 
@@ -520,16 +2093,25 @@ export async function createAdminAppointment(
     }),
   });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    appointment?: RawAppointmentRow;
-    error?: string;
-  };
-
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível criar o agendamento.');
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
   }
 
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    appointment?: RawAppointmentRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível criar o agendamento.'),
+    );
+  }
+
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
 }
 
@@ -549,7 +2131,8 @@ export async function updateAdminAppointment(
     readonly cancellationReason: string;
   }>,
 ): Promise<AppointmentRecord> {
-  if (!supabase && !sessionToken) {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
     let updated: AppointmentRecord | null = null;
     previewAppointmentsStore = previewAppointmentsStore.map((item) => {
       if (item.id !== appointmentId) return item;
@@ -566,11 +2149,26 @@ export async function updateAdminAppointment(
         startTime: nextStart,
         durationMinutes: nextDuration,
         endTime: nextEnd,
+        period: derivePeriodFromTime(nextStart),
       };
       return updated;
     });
     if (!updated) throw new Error('Agendamento não encontrado.');
-    return updated;
+    const completedRecord: AppointmentRecord = updated;
+    if (patch.status === 'completed') {
+      recordPreviewCompletedAppointmentArchive({
+        appointmentId: completedRecord.id,
+        clientName: completedRecord.clientName ?? 'Cliente',
+        serviceName: completedRecord.serviceName,
+        scheduledDate: completedRecord.scheduledDate,
+        startTime: completedRecord.startTime,
+        bookingCode: completedRecord.bookingCode ?? null,
+        amountPaid: completedRecord.price,
+        notes: completedRecord.notes,
+      });
+    }
+    invalidateSchedulingCaches();
+    return completedRecord;
   }
 
   const headers = await buildAuthHeaders(sessionToken, true);
@@ -585,27 +2183,67 @@ export async function updateAdminAppointment(
     }),
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     appointment?: RawAppointmentRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.appointment) {
-    throw new Error(data.error ?? 'Não foi possível atualizar o agendamento.');
+  if (!response.ok || !data?.ok || !data.appointment) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível atualizar o agendamento.'),
+    );
   }
 
+  invalidateSchedulingCaches();
   return mapAppointment(data.appointment);
+}
+
+/**
+ * Em modo preview local, marca o agendamento como concluído quando o pagamento
+ * é registrado, removendo-o da agenda ativa e atualizando os caches.
+ */
+export function markPreviewAppointmentCompleted(
+  appointmentId: string,
+): AppointmentRecord | null {
+  let matched: AppointmentRecord | null = null;
+  previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+    if (item.id !== appointmentId) return item;
+    matched = { ...item, status: 'completed' };
+    return matched;
+  });
+  invalidateSchedulingCaches();
+  return matched;
+}
+
+/**
+ * Retorna um snapshot atualizado dos agendamentos em modo preview local para
+ * manter Caixa (Receita Prevista) sincronizado com Gestão de Agenda.
+ */
+export function getPreviewAppointmentsSnapshot(): AppointmentRecord[] {
+  return [...previewAppointmentsStore];
+}
+
+/**
+ * Remove um agendamento do store de preview local após exclusão lógica.
+ */
+export function removePreviewAppointment(appointmentId: string): void {
+  previewAppointmentsStore = previewAppointmentsStore.filter(
+    (item) => item.id !== appointmentId,
+  );
+  invalidateSchedulingCaches();
 }
 
 export async function deleteAdminAppointment(
   sessionToken: string | null,
   appointmentId: string,
 ): Promise<void> {
-  if (!supabase && !sessionToken) {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewAppointmentsStore = previewAppointmentsStore.filter(
       (item) => item.id !== appointmentId,
     );
+    invalidateSchedulingCaches();
     return;
   }
 
@@ -619,45 +2257,777 @@ export async function deleteAdminAppointment(
     },
   );
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível excluir o agendamento.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
+    );
   }
+  invalidateSchedulingCaches();
 }
 
-export async function fetchAdminBusinessSettings(
+export interface AdminRescheduleResult {
+  readonly oldAppointmentId: string;
+  readonly oldDate: string;
+  readonly oldStartTime: string;
+  readonly oldBookingCode: string;
+  readonly newAppointmentId: string;
+  readonly newBookingCode: string;
+  readonly newDate: string;
+  readonly newStartTime: string;
+  readonly newEndTime: string;
+  readonly newPeriod: ServicePeriod;
+  readonly serviceName: string;
+  readonly price: number;
+  readonly clientType: 'registered' | 'preregistered';
+  readonly contactChannel: PreRegistrationContactChannel;
+  readonly clientId: string | null;
+  readonly preClientId: string | null;
+  readonly clientName: string;
+  readonly clientPhone: string;
+  readonly lateToleranceMinutes: number;
+  readonly studioWhatsapp: string;
+  readonly requiresNewPreregistrationToken: boolean;
+  readonly registrationLink: string | null;
+}
+
+function normalizeRescheduleRpcPayload(
+  raw: Record<string, unknown>,
+  fallback: {
+    readonly oldAppointment: AppointmentRecord;
+    readonly newDate: string;
+    readonly newStartTime: string;
+    readonly newPeriod: ServicePeriod;
+  },
+): Omit<AdminRescheduleResult, 'registrationLink'> {
+  const newStart =
+    normalizeTimeHHMM(String(raw.new_start_time ?? fallback.newStartTime)) ??
+    fallback.newStartTime;
+  const newEnd =
+    normalizeTimeHHMM(String(raw.new_end_time ?? '')) ??
+    addMinutesToTime(newStart, fallback.oldAppointment.durationMinutes);
+  const oldStart =
+    normalizeTimeHHMM(
+      String(raw.old_start_time ?? fallback.oldAppointment.startTime),
+    ) ?? fallback.oldAppointment.startTime;
+  const clientType =
+    raw.client_type === 'preregistered' ||
+    (!raw.client_id && Boolean(raw.pre_client_id)) ||
+    fallback.oldAppointment.isPreRegistered
+      ? 'preregistered'
+      : 'registered';
+  const contactChannel: PreRegistrationContactChannel =
+    raw.contact_channel === 'instagram'
+      ? 'instagram'
+      : raw.contact_channel === 'whatsapp'
+        ? 'whatsapp'
+        : fallback.oldAppointment.clientContactChannel ??
+          (fallback.oldAppointment.clientPhone ? 'whatsapp' : 'instagram');
+
+  return {
+    oldAppointmentId: String(raw.old_appointment_id ?? fallback.oldAppointment.id),
+    oldDate: String(raw.old_date ?? fallback.oldAppointment.scheduledDate),
+    oldStartTime: oldStart,
+    oldBookingCode: String(
+      raw.old_booking_code ?? fallback.oldAppointment.bookingCode ?? '',
+    ),
+    newAppointmentId: String(raw.new_appointment_id ?? ''),
+    newBookingCode: String(raw.new_booking_code ?? ''),
+    newDate: String(raw.new_date ?? fallback.newDate),
+    newStartTime: newStart,
+    newEndTime: newEnd,
+    newPeriod:
+      raw.new_period === 'morning' ||
+      raw.new_period === 'afternoon' ||
+      raw.new_period === 'night'
+        ? raw.new_period
+        : fallback.newPeriod,
+    serviceName: String(raw.service_name ?? fallback.oldAppointment.serviceName),
+    price: Number(raw.price ?? fallback.oldAppointment.price) || 0,
+    clientType,
+    contactChannel,
+    clientId:
+      typeof raw.client_id === 'string' && raw.client_id.length > 0
+        ? raw.client_id
+        : fallback.oldAppointment.clientId,
+    preClientId:
+      typeof raw.pre_client_id === 'string' && raw.pre_client_id.length > 0
+        ? raw.pre_client_id
+        : fallback.oldAppointment.preRegisteredClientId ?? null,
+    clientName: String(
+      raw.client_name ?? fallback.oldAppointment.clientName ?? 'Cliente',
+    ),
+    clientPhone: String(
+      raw.client_phone ?? fallback.oldAppointment.clientPhone ?? '',
+    ),
+    lateToleranceMinutes:
+      Number(raw.late_tolerance_minutes ?? previewSettingsStore.lateToleranceMinutes) || 15,
+    studioWhatsapp: String(
+      raw.studio_whatsapp ?? previewSettingsStore.phoneWhatsapp ?? '',
+    ),
+    requiresNewPreregistrationToken: Boolean(
+      raw.requires_new_preregistration_token ?? clientType === 'preregistered',
+    ),
+  };
+}
+
+/**
+ * Módulo 1 — Reagendamento pelo Admin (`admin_reschedule_appointment`).
+ * Se for cliente pré-cadastrado, revoga o token antigo (no banco) e gera
+ * imediatamente um novo link único via `POST /api/pre-registration/create-token`.
+ * Se for cliente cadastrado, dispara Web Push via `POST /api/push/dispatch`.
+ */
+export async function adminRescheduleAppointment(
   sessionToken: string | null,
-): Promise<BusinessSettingsData> {
-  if (!supabase && !sessionToken) {
-    return { ...previewSettingsStore };
+  input: {
+    readonly appointment: AppointmentRecord;
+    readonly newDate: string;
+    readonly newStartTime: string;
+    readonly newPeriod?: ServicePeriod;
+    readonly reason?: string;
+  },
+): Promise<AdminRescheduleResult> {
+  const newPeriod = input.newPeriod ?? derivePeriodFromTime(input.newStartTime);
+  const client = await resolveActiveSupabase();
+
+  // Preview mode (sem Supabase conectado)
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const target =
+      previewAppointmentsStore.find((item) => item.id === input.appointment.id) ??
+      input.appointment;
+    const endTime = addMinutesToTime(input.newStartTime, target.durationMinutes);
+    const reqStart = timeToMinutes(input.newStartTime);
+    const reqEnd = timeToMinutes(endTime);
+
+    const conflict = previewAppointmentsStore.some((item) => {
+      if (
+        item.id === target.id ||
+        item.scheduledDate !== input.newDate ||
+        !['pending', 'confirmed', 'in_progress'].includes(item.status)
+      ) {
+        return false;
+      }
+      return rangesOverlap(
+        reqStart,
+        reqEnd,
+        timeToMinutes(item.startTime),
+        timeToMinutes(item.endTime),
+      );
+    });
+    if (conflict) {
+      throw new SchedulingApiError(
+        'Este horário já está ocupado na agenda. Escolha outro horário livre.',
+        'slot_taken',
+        409,
+      );
+    }
+
+    const newCode = makePreviewCode(input.newDate);
+    const newId = `preview-apt-${Date.now()}`;
+    const isPreReg = Boolean(!target.clientId && target.preRegisteredClientId);
+    const created: AppointmentRecord = {
+      ...target,
+      id: newId,
+      scheduledDate: input.newDate,
+      startTime: input.newStartTime,
+      endTime,
+      status: 'confirmed',
+      bookingCode: newCode,
+      period: newPeriod,
+      bookingOrigin: isPreReg ? 'admin_rescheduled_preregistered' : 'rescheduled',
+      rescheduledFromId: target.id,
+      suspendedAt: null,
+      cancellationReason: '',
+    };
+
+    previewAppointmentsStore = [
+      created,
+      ...previewAppointmentsStore.map((item) =>
+        item.id === target.id
+          ? {
+              ...item,
+              status: 'rescheduled' as AppointmentStatus,
+              slotReleased: true,
+              cancellationReason:
+                input.reason?.trim() ||
+                `Reagendado para ${input.newDate} às ${input.newStartTime}`,
+            }
+          : item,
+      ),
+    ];
+
+    pushPreviewNotification(
+      'appointment_rescheduled',
+      'Agendamento reagendado pelo estúdio',
+      `${target.clientName ?? 'Cliente'} · ${target.serviceName} alterado para ${input.newDate} às ${input.newStartTime} (${newCode}).`,
+    );
+    invalidateSchedulingCaches();
+
+    let registrationLink: string | null = null;
+    if (isPreReg && target.preRegisteredClientId) {
+      const tokenRes = await createAdminPreRegistrationToken(sessionToken, {
+        preRegisteredClientId: target.preRegisteredClientId,
+        appointmentId: newId,
+      });
+      registrationLink = tokenRes.registrationLink;
+    }
+
+    const channel: PreRegistrationContactChannel =
+      target.clientContactChannel ??
+      (target.clientPhone ? 'whatsapp' : 'instagram');
+
+    return {
+      oldAppointmentId: target.id,
+      oldDate: target.scheduledDate,
+      oldStartTime: target.startTime,
+      oldBookingCode: target.bookingCode ?? '',
+      newAppointmentId: newId,
+      newBookingCode: newCode,
+      newDate: input.newDate,
+      newStartTime: input.newStartTime,
+      newEndTime: endTime,
+      newPeriod,
+      serviceName: target.serviceName,
+      price: target.price,
+      clientType: isPreReg ? 'preregistered' : 'registered',
+      contactChannel: channel,
+      clientId: target.clientId,
+      preClientId: target.preRegisteredClientId ?? null,
+      clientName: target.clientName ?? 'Cliente',
+      clientPhone: target.clientPhone ?? '',
+      lateToleranceMinutes: previewSettingsStore.lateToleranceMinutes,
+      studioWhatsapp: previewSettingsStore.phoneWhatsapp,
+      requiresNewPreregistrationToken: isPreReg,
+      registrationLink,
+    };
+  }
+
+  let rawResult: Record<string, unknown> | null = null;
+
+  // Tenta RPC direta via Supabase Auth JWT quando sessão ativa existe
+  if (client) {
+    const { data: sessionData } = await client.auth.getSession();
+    if (sessionData.session?.access_token) {
+      const rpcRes = await (
+        client.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('admin_reschedule_appointment', {
+        p_appointment_id: input.appointment.id,
+        p_new_date: input.newDate,
+        p_new_start_time: input.newStartTime,
+        p_new_period: newPeriod,
+        p_reason: input.reason?.trim() || null,
+      });
+
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const payload = rpcRes.data as Record<string, unknown>;
+        if (payload.ok === false) {
+          throw new SchedulingApiError(
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Não foi possível reagendar este atendimento.',
+            typeof payload.code === 'string' ? payload.code : 'reschedule_failed',
+            409,
+          );
+        }
+        rawResult = payload;
+      }
+    }
+  }
+
+  // Fallback para endpoint autenticado /api/admin/services (sessão cookie HttpOnly)
+  if (!rawResult) {
+    const headers = await buildAuthHeaders(sessionToken, true);
+    const response = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        action: 'reschedule-appointment',
+        appointmentId: input.appointment.id,
+        newDate: input.newDate,
+        newStartTime: input.newStartTime,
+        newPeriod,
+        reason: input.reason?.trim() || null,
+      }),
+    });
+
+    const data = await readApiJsonSafe<{
+      ok?: boolean;
+      result?: Record<string, unknown>;
+      code?: string;
+      error?: unknown;
+    }>(response);
+
+    if (!response.ok || !data?.ok || !data.result) {
+      throw new SchedulingApiError(
+        extractApiErrorMessage(data, 'Não foi possível reagendar o atendimento.'),
+        data?.code ?? 'reschedule_failed',
+        response.status,
+      );
+    }
+    rawResult = data.result;
+  }
+
+  invalidateSchedulingCaches();
+
+  const normalized = normalizeRescheduleRpcPayload(rawResult, {
+    oldAppointment: input.appointment,
+    newDate: input.newDate,
+    newStartTime: input.newStartTime,
+    newPeriod,
+  });
+
+  // Se for pré-cadastro, gera novo token individual (o anterior foi revogado no banco)
+  let registrationLink: string | null = null;
+  if (normalized.requiresNewPreregistrationToken && normalized.preClientId) {
+    const tokenRes = await createAdminPreRegistrationToken(sessionToken, {
+      preRegisteredClientId: normalized.preClientId,
+      appointmentId: normalized.newAppointmentId || null,
+    });
+    registrationLink = tokenRes.registrationLink;
+  }
+
+  // Se for cliente cadastrado, dispara Web Push silenciosamente em segundo plano
+  if (normalized.clientId) {
+    void dispatchPushNotification(
+      {
+        event_type: 'admin_rescheduled',
+        recipient_role: 'client',
+        recipient_user_id: normalized.clientId,
+        category: 'reschedules',
+        title: 'Horário reagendado pelo estúdio',
+        body: `${normalized.serviceName} reagendado para ${normalized.newDate.split('-').reverse().join('/')} às ${normalized.newStartTime}.`,
+        url: '/#reservas',
+      },
+      sessionToken,
+    );
+  }
+
+  return {
+    ...normalized,
+    registrationLink,
+  };
+}
+
+export interface AdminCancelResult {
+  readonly appointmentId: string;
+  readonly bookingCode: string;
+  readonly status: 'cancelled_by_admin' | 'no_show';
+  readonly slotReleased: boolean;
+  readonly clientType: 'registered' | 'preregistered';
+  readonly contactChannel: PreRegistrationContactChannel;
+  readonly clientId: string | null;
+  readonly clientName: string;
+  readonly clientPhone: string;
+  readonly serviceName: string;
+  readonly appointmentDate: string;
+  readonly startTime: string;
+  readonly studioWhatsapp: string;
+}
+
+/**
+ * Módulo 2 — Cancelamento pelo Admin com liberação imediata da vaga (`admin_cancel_appointment`).
+ */
+export async function adminCancelAppointment(
+  sessionToken: string | null,
+  input: {
+    readonly appointment: AppointmentRecord;
+    readonly cancelType: 'cancelled_by_admin' | 'no_show';
+    readonly reason?: string;
+  },
+): Promise<AdminCancelResult> {
+  const client = await resolveActiveSupabase();
+
+  // Preview mode (sem Supabase conectado)
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const target =
+      previewAppointmentsStore.find((item) => item.id === input.appointment.id) ??
+      input.appointment;
+    const now = new Date();
+    const todayIso = getLocalIsoDate(now);
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const slotReleased =
+      target.scheduledDate > todayIso ||
+      (target.scheduledDate === todayIso && timeToMinutes(target.startTime) > nowMin);
+
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.id === target.id
+        ? {
+            ...item,
+            status: input.cancelType,
+            slotReleased,
+            cancelledAt: now.toISOString(),
+            cancellationReason:
+              input.reason?.trim() ||
+              (input.cancelType === 'no_show'
+                ? 'Cliente não compareceu (Falta)'
+                : 'Cancelado pela administração'),
+          }
+        : item,
+    );
+
+    pushPreviewNotification(
+      input.cancelType === 'no_show'
+        ? 'appointment_no_show'
+        : 'appointment_cancelled_by_admin',
+      input.cancelType === 'no_show'
+        ? 'Falta registrada'
+        : 'Agendamento cancelado pelo estúdio',
+      `${target.clientName ?? 'Cliente'} · ${target.serviceName} (${target.scheduledDate} às ${target.startTime}).`,
+    );
+    invalidateSchedulingCaches();
+
+    const isPreReg = Boolean(!target.clientId && target.preRegisteredClientId);
+    const channel: PreRegistrationContactChannel =
+      target.clientContactChannel ??
+      (target.clientPhone ? 'whatsapp' : 'instagram');
+
+    return {
+      appointmentId: target.id,
+      bookingCode: target.bookingCode ?? '',
+      status: input.cancelType,
+      slotReleased,
+      clientType: isPreReg ? 'preregistered' : 'registered',
+      contactChannel: channel,
+      clientId: target.clientId,
+      clientName: target.clientName ?? 'Cliente',
+      clientPhone: target.clientPhone ?? '',
+      serviceName: target.serviceName,
+      appointmentDate: target.scheduledDate,
+      startTime: target.startTime,
+      studioWhatsapp: previewSettingsStore.phoneWhatsapp,
+    };
+  }
+
+  let rawResult: Record<string, unknown> | null = null;
+
+  if (client) {
+    const { data: sessionData } = await client.auth.getSession();
+    if (sessionData.session?.access_token) {
+      const rpcRes = await (
+        client.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('admin_cancel_appointment', {
+        p_appointment_id: input.appointment.id,
+        p_cancel_type: input.cancelType,
+        p_reason: input.reason?.trim() || null,
+      });
+
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const payload = rpcRes.data as Record<string, unknown>;
+        if (payload.ok === false) {
+          throw new SchedulingApiError(
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Não foi possível cancelar o agendamento.',
+            typeof payload.code === 'string' ? payload.code : 'cancel_failed',
+            400,
+          );
+        }
+        rawResult = payload;
+      }
+    }
+  }
+
+  if (!rawResult) {
+    const headers = await buildAuthHeaders(sessionToken, true);
+    const response = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        action: 'cancel-appointment',
+        appointmentId: input.appointment.id,
+        cancelType: input.cancelType,
+        reason: input.reason?.trim() || null,
+      }),
+    });
+
+    const data = await readApiJsonSafe<{
+      ok?: boolean;
+      result?: Record<string, unknown>;
+      code?: string;
+      error?: unknown;
+    }>(response);
+
+    if (!response.ok || !data?.ok || !data.result) {
+      throw new SchedulingApiError(
+        extractApiErrorMessage(data, 'Não foi possível cancelar o agendamento.'),
+        data?.code ?? 'cancel_failed',
+        response.status,
+      );
+    }
+    rawResult = data.result;
+  }
+
+  invalidateSchedulingCaches();
+
+  const startTime =
+    normalizeTimeHHMM(String(rawResult.start_time ?? input.appointment.startTime)) ??
+    input.appointment.startTime;
+  const isPreReg =
+    rawResult.client_type === 'preregistered' ||
+    Boolean(!input.appointment.clientId && input.appointment.preRegisteredClientId);
+  const contactChannel: PreRegistrationContactChannel =
+    rawResult.contact_channel === 'instagram'
+      ? 'instagram'
+      : rawResult.contact_channel === 'whatsapp'
+        ? 'whatsapp'
+        : input.appointment.clientContactChannel ??
+          (input.appointment.clientPhone ? 'whatsapp' : 'instagram');
+
+  const normalized: AdminCancelResult = {
+    appointmentId: String(rawResult.appointment_id ?? input.appointment.id),
+    bookingCode: String(rawResult.booking_code ?? input.appointment.bookingCode ?? ''),
+    status: rawResult.status === 'no_show' ? 'no_show' : 'cancelled_by_admin',
+    slotReleased: Boolean(rawResult.slot_released),
+    clientType: isPreReg ? 'preregistered' : 'registered',
+    contactChannel,
+    clientId: input.appointment.clientId,
+    clientName: String(rawResult.client_name ?? input.appointment.clientName ?? 'Cliente'),
+    clientPhone: String(rawResult.client_phone ?? input.appointment.clientPhone ?? ''),
+    serviceName: String(rawResult.service_name ?? input.appointment.serviceName),
+    appointmentDate: String(
+      rawResult.appointment_date ?? input.appointment.scheduledDate,
+    ),
+    startTime,
+    studioWhatsapp: String(
+      rawResult.studio_whatsapp ?? previewSettingsStore.phoneWhatsapp ?? '',
+    ),
+  };
+
+  if (normalized.clientId) {
+    void dispatchPushNotification(
+      {
+        event_type:
+          normalized.status === 'no_show'
+            ? 'admin_marked_no_show'
+            : 'admin_cancelled_appointment',
+        recipient_role: 'client',
+        recipient_user_id: normalized.clientId,
+        category: 'cancellations',
+        title:
+          normalized.status === 'no_show'
+            ? 'Atendimento encerrado por falta'
+            : 'Agendamento cancelado pelo estúdio',
+        body: `${normalized.serviceName} de ${normalized.appointmentDate.split('-').reverse().join('/')} às ${normalized.startTime} foi atualizado.`,
+        url: '/#reservas',
+      },
+      sessionToken,
+    );
+  }
+
+  return normalized;
+}
+
+export async function createAdminBlock(
+  sessionToken: string | null,
+  draft: BlockedTimeDraft,
+): Promise<BlockedTimeRecord> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const created: BlockedTimeRecord = {
+      id: `preview-blk-${Date.now()}`,
+      ...draft,
+    };
+    previewBlocksStore = [created, ...previewBlocksStore];
+    return created;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'create-block',
+      ...draft,
+    }),
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    block?: RawBlockedTimeRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.block) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível criar o bloqueio de agenda.',
+      ),
+    );
+  }
+
+  invalidateSchedulingCaches();
+  return mapBlockedTime(data.block);
+}
+
+export async function deleteAdminBlock(
+  sessionToken: string | null,
+  blockId: string,
+): Promise<void> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    previewBlocksStore = previewBlocksStore.filter((item) => item.id !== blockId);
+    return;
   }
 
   const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch('/api/admin/services?resource=settings', {
+  const response = await fetch(
+    `/api/admin/services?blockId=${encodeURIComponent(blockId)}`,
+    {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers,
+    },
+  );
+
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível remover o bloqueio.'),
+    );
+  }
+  invalidateSchedulingCaches();
+}
+
+export async function fetchAdminNotifications(
+  sessionToken: string | null,
+): Promise<NotificationEventRecord[]> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    return [...previewNotificationsStore];
+  }
+
+  const headers = await buildAuthHeaders(sessionToken);
+  const response = await fetch('/api/admin/services?resource=notifications', {
     method: 'GET',
     credentials: 'same-origin',
     headers,
   });
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
-    settings?: RawSettingsRow;
-    error?: string;
-  };
+    notifications?: RawNotificationRow[];
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar os horários do estúdio.');
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Não foi possível carregar as notificações.'),
+    );
   }
 
-  return mapSettings(data.settings);
+  return (data.notifications ?? []).map(mapNotification);
+}
+
+export async function markAdminNotificationRead(
+  sessionToken: string | null,
+  id: string,
+): Promise<void> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    previewNotificationsStore = previewNotificationsStore.map((item) =>
+      item.id === id ? { ...item, isRead: true } : item,
+    );
+    return;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  await fetch('/api/admin/services', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'mark-notification-read',
+      id,
+    }),
+  });
+}
+
+export async function markAllAdminNotificationsRead(
+  sessionToken: string | null,
+): Promise<void> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    previewNotificationsStore = previewNotificationsStore.map((item) => ({
+      ...item,
+      isRead: true,
+    }));
+    return;
+  }
+
+  const headers = await buildAuthHeaders(sessionToken, true);
+  await fetch('/api/admin/services', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'mark-all-notifications-read',
+    }),
+  });
+}
+
+export async function fetchAdminBusinessSettings(
+  sessionToken: string | null,
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<BusinessSettingsData> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    syncLiveWhatsappConfig(previewSettingsStore);
+    return { ...previewSettingsStore };
+  }
+
+  return fetchWithCache<BusinessSettingsData>(
+    CACHE_ADMIN_SETTINGS,
+    async () => {
+      const headers = await buildAuthHeaders(sessionToken);
+      const response = await fetch('/api/admin/services?resource=settings', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers,
+      });
+
+      const data = await readApiJsonSafe<{
+        ok?: boolean;
+        settings?: RawSettingsRow;
+        error?: unknown;
+      }>(response);
+
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          extractApiErrorMessage(
+            data,
+            'Não foi possível carregar os horários do estúdio.',
+          ),
+        );
+      }
+
+      return mapSettings(data.settings);
+    },
+    { ttlMs: 30_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 export async function updateAdminBusinessSettings(
   sessionToken: string | null,
   settings: BusinessSettingsData,
 ): Promise<BusinessSettingsData> {
-  if (!supabase && !sessionToken) {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
     previewSettingsStore = { ...settings };
+    syncLiveWhatsappConfig(previewSettingsStore);
     return { ...previewSettingsStore };
   }
 
@@ -672,15 +3042,29 @@ export async function updateAdminBusinessSettings(
     }),
   });
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    settings?: RawSettingsRow;
-    error?: string;
-  };
-
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível salvar os horários do estúdio.');
+  if (response.status === 401) {
+    notifyAdminSessionExpired(
+      'Sessão administrativa expirada. Faça login novamente.',
+    );
   }
 
-  return mapSettings(data.settings);
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    settings?: RawSettingsRow;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok || !data.settings) {
+    throw new Error(
+      extractApiErrorMessage(
+        data,
+        'Não foi possível salvar os horários do estúdio.',
+      ),
+    );
+  }
+
+  const mapped = mapSettings(data.settings);
+  writeCachedValue(CACHE_ADMIN_SETTINGS, mapped);
+  invalidateSchedulingCaches();
+  return mapped;
 }

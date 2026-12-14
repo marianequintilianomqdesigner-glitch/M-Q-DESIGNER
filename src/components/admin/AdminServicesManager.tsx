@@ -9,16 +9,19 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   createAdminService,
   deleteAdminService,
   deleteAdminServiceMedia,
   fetchAdminCatalog,
+  peekCachedAdminCatalog,
   updateAdminService,
   uploadAdminServiceMedia,
 } from '../../services/catalogService';
 import {
-  filterServicesByCategory,
+  filterAdminServices,
   formatDuration,
   formatPriceBRL,
   OFFICIAL_CATEGORIES,
@@ -39,11 +42,20 @@ interface AdminServicesManagerProps {
 export function AdminServicesManager({
   sessionToken,
 }: AdminServicesManagerProps) {
-  const [categories, setCategories] = useState<ServiceCategoryItem[]>([
-    ...OFFICIAL_CATEGORIES,
-  ]);
-  const [services, setServices] = useState<CatalogServiceItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const initialCached = useMemo(
+    () => peekCachedAdminCatalog(sessionToken),
+    [sessionToken],
+  );
+
+  const [categories, setCategories] = useState<ServiceCategoryItem[]>(
+    () => initialCached?.categories ?? [...OFFICIAL_CATEGORIES],
+  );
+  const [services, setServices] = useState<CatalogServiceItem[]>(
+    () => initialCached?.services ?? [],
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -58,31 +70,38 @@ export function AdminServicesManager({
     readonly message: string;
   } | null>(null);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await fetchAdminCatalog(sessionToken);
-      setCategories(data.categories);
-      setServices(data.services);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar o catálogo administrativo.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionToken]);
+  useAutoDismiss(feedback, () => setFeedback(null));
+
+  const loadCatalog = useCallback(
+    async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
+      if (!options.silent) setLoading(true);
+      try {
+        const data = await fetchAdminCatalog(sessionToken, {
+          forceRefresh: options.forceRefresh,
+        });
+        setCategories(data.categories);
+        setServices(data.services);
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao carregar o catálogo administrativo.',
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [sessionToken],
+  );
 
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
+    void loadCatalog({ silent: Boolean(initialCached) });
+  }, [loadCatalog, initialCached]);
 
   const filteredServices = useMemo(
-    () => filterServicesByCategory(services, activeCategorySlug, searchQuery),
+    () => filterAdminServices(services, activeCategorySlug, searchQuery),
     [services, activeCategorySlug, searchQuery],
   );
 
@@ -90,26 +109,37 @@ export function AdminServicesManager({
     service: CatalogServiceItem,
     field: 'isPublished' | 'isFeatured',
   ) => {
-    const nextValue = !service[field];
-    setBusyRowId(service.id);
+    const targetId = service.id;
+    const previousValue = service[field];
+    const nextValue = !previousValue;
+    setBusyRowId(targetId);
     setFeedback(null);
 
-    // Atualização otimista instantânea na tabela
+    // Atualização otimista estritamente isolada ao service.id clicado
     setServices((prev) =>
       prev.map((item) =>
-        item.id === service.id ? { ...item, [field]: nextValue } : item,
+        item.id === targetId ? { ...item, [field]: nextValue } : item,
       ),
     );
 
     try {
-      await updateAdminService(sessionToken, service.id, {
+      const updated = await updateAdminService(sessionToken, targetId, {
         [field]: nextValue,
       });
-    } catch (err) {
-      // Rollback limpo caso o backend rejeite
+      const confirmedValue =
+        field === 'isFeatured'
+          ? Boolean(updated.is_featured)
+          : Boolean(updated.is_published);
       setServices((prev) =>
         prev.map((item) =>
-          item.id === service.id ? { ...item, [field]: !nextValue } : item,
+          item.id === targetId ? { ...item, [field]: confirmedValue } : item,
+        ),
+      );
+    } catch (err) {
+      // Rollback limpo apenas no serviço clicado caso o backend rejeite
+      setServices((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, [field]: previousValue } : item,
         ),
       );
       setFeedback({
@@ -120,7 +150,7 @@ export function AdminServicesManager({
             : 'Não foi possível atualizar o status do serviço.',
       });
     } finally {
-      setBusyRowId(null);
+      setBusyRowId((current) => (current === targetId ? null : current));
     }
   };
 
@@ -235,13 +265,17 @@ export function AdminServicesManager({
   return (
     <div
       data-testid="admin-services-manager"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 lg:p-6"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4 lg:gap-4 lg:p-5"
     >
       {/* Barra fixa superior: categorias, busca e criação rápida */}
-      <div className="mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-xl font-semibold text-mq-white">
+      <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
+        <div
+          className={`flex gap-2.5 ${
+            isDesktop ? 'items-center justify-between' : 'flex-col'
+          }`}
+        >
+          <div className="min-w-0">
+            <h1 className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
               Gestão de Serviços e Mídia
             </h1>
             <p className="text-xs text-mq-muted">
@@ -249,18 +283,22 @@ export function AdminServicesManager({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div
+            className={`flex shrink-0 items-center gap-2 ${
+              isDesktop ? 'justify-end' : 'justify-between'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
-                void loadCatalog();
+                void loadCatalog({ forceRefresh: true });
               }}
               disabled={loading}
               aria-label="Atualizar catálogo de serviços"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
             >
               <RefreshCw
-                size={15}
+                size={14}
                 className={loading ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
@@ -272,59 +310,77 @@ export function AdminServicesManager({
                 setEditingService(null);
                 setModalOpen(true);
               }}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0"
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap lg:h-10 lg:px-4 ${
+                isDesktop ? 'shrink-0' : 'flex-1'
+              }`}
             >
-              <Plus size={15} aria-hidden="true" />
+              <Plus size={14} aria-hidden="true" />
               <span>Novo serviço</span>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div
-            role="tablist"
-            aria-label="Filtrar serviços cadastrados por categoria"
-            className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeCategorySlug === 'todos'}
-              onClick={() => setActiveCategorySlug('todos')}
-              className={`inline-flex min-h-[38px] items-center rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                activeCategorySlug === 'todos'
-                  ? 'border-mq-gold bg-mq-gold text-mq-black'
-                  : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-              }`}
+        <div className="grid grid-cols-2 gap-2 border-t border-mq-border/70 pt-2.5 lg:flex lg:items-center lg:justify-between">
+          {isDesktop ? (
+            <div
+              role="tablist"
+              aria-label="Filtrar serviços cadastrados por categoria"
+              className="flex flex-wrap items-center gap-1.5"
             >
-              Todos ({services.length})
-            </button>
-            {categories.map((cat) => {
-              const slug = cat.slug.toLowerCase();
-              const selected = activeCategorySlug === slug;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => setActiveCategorySlug(slug)}
-                  className={`inline-flex min-h-[38px] items-center rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    selected
-                      ? 'border-mq-gold bg-mq-gold text-mq-black'
-                      : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-                  }`}
-                >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeCategorySlug === 'todos'}
+                onClick={() => setActiveCategorySlug('todos')}
+                className={`inline-flex h-8 items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeCategorySlug === 'todos'
+                    ? 'border-mq-gold bg-mq-gold text-mq-black'
+                    : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                Todos ({services.length})
+              </button>
+              {categories.map((cat) => {
+                const slug = cat.slug.toLowerCase();
+                const selected = activeCategorySlug === slug;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveCategorySlug(slug)}
+                    className={`inline-flex h-8 items-center rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'border-mq-gold bg-mq-gold text-mq-black'
+                        : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <select
+              aria-label="Filtrar serviços cadastrados por categoria"
+              value={activeCategorySlug}
+              onChange={(event) => setActiveCategorySlug(event.target.value)}
+              className="h-9 min-w-0 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-white focus:border-mq-gold focus:outline-none"
+            >
+              <option value="todos">Todos ({services.length})</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.slug.toLowerCase()}>
                   {cat.name}
-                </button>
-              );
-            })}
-          </div>
+                </option>
+              ))}
+            </select>
+          )}
 
-          <div className="relative w-full lg:w-64">
+          <div className="relative min-w-0 lg:w-64">
             <Search
-              size={15}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+              size={14}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-mq-muted"
               aria-hidden="true"
             />
             <input
@@ -333,7 +389,7 @@ export function AdminServicesManager({
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Buscar serviço..."
               aria-label="Buscar serviço pelo nome"
-              className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+              className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-2.5 pl-8 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
             />
           </div>
         </div>
@@ -341,7 +397,7 @@ export function AdminServicesManager({
         {feedback && (
           <div
             role="alert"
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${
               feedback.type === 'error'
                 ? 'border-red-400/50 bg-red-950/40 text-red-200'
                 : 'border-mq-gold/50 bg-mq-gold/10 text-mq-white'
@@ -349,31 +405,33 @@ export function AdminServicesManager({
           >
             {feedback.type === 'error' ? (
               <AlertCircle
-                size={15}
-                className="mt-0.5 shrink-0 text-red-300"
+                size={14}
+                className="shrink-0 text-red-300"
                 aria-hidden="true"
               />
             ) : (
               <CheckCircle2
-                size={15}
-                className="mt-0.5 shrink-0 text-mq-gold"
+                size={14}
+                className="shrink-0 text-mq-gold"
                 aria-hidden="true"
               />
             )}
-            <span>{feedback.message}</span>
+            <span className="truncate">{feedback.message}</span>
           </div>
         )}
       </div>
 
-      {/* Tabela modular (desktop) e lista compacta (mobile) com scroll interno isolado */}
+      {/* Área principal com rolagem interna isolada — tabela desktop e cards mobile */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal">
         <div className="mq-scroll-isolated min-h-0 flex-1">
           {loading ? (
-            <p className="py-12 text-center text-sm text-mq-muted">
-              Carregando catálogo de serviços...
-            </p>
+            <div className="flex h-full items-center justify-center">
+              <p className="text-sm text-mq-muted">
+                Carregando catálogo de serviços...
+              </p>
+            </div>
           ) : filteredServices.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
               <p className="text-sm font-medium text-mq-white">
                 Nenhum serviço encontrado nesta visualização.
               </p>
@@ -381,27 +439,25 @@ export function AdminServicesManager({
                 Clique em &ldquo;Novo serviço&rdquo; para cadastrar e publicar na vitrine.
               </p>
             </div>
-          ) : (
-            <>
-              {/* Desktop: Tabela compacta modular */}
-              <table className="hidden w-full border-collapse text-left text-xs lg:table">
-                <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
-                  <tr>
-                    <th className="px-4 py-3">Serviço</th>
-                    <th className="px-4 py-3">Preço</th>
-                    <th className="px-4 py-3">Duração / Buffer</th>
-                    <th className="px-4 py-3">Períodos</th>
-                    <th className="px-4 py-3 text-center">Publicar</th>
-                    <th className="px-4 py-3 text-center">Destacar</th>
-                    <th className="px-4 py-3 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-mq-border">
-                  {filteredServices.map((service) => {
-                    const cover = service.media.find(
-                      (item) => item.mediaType === 'image',
-                    );
-                    const isBusy = busyRowId === service.id;
+          ) : isDesktop ? (
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-mq-border bg-mq-black text-[11px] font-semibold text-mq-muted">
+                <tr>
+                  <th className="px-4 py-2.5">Serviço</th>
+                  <th className="px-4 py-2.5">Preço</th>
+                  <th className="px-4 py-2.5">Duração / Buffer</th>
+                  <th className="px-4 py-2.5">Períodos</th>
+                  <th className="px-4 py-2.5 text-center">Publicar</th>
+                  <th className="px-4 py-2.5 text-center">Destacar</th>
+                  <th className="px-4 py-2.5 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-mq-border">
+                {filteredServices.map((service) => {
+                  const cover = service.media.find(
+                    (item) => item.mediaType === 'image',
+                  );
+                  const isBusy = busyRowId === service.id;
 
                     return (
                       <tr
@@ -537,89 +593,96 @@ export function AdminServicesManager({
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
+              </tbody>
+            </table>
+          ) : (
+            <div className="divide-y divide-mq-border">
+              {filteredServices.map((service) => {
+                const isBusy = busyRowId === service.id;
+                return (
+                  <div
+                    key={service.id}
+                    className="flex flex-col justify-between gap-2 px-3.5 py-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] font-medium text-mq-gold">
+                          {service.categoryName} · {formatDuration(service.durationMinutes)} (+{service.bufferMinutes}m)
+                        </p>
+                        <h3 className="truncate text-sm font-semibold text-mq-white">
+                          {service.name}
+                        </h3>
+                      </div>
+                      <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
+                        {formatPriceBRL(service.price)}
+                      </span>
+                    </div>
 
-              {/* Mobile: Cartões compactos sem scroll horizontal */}
-              <div className="divide-y divide-mq-border lg:hidden">
-                {filteredServices.map((service) => {
-                  const isBusy = busyRowId === service.id;
-                  return (
-                    <div key={service.id} className="space-y-3 p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-[11px] font-medium text-mq-gold">
-                            {service.categoryName} ·{' '}
-                            {formatDuration(service.durationMinutes)} (+
-                            {service.bufferMinutes}m)
-                          </p>
-                          <h3 className="truncate text-sm font-semibold text-mq-white">
-                            {service.name}
-                          </h3>
-                        </div>
-                        <span className="font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                          {formatPriceBRL(service.price)}
-                        </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 text-xs">
+                        <label
+                          htmlFor={`mobile-publish-${service.id}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-mq-white/90"
+                        >
+                          <input
+                            id={`mobile-publish-${service.id}`}
+                            type="checkbox"
+                            checked={service.isPublished}
+                            disabled={isBusy}
+                            onChange={() => {
+                              void handleInstantToggle(service, 'isPublished');
+                            }}
+                            className="h-4 w-4 accent-[#D4AF55]"
+                          />
+                          <span>Publicado</span>
+                        </label>
+                        <label
+                          htmlFor={`mobile-feature-${service.id}`}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-mq-white/90"
+                        >
+                          <input
+                            id={`mobile-feature-${service.id}`}
+                            type="checkbox"
+                            checked={service.isFeatured}
+                            disabled={isBusy}
+                            onChange={() => {
+                              void handleInstantToggle(service, 'isFeatured');
+                            }}
+                            className="h-4 w-4 accent-[#D4AF55]"
+                          />
+                          <span>Destaque</span>
+                        </label>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="flex items-center gap-4 text-xs">
-                          <label className="inline-flex items-center gap-2 text-mq-white/90">
-                            <input
-                              type="checkbox"
-                              checked={service.isPublished}
-                              disabled={isBusy}
-                              onChange={() => {
-                                void handleInstantToggle(service, 'isPublished');
-                              }}
-                              className="h-4 w-4 accent-[#D4AF55]"
-                            />
-                            <span>Publicado</span>
-                          </label>
-                          <label className="inline-flex items-center gap-2 text-mq-white/90">
-                            <input
-                              type="checkbox"
-                              checked={service.isFeatured}
-                              disabled={isBusy}
-                              onChange={() => {
-                                void handleInstantToggle(service, 'isFeatured');
-                              }}
-                              className="h-4 w-4 accent-[#D4AF55]"
-                            />
-                            <span>Destaque</span>
-                          </label>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingService(service);
-                              setModalOpen(true);
-                            }}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-medium text-mq-white"
-                          >
-                            <Pencil size={13} aria-hidden="true" />
-                            <span>Editar</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              void handleDeleteService(service);
-                            }}
-                            aria-label={`Excluir ${service.name}`}
-                            className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
-                          >
-                            <Trash2 size={14} aria-hidden="true" />
-                          </button>
-                        </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingService(service);
+                            setModalOpen(true);
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-white"
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            void handleDeleteService(service);
+                          }}
+                          aria-label={`Excluir ${service.name}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>

@@ -1,216 +1,622 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  Calendar,
+  AlertTriangle,
+  CalendarClock,
+  CalendarDays,
   CalendarPlus,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  MessageCircle,
+  Moon,
   RefreshCw,
+  Send,
+  Star,
+  Sun,
+  Sunset,
+  X,
   XCircle,
 } from 'lucide-react';
+import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
-  cancelClientAppointment,
+  cancelClientAppointmentWithCheck,
   fetchClientAppointments,
+  fetchServiceAvailableSlots,
+  peekCachedClientAppointments,
+  rebookMissedDeadlineQueue,
+  requestClientSuspendedRenewal,
+  rescheduleClientAppointment,
+  SchedulingApiError,
 } from '../../services/appointmentsService';
-import { formatDuration, formatPriceBRL } from '../../utils/catalog';
+import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
+import {
+  whatsappService,
+  type WhatsappMessageResult,
+} from '../../services/whatsappService';
+import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
+import {
+  formatDuration,
+  formatPriceBRL,
+  SERVICE_PERIOD_LABELS,
+  type ServicePeriod,
+} from '../../utils/catalog';
 import {
   APPOINTMENT_STATUS_LABELS,
+  BOOKING_ORIGIN_LABELS,
+  buildUpcomingDates,
   canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
+  derivePeriodFromTime,
   formatDateBR,
   getLocalIsoDate,
   type AppointmentRecord,
   type AppointmentStatus,
+  type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
+import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
+import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
+  readonly clientName?: string;
+  readonly refreshKey: number;
   readonly onNewBooking: () => void;
-  readonly refreshKey?: number;
 }
 
-function statusStyleClass(status: AppointmentStatus): string {
+type ClientFilterTab = 'proximas' | 'historico' | 'todas';
+
+type SlotPickerMode =
+  | { readonly kind: 'reschedule'; readonly appointment: AppointmentRecord }
+  | {
+      readonly kind: 'queue';
+      readonly appointment: AppointmentRecord;
+      readonly deadlineNotice?: string;
+    };
+
+const PERIOD_TABS: readonly { readonly id: ServicePeriod; readonly label: string }[] = [
+  { id: 'morning', label: 'Manhã' },
+  { id: 'afternoon', label: 'Tarde' },
+  { id: 'night', label: 'Noite' },
+];
+
+function statusStyle(status: AppointmentStatus): string {
   switch (status) {
     case 'confirmed':
-      return 'text-emerald-300';
+    case 'in_progress':
+      return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
     case 'pending':
-      return 'text-mq-gold';
+      return 'border-mq-gold/50 bg-mq-gold/10 text-mq-gold';
     case 'completed':
-      return 'text-mq-white';
+      return 'border-mq-border bg-mq-black text-mq-white';
     case 'rescheduled':
-      return 'text-sky-300';
+      return 'border-sky-400/40 bg-sky-950/35 text-sky-300';
+    case 'suspended':
+      return 'border-amber-400/60 bg-amber-950/45 text-amber-200';
+    case 'missed_deadline':
+      return 'border-amber-400/50 bg-amber-950/40 text-amber-200';
     case 'cancelled':
     case 'cancelled_in_time':
-    case 'missed_deadline':
+    case 'cancelled_after_suspension':
+    case 'cancelled_by_admin':
     case 'no_show':
-      return 'text-red-300';
+    default:
+      return 'border-red-400/40 bg-red-950/35 text-red-300';
   }
 }
 
 export function ClientAppointmentsView({
+  clientName = 'Cliente',
+  refreshKey,
   onNewBooking,
-  refreshKey = 0,
 }: ClientAppointmentsViewProps) {
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
-  const [settings, setSettings] = useState<BusinessSettingsData>(
-    DEFAULT_BUSINESS_SETTINGS,
+  const { shellMode } = useAdaptiveDeviceShell();
+  const isDesktop = shellMode === 'desktop';
+  const initialCached = useMemo(() => peekCachedClientAppointments(), []);
+
+  const [appointments, setAppointments] = useState<AppointmentRecord[]>(
+    () => initialCached?.appointments ?? [],
   );
-  const [loading, setLoading] = useState<boolean>(true);
-  const [filterTab, setFilterTab] = useState<'upcoming' | 'history'>('upcoming');
+  const [settings, setSettings] = useState<BusinessSettingsData>(
+    () => initialCached?.settings ?? DEFAULT_BUSINESS_SETTINGS,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
+  const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
-    readonly type: 'error' | 'success';
+    readonly type: 'error' | 'success' | 'warning';
     readonly message: string;
   } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setFeedback(null);
-    try {
-      const res = await fetchClientAppointments();
-      setAppointments(res.appointments);
-      setSettings(res.settings);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar suas reservas.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  useAutoDismiss(feedback, () => setFeedback(null));
+
+  // Modal de WhatsApp Business para todos os fluxos de confirmação
+  const [whatsappModal, setWhatsappModal] = useState<{
+    readonly result: WhatsappMessageResult;
+    readonly bookingCode?: string;
+  } | null>(null);
+
+  // Modal de Solicitação de Renovação para agendamento suspenso por atraso
+  const [renewalModalApt, setRenewalModalApt] =
+    useState<AppointmentRecord | null>(null);
+  const [renewalJustification, setRenewalJustification] = useState<string>('');
+  const [renewalSubmitting, setRenewalSubmitting] = useState<boolean>(false);
+
+  // Avaliações pós-atendimento concluído
+  const [reviews, setReviews] = useState<ClientReviewRecord[]>([]);
+  const [reviewModalApt, setReviewModalApt] =
+    useState<AppointmentRecord | null>(null);
+
+  // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
+  const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
+  const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
+  const [pickerWeekIndex, setPickerWeekIndex] = useState<0 | 1>(0);
+  const [pickerDate, setPickerDate] = useState<string>(
+    () => upcomingDates[1]?.iso ?? getLocalIsoDate(),
+  );
+  const [pickerPeriod, setPickerPeriod] = useState<ServicePeriod>('morning');
+  const [pickerSlots, setPickerSlots] = useState<AvailableTimeSlot[]>([]);
+  const [pickerLoading, setPickerLoading] = useState<boolean>(false);
+  const [pickerSelectedSlot, setPickerSelectedSlot] =
+    useState<AvailableTimeSlot | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerSubmitting, setPickerSubmitting] = useState<boolean>(false);
+
+  const loadAppointments = useCallback(
+    async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
+      if (!options.silent) setLoading(true);
+      try {
+        const res = await fetchClientAppointments({
+          forceRefresh: options.forceRefresh,
+        });
+        setAppointments(res.appointments);
+        setSettings(res.settings);
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível carregar suas reservas.',
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadData();
-  }, [loadData, refreshKey]);
+    void loadAppointments({
+      silent: Boolean(initialCached) && refreshKey === 0,
+      forceRefresh: refreshKey > 0,
+    });
+    void fetchClientLoyaltyAndReviews()
+      .then((res) => setReviews(res.reviews))
+      .catch(() => undefined);
+  }, [loadAppointments, refreshKey, initialCached]);
 
-  const today = getLocalIsoDate();
+  // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
+  useSyncOverdueAppointments({
+    enabled: true,
+    onSynced: () => {
+      void loadAppointments({ forceRefresh: true, silent: true });
+    },
+  });
 
-  const { upcoming, history, totalUpcomingValue } = useMemo(() => {
-    const up: AppointmentRecord[] = [];
-    const hist: AppointmentRecord[] = [];
+  const loadPickerSlots = useCallback(
+    async (mode: SlotPickerMode, dateIso: string) => {
+      const apt = mode.appointment;
+      if (!apt.serviceId) {
+        setPickerSlots([]);
+        setPickerError(
+          'Este agendamento não possui serviço vinculado no catálogo.',
+        );
+        return;
+      }
+      setPickerLoading(true);
+      setPickerSelectedSlot(null);
+      setPickerError(null);
+      try {
+        const res = await fetchServiceAvailableSlots({
+          date: dateIso,
+          serviceId: apt.serviceId,
+          durationMinutes: apt.durationMinutes,
+          excludeAppointmentId: mode.kind === 'reschedule' ? apt.id : undefined,
+        });
+        setSettings(res.settings);
+        setPickerSlots(res.slots);
+        const firstAvailable = PERIOD_TABS.find((p) =>
+          res.slots.some((slot) => slot.period === p.id),
+        );
+        if (firstAvailable) {
+          setPickerPeriod((current) =>
+            res.slots.some((slot) => slot.period === current)
+              ? current
+              : firstAvailable.id,
+          );
+        }
+      } catch (err) {
+        setPickerError(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao consultar horários livres.',
+        );
+        setPickerSlots([]);
+      } finally {
+        setPickerLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (pickerMode) {
+      void loadPickerSlots(pickerMode, pickerDate);
+    }
+  }, [pickerMode, pickerDate, loadPickerSlots]);
+
+  const openSlotPicker = (mode: SlotPickerMode) => {
+    const defaultDate = upcomingDates[1]?.iso ?? getLocalIsoDate();
+    setPickerDate(defaultDate);
+    setPickerSelectedSlot(null);
+    setPickerError(null);
+    setPickerMode(mode);
+  };
+
+  const todayIso = getLocalIsoDate();
+
+  const summary = useMemo(() => {
+    let upcomingCount = 0;
+    let totalUpcomingPrice = 0;
+    let totalHistoryCount = 0;
+    let missedDeadlineCount = 0;
+    let suspendedCount = 0;
 
     for (const item of appointments) {
-      const isUpcomingActive =
-        (item.status === 'pending' || item.status === 'confirmed') &&
-        item.scheduledDate >= today;
-      if (isUpcomingActive) {
-        up.push(item);
+      if (item.status === 'suspended') {
+        suspendedCount += 1;
+        upcomingCount += 1;
+      } else if (item.status === 'missed_deadline') {
+        missedDeadlineCount += 1;
+        upcomingCount += 1;
+      } else if (
+        (item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
+        item.scheduledDate >= todayIso
+      ) {
+        upcomingCount += 1;
+        totalUpcomingPrice += item.price;
       } else {
-        hist.push(item);
+        totalHistoryCount += 1;
       }
     }
 
-    up.sort((a, b) =>
-      `${a.scheduledDate} ${a.startTime}`.localeCompare(
-        `${b.scheduledDate} ${b.startTime}`,
-      ),
-    );
+    return {
+      upcomingCount,
+      totalUpcomingPrice,
+      totalHistoryCount,
+      missedDeadlineCount,
+      suspendedCount,
+    };
+  }, [appointments, todayIso]);
 
-    const total = up.reduce((sum, item) => sum + item.price, 0);
-    return { upcoming: up, history: hist, totalUpcomingValue: total };
-  }, [appointments, today]);
+  const filteredAppointments = useMemo(() => {
+    return appointments.filter((item) => {
+      const isActiveUpcoming =
+        item.status === 'suspended' ||
+        item.status === 'missed_deadline' ||
+        ((item.status === 'pending' ||
+          item.status === 'confirmed' ||
+          item.status === 'in_progress') &&
+          item.scheduledDate >= todayIso);
+      if (filterTab === 'proximas') return isActiveUpcoming;
+      if (filterTab === 'historico') return !isActiveUpcoming;
+      return true;
+    });
+  }, [appointments, filterTab, todayIso]);
 
-  const visibleList = filterTab === 'upcoming' ? upcoming : history;
+  const pickerWeekDates = useMemo(
+    () => upcomingDates.slice(pickerWeekIndex * 7, pickerWeekIndex * 7 + 7),
+    [upcomingDates, pickerWeekIndex],
+  );
 
+  const pickerSlotsByPeriod = useMemo(() => {
+    const grouped: Record<ServicePeriod, AvailableTimeSlot[]> = {
+      morning: [],
+      afternoon: [],
+      night: [],
+    };
+    for (const slot of pickerSlots) {
+      grouped[slot.period].push(slot);
+    }
+    return grouped;
+  }, [pickerSlots]);
+
+  // FLUXO 2 (Cancelamento no Prazo) ou transição automática para FLUXO 4 (Perda de Prazo -> Fila)
   const handleCancel = async (appointment: AppointmentRecord) => {
     setBusyId(appointment.id);
     setFeedback(null);
     try {
-      const updated = await cancelClientAppointment(
+      const result = await cancelClientAppointmentWithCheck(
         appointment.id,
         'Cancelado pela cliente pelo aplicativo',
       );
+
       setAppointments((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
+        prev.map((row) =>
+          row.id === appointment.id ? result.appointment : row,
+        ),
       );
-      setFeedback({
-        type: 'success',
-        message: `Reserva de "${appointment.serviceName}" cancelada com sucesso.`,
-      });
+
+      if (result.outcome === 'cancelled_in_time') {
+        // FLUXO 2: Cancelamento no prazo + botão WhatsApp Business
+        const wa = whatsappService.buildCancelInTime({
+          clientName,
+          serviceName: result.appointment.serviceName,
+          scheduledDate: result.appointment.scheduledDate,
+          period:
+            result.appointment.period ??
+            derivePeriodFromTime(result.appointment.startTime),
+          startTime: result.appointment.startTime,
+          bookingCode: result.appointment.bookingCode,
+          reason: result.appointment.cancellationReason,
+          studioPhone: settings.phoneWhatsapp,
+        });
+        setFeedback({
+          type: 'success',
+          message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo.`,
+        });
+        setWhatsappModal({
+          result: wa,
+          bookingCode: result.appointment.bookingCode,
+        });
+      } else {
+        // FLUXO 4: Banco registrou perda de prazo (missed_deadline) e libera entrada na Fila
+        setFeedback({
+          type: 'warning',
+          message: result.message,
+        });
+        openSlotPicker({
+          kind: 'queue',
+          appointment: result.appointment,
+          deadlineNotice: result.message,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
         message:
           err instanceof Error
             ? err.message
-            : 'Não foi possível cancelar esta reserva.',
+            : 'Não foi possível cancelar a reserva.',
       });
     } finally {
       setBusyId(null);
     }
   };
 
+  // Confirmação do Modal (Fluxo 3: Reagendamento no Prazo OU Fluxo 4: Fila de Prazo Perdido)
+  const handleConfirmSlotPicker = async () => {
+    if (!pickerMode || !pickerSelectedSlot) return;
+    setPickerSubmitting(true);
+    setPickerError(null);
+
+    try {
+      if (pickerMode.kind === 'reschedule') {
+        const res = await rescheduleClientAppointment({
+          appointmentId: pickerMode.appointment.id,
+          serviceId: pickerMode.appointment.serviceId,
+          scheduledDate: pickerDate,
+          startTime: pickerSelectedSlot.startTime,
+          notes: pickerMode.appointment.notes,
+        });
+
+        setAppointments((prev) => [
+          res.appointment,
+          ...prev.map((row) =>
+            row.id === res.previousAppointment.id ? res.previousAppointment : row,
+          ),
+        ]);
+
+        const wa = whatsappService.buildReschedule({
+          clientName,
+          serviceName: res.appointment.serviceName,
+          oldDate: pickerMode.appointment.scheduledDate,
+          oldPeriod:
+            pickerMode.appointment.period ??
+            derivePeriodFromTime(pickerMode.appointment.startTime),
+          oldStartTime: pickerMode.appointment.startTime,
+          oldBookingCode: pickerMode.appointment.bookingCode,
+          newDate: res.appointment.scheduledDate,
+          newPeriod: res.appointment.period ?? pickerSelectedSlot.period,
+          newStartTime: res.appointment.startTime,
+          newEndTime: res.appointment.endTime,
+          newBookingCode: res.appointment.bookingCode,
+          price: res.appointment.price,
+          studioPhone: settings.phoneWhatsapp,
+        });
+
+        setPickerMode(null);
+        setFeedback({
+          type: 'success',
+          message: `Reserva reagendada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
+        });
+        setWhatsappModal({
+          result: wa,
+          bookingCode: res.appointment.bookingCode,
+        });
+      } else {
+        const res = await rebookMissedDeadlineQueue({
+          previousAppointmentId: pickerMode.appointment.id,
+          serviceId: pickerMode.appointment.serviceId,
+          scheduledDate: pickerDate,
+          startTime: pickerSelectedSlot.startTime,
+          notes: pickerMode.appointment.notes,
+        });
+
+        setAppointments((prev) => [
+          res.appointment,
+          ...prev.map((row) =>
+            row.id === res.previousAppointment.id ? res.previousAppointment : row,
+          ),
+        ]);
+
+        const wa = whatsappService.buildMissedDeadlineRebook({
+          clientName,
+          serviceName: res.appointment.serviceName,
+          lostDate: pickerMode.appointment.scheduledDate,
+          lostPeriod:
+            pickerMode.appointment.period ??
+            derivePeriodFromTime(pickerMode.appointment.startTime),
+          lostStartTime: pickerMode.appointment.startTime,
+          lostBookingCode: pickerMode.appointment.bookingCode,
+          newDate: res.appointment.scheduledDate,
+          newPeriod: res.appointment.period ?? pickerSelectedSlot.period,
+          newStartTime: res.appointment.startTime,
+          newEndTime: res.appointment.endTime,
+          newBookingCode: res.appointment.bookingCode,
+          price: res.appointment.price,
+          studioPhone: settings.phoneWhatsapp,
+        });
+
+        setPickerMode(null);
+        setFeedback({
+          type: 'success',
+          message: `Nova marcação pela fila confirmada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
+        });
+        setWhatsappModal({
+          result: wa,
+          bookingCode: res.appointment.bookingCode,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível concluir a remarcação.';
+      setPickerError(msg);
+      if (
+        err instanceof SchedulingApiError &&
+        (err.code === 'slot_taken' || err.code === 'blocked')
+      ) {
+        void loadPickerSlots(pickerMode, pickerDate);
+      }
+    } finally {
+      setPickerSubmitting(false);
+    }
+  };
+
+  const handleSubmitRenewalRequest = async () => {
+    if (!renewalModalApt) return;
+    setRenewalSubmitting(true);
+    setFeedback(null);
+    try {
+      const createdReq = await requestClientSuspendedRenewal(
+        renewalModalApt.id,
+        renewalJustification.trim(),
+      );
+
+      setAppointments((prev) =>
+        prev.map((row) =>
+          row.id === renewalModalApt.id
+            ? { ...row, renewalRequest: createdReq }
+            : row,
+        ),
+      );
+
+      const wa = whatsappService.buildSuspendedRenewalRequest({
+        clientName,
+        serviceName: renewalModalApt.serviceName,
+        scheduledDate: renewalModalApt.scheduledDate,
+        startTime: renewalModalApt.startTime,
+        bookingCode: renewalModalApt.bookingCode,
+        justification: renewalJustification.trim(),
+        lateToleranceMinutes: settings.lateToleranceMinutes,
+        studioPhone: settings.phoneWhatsapp,
+      });
+
+      const bookingCode = renewalModalApt.bookingCode;
+      setRenewalModalApt(null);
+      setRenewalJustification('');
+      setFeedback({
+        type: 'success',
+        message:
+          'Solicitação de renovação enviada ao estúdio! Você também pode avisar diretamente pelo WhatsApp.',
+      });
+      setWhatsappModal({
+        result: wa,
+        bookingCode,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível enviar a solicitação de renovação.',
+      });
+    } finally {
+      setRenewalSubmitting(false);
+    }
+  };
+
   return (
-    <section
+    <div
       data-testid="client-appointments-view"
-      aria-label="Minhas Reservas e Agendamentos"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-mq-black text-mq-white"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4 lg:p-5"
     >
-      {/* Cabeçalho fixo com resumo transparente e filtro Próximos / Histórico */}
-      <div className="shrink-0 border-b border-mq-border bg-mq-black px-4 py-3.5 lg:px-6">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="font-display text-xl font-semibold text-mq-white">
-              Minhas Reservas
+      {/* Cabeçalho compacto com resumo + filtros sem overflow */}
+      <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+              Meus Agendamentos e Reservas
             </h1>
-            <p className="text-xs text-mq-muted tabular-nums">
-              {upcoming.length}{' '}
-              {upcoming.length === 1 ? 'reserva ativa' : 'reservas ativas'}
-              {upcoming.length > 0
-                ? ` · Total previsto ${formatPriceBRL(totalUpcomingValue)}`
-                : ''}
+            <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
+              Ativos: {summary.upcomingCount} · Previsto:{' '}
+              <span className="font-semibold text-mq-gold">
+                {formatPriceBRL(summary.totalUpcomingPrice)}
+              </span>
+              {summary.suspendedCount > 0 && (
+                <>
+                  {' '}
+                  ·{' '}
+                  <span className="font-semibold text-amber-300">
+                    Suspensos: {summary.suspendedCount}
+                  </span>
+                </>
+              )}
+              {summary.missedDeadlineCount > 0 && (
+                <>
+                  {' '}
+                  ·{' '}
+                  <span className="font-semibold text-amber-300">
+                    Fila: {summary.missedDeadlineCount}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="tablist"
-              aria-label="Filtrar reservas"
-              className="flex items-center gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filterTab === 'upcoming'}
-                onClick={() => setFilterTab('upcoming')}
-                className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  filterTab === 'upcoming'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                Próximos ({upcoming.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filterTab === 'history'}
-                onClick={() => setFilterTab('history')}
-                className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  filterTab === 'history'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                Histórico ({history.length})
-              </button>
-            </div>
-
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
-                void loadData();
+                void loadAppointments({ forceRefresh: true });
               }}
               disabled={loading}
-              aria-label="Atualizar minhas reservas"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+              aria-label="Atualizar reservas"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
             >
               <RefreshCw
-                size={15}
+                size={14}
                 className={loading ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
@@ -219,159 +625,853 @@ export function ClientAppointmentsView({
             <button
               type="button"
               onClick={onNewBooking}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 lg:h-10 lg:px-4"
             >
               <CalendarPlus size={14} aria-hidden="true" />
-              <span>Novo agendamento</span>
+              <span className="hidden sm:inline">Novo agendamento</span>
+              <span className="sm:hidden">Agendar</span>
             </button>
           </div>
         </div>
 
-        {feedback && (
-          <div className="mx-auto mt-3 w-full max-w-5xl">
-            <div
-              role="alert"
-              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-                feedback.type === 'error'
-                  ? 'border-red-400/50 bg-red-950/40 text-red-200'
-                  : 'border-mq-gold/50 bg-mq-gold/10 text-mq-white'
+        <div
+          role="tablist"
+          aria-label="Filtrar minhas reservas"
+          className="grid grid-cols-3 gap-1.5 sm:inline-flex"
+        >
+          {(
+            [
+              { id: 'proximas', label: `Próximas (${summary.upcomingCount})` },
+              {
+                id: 'historico',
+                label: `Histórico (${summary.totalHistoryCount})`,
+              },
+              { id: 'todas', label: `Todas (${appointments.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={filterTab === tab.id}
+              onClick={() => setFilterTab(tab.id)}
+              className={`inline-flex h-9 items-center justify-center rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
+                filterTab === tab.id
+                  ? 'border-mq-gold bg-mq-gold text-mq-black'
+                  : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
               }`}
             >
-              {feedback.type === 'error' ? (
-                <AlertCircle
-                  size={15}
-                  className="mt-0.5 shrink-0 text-red-300"
-                  aria-hidden="true"
-                />
-              ) : (
-                <CheckCircle2
-                  size={15}
-                  className="mt-0.5 shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-              )}
-              <span>{feedback.message}</span>
-            </div>
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {feedback && (
+          <div
+            role="alert"
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+              feedback.type === 'error'
+                ? 'border-red-400/50 bg-red-950/40 text-red-200'
+                : feedback.type === 'warning'
+                  ? 'border-amber-400/50 bg-amber-950/40 text-amber-100'
+                  : 'border-mq-gold/50 bg-mq-gold/10 text-mq-white'
+            }`}
+          >
+            {feedback.type === 'error' ? (
+              <AlertCircle
+                size={14}
+                className="shrink-0 text-red-300"
+                aria-hidden="true"
+              />
+            ) : feedback.type === 'warning' ? (
+              <AlertTriangle
+                size={14}
+                className="shrink-0 text-amber-300"
+                aria-hidden="true"
+              />
+            ) : (
+              <CheckCircle2
+                size={14}
+                className="shrink-0 text-mq-gold"
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate">{feedback.message}</span>
           </div>
         )}
       </div>
 
-      {/* Lista com scroll interno isolado */}
-      <div className="mq-scroll-isolated min-h-0 flex-1 px-4 py-4 lg:px-6 lg:py-5">
-        <div className="mx-auto w-full max-w-5xl space-y-3">
+      {/* Lista de agendamentos com rolagem interna isolada */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
+        <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
           {loading ? (
-            <p className="py-12 text-center text-sm text-mq-muted">
-              Carregando suas reservas...
-            </p>
-          ) : visibleList.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-12 text-center">
-              <Calendar
-                size={24}
-                className="text-mq-gold/80"
-                aria-hidden="true"
-              />
-              <p className="mt-3 font-display text-lg font-semibold text-mq-white">
-                {filterTab === 'upcoming'
-                  ? 'Você ainda não possui reservas futuras'
-                  : 'Nenhum atendimento registrado no histórico'}
+            <div className="flex h-full min-h-[160px] items-center justify-center">
+              <p className="text-center text-sm text-mq-muted">
+                Carregando suas reservas...
               </p>
-              <p className="mt-1 max-w-sm text-xs text-mq-muted">
-                Escolha um serviço na vitrine para reservar seu próximo horário
-                com preço transparente.
+            </div>
+          ) : filteredAppointments.length === 0 ? (
+            <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 text-center">
+              <p className="font-display text-lg font-semibold text-mq-white">
+                Nenhuma reserva encontrada nesta aba.
+              </p>
+              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-mq-muted">
+                Escolha um serviço e reserve o horário ideal na agenda do estúdio.
               </p>
               <button
                 type="button"
                 onClick={onNewBooking}
-                className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
               >
                 <CalendarPlus size={15} aria-hidden="true" />
                 <span>Agendar atendimento</span>
               </button>
             </div>
           ) : (
-            visibleList.map((appointment) => {
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {filteredAppointments.map((item) => {
               const cancelCheck = canClientCancelAppointment(
-                appointment,
+                item,
                 settings.cancellationLimitHours,
               );
-              const isBusy = busyId === appointment.id;
+              const isActive =
+                item.status === 'pending' || item.status === 'confirmed';
+              const isSuspended = item.status === 'suspended';
+              const isMissedDeadline = item.status === 'missed_deadline';
+              const isBusy = busyId === item.id;
+              const periodLabel =
+                SERVICE_PERIOD_LABELS[
+                  item.period ?? derivePeriodFromTime(item.startTime)
+                ];
 
               return (
                 <article
-                  key={appointment.id}
-                  data-testid="client-appointment-card"
-                  className="rounded-xl border border-mq-border bg-mq-charcoal p-4 transition-colors hover:border-mq-gold/45 sm:p-5"
+                  key={item.id}
+                  data-testid={`client-appointment-${item.id}`}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4 transition-colors hover:border-mq-gold/45"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span
-                          className={`font-semibold ${statusStyleClass(appointment.status)}`}
-                        >
-                          {APPOINTMENT_STATUS_LABELS[appointment.status]}
-                        </span>
-                        <span aria-hidden="true" className="text-mq-muted">
-                          ·
-                        </span>
-                        <span className="font-mono text-mq-white tabular-nums">
-                          {formatDateBR(appointment.scheduledDate)}
-                        </span>
-                        <span aria-hidden="true" className="text-mq-muted">
-                          ·
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-mq-muted tabular-nums">
-                          <Clock size={12} aria-hidden="true" />
-                          {appointment.startTime} – {appointment.endTime} (
-                          {formatDuration(appointment.durationMinutes)})
-                        </span>
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h2 className="truncate font-display text-base font-semibold text-mq-white">
+                            {item.serviceName}
+                          </h2>
+                          {item.bookingOrigin && item.bookingOrigin !== 'standard' && (
+                            <span className="rounded border border-mq-gold/40 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold">
+                              {BOOKING_ORIGIN_LABELS[item.bookingOrigin]}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs text-mq-muted tabular-nums">
+                          <span>{formatDateBR(item.scheduledDate)}</span>
+                          <span>·</span>
+                          <span>{periodLabel}</span>
+                          <span>·</span>
+                          <span className="text-mq-white">
+                            {item.startTime}–{item.endTime}
+                          </span>
+                        </p>
+                        {item.bookingCode && (
+                          <p className="mt-0.5 font-mono text-[11px] text-mq-gold/85 tabular-nums">
+                            Código: {item.bookingCode}
+                          </p>
+                        )}
                       </div>
 
-                      <h2 className="mt-1.5 font-display text-lg font-semibold text-mq-white">
-                        {appointment.serviceName}
-                      </h2>
-
-                      {appointment.notes && (
-                        <p className="mt-1 text-xs text-mq-muted">
-                          Observação: {appointment.notes}
-                        </p>
-                      )}
-                      {appointment.cancellationReason && (
-                        <p className="mt-1 text-xs text-red-300/90">
-                          Motivo: {appointment.cancellationReason}
-                        </p>
-                      )}
+                      <span
+                        className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyle(item.status)}`}
+                      >
+                        {APPOINTMENT_STATUS_LABELS[item.status]}
+                      </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 border-t border-mq-border pt-3 sm:flex-col sm:items-end sm:border-t-0 sm:pt-0">
-                      <span className="font-mono text-lg font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                        {formatPriceBRL(appointment.price)}
+                    <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-mq-muted tabular-nums">
+                        <Clock size={12} aria-hidden="true" />
+                        {formatDuration(item.durationMinutes)}
                       </span>
+                      <span className="font-mono text-sm font-bold text-mq-gold tabular-nums">
+                        {formatPriceBRL(item.price)}
+                      </span>
+                    </div>
 
-                      {(appointment.status === 'pending' ||
-                        appointment.status === 'confirmed') && (
+                    {(() => {
+                      const deferredDue =
+                        item.paymentDueDate ??
+                        (import.meta.env.DEV
+                          ? getPreviewDeferredDueDatesByAppointment().get(item.id)
+                              ?.dueDate ?? null
+                          : null);
+                      const badge = formatDeferredPaymentBadge(deferredDue);
+                      return badge ? (
+                        <div
+                          data-testid={`client-deferred-badge-${item.id}`}
+                          className="flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-950/35 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200"
+                        >
+                          <Clock size={12} className="shrink-0 text-amber-300" aria-hidden="true" />
+                          <span>{badge}</span>
+                        </div>
+                      ) : null;
+                    })()}
+
+                    {item.notes && (
+                      <p className="text-xs leading-relaxed text-mq-muted">
+                        Obs.: {item.notes}
+                      </p>
+                    )}
+
+                    {item.cancellationReason && (
+                      <p className="text-[11px] leading-relaxed text-red-200/85">
+                        Registro: {item.cancellationReason}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Ações dinâmicas conforme o prazo e status */}
+                  {isActive && (
+                    <div className="space-y-2 border-t border-mq-border pt-3">
+                      {!cancelCheck.allowed && (
+                        <p className="flex items-start gap-1.5 rounded-lg border border-amber-400/35 bg-amber-950/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                          <AlertTriangle
+                            size={13}
+                            className="mt-0.5 shrink-0 text-amber-300"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Prazo regulamentar de {settings.cancellationLimitHours}h
+                            encerrado. Ao cancelar agora, o horário entra como perda
+                            de prazo com acesso imediato à fila de remarcação.
+                          </span>
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {cancelCheck.allowed && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`reschedule-btn-${item.id}`}
+                            onClick={() =>
+                              openSlotPicker({
+                                kind: 'reschedule',
+                                appointment: item,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
+                          >
+                            <CalendarClock size={14} aria-hidden="true" />
+                            <span>Reagendar</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          disabled={isBusy || !cancelCheck.allowed}
-                          title={cancelCheck.reason}
+                          disabled={isBusy}
+                          data-testid={`cancel-btn-${item.id}`}
                           onClick={() => {
-                            void handleCancel(appointment);
+                            void handleCancel(item);
                           }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-400/40 bg-mq-black px-3 text-xs font-medium text-red-300 transition-colors hover:bg-red-950/60 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                          className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                            cancelCheck.allowed
+                              ? 'border-red-400/45 bg-mq-black text-red-300 hover:border-red-400 hover:bg-red-950/40'
+                              : 'border-amber-400/55 bg-amber-950/35 text-amber-200 hover:border-amber-300 hover:bg-amber-950/60'
+                          }`}
                         >
-                          <XCircle size={13} aria-hidden="true" />
+                          <XCircle size={14} aria-hidden="true" />
                           <span>
-                            {isBusy ? 'Cancelando...' : 'Cancelar reserva'}
+                            {isBusy
+                              ? 'Processando...'
+                              : cancelCheck.allowed
+                                ? 'Cancelar reserva'
+                                : 'Cancelar (fora do prazo)'}
                           </span>
                         </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {isSuspended && (
+                    <div
+                      data-testid={`suspended-banner-${item.id}`}
+                      className="space-y-2.5 border-t border-amber-400/45 pt-3"
+                    >
+                      <div className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-100">
+                        <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+                          <AlertTriangle
+                            size={14}
+                            className="shrink-0 text-amber-300"
+                            aria-hidden="true"
+                          />
+                          <span>Agendamento Suspenso por Atraso</span>
+                        </p>
+                        {item.renewalRequest?.status === 'require_new_booking' ? (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            O estúdio solicitou que você faça um novo agendamento em
+                            outro horário disponível. Ao confirmar o novo horário, esta
+                            reserva suspensa será encerrada automaticamente.
+                            {item.renewalRequest.adminNote
+                              ? ` Observação: ${item.renewalRequest.adminNote}`
+                              : ''}
+                          </p>
+                        ) : item.renewalRequest?.status === 'pending' ? (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            Solicitação de renovação enviada — aguardando retorno do
+                            estúdio. Você também pode avisar no WhatsApp ou realizar um
+                            novo agendamento se preferir.
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            A tolerância de{' '}
+                            <strong className="text-mq-gold">
+                              {settings.lateToleranceMinutes} minutos
+                            </strong>{' '}
+                            foi excedida. Solicite a renovação deste atendimento ou faça
+                            um novo agendamento.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {item.renewalRequest?.status === 'require_new_booking' ? (
+                          <button
+                            type="button"
+                            data-testid={`suspended-new-booking-btn-${item.id}`}
+                            onClick={onNewBooking}
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                          >
+                            <CalendarPlus size={14} aria-hidden="true" />
+                            <span>Fazer Novo Agendamento</span>
+                          </button>
+                        ) : item.renewalRequest?.status === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const wa =
+                                  whatsappService.buildSuspendedRenewalRequest({
+                                    clientName,
+                                    serviceName: item.serviceName,
+                                    scheduledDate: item.scheduledDate,
+                                    startTime: item.startTime,
+                                    bookingCode: item.bookingCode,
+                                    justification:
+                                      item.renewalRequest?.justification,
+                                    lateToleranceMinutes:
+                                      settings.lateToleranceMinutes,
+                                    studioPhone: settings.phoneWhatsapp,
+                                  });
+                                setWhatsappModal({
+                                  result: wa,
+                                  bookingCode: item.bookingCode,
+                                });
+                              }}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              <MessageCircle size={14} aria-hidden="true" />
+                              <span>Avisar no WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onNewBooking}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                            >
+                              <CalendarPlus size={14} aria-hidden="true" />
+                              <span>Fazer Novo Agendamento</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={onNewBooking}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                            >
+                              <CalendarPlus size={14} aria-hidden="true" />
+                              <span>Fazer Novo Agendamento</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`request-renewal-btn-${item.id}`}
+                              onClick={() => {
+                                setRenewalJustification('');
+                                setRenewalModalApt(item);
+                              }}
+                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                            >
+                              <Send size={13} aria-hidden="true" />
+                              <span>Solicitar Renovação do Agendamento</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isMissedDeadline && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/35 pt-3">
+                      <span className="text-[11px] font-medium text-amber-200">
+                        Prazo encerrado · Solicitação de novo agendamento liberada
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Novo agendamento</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`queue-rebook-btn-${item.id}`}
+                          onClick={() =>
+                            openSlotPicker({
+                              kind: 'queue',
+                              appointment: item,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarClock size={14} aria-hidden="true" />
+                          <span>Escolher nova data na fila</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {item.status === 'completed' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-gold/30 pt-3">
+                      <span className="text-[11px] text-mq-muted">
+                        Atendimento concluído · Carimbo fidelidade contabilizado
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`appointments-rate-btn-${item.id}`}
+                        onClick={() => setReviewModalApt(item)}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                      >
+                        <Star
+                          size={14}
+                          className={
+                            reviews.some((r) => r.appointmentId === item.id)
+                              ? 'fill-mq-gold'
+                              : ''
+                          }
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {reviews.some((r) => r.appointmentId === item.id)
+                            ? `Avaliado (${reviews.find((r) => r.appointmentId === item.id)?.rating}/5)`
+                            : 'Avaliar atendimento'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {(item.status === 'cancelled' ||
+                    item.status === 'cancelled_in_time' ||
+                    item.status === 'cancelled_by_admin' ||
+                    item.status === 'cancelled_after_suspension' ||
+                    item.status === 'no_show' ||
+                    item.status === 'rescheduled') && (
+                    <div
+                      data-testid={`client-status-actions-${item.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border pt-3"
+                    >
+                      <span className="text-[11px] text-mq-muted">
+                        Status atualizado pelo estúdio · Nova marcação liberada
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid={`request-new-booking-btn-${item.id}`}
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Solicitar Novo Agendamento</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </article>
               );
-            })
+            })}
+            </div>
           )}
         </div>
       </div>
-    </section>
+
+      {/* Modal de Reagendamento no Prazo (Fluxo 3) / Nova Reserva pela Fila (Fluxo 4) */}
+      {pickerMode && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            pickerMode.kind === 'reschedule'
+              ? 'Reagendar atendimento no prazo'
+              : 'Perda de prazo e nova reserva na fila'
+          }
+          data-testid={`slot-picker-modal-${pickerMode.kind}`}
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !pickerSubmitting) {
+              setPickerMode(null);
+            }
+          }}
+        >
+          <div
+            className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-3xl' : 'max-w-lg'
+            }`}
+          >
+            <header className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                  {pickerMode.kind === 'reschedule'
+                    ? 'Reagendamento no prazo'
+                    : 'Perda de prazo · Fila de reagendamento'}
+                </p>
+                <h2 className="mt-0.5 truncate font-display text-lg font-semibold text-mq-white">
+                  {pickerMode.appointment.serviceName}
+                </h2>
+                <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                  Horário anterior: {formatDateBR(pickerMode.appointment.scheduledDate)} às{' '}
+                  {pickerMode.appointment.startTime}
+                  {pickerMode.appointment.bookingCode
+                    ? ` · ${pickerMode.appointment.bookingCode}`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pickerSubmitting}
+                onClick={() => setPickerMode(null)}
+                aria-label="Fechar modal"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 p-4">
+              {pickerMode.kind === 'queue' && (
+                <div className="rounded-lg border border-amber-400/45 bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
+                  <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    Prazo regulamentar encerrado ({settings.cancellationLimitHours}h)
+                  </p>
+                  <p className="mt-1">
+                    {pickerMode.deadlineNotice ??
+                      'O horário anterior foi registrado como perda de prazo. Selecione abaixo uma nova data e horário livres para formalizar sua nova marcação pela fila.'}
+                  </p>
+                </div>
+              )}
+
+              {pickerError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                >
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{pickerError}</span>
+                </div>
+              )}
+
+              {/* Data */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-mq-white">
+                    <CalendarDays size={14} className="text-mq-gold" aria-hidden="true" />
+                    Escolha a nova data
+                  </span>
+                  <input
+                    type="date"
+                    aria-label="Nova data"
+                    min={getLocalIsoDate()}
+                    value={pickerDate}
+                    onChange={(event) => {
+                      if (event.target.value) setPickerDate(event.target.value);
+                    }}
+                    className="h-9 rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pickerWeekIndex === 0}
+                    onClick={() => setPickerWeekIndex(0)}
+                    aria-label="Semana anterior"
+                    className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" />
+                  </button>
+                  <div className="grid flex-1 grid-cols-7 gap-1">
+                    {pickerWeekDates.map((d) => (
+                      <button
+                        key={d.iso}
+                        type="button"
+                        onClick={() => setPickerDate(d.iso)}
+                        className={`flex h-11 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
+                          d.iso === pickerDate
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                        }`}
+                      >
+                        <span className="text-[9px] font-semibold uppercase">
+                          {d.weekday.slice(0, 3)}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold tabular-nums">
+                          {d.dayLabel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pickerWeekIndex === 1}
+                    onClick={() => setPickerWeekIndex(1)}
+                    aria-label="Próxima semana"
+                    className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Turnos */}
+              <div className="grid grid-cols-3 gap-2">
+                {PERIOD_TABS.map((p) => {
+                  const count = pickerSlotsByPeriod[p.id].length;
+                  const active = pickerPeriod === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPickerPeriod(p.id)}
+                      className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                          : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
+                      }`}
+                    >
+                      {p.id === 'morning' && <Sun size={13} aria-hidden="true" />}
+                      {p.id === 'afternoon' && <Sunset size={13} aria-hidden="true" />}
+                      {p.id === 'night' && <Moon size={13} aria-hidden="true" />}
+                      <span>{p.label}</span>
+                      <span className="font-mono text-[10px] opacity-80">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Slots livres */}
+              <div>
+                {pickerLoading ? (
+                  <p className="py-6 text-center text-xs text-mq-muted">
+                    Buscando horários disponíveis...
+                  </p>
+                ) : pickerSlotsByPeriod[pickerPeriod].length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-mq-border bg-mq-black/50 py-6 text-center text-xs text-mq-muted">
+                    Nenhum horário livre neste turno em {formatDateBR(pickerDate)}.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {pickerSlotsByPeriod[pickerPeriod].map((slot) => {
+                      const selected =
+                        pickerSelectedSlot?.startTime === slot.startTime;
+                      return (
+                        <button
+                          key={`${slot.period}-${slot.startTime}`}
+                          type="button"
+                          data-testid={`picker-slot-${slot.startTime}`}
+                          onClick={() => setPickerSelectedSlot(slot)}
+                          className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg border px-2 font-mono transition-colors tabular-nums ${
+                            selected
+                              ? 'border-mq-gold bg-mq-gold text-mq-black'
+                              : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60'
+                          }`}
+                        >
+                          <span className="text-xs font-bold">{slot.startTime}</span>
+                          <span className="text-[10px] opacity-80">
+                            até {slot.endTime}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
+              <button
+                type="button"
+                disabled={pickerSubmitting}
+                onClick={() => setPickerMode(null)}
+                className="inline-flex min-h-[42px] items-center rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!pickerSelectedSlot || pickerSubmitting}
+                data-testid="confirm-slot-picker-btn"
+                onClick={() => {
+                  void handleConfirmSlotPicker();
+                }}
+                className="inline-flex min-h-[42px] items-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
+              >
+                {pickerSubmitting
+                  ? 'Confirmando...'
+                  : pickerMode.kind === 'reschedule'
+                    ? 'Confirmar reagendamento'
+                    : 'Confirmar nova marcação na fila'}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Solicitação de Renovação de Agendamento Suspenso */}
+      {renewalModalApt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Solicitar renovação de agendamento suspenso"
+          data-testid="renewal-request-modal"
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'p-6' : 'p-3'
+          }`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !renewalSubmitting) {
+              setRenewalModalApt(null);
+            }
+          }}
+        >
+          <div
+            className={`flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-xl' : 'max-w-md'
+            }`}
+          >
+            <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">
+                  Agendamento Suspenso por Atraso
+                </p>
+                <h2 className="mt-0.5 truncate font-display text-lg font-semibold text-mq-white">
+                  Solicitar Renovação
+                </h2>
+                <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                  {renewalModalApt.serviceName} ·{' '}
+                  {formatDateBR(renewalModalApt.scheduledDate)} às{' '}
+                  {renewalModalApt.startTime}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                onClick={() => setRenewalModalApt(null)}
+                aria-label="Fechar modal de renovação"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-4">
+              <p className="text-xs leading-relaxed text-mq-muted">
+                Explique brevemente o ocorrido (opcional). A equipe avaliará a
+                possibilidade de reagendar ainda hoje ou liberar um novo agendamento.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="renewal-justification-input"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Justificativa do atraso (opcional)
+                </label>
+                <textarea
+                  id="renewal-justification-input"
+                  rows={3}
+                  maxLength={300}
+                  value={renewalJustification}
+                  onChange={(event) => setRenewalJustification(event.target.value)}
+                  placeholder="Ex.: Trânsito intenso na avenida, chego em 10 minutos..."
+                  className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <footer className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                onClick={() => setRenewalModalApt(null)}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={renewalSubmitting}
+                data-testid="confirm-renewal-request-btn"
+                onClick={() => {
+                  void handleSubmitRenewalRequest();
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <Send size={13} aria-hidden="true" />
+                <span>
+                  {renewalSubmitting ? 'Enviando...' : 'Enviar solicitação'}
+                </span>
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação com Botão WhatsApp Business (Fluxos 2, 3, 4 e Renovação) */}
+      {whatsappModal && (
+        <WhatsappConfirmationModal
+          result={whatsappModal.result}
+          bookingCode={whatsappModal.bookingCode}
+          instagramTarget="studio"
+          onClose={() => setWhatsappModal(null)}
+        />
+      )}
+
+      {/* Modal de Avaliação Pós-Atendimento (1 a 5 estrelas + depoimento opcional) */}
+      <PostAppointmentReviewModal
+        key={reviewModalApt?.id ?? 'closed'}
+        open={Boolean(reviewModalApt)}
+        appointment={
+          reviewModalApt
+            ? {
+                id: reviewModalApt.id,
+                serviceName: reviewModalApt.serviceName,
+                scheduledDate: reviewModalApt.scheduledDate,
+              }
+            : null
+        }
+        existingReview={
+          reviewModalApt
+            ? reviews.find((r) => r.appointmentId === reviewModalApt.id) ?? null
+            : null
+        }
+        onSubmitted={(savedReview) => {
+          setReviews((prev) => [
+            savedReview,
+            ...prev.filter((r) => r.appointmentId !== savedReview.appointmentId),
+          ]);
+        }}
+        onClose={() => setReviewModalApt(null)}
+      />
+    </div>
   );
 }

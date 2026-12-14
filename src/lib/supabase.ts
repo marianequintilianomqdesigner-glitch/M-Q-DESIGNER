@@ -68,7 +68,51 @@ function buildClient(url: string, anonKey: string): TypedSupabaseClient {
   });
 }
 
-let resolvedPublicConfig: PublicSupabaseConfig | null = readBuildTimeConfig();
+const PUBLIC_CONFIG_CACHE_KEY = 'mq_public_sb_cfg_v1';
+
+function readCachedSessionConfig(): PublicSupabaseConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PUBLIC_CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      supabaseUrl?: string;
+      supabaseAnonKey?: string;
+    };
+    const runtimeEnv = parseAppEnv({
+      VITE_SUPABASE_URL: parsed.supabaseUrl,
+      VITE_SUPABASE_ANON_KEY: parsed.supabaseAnonKey,
+    });
+    if (
+      isSupabaseConfigured(runtimeEnv) &&
+      runtimeEnv.supabaseUrl &&
+      runtimeEnv.supabaseAnonKey
+    ) {
+      return {
+        supabaseUrl: runtimeEnv.supabaseUrl,
+        supabaseAnonKey: runtimeEnv.supabaseAnonKey,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSessionConfig(config: PublicSupabaseConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(
+      PUBLIC_CONFIG_CACHE_KEY,
+      JSON.stringify(config),
+    );
+  } catch {
+    // Ignora storage bloqueado
+  }
+}
+
+let resolvedPublicConfig: PublicSupabaseConfig | null =
+  readBuildTimeConfig() ?? readCachedSessionConfig();
 let configFetchPromise: Promise<PublicSupabaseConfig | null> | null = null;
 
 // Evita instanciar o cliente persistente na carga inicial quando a página é um
@@ -139,6 +183,7 @@ async function resolvePublicSupabaseConfig(): Promise<PublicSupabaseConfig | nul
         supabaseUrl: runtimeEnv.supabaseUrl,
         supabaseAnonKey: runtimeEnv.supabaseAnonKey,
       };
+      writeCachedSessionConfig(resolvedPublicConfig);
       return resolvedPublicConfig;
     } catch {
       return null;

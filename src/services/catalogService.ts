@@ -2,7 +2,6 @@ import { PREVIEW_CATEGORIES, PREVIEW_SERVICES } from '../data/previewCatalog';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
-  supabase,
 } from '../lib/supabase';
 import {
   isSafeMediaUrl,
@@ -13,7 +12,46 @@ import {
   type ServiceDraftInput,
   type ServiceMediaItem,
 } from '../utils/catalog';
+import {
+  ensureAuthenticatedSupabaseSession,
+  normalizePayload,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
 import type { PreparedMediaPayload } from '../utils/imageCompression';
+import {
+  buildAuthenticatedHeaders,
+  notifyIfAdminUnauthorized,
+} from '../utils/adminAuthHeaders';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import {
+  fetchWithCache,
+  invalidateQueryCache,
+  peekCachedValue,
+} from '../utils/queryCache';
+
+const PUBLIC_CATALOG_CACHE_KEY = 'catalog:public';
+const ADMIN_CATALOG_CACHE_KEY = 'catalog:admin';
+
+export interface PublicCatalogPayload {
+  readonly categories: ServiceCategoryItem[];
+  readonly services: CatalogServiceItem[];
+  readonly source: 'supabase' | 'preview';
+}
+
+export interface AdminCatalogPayload {
+  readonly categories: ServiceCategoryItem[];
+  readonly services: CatalogServiceItem[];
+}
+
+export function peekCachedPublicCatalog(): PublicCatalogPayload | undefined {
+  return peekCachedValue<PublicCatalogPayload>(PUBLIC_CATALOG_CACHE_KEY);
+}
+
+export function peekCachedAdminCatalog(
+  _sessionToken?: string | null,
+): AdminCatalogPayload | undefined {
+  return peekCachedValue<AdminCatalogPayload>(ADMIN_CATALOG_CACHE_KEY);
+}
 
 interface RawCategoryRow {
   readonly id: string;
@@ -115,12 +153,11 @@ function hydrateCatalog(
  * Quando o ambiente de preview não possui credenciais Supabase conectadas,
  * entrega o catálogo demonstrativo oficial para validação completa da experiência.
  */
-export async function fetchPublicCatalog(): Promise<{
-  readonly categories: ServiceCategoryItem[];
-  readonly services: CatalogServiceItem[];
-  readonly source: 'supabase' | 'preview';
-}> {
-  if (!supabase) {
+export async function fetchPublicCatalog(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<PublicCatalogPayload> {
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!client) {
     return {
       categories: [...PREVIEW_CATEGORIES],
       services: [...PREVIEW_SERVICES],
@@ -128,118 +165,126 @@ export async function fetchPublicCatalog(): Promise<{
     };
   }
 
-  try {
-    const [categoriesRes, servicesRes, mediaRes] = await Promise.all([
-      supabase
-        .from('service_categories')
-        .select('id, name, slug, sort_order, is_active')
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true }),
-      supabase
-        .from('services')
-        .select(
-          'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured',
-        )
-        .eq('is_published', true)
-        .order('is_featured', { ascending: false })
-        .order('name', { ascending: true }),
-      supabase
-        .from('service_media')
-        .select('id, service_id, media_url, media_type, sort_order')
-        .order('sort_order', { ascending: true }),
-    ]);
+  return fetchWithCache<PublicCatalogPayload>(
+    PUBLIC_CATALOG_CACHE_KEY,
+    async () => {
+      try {
+        const [categoriesRes, servicesRes, mediaRes] = await Promise.all([
+          client
+            .from('service_categories')
+            .select('id, name, slug, sort_order, is_active')
+            .eq('is_active', true)
+            .order('sort_order', { ascending: true })
+            .limit(50),
+          client
+            .from('services')
+            .select(
+              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured',
+            )
+            .eq('is_published', true)
+            .order('is_featured', { ascending: false })
+            .order('name', { ascending: true })
+            .limit(150),
+          client
+            .from('service_media')
+            .select('id, service_id, media_url, media_type, sort_order')
+            .order('sort_order', { ascending: true })
+            .limit(400),
+        ]);
 
-    if (categoriesRes.error || servicesRes.error || mediaRes.error) {
-      return {
-        categories: [...OFFICIAL_CATEGORIES],
-        services: [],
-        source: 'supabase',
-      };
-    }
+        if (categoriesRes.error || servicesRes.error || mediaRes.error) {
+          return {
+            categories: [...OFFICIAL_CATEGORIES],
+            services: [],
+            source: 'supabase',
+          };
+        }
 
-    const hydrated = hydrateCatalog(
-      (categoriesRes.data ?? []) as RawCategoryRow[],
-      (servicesRes.data ?? []) as RawServiceRow[],
-      (mediaRes.data ?? []) as RawMediaRow[],
-    );
+        const hydrated = hydrateCatalog(
+          (categoriesRes.data ?? []) as RawCategoryRow[],
+          (servicesRes.data ?? []) as RawServiceRow[],
+          (mediaRes.data ?? []) as RawMediaRow[],
+        );
 
-    return {
-      ...hydrated,
-      source: 'supabase',
-    };
-  } catch {
-    return {
-      categories: [...OFFICIAL_CATEGORIES],
-      services: [],
-      source: 'supabase',
-    };
-  }
+        return {
+          ...hydrated,
+          source: 'supabase',
+        };
+      } catch {
+        return {
+          categories: [...OFFICIAL_CATEGORIES],
+          services: [],
+          source: 'supabase',
+        };
+      }
+    },
+    { ttlMs: 45_000, forceRefresh: options.forceRefresh },
+  );
 }
 
 async function resolveAdminHeaders(
   sessionToken: string | null,
+  json = false,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-    return headers;
-  }
-  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
-  if (client) {
-    const { data } = await client.auth.getSession();
-    let accessToken = data.session?.access_token ?? null;
-    const expiresAt = data.session?.expires_at ?? 0;
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (accessToken && expiresAt > 0 && expiresAt - nowSec < 60) {
-      const refreshed = await client.auth.refreshSession().catch(() => null);
-      if (refreshed?.data.session?.access_token) {
-        accessToken = refreshed.data.session.access_token;
-      }
-    }
-    if (accessToken) {
-      headers.Authorization = `Bearer ${accessToken}`;
-    }
-  }
-  return headers;
+  return buildAuthenticatedHeaders(sessionToken, json);
 }
 
 let previewAdminServicesStore: CatalogServiceItem[] = [...PREVIEW_SERVICES];
 
-export async function fetchAdminCatalog(sessionToken: string | null): Promise<{
-  readonly categories: ServiceCategoryItem[];
-  readonly services: CatalogServiceItem[];
-}> {
-  if (!supabase && !sessionToken) {
+async function isCatalogPreviewOnly(
+  sessionToken: string | null,
+): Promise<boolean> {
+  if (!import.meta.env.DEV || sessionToken) {
+    return false;
+  }
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  return !client;
+}
+
+export async function fetchAdminCatalog(
+  sessionToken: string | null,
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<AdminCatalogPayload> {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     return {
       categories: [...PREVIEW_CATEGORIES],
       services: [...previewAdminServicesStore],
     };
   }
 
-  const response = await fetch('/api/admin/services', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers: await resolveAdminHeaders(sessionToken),
-  });
+  return fetchWithCache<AdminCatalogPayload>(
+    ADMIN_CATALOG_CACHE_KEY,
+    async () => {
+      const response = await fetch('/api/admin/services', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: await resolveAdminHeaders(sessionToken),
+      });
+      notifyIfAdminUnauthorized(response);
 
-  const data = (await response.json()) as {
-    ok?: boolean;
-    categories?: RawCategoryRow[];
-    services?: RawServiceRow[];
-    media?: RawMediaRow[];
-    error?: string;
-  };
+      const data = await readApiJsonSafe<{
+        ok?: boolean;
+        categories?: RawCategoryRow[];
+        services?: RawServiceRow[];
+        media?: RawMediaRow[];
+        error?: unknown;
+      }>(response);
 
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível carregar o catálogo.');
-  }
+      if (!response.ok || !data?.ok) {
+        throw new Error(
+          translateSupabaseError(
+            extractApiErrorMessage(data, 'Não foi possível carregar o catálogo.'),
+          ),
+        );
+      }
 
-  return hydrateCatalog(
-    data.categories ?? [],
-    data.services ?? [],
-    data.media ?? [],
+      return hydrateCatalog(
+        data.categories ?? [],
+        data.services ?? [],
+        data.media ?? [],
+      );
+    },
+    { ttlMs: 20_000, forceRefresh: options.forceRefresh },
   );
 }
 
@@ -247,7 +292,7 @@ export async function createAdminService(
   sessionToken: string | null,
   draft: ServiceDraftInput,
 ): Promise<RawServiceRow> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     const cat = PREVIEW_CATEGORIES.find((c) => c.id === draft.categoryId);
     const id = `preview-svc-${Date.now()}`;
     previewAdminServicesStore = [
@@ -282,29 +327,42 @@ export async function createAdminService(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const response = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      ...(await resolveAdminHeaders(sessionToken)),
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      action: 'create-service',
-      ...draft,
-    }),
+    headers: await resolveAdminHeaders(sessionToken, true),
+    body: JSON.stringify(
+      normalizePayload({
+        action: 'create-service',
+        ...draft,
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     service?: RawServiceRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.service) {
-    throw new Error(data.error ?? 'Não foi possível criar o serviço.');
+  if (!response.ok || !data?.ok || !data.service) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível criar o serviço.'),
+      ),
+    );
   }
 
+  invalidateQueryCache('catalog:');
   return data.service;
 }
 
@@ -313,7 +371,7 @@ export async function updateAdminService(
   serviceId: string,
   patch: Partial<ServiceDraftInput>,
 ): Promise<RawServiceRow> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     let found: CatalogServiceItem | null = null;
     previewAdminServicesStore = previewAdminServicesStore.map((item) => {
       if (item.id !== serviceId) return item;
@@ -344,29 +402,42 @@ export async function updateAdminService(
     };
   }
 
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
     credentials: 'same-origin',
-    headers: {
-      ...(await resolveAdminHeaders(sessionToken)),
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      id: serviceId,
-      ...patch,
-    }),
+    headers: await resolveAdminHeaders(sessionToken, true),
+    body: JSON.stringify(
+      normalizePayload({
+        id: serviceId,
+        ...patch,
+      }),
+    ),
   });
+  notifyIfAdminUnauthorized(response);
 
-  const data = (await response.json()) as {
+  const data = await readApiJsonSafe<{
     ok?: boolean;
     service?: RawServiceRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(response);
 
-  if (!response.ok || !data.ok || !data.service) {
-    throw new Error(data.error ?? 'Não foi possível atualizar o serviço.');
+  if (!response.ok || !data?.ok || !data.service) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível atualizar o serviço.'),
+      ),
+    );
   }
 
+  invalidateQueryCache('catalog:');
   return data.service;
 }
 
@@ -374,11 +445,19 @@ export async function deleteAdminService(
   sessionToken: string | null,
   serviceId: string,
 ): Promise<void> {
-  if (!supabase && !sessionToken) {
+  if (await isCatalogPreviewOnly(sessionToken)) {
     previewAdminServicesStore = previewAdminServicesStore.filter(
       (item) => item.id !== serviceId,
     );
     return;
+  }
+
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
   }
 
   const response = await fetch(
@@ -389,11 +468,19 @@ export async function deleteAdminService(
       headers: await resolveAdminHeaders(sessionToken),
     },
   );
+  notifyIfAdminUnauthorized(response);
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível remover o serviço.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível remover o serviço.'),
+      ),
+    );
   }
+  invalidateQueryCache('catalog:');
 }
 
 export async function uploadAdminServiceMedia(
@@ -401,15 +488,20 @@ export async function uploadAdminServiceMedia(
   serviceId: string,
   prepared: PreparedMediaPayload,
 ): Promise<ServiceMediaItem> {
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   // Imagens comprimidas (< 500KB) passam pelo endpoint com validação de magic bytes no servidor
   if (prepared.mediaType === 'image' && prepared.base64) {
     const response = await fetch('/api/admin/services', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {
-        ...(await resolveAdminHeaders(sessionToken)),
-        'Content-Type': 'application/json',
-      },
+      headers: await resolveAdminHeaders(sessionToken, true),
       body: JSON.stringify({
         action: 'upload-media',
         serviceId,
@@ -418,17 +510,23 @@ export async function uploadAdminServiceMedia(
         dataBase64: prepared.base64,
       }),
     });
+    notifyIfAdminUnauthorized(response);
 
-    const data = (await response.json()) as {
+    const data = await readApiJsonSafe<{
       ok?: boolean;
       media?: RawMediaRow;
-      error?: string;
-    };
+      error?: unknown;
+    }>(response);
 
-    if (!response.ok || !data.ok || !data.media) {
-      throw new Error(data.error ?? 'Falha ao enviar a imagem ao Storage.');
+    if (!response.ok || !data?.ok || !data.media) {
+      throw new Error(
+        translateSupabaseError(
+          extractApiErrorMessage(data, 'Falha ao enviar a imagem ao Storage.'),
+        ),
+      );
     }
 
+    invalidateQueryCache('catalog:');
     return {
       id: data.media.id,
       serviceId: data.media.service_id ?? serviceId,
@@ -442,10 +540,7 @@ export async function uploadAdminServiceMedia(
   const signedRes = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      ...(await resolveAdminHeaders(sessionToken)),
-      'Content-Type': 'application/json',
-    },
+    headers: await resolveAdminHeaders(sessionToken, true),
     body: JSON.stringify({
       action: 'create-signed-upload',
       serviceId,
@@ -454,19 +549,25 @@ export async function uploadAdminServiceMedia(
       fileSizeBytes: prepared.finalBytes,
     }),
   });
+  notifyIfAdminUnauthorized(signedRes);
 
-  const signedData = (await signedRes.json()) as {
+  const signedData = await readApiJsonSafe<{
     ok?: boolean;
     bucket?: string;
     path?: string;
     signedUrl?: string;
     mediaType?: 'image' | 'video';
-    error?: string;
-  };
+    error?: unknown;
+  }>(signedRes);
 
-  if (!signedRes.ok || !signedData.ok || !signedData.signedUrl || !signedData.path) {
+  if (!signedRes.ok || !signedData?.ok || !signedData.signedUrl || !signedData.path) {
     throw new Error(
-      signedData.error ?? 'Não foi possível preparar o envio do vídeo.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          signedData,
+          'Não foi possível preparar o envio do vídeo.',
+        ),
+      ),
     );
   }
 
@@ -486,10 +587,7 @@ export async function uploadAdminServiceMedia(
   const registerRes = await fetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      ...(await resolveAdminHeaders(sessionToken)),
-      'Content-Type': 'application/json',
-    },
+    headers: await resolveAdminHeaders(sessionToken, true),
     body: JSON.stringify({
       action: 'register-media',
       serviceId,
@@ -498,19 +596,26 @@ export async function uploadAdminServiceMedia(
       mediaType: signedData.mediaType ?? 'video',
     }),
   });
+  notifyIfAdminUnauthorized(registerRes);
 
-  const registerData = (await registerRes.json()) as {
+  const registerData = await readApiJsonSafe<{
     ok?: boolean;
     media?: RawMediaRow;
-    error?: string;
-  };
+    error?: unknown;
+  }>(registerRes);
 
-  if (!registerRes.ok || !registerData.ok || !registerData.media) {
+  if (!registerRes.ok || !registerData?.ok || !registerData.media) {
     throw new Error(
-      registerData.error ?? 'Falha ao vincular o vídeo ao serviço.',
+      translateSupabaseError(
+        extractApiErrorMessage(
+          registerData,
+          'Falha ao vincular o vídeo ao serviço.',
+        ),
+      ),
     );
   }
 
+  invalidateQueryCache('catalog:');
   return {
     id: registerData.media.id,
     serviceId: registerData.media.service_id ?? serviceId,
@@ -524,6 +629,14 @@ export async function deleteAdminServiceMedia(
   sessionToken: string | null,
   mediaId: string,
 ): Promise<void> {
+  const sessionCheck = await ensureAuthenticatedSupabaseSession({
+    requireAdminSession: true,
+    adminSessionToken: sessionToken,
+  });
+  if (!sessionCheck.ok) {
+    throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
+  }
+
   const response = await fetch(
     `/api/admin/services?mediaId=${encodeURIComponent(mediaId)}`,
     {
@@ -532,9 +645,17 @@ export async function deleteAdminServiceMedia(
       headers: await resolveAdminHeaders(sessionToken),
     },
   );
+  notifyIfAdminUnauthorized(response);
 
-  const data = (await response.json()) as { ok?: boolean; error?: string };
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error ?? 'Não foi possível remover a mídia.');
+  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
+    response,
+  );
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      translateSupabaseError(
+        extractApiErrorMessage(data, 'Não foi possível remover a mídia.'),
+      ),
+    );
   }
+  invalidateQueryCache('catalog:');
 }

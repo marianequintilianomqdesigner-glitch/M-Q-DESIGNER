@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBookingIntentFromService,
+  filterAdminServices,
   filterServicesByCategory,
   formatDuration,
   formatPriceBRL,
@@ -92,6 +93,17 @@ test('filterServicesByCategory filtra em memória e ordena destaques primeiro', 
 
   const all = filterServicesByCategory(SAMPLE_SERVICES, 'todos');
   assert.equal(all.length, 3);
+});
+
+test('filterAdminServices mantém ordem determinística quando isFeatured muda em um serviço', () => {
+  const before = filterAdminServices(SAMPLE_SERVICES, 'manicure').map((s) => s.id);
+  const toggled = SAMPLE_SERVICES.map((s) =>
+    s.id === '1' ? { ...s, isFeatured: !s.isFeatured } : s,
+  );
+  const after = filterAdminServices(toggled, 'manicure').map((s) => s.id);
+  assert.deepEqual(after, before);
+  assert.equal(toggled.find((s) => s.id === '1')?.isFeatured, true);
+  assert.equal(toggled.find((s) => s.id === '2')?.isFeatured, true);
 });
 
 test('validateServiceDraft rejeita campos inválidos e aceita cadastro consistente', () => {

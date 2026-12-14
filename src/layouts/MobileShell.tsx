@@ -1,24 +1,34 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  Archive,
+  BarChart3,
+  Bell,
   CalendarCheck,
   CalendarClock,
   CalendarPlus,
+  ContactRound,
   Home,
+  LayoutDashboard,
   LogIn,
   LogOut,
+  Mail,
   Menu,
+  Package,
   Scissors,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   User,
   Users,
+  Wallet,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
+import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { UserRole } from '../types/database';
 import type { AppNavId, NavIconKey, NavSlot } from '../types/layout';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
@@ -39,20 +49,30 @@ interface MobileShellProps {
   readonly slots: readonly NavSlot[];
   readonly activeSlotId: AppNavId;
   readonly onSelectSlot: (slotId: AppNavId) => void;
+  readonly onOpenNotificationDetail?: (notificationId: string) => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
   readonly user: AuthenticatedUserSummary | null;
+  readonly adminSessionToken?: string | null;
   readonly children: ReactNode;
 }
 
 export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   home: Home,
+  'layout-dashboard': LayoutDashboard,
   sparkles: Sparkles,
   'calendar-plus': CalendarPlus,
   'calendar-check': CalendarCheck,
   'calendar-clock': CalendarClock,
+  contact: ContactRound,
+  wallet: Wallet,
+  'bar-chart': BarChart3,
+  package: Package,
   scissors: Scissors,
   sliders: SlidersHorizontal,
+  mail: Mail,
+  bell: Bell,
+  archive: Archive,
   users: Users,
   user: User,
   shield: ShieldCheck,
@@ -62,12 +82,19 @@ export function MobileShell({
   slots,
   activeSlotId,
   onSelectSlot,
+  onOpenNotificationDetail,
   onOpenAuth,
   onSignOut,
   user,
+  adminSessionToken = null,
   children,
 }: MobileShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const unreadNotifications = useUnreadNotificationsCount(
+    user,
+    adminSessionToken,
+  );
+  const unreadClientMessages = useUnreadClientMessagesCount(user);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -140,7 +167,13 @@ export function MobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <NotificationsButton />
+          <NotificationsButton
+            user={user}
+            adminSessionToken={adminSessionToken}
+            onOpenAgenda={staff ? () => onSelectSlot('admin-agenda') : undefined}
+            onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
+            onOpenNotificationDetail={onOpenNotificationDetail}
+          />
 
           {user ? (
             <button
@@ -217,29 +250,51 @@ export function MobileShell({
 
             <nav
               aria-label="Menu principal"
-              className="flex flex-1 flex-col gap-1.5 p-4"
+              className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-3"
             >
               {slots.map((slot) => {
                 const Icon = NAV_ICON_MAP[slot.icon];
                 const isActive = slot.id === activeSlotId;
+                const badgeCount =
+                  slot.id === 'notificacoes'
+                    ? unreadNotifications
+                    : slot.id === 'mensagens'
+                      ? unreadClientMessages
+                      : 0;
+                const showUnreadBadge = badgeCount > 0;
                 return (
                   <button
                     key={slot.id}
                     type="button"
+                    data-testid={`mobile-drawer-nav-${slot.id}`}
                     onClick={() => handleSelectFromDrawer(slot.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg border px-3.5 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                    className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-3 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                       isActive
                         ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                         : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
                     }`}
                   >
-                    <Icon
-                      size={18}
-                      strokeWidth={isActive ? 2.1 : 1.75}
-                      aria-hidden="true"
-                    />
-                    <span>{slot.label}</span>
+                    <span className="flex min-w-0 items-center gap-3">
+                      <Icon
+                        size={17}
+                        strokeWidth={isActive ? 2.1 : 1.75}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{slot.label}</span>
+                    </span>
+                    {showUnreadBadge && (
+                      <span
+                        data-testid={
+                          slot.id === 'mensagens'
+                            ? 'mobile-drawer-messages-badge'
+                            : 'mobile-drawer-notifications-badge'
+                        }
+                        className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
+                      >
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   CheckCircle2,
@@ -50,6 +51,8 @@ export function AdminInviteRedemption({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activated, setActivated] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useAutoDismiss(errorMessage, () => setErrorMessage(null), 6000);
 
   useEffect(() => {
     let active = true;

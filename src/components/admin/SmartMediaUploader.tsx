@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
+import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   CheckCircle2,
@@ -43,6 +44,8 @@ export function SmartMediaUploader({
     readonly type: 'success' | 'error';
     readonly text: string;
   } | null>(null);
+
+  useAutoDismiss(statusNote, () => setStatusNote(null));
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);

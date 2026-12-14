@@ -7,10 +7,12 @@ import {
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { LogIn } from 'lucide-react';
+import { Clock, LogIn } from 'lucide-react';
+import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
+import { PreRegistrationCompleteScreen } from './components/auth/PreRegistrationCompleteScreen';
 import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
@@ -18,13 +20,16 @@ import {
 import { BrandEntrySplash } from './components/brand/BrandEntrySplash';
 import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
+import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
-import { useBreakpoint } from './hooks/useBreakpoint';
+import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
+import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from './layouts/MobileShell';
+import { ADMIN_SESSION_EXPIRED_EVENT } from './lib/safeSupabaseCall';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
@@ -51,6 +56,11 @@ import {
 } from './utils/authCallback';
 import { isStaffRole } from './utils/scheduling';
 import { shouldShowEntrySplash } from './utils/entryAnimation';
+import {
+  isArchivesPathname,
+  isNotificationsPathname,
+  parseNotificationIdFromPath,
+} from './utils/archivesNotifications';
 
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
@@ -94,10 +104,28 @@ function resolveInitialAuthCallback(): ParsedAuthCallback | null {
   return null;
 }
 
+function isClientModulePathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return (
+    pathname === '/arquivos' ||
+    pathname === '/notificacoes' ||
+    /^\/notificacoes\/[^/]+$/i.test(pathname)
+  );
+}
+
 function isNonRootPathname(): boolean {
   if (typeof window === 'undefined') return false;
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
-  return pathname !== '/' && pathname !== '/index.html';
+  if (pathname === '/' || pathname === '/index.html') return false;
+  if (isClientModulePathname()) return false;
+  return true;
+}
+
+function isPreRegistrationPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return pathname === '/concluir-cadastro';
 }
 
 function resolveInitialGuestAuthView(): 'login' | 'signup' | null {
@@ -130,13 +158,13 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
       id: 'preview-owner-id',
       role: param,
       fullName:
-        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora M&Q',
+        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora MQ',
       email:
         param === 'owner'
           ? 'mariane@mqdesigner.com'
           : 'admin@mqdesigner.com',
       cpf: '12345678909',
-      phone: '69999990000',
+      phone: '69993626777',
     };
   }
   if (param === 'client') {
@@ -153,11 +181,16 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
 }
 
 export default function App() {
-  const viewport = useBreakpoint();
+  const deviceShell = useAdaptiveDeviceShell();
+
+  // Rota pública dedicada para conclusão de pré-cadastro via link único `/concluir-cadastro?token=...`
+  const [isPreRegistrationRoute, setIsPreRegistrationRoute] = useState<boolean>(
+    () => isPreRegistrationPathname(),
+  );
 
   // Tela dedicada para links vindos de e-mail (redefinição, confirmação, troca de e-mail, acesso mágico, convite)
   const [authCallback, setAuthCallback] = useState<ParsedAuthCallback | null>(
-    () => resolveInitialAuthCallback(),
+    () => (isPreRegistrationPathname() ? null : resolveInitialAuthCallback()),
   );
 
   // Verifica no servidor se o pathname atual corresponde à rota administrativa oculta
@@ -166,7 +199,7 @@ export default function App() {
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() =>
-    authCallback || !isNonRootPathname()
+    isPreRegistrationPathname() || authCallback || !isNonRootPathname()
       ? { state: 'public' }
       : { state: 'checking' },
   );
@@ -175,7 +208,9 @@ export default function App() {
 
   // Tela de abertura animada com a logo e carregamento exibida em toda carga da rota principal
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || authCallback) return false;
+    if (typeof window === 'undefined' || authCallback || isPreRegistrationPathname()) {
+      return false;
+    }
     return shouldShowEntrySplash({
       pathname: window.location.pathname,
       search: window.location.search,
@@ -204,8 +239,26 @@ export default function App() {
     if (typeof window === 'undefined') {
       return getDefaultSlotForRole(initialRole);
     }
+    if (isNotificationsPathname(window.location.pathname)) {
+      return 'notificacoes';
+    }
+    if (isArchivesPathname(window.location.pathname)) {
+      return 'arquivos';
+    }
     return resolveSlotForRole(window.location.hash, initialRole);
   });
+
+  const [activeNotificationId, setActiveNotificationId] = useState<string | null>(
+    () =>
+      typeof window === 'undefined'
+        ? null
+        : parseNotificationIdFromPath(window.location.pathname),
+  );
+  const [returnAfterNotification, setReturnAfterNotification] = useState<{
+    readonly slotId: AppNavId;
+    readonly label: string;
+  } | null>(null);
+  const [focusArchiveId, setFocusArchiveId] = useState<string | null>(null);
 
   // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
   const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
@@ -224,8 +277,31 @@ export default function App() {
     [userSummary?.role],
   );
 
+  const isStaffSessionActive = Boolean(
+    userSummary && isStaffRole(userSummary.role) && portalStatus.state === 'public',
+  );
+
+  const staffPendencies = useAdminPendencies({
+    enabled: isStaffSessionActive,
+    sessionToken: null,
+    autoOpenModal: true,
+  });
+
   useEffect(() => {
-    if (authCallback || !isNonRootPathname()) {
+    if (!isStaffSessionActive) return;
+    const handleExpired = () => {
+      if (initialPreviewUser) return;
+      setUserSummary(null);
+      setGuestAuthView('login');
+    };
+    window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    return () => {
+      window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
+    };
+  }, [isStaffSessionActive, initialPreviewUser]);
+
+  useEffect(() => {
+    if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
       setPortalStatus({ state: 'public' });
       return;
     }
@@ -410,8 +486,20 @@ export default function App() {
         setUserSummary(hydrated);
         setGuestAuthView(null);
 
-        // Direciona automaticamente conforme o perfil real identificado no banco
-        if (isStaffRole(hydrated.role)) {
+        // Direciona automaticamente conforme a rota atual ou o perfil real identificado no banco
+        if (
+          typeof window !== 'undefined' &&
+          isNotificationsPathname(window.location.pathname)
+        ) {
+          setActiveSlotId('notificacoes');
+          const deepId = parseNotificationIdFromPath(window.location.pathname);
+          if (deepId) setActiveNotificationId(deepId);
+        } else if (
+          typeof window !== 'undefined' &&
+          isArchivesPathname(window.location.pathname)
+        ) {
+          setActiveSlotId('arquivos');
+        } else if (isStaffRole(hydrated.role)) {
           const requestedHash =
             typeof window !== 'undefined' ? window.location.hash : '';
           const target = requestedHash
@@ -477,6 +565,8 @@ export default function App() {
         }
         setGuestAuthView(null);
       }
+      setActiveNotificationId(null);
+      setReturnAfterNotification(null);
       setActiveSlotId(
         resolveSlotForRole(window.location.hash, userSummary?.role ?? 'client'),
       );
@@ -488,11 +578,74 @@ export default function App() {
     };
   }, [userSummary]);
 
+  // Escuta cliques em Push Notifications vindos do Service Worker (`MQ_OPEN_NOTIFICATION_URL`)
+  useEffect(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !navigator.serviceWorker
+    ) {
+      return undefined;
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        url?: string;
+        notificationId?: string | null;
+      } | null;
+      if (!data || data.type !== 'MQ_OPEN_NOTIFICATION_URL') return;
+      const targetUrl = typeof data.url === 'string' ? data.url : '';
+      const notifId =
+        (typeof data.notificationId === 'string' && data.notificationId) ||
+        parseNotificationIdFromPath(targetUrl);
+      if (notifId) {
+        setReturnAfterNotification({
+          slotId: activeSlotId,
+          label: 'Voltar para Notificações',
+        });
+        setActiveSlotId('notificacoes');
+        setActiveNotificationId(notifId);
+      } else if (isNotificationsPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('notificacoes');
+      } else if (isArchivesPathname(targetUrl)) {
+        setActiveNotificationId(null);
+        setActiveSlotId('arquivos');
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [activeSlotId]);
+
+  if (isPreRegistrationRoute) {
+    return (
+      <PreRegistrationCompleteScreen
+        terms={terms}
+        termsLoading={termsLoading}
+        onExitToHome={(target = '/') => {
+          setIsPreRegistrationRoute(false);
+          setShowEntrySplash(false);
+          if (target === '/#entrar') {
+            setGuestAuthView('login');
+            window.history.replaceState(null, '', '/#entrar');
+          } else {
+            setGuestAuthView(null);
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
+    );
+  }
+
   if (authCallback) {
     return (
       <AuthEmailActionScreen
         callback={authCallback}
-        isMobile={viewport.deviceMode === 'mobile'}
+        isMobile={deviceShell.shellMode === 'mobile'}
         onExitToHome={(targetPath) => {
           if (
             targetPath &&
@@ -536,18 +689,51 @@ export default function App() {
   const entryOverlay = showEntrySplash ? (
     <BrandEntrySplash
       key="brand-entry-splash"
-      viewportWidth={viewport.width}
+      viewportWidth={deviceShell.width}
       appReady={!authLoading}
       onComplete={handleEntrySplashComplete}
     />
   ) : null;
 
   const handleSelectSlot = (slotId: AppNavId) => {
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
     setActiveSlotId(slotId);
     const targetSlot = roleSlots.find((slot) => slot.id === slotId);
     if (targetSlot && typeof window !== 'undefined') {
-      window.history.replaceState(null, '', targetSlot.path);
+      const searchSuffix = window.location.search || '';
+      window.history.replaceState(null, '', `/${searchSuffix}${targetSlot.path}`);
     }
+  };
+
+  const handleOpenNotificationDetail = (notificationId: string) => {
+    const currentSlotMeta = roleSlots.find((slot) => slot.id === activeSlotId);
+    const backLabel = currentSlotMeta
+      ? `Voltar para ${currentSlotMeta.label}`
+      : 'Voltar para Notificações';
+    setReturnAfterNotification({
+      slotId: activeSlotId,
+      label: backLabel,
+    });
+    setActiveNotificationId(notificationId);
+  };
+
+  const handleCloseNotificationDetail = () => {
+    const previous = returnAfterNotification;
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
+    if (previous) {
+      setActiveSlotId(previous.slotId);
+    } else {
+      setActiveSlotId('notificacoes');
+    }
+  };
+
+  const handleOpenArchiveRecord = (archiveId?: string | null) => {
+    setActiveNotificationId(null);
+    setReturnAfterNotification(null);
+    setFocusArchiveId(archiveId ?? null);
+    setActiveSlotId('arquivos');
   };
 
   const handleOpenAuth = (tab: 'login' | 'signup' = 'login') => {
@@ -615,7 +801,7 @@ export default function App() {
       content = (
         <AuthClientView
           initialMode={guestAuthView}
-          isMobile={viewport.deviceMode === 'mobile'}
+          isMobile={deviceShell.shellMode === 'mobile'}
           terms={terms}
           termsLoading={termsLoading}
           pendingBooking={pendingBookingIntent}
@@ -651,6 +837,8 @@ export default function App() {
             </button>
           </header>
 
+          <PwaInstallBar variant="banner" />
+
           <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PublicServicesShowcase onBookService={handleBookService} />
           </main>
@@ -662,12 +850,21 @@ export default function App() {
     const workspace = (
       <CleanModuleCanvas
         activeSlotId={activeSlotId}
+        activeNotificationId={activeNotificationId}
+        notificationBackLabel={
+          returnAfterNotification?.label ?? 'Voltar para Notificações'
+        }
+        focusArchiveId={focusArchiveId}
         user={userSummary}
         terms={terms}
         termsLoading={termsLoading}
         selectedBookingIntent={pendingBookingIntent}
         onBookService={handleBookService}
         onNavigateSlot={handleSelectSlot}
+        onOpenNotificationDetail={handleOpenNotificationDetail}
+        onCloseNotificationDetail={handleCloseNotificationDetail}
+        onOpenArchiveRecord={handleOpenArchiveRecord}
+        onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={handleClearBookingIntent}
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
@@ -675,11 +872,12 @@ export default function App() {
     );
 
     content =
-      viewport.deviceMode === 'mobile' ? (
+      deviceShell.shellMode === 'mobile' ? (
         <MobileShell
           slots={roleSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectSlot}
+          onOpenNotificationDetail={handleOpenNotificationDetail}
           onOpenAuth={handleOpenAuth}
           onSignOut={handleSignOut}
           user={userSummary}
@@ -691,6 +889,7 @@ export default function App() {
           slots={roleSlots}
           activeSlotId={activeSlotId}
           onSelectSlot={handleSelectSlot}
+          onOpenNotificationDetail={handleOpenNotificationDetail}
           onOpenAuth={handleOpenAuth}
           onSignOut={handleSignOut}
           user={userSummary}
@@ -703,6 +902,31 @@ export default function App() {
   return (
     <>
       {content}
+      {isStaffSessionActive && (
+        <>
+          <AdminPendenciesModal
+            open={staffPendencies.modalOpen}
+            summary={staffPendencies.summary}
+            focusedPendencyId={staffPendencies.focusedPendencyId}
+            sessionToken={null}
+            onClose={staffPendencies.closeModal}
+            onSnoozed={(message) => staffPendencies.setSnoozeToast(message)}
+            onResolved={() => {
+              void staffPendencies.refresh({ silent: true });
+            }}
+          />
+          {staffPendencies.snoozeToast && (
+            <div
+              role="status"
+              data-testid="pendencies-snooze-toast"
+              className="fixed right-4 bottom-4 z-[60] flex max-w-sm items-center gap-2 rounded-xl border border-mq-gold/60 bg-mq-charcoal px-4 py-3 text-xs font-medium text-mq-white shadow-2xl"
+            >
+              <Clock size={15} className="shrink-0 text-mq-gold" aria-hidden="true" />
+              <span>{staffPendencies.snoozeToast}</span>
+            </div>
+          )}
+        </>
+      )}
       {entryOverlay}
     </>
   );

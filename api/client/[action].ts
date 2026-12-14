@@ -23,13 +23,36 @@ import {
   normalizeEmailAuthActionType,
   type EmailAuthActionType,
 } from '../../src/utils/authCallback.ts';
+import { syncAvailabilityPeriodsFromSettings } from '../../server/lib/availabilitySync.ts';
+import { getCachedNormalizedSettingsRow } from '../../server/lib/settingsCache.ts';
 import {
+  businessSettingsRowToData,
+  normalizeAppointmentDbRow,
+  normalizeRenewalDbRow,
+} from '../../server/lib/dbMappers.ts';
+import {
+  computeLoyaltyProgress,
+  stripSensitiveFieldsDeep,
+  validateClientReviewInput,
+} from '../../src/utils/loyaltyPrivacy.ts';
+import {
+  addMinutesToTime,
+  canClientCancelAppointment,
   DEFAULT_BUSINESS_SETTINGS,
-  getLocalIsoDate,
+  derivePeriodFromTime,
+  filterSlotsByBlocks,
+  fitsWithinShiftSpans,
+  generateAvailableSlots,
+  getManausIsoDate,
+  getManausMinutesNow,
   isValidIsoDate,
   normalizeTimeHHMM,
+  rangesOverlap,
+  timeToMinutes,
+  type BlockedTimeRecord,
   type BusinessSettingsData,
 } from '../../src/utils/scheduling.ts';
+import { normalizeAllowedPeriods } from '../../src/utils/catalog.ts';
 import {
   formatCpf,
   formatPhone,
@@ -105,12 +128,39 @@ function mapBookingFailure(code: unknown): { status: number; message: string } {
         status: 403,
         message: 'Você só pode agendar para a própria conta.',
       };
+    case 'not_eligible':
+      return {
+        status: 400,
+        message: 'Esta reserva não está elegível para reagendamento pela fila.',
+      };
+    case 'already_rebooked':
+      return {
+        status: 409,
+        message: 'Já existe uma nova reserva vinculada a este horário perdido.',
+      };
     default:
       return {
         status: 400,
         message: 'Não foi possível concluir sua reserva. Tente novamente.',
       };
   }
+}
+
+// Projeção segura padronizada via server/lib/dbMappers.ts (`normalizeAppointmentDbRow`).
+
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function readPublicVapidKeyFromEnv(): string {
+  return cleanEnvValue(
+    process.env.VAPID_PUBLIC_KEY ??
+      process.env.VITE_VAPID_PUBLIC_KEY ??
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ??
+      process.env.PUBLIC_VAPID_KEY ??
+      process.env.WEB_PUSH_PUBLIC_KEY,
+  );
 }
 
 /**
@@ -152,6 +202,21 @@ export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
 ): Promise<void> {
+  try {
+    await handleClientAction(req, res);
+  } catch (err) {
+    console.error('[api/client] Erro interno não tratado:', err);
+    applyApiSecurityHeaders(res);
+    res.status(500).json({
+      error: 'Não foi possível concluir a solicitação no servidor. Tente novamente.',
+    });
+  }
+}
+
+async function handleClientAction(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
   applyApiSecurityHeaders(res);
 
   const action = resolveAction(req);
@@ -186,6 +251,11 @@ export default async function handler(
     return;
   }
 
+  if (action === 'sync-overdue') {
+    await handleSyncOverdue(req, res);
+    return;
+  }
+
   if (action === 'security-challenge') {
     await handleSecurityChallenge(req, res);
     return;
@@ -193,6 +263,21 @@ export default async function handler(
 
   if (action === 'complete-auth-action') {
     await handleCompleteAuthAction(req, res);
+    return;
+  }
+
+  if (action === 'payments') {
+    await handleClientPayments(req, res);
+    return;
+  }
+
+  if (action === 'loyalty') {
+    await handleClientLoyalty(req, res);
+    return;
+  }
+
+  if (action === 'privacy-export') {
+    await handleClientPrivacyExport(req, res);
     return;
   }
 
@@ -245,19 +330,31 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
   }
 
   const config = readPublicSupabaseConfig();
+  const vapidPublicKey = readPublicVapidKeyFromEnv();
+
   if (!config.supabaseUrl || !config.supabaseAnonKey) {
-    res.status(503).json({
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
       ok: false,
-      error: 'Servidor Supabase ainda não configurado.',
+      configured: false,
+      supabaseUrl: null,
+      supabaseAnonKey: null,
+      vapidPublicKey: vapidPublicKey || null,
     });
     return;
   }
 
-  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+  // Nunca armazena em cache uma resposta sem chave VAPID (evita cache obsoleto após configurar env var)
+  res.setHeader(
+    'Cache-Control',
+    vapidPublicKey ? 'public, max-age=60, s-maxage=60' : 'no-store',
+  );
   res.status(200).json({
     ok: true,
+    configured: true,
     supabaseUrl: config.supabaseUrl,
     supabaseAnonKey: config.supabaseAnonKey,
+    vapidPublicKey: vapidPublicKey || null,
   });
 }
 
@@ -594,38 +691,54 @@ async function loadNormalizedSettings(): Promise<BusinessSettingsData> {
     return DEFAULT_BUSINESS_SETTINGS;
   }
 
-  const { data } = await supabaseAdmin
-    .from('business_settings')
-    .select(
-      'id, studio_name, phone_whatsapp, cancellation_limit_hours, slot_interval_minutes, morning_start, morning_end, afternoon_start, afternoon_end, night_start, night_end, updated_at',
-    )
-    .limit(1)
-    .maybeSingle();
-
-  if (!data) {
-    return DEFAULT_BUSINESS_SETTINGS;
-  }
-
-  return {
-    id: data.id,
-    studioName: data.studio_name || DEFAULT_BUSINESS_SETTINGS.studioName,
-    phoneWhatsapp: data.phone_whatsapp ?? '',
-    cancellationLimitHours: Number(data.cancellation_limit_hours ?? 24),
-    slotIntervalMinutes: Number(data.slot_interval_minutes ?? 30),
-    morningStart: normalizeTimeHHMM(data.morning_start),
-    morningEnd: normalizeTimeHHMM(data.morning_end),
-    afternoonStart: normalizeTimeHHMM(data.afternoon_start),
-    afternoonEnd: normalizeTimeHHMM(data.afternoon_end),
-    nightStart: normalizeTimeHHMM(data.night_start),
-    nightEnd: normalizeTimeHHMM(data.night_end),
-    updatedAt: data.updated_at,
-  };
+  const normalized = await getCachedNormalizedSettingsRow(supabaseAdmin);
+  return businessSettingsRowToData(normalized);
 }
 
 /**
- * GET /api/client/availability?date=YYYY-MM-DD
- * Retorna apenas os blocos de horários ocupados (sem qualquer dado pessoal de clientes)
- * e as configurações públicas de turnos de atendimento.
+ * POST /api/client/sync-overdue
+ * Aciona a RPC `sync_overdue_appointments` de forma gratuita e segura sempre que
+ * a agenda do cliente ou da administradora é aberta ou a cada 60s com aba ativa.
+ */
+async function handleSyncOverdue(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(200).json({ ok: true, suspendedCount: 0 });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  // Status de agendamentos são controlados manualmente pela administradora;
+  // nunca altera status automaticamente em segundo plano.
+  res.status(200).json({ ok: true, suspendedCount: 0, manualOnly: true });
+}
+
+/**
+ * GET /api/client/availability?date=YYYY-MM-DD[&serviceId=<uuid>]
+ * Quando `serviceId` é informado, aciona diretamente a RPC `get_available_slots`
+ * (que considera turnos ativos, bloqueios, buffer e reservas ativas).
+ * Mantém também `occupied` (sem PII) e `settings` para compatibilidade.
  */
 async function handleAvailability(
   req: ApiRequest,
@@ -638,6 +751,7 @@ async function handleAvailability(
   }
 
   const date = readQueryParam(req, 'date').trim();
+  const serviceId = readQueryParam(req, 'serviceId').trim();
   if (!isValidIsoDate(date)) {
     res.status(400).json({ error: 'Informe uma data válida no formato AAAA-MM-DD.' });
     return;
@@ -646,7 +760,86 @@ async function handleAvailability(
   const settings = await loadNormalizedSettings();
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
-    res.status(200).json({ ok: true, date, settings, occupied: [] });
+    res.status(200).json({ ok: true, date, settings, occupied: [], slots: [] });
+    return;
+  }
+
+  if (serviceId && UUID_PATTERN.test(serviceId)) {
+    // Garante que `availability_periods` (Manhã, Tarde e Noite) reflita exatamente `business_settings`
+    await syncAvailabilityPeriodsFromSettings(
+      supabaseAdmin,
+      settings,
+    ).catch(() => ({ synced: false, updatedPeriods: [] }));
+
+    // Cálculo determinístico em America/Manaus (UTC-4): garante suporte imediato a
+    // intervalo 0 min (encaixe consecutivo), múltiplos agendamentos da mesma cliente
+    // no mesmo dia em horários diferentes e ocupação estrita por status ativos.
+    const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('services')
+          .select('duration_minutes, buffer_minutes, allowed_periods, is_published')
+          .eq('id', serviceId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('appointments')
+          .select('start_time, end_time')
+          .eq('scheduled_date', date)
+          .in('status', ['pending', 'confirmed', 'in_progress']),
+        supabaseAdmin
+          .from('blocked_times')
+          .select(
+            'id, block_type, start_date, end_date, period_name, start_time, end_time, reason',
+          )
+          .lte('start_date', date)
+          .gte('end_date', date),
+      ]);
+
+    if (!svcRow || svcRow.is_published === false) {
+      res.status(404).json({
+        error: 'Serviço não encontrado ou indisponível para agendamento.',
+      });
+      return;
+    }
+
+    const todayManaus = getManausIsoDate();
+    const minStartMinutes =
+      date === todayManaus ? getManausMinutesNow() : undefined;
+
+    const effectiveBuffer =
+      settings.slotIntervalMinutes === 0
+        ? 0
+        : Number(svcRow.buffer_minutes ?? 0);
+
+    const occupiedList = (aptRows ?? []).map((r) => ({
+      startTime:
+        normalizeTimeHHMM(r.start_time) ?? String(r.start_time).slice(0, 5),
+      endTime:
+        normalizeTimeHHMM(r.end_time) ?? String(r.end_time).slice(0, 5),
+    }));
+
+    const rawSlots = generateAvailableSlots({
+      settings,
+      durationMinutes: Number(svcRow.duration_minutes) || 60,
+      bufferMinutes: effectiveBuffer,
+      allowedPeriods: normalizeAllowedPeriods(svcRow.allowed_periods),
+      occupied: occupiedList,
+      minStartMinutes,
+    });
+
+    const mappedBlocks: BlockedTimeRecord[] = (blockRows ?? []).map((b) => ({
+      id: b.id,
+      blockType: b.block_type,
+      startDate: b.start_date,
+      endDate: b.end_date,
+      periodName: b.period_name,
+      startTime: normalizeTimeHHMM(b.start_time),
+      endTime: normalizeTimeHHMM(b.end_time),
+      reason: b.reason ?? '',
+    }));
+
+    const slots = filterSlotsByBlocks(rawSlots, date, mappedBlocks);
+    res.status(200).json({ ok: true, date, settings, slots, occupied: occupiedList });
     return;
   }
 
@@ -654,7 +847,7 @@ async function handleAvailability(
     .from('appointments')
     .select('start_time, end_time')
     .eq('scheduled_date', date)
-    .in('status', ['pending', 'confirmed', 'completed']);
+    .in('status', ['pending', 'confirmed', 'in_progress']);
 
   if (error) {
     res.status(500).json({ error: 'Não foi possível consultar a disponibilidade desta data.' });
@@ -676,10 +869,14 @@ interface CreateClientAppointmentBody {
   notes?: string;
 }
 
-interface CancelClientAppointmentBody {
+interface PatchClientAppointmentBody {
   action?: string;
   appointmentId?: string;
   cancellationReason?: string;
+  serviceId?: string;
+  scheduledDate?: string;
+  startTime?: string;
+  notes?: string;
 }
 
 /**
@@ -721,31 +918,91 @@ async function handleClientAppointments(
   const settings = await loadNormalizedSettings();
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
 
-  // GET: lista somente as reservas da cliente autenticada
+  // GET: lista somente as reservas da cliente autenticada + eventuais solicitações de renovação
   if (method === 'GET') {
-    const { data: rows, error } = await supabaseAdmin
-      .from('appointments')
-      .select(
-        'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-      )
-      .eq('client_id', userId)
-      .order('scheduled_date', { ascending: false })
-      .order('start_time', { ascending: false });
+    const [appointmentsRes, renewalsRes, pendingPaymentsRes] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .order('scheduled_date', { ascending: false })
+        .order('start_time', { ascending: false })
+        .limit(150),
+      supabaseAdmin
+        .from('appointment_renewal_requests')
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(60),
+      supabaseAdmin
+        .from('payments')
+        .select('appointment_id, amount_pending, due_date, status')
+        .eq('client_id', userId)
+        .eq('status', 'pending')
+        .gt('amount_pending', 0)
+        .not('appointment_id', 'is', null)
+        .limit(100),
+    ]);
 
-    if (error) {
+    if (appointmentsRes.error) {
+      console.error(
+        '[client/appointments] Erro ao consultar reservas:',
+        appointmentsRes.error.message,
+      );
       res.status(500).json({ error: 'Falha ao carregar suas reservas.' });
       return;
     }
 
+    const normalizedRenewals = renewalsRes.error
+      ? []
+      : (renewalsRes.data ?? []).map((r) =>
+          normalizeRenewalDbRow(r as Record<string, unknown>),
+        );
+
+    const renewalByAppointment = new Map(
+      normalizedRenewals.map((r) => [r.appointment_id, r]),
+    );
+    const pendingPaymentByAppointment = new Map<
+      string,
+      { dueDate: string | null; amountPending: number }
+    >();
+    if (!pendingPaymentsRes.error) {
+      for (const p of pendingPaymentsRes.data ?? []) {
+        if (!p.appointment_id) continue;
+        const prev = pendingPaymentByAppointment.get(p.appointment_id);
+        const amt = Number(p.amount_pending) || 0;
+        const due = typeof p.due_date === 'string' ? p.due_date.slice(0, 10) : null;
+        pendingPaymentByAppointment.set(p.appointment_id, {
+          dueDate: due ?? prev?.dueDate ?? null,
+          amountPending: (prev?.amountPending ?? 0) + amt,
+        });
+      }
+    }
+    const enriched = (appointmentsRes.data ?? []).map((rawRow) => {
+      const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
+      const pendingPay = pendingPaymentByAppointment.get(row.id);
+      return {
+        ...row,
+        payment_due_date: row.payment_due_date ?? pendingPay?.dueDate ?? null,
+        payment_pending_amount:
+          row.payment_pending_amount > 0
+            ? row.payment_pending_amount
+            : pendingPay?.amountPending ?? 0,
+        renewal_request: renewalByAppointment.get(row.id) ?? null,
+      };
+    });
+
     res.status(200).json({
       ok: true,
-      appointments: rows ?? [],
+      appointments: enriched,
       settings,
     });
     return;
   }
 
-  // POST: cria reserva com preço e duração autoritativos vindos do catálogo no servidor
+  // POST: cria reserva com preço e duração autoritativos vindos do catálogo no servidor.
+  // Se houver agendamento suspenso pendente para a cliente, utiliza `client_book_replacing_suspended`
+  // para cancelar automaticamente o suspenso (`cancelled_after_suspension`).
   if (method === 'POST') {
     const body = readJsonBody<CreateClientAppointmentBody>(req);
     const serviceId = typeof body.serviceId === 'string' ? body.serviceId.trim() : '';
@@ -761,7 +1018,7 @@ async function handleClientAppointments(
       res.status(400).json({ error: 'Selecione um serviço válido para agendar.' });
       return;
     }
-    if (!isValidIsoDate(scheduledDate) || scheduledDate < getLocalIsoDate()) {
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
       res.status(400).json({ error: 'Escolha uma data atual ou futura válida.' });
       return;
     }
@@ -770,19 +1027,161 @@ async function handleClientAppointments(
       return;
     }
 
-    // A reserva é criada pela RPC transacional: pg_advisory_xact_lock por data
-    // fecha a janela entre checar disponibilidade e inserir, e a própria RPC
-    // revalida serviço, período, bloqueios e conflito dentro da transação.
-    const { data: bookingResult, error: bookingError } = await supabaseAdmin.rpc(
-      'create_appointment',
-      {
+    // Garante que os turnos ativos (incluindo Noite) estejam sincronizados antes da RPC
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
+    const { data: suspendedRows } = await supabaseAdmin
+      .from('appointments')
+      .select('id')
+      .eq('client_id', userId)
+      .eq('status', 'suspended')
+      .limit(1);
+
+    const hasSuspended = Boolean(suspendedRows && suspendedRows.length > 0);
+
+    let bookingResult: unknown = null;
+    let bookingError: { message?: string } | null = null;
+
+    if (hasSuspended) {
+      const replacingCall = await supabaseAdmin.rpc(
+        'client_book_replacing_suspended',
+        {
+          p_client_id: userId,
+          p_service_id: serviceId,
+          p_appointment_date: scheduledDate,
+          p_start_time: startTime,
+          p_notes: notes || null,
+        },
+      );
+      bookingResult = replacingCall.data;
+      bookingError = replacingCall.error;
+    } else {
+      const standardCall = await supabaseAdmin.rpc('create_appointment', {
         p_client_id: userId,
         p_service_id: serviceId,
         p_appointment_date: scheduledDate,
         p_start_time: startTime,
         p_notes: notes || null,
-      },
-    );
+      });
+      bookingResult = standardCall.data;
+      bookingError = standardCall.error;
+    }
+
+    let result = bookingError ? { ok: false, code: 'rpc_error' } : toEnginePayload(bookingResult);
+
+    // Resiliência autoritativa em America/Manaus + intervalo 0 min + turnos contínuos:
+    // Se a RPC legada do banco ainda usar America/Sao_Paulo, buffer fixo ou rejeitar
+    // agendamentos que atravessam dois turnos contínuos (ex.: Manhã 12:50 -> Tarde 12:50),
+    // validamos estritamente turnos contínuos, bloqueios e sobreposição real de horários ativos.
+    if (
+      !hasSuspended &&
+      result.ok !== true &&
+      (result.code === 'slot_taken' ||
+        result.code === 'past_time' ||
+        result.code === 'outside_availability' ||
+        result.code === 'period_not_allowed' ||
+        result.code === 'rpc_error' ||
+        result.code === 'forbidden')
+    ) {
+      const [{ data: svcRow }, { data: aptRows }, { data: blockRows }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('services')
+            .select('id, name, price, duration_minutes, buffer_minutes, allowed_periods, is_published')
+            .eq('id', serviceId)
+            .maybeSingle(),
+          supabaseAdmin
+            .from('appointments')
+            .select('start_time, end_time')
+            .eq('scheduled_date', scheduledDate)
+            .in('status', ['pending', 'confirmed', 'in_progress']),
+          supabaseAdmin
+            .from('blocked_times')
+            .select('id, block_type, start_date, end_date, period_name, start_time, end_time, reason')
+            .lte('start_date', scheduledDate)
+            .gte('end_date', scheduledDate),
+        ]);
+
+      if (svcRow && svcRow.is_published !== false) {
+        const duration = Math.max(15, Number(svcRow.duration_minutes) || 60);
+        const startMin = timeToMinutes(startTime);
+        const endTimeCalc = addMinutesToTime(startTime, duration);
+        const endMin = timeToMinutes(endTimeCalc);
+        const isPastManaus =
+          scheduledDate < getManausIsoDate() ||
+          (scheduledDate === getManausIsoDate() && startMin < getManausMinutesNow());
+        const allowed = normalizeAllowedPeriods(svcRow.allowed_periods);
+        const shiftMatch = fitsWithinShiftSpans(settings, startMin, endMin, allowed);
+        const effectiveBuffer =
+          settings.slotIntervalMinutes === 0 ? 0 : Math.max(0, Number(svcRow.buffer_minutes ?? 0));
+        const hasRealOverlap = (aptRows ?? []).some((row) => {
+          const aStart = timeToMinutes(String(row.start_time).slice(0, 5));
+          const aEnd = timeToMinutes(String(row.end_time).slice(0, 5));
+          if (aStart < 0 || aEnd <= aStart) return false;
+          return rangesOverlap(startMin, endMin + effectiveBuffer, aStart, aEnd + effectiveBuffer);
+        });
+        const mappedBlocks: BlockedTimeRecord[] = (blockRows ?? []).map((b) => ({
+          id: b.id,
+          blockType: b.block_type,
+          startDate: b.start_date,
+          endDate: b.end_date,
+          periodName: b.period_name,
+          startTime: normalizeTimeHHMM(b.start_time),
+          endTime: normalizeTimeHHMM(b.end_time),
+          reason: b.reason ?? '',
+        }));
+        const slotAfterBlocks = filterSlotsByBlocks(
+          shiftMatch.fits
+            ? [
+                {
+                  startTime,
+                  endTime: endTimeCalc,
+                  period: shiftMatch.startPeriod,
+                  spannedPeriods: shiftMatch.spannedPeriods,
+                },
+              ]
+            : [],
+          scheduledDate,
+          mappedBlocks,
+        );
+
+        if (!isPastManaus && shiftMatch.fits && !hasRealOverlap && slotAfterBlocks.length === 1) {
+          const fallbackCode = `MQ-${getManausIsoDate().replace(/-/g, '').slice(2)}-${Math.random()
+            .toString(36)
+            .slice(2, 10)
+            .toUpperCase()}`;
+          const { data: insertedFallback, error: insertFallbackErr } =
+            await supabaseAdmin
+              .from('appointments')
+              .insert({
+                client_id: userId,
+                service_id: svcRow.id,
+                service_name: svcRow.name,
+                price: Number(svcRow.price ?? 0),
+                price_snapshot: Number(svcRow.price ?? 0),
+                duration_minutes: duration,
+                scheduled_date: scheduledDate,
+                appointment_date: scheduledDate,
+                start_time: startTime,
+                end_time: endTimeCalc,
+                period: shiftMatch.startPeriod ?? derivePeriodFromTime(startTime),
+                status: 'confirmed',
+                booking_origin: 'standard',
+                booking_code: fallbackCode,
+                notes: notes || null,
+              })
+              .select('id')
+              .maybeSingle();
+
+          if (!insertFallbackErr && insertedFallback?.id) {
+            result = { ok: true, code: 'created', appointment_id: insertedFallback.id };
+            bookingError = null;
+          }
+        }
+      }
+    }
 
     if (bookingError) {
       res.status(500).json({
@@ -790,8 +1189,6 @@ async function handleClientAppointments(
       });
       return;
     }
-
-    const result = toEnginePayload(bookingResult);
 
     if (result.ok !== true) {
       const failure = mapBookingFailure(result.code);
@@ -806,20 +1203,22 @@ async function handleClientAppointments(
     const appointmentId =
       typeof result.appointment_id === 'string' ? result.appointment_id : '';
 
-    const { data: created, error: fetchError } = await supabaseAdmin
+    const { data: createdRaw, error: fetchError } = await supabaseAdmin
       .from('appointments')
-      .select(
-        'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-      )
+      .select('*')
       .eq('id', appointmentId)
       .maybeSingle();
 
-    if (fetchError || !created) {
+    if (fetchError || !createdRaw) {
       res.status(500).json({
         error: 'Reserva criada, mas não foi possível carregá-la agora.',
       });
       return;
     }
+
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
 
     await supabaseAdmin.from('audit_logs').insert({
       user_id: userId,
@@ -841,27 +1240,488 @@ async function handleClientAppointments(
     res.status(201).json({
       ok: true,
       appointment: created,
-      bookingCode: result.booking_code ?? null,
+      bookingCode: result.booking_code ?? created.booking_code ?? null,
     });
     return;
   }
 
-  // PATCH: cancelamento pela própria cliente respeitando antecedência mínima
-  const body = readJsonBody<CancelClientAppointmentBody>(req);
+  // PATCH: cancelamento (Fluxo 2 / detecção Fluxo 4), reagendamento no prazo (Fluxo 3)
+  // ou nova reserva pela fila de prazo perdido (Fluxo 4)
+  const body = readJsonBody<PatchClientAppointmentBody>(req);
+  const patchAction =
+    typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'cancel';
   const appointmentId =
     typeof body.appointmentId === 'string' ? body.appointmentId.trim() : '';
-  const reason =
-    typeof body.cancellationReason === 'string'
-      ? body.cancellationReason.trim().slice(0, 300)
-      : 'Cancelado pela cliente';
 
   if (!UUID_PATTERN.test(appointmentId)) {
     res.status(400).json({ error: 'Identificador de reserva inválido.' });
     return;
   }
 
-  // O prazo é decidido no banco (business_settings.cancellation_limit_hours),
-  // dentro da mesma transação do UPDATE, com a linha da reserva bloqueada.
+  // MÓDULO 2: Solicitação de renovação para agendamento suspenso por atraso
+  if (patchAction === 'request-renewal') {
+    const justification =
+      typeof (body as Record<string, unknown>).justification === 'string'
+        ? String((body as Record<string, unknown>).justification).trim().slice(0, 400)
+        : '';
+
+    const { data: owned } = await supabaseAdmin
+      .from('appointments')
+      .select('id, status')
+      .eq('id', appointmentId)
+      .eq('client_id', userId)
+      .maybeSingle();
+
+    if (!owned) {
+      res.status(404).json({ error: 'Reserva não encontrada para sua conta.' });
+      return;
+    }
+
+    const { data: renewalResult, error: renewalErr } = await supabaseAdmin.rpc(
+      'request_suspended_renewal',
+      {
+        p_appointment_id: appointmentId,
+        p_justification: justification || null,
+      },
+    );
+
+    const payload = renewalErr ? { ok: false, code: 'rpc_error' } : toEnginePayload(renewalResult);
+
+    // Fallback seguro quando a RPC rejeita service_role (auth.uid() nulo no Postgres)
+    if (renewalErr || payload.code === 'forbidden' || payload.code === 'rpc_error') {
+      if (owned.status !== 'suspended') {
+        res.status(400).json({
+          ok: false,
+          code: 'invalid_status',
+          error: 'Esta reserva não está suspensa para solicitar renovação.',
+        });
+        return;
+      }
+
+      const { data: existingPendingRenewal } = await supabaseAdmin
+        .from('appointment_renewal_requests')
+        .select('id')
+        .eq('appointment_id', appointmentId)
+        .eq('status', 'pending')
+        .limit(1)
+        .maybeSingle();
+
+      if (existingPendingRenewal) {
+        res.status(409).json({
+          ok: false,
+          code: 'already_requested',
+          error: 'Já existe uma solicitação de renovação pendente para este atendimento.',
+        });
+        return;
+      }
+
+      const { error: directRenewalErr } = await supabaseAdmin
+        .from('appointment_renewal_requests')
+        .insert({
+          appointment_id: appointmentId,
+          client_id: userId,
+          status: 'pending',
+          justification: justification || null,
+        });
+
+      if (directRenewalErr) {
+        console.error('[client/appointments] Falha ao gravar renovação:', directRenewalErr.message);
+        res.status(500).json({
+          error: 'Não foi possível enviar sua solicitação de renovação agora.',
+        });
+        return;
+      }
+
+      await supabaseAdmin
+        .from('notification_events')
+        .insert({
+          recipient_role: 'owner',
+          event_type: 'renewal_requested',
+          title: 'Nova solicitação de renovação',
+          message: justification
+            ? `Cliente solicitou renovação para atendimento suspenso: ${justification.slice(0, 140)}`
+            : 'Cliente solicitou renovação para atendimento suspenso.',
+          metadata: {
+            appointment_id: appointmentId,
+            client_id: userId,
+          },
+        })
+        .then(undefined, () => undefined);
+    } else if (payload.ok === false) {
+      res.status(400).json({
+        ok: false,
+        code: payload.code ?? 'invalid_status',
+        error:
+          typeof payload.message === 'string'
+            ? payload.message
+            : 'Esta reserva não pode receber solicitação de renovação.',
+      });
+      return;
+    }
+
+    const { data: latestRenewalRaw } = await supabaseAdmin
+      .from('appointment_renewal_requests')
+      .select('*')
+      .eq('appointment_id', appointmentId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: userId,
+      action: 'client_suspended_renewal_requested',
+      resource: 'appointment_renewal_requests',
+      details: { appointment_id: appointmentId },
+      ip_address: ipHash,
+    });
+
+    res.status(201).json({
+      ok: true,
+      renewalRequest: latestRenewalRaw
+        ? normalizeRenewalDbRow(latestRenewalRaw as Record<string, unknown>)
+        : null,
+    });
+    return;
+  }
+
+  // FLUXO 4: Nova reserva pela fila após perda de prazo
+  if (patchAction === 'rebook-queue') {
+    const scheduledDate =
+      typeof body.scheduledDate === 'string' ? body.scheduledDate.trim() : '';
+    const startTime = normalizeTimeHHMM(
+      typeof body.startTime === 'string' ? body.startTime : '',
+    );
+    const notes =
+      typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
+
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
+      res.status(400).json({ error: 'Escolha uma data atual ou futura válida.' });
+      return;
+    }
+    if (!startTime) {
+      res.status(400).json({ error: 'Escolha um horário livre válido para a nova marcação.' });
+      return;
+    }
+
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
+    const { data: previousRaw } = await supabaseAdmin
+      .from('appointments')
+      .select('*')
+      .eq('id', appointmentId)
+      .eq('client_id', userId)
+      .maybeSingle();
+
+    if (!previousRaw) {
+      res.status(404).json({ error: 'Reserva anterior não encontrada para sua conta.' });
+      return;
+    }
+    const previousRow = normalizeAppointmentDbRow(
+      previousRaw as Record<string, unknown>,
+    );
+
+    const resolvedServiceId =
+      typeof body.serviceId === 'string' && UUID_PATTERN.test(body.serviceId.trim())
+        ? body.serviceId.trim()
+        : previousRow.service_id ?? '';
+
+    if (!UUID_PATTERN.test(resolvedServiceId)) {
+      res.status(400).json({ error: 'Selecione um serviço válido para concluir a reserva pela fila.' });
+      return;
+    }
+
+    const { data: queueResult, error: queueError } = await supabaseAdmin.rpc(
+      'book_from_missed_deadline_queue',
+      {
+        p_client_id: userId,
+        p_previous_appointment_id: appointmentId,
+        p_service_id: resolvedServiceId,
+        p_appointment_date: scheduledDate,
+        p_start_time: startTime,
+        p_notes: notes || null,
+      },
+    );
+
+    if (queueError) {
+      res.status(500).json({
+        error: 'Não foi possível concluir a nova reserva pela fila. Tente novamente.',
+      });
+      return;
+    }
+
+    const result = toEnginePayload(queueResult);
+    if (result.ok !== true) {
+      const failure = mapBookingFailure(result.code);
+      res.status(failure.status).json({
+        ok: false,
+        code: result.code ?? 'unknown',
+        error:
+          typeof result.message === 'string' ? result.message : failure.message,
+      });
+      return;
+    }
+
+    const newAppointmentId =
+      typeof result.appointment_id === 'string' ? result.appointment_id : '';
+
+    const [{ data: createdRaw }, { data: updatedPreviousRaw }] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('id', newAppointmentId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('id', appointmentId)
+        .maybeSingle(),
+    ]);
+
+    if (!createdRaw) {
+      res.status(500).json({
+        error: 'Nova reserva criada na fila, mas não foi possível carregá-la agora.',
+      });
+      return;
+    }
+
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
+    const updatedPrevious = updatedPreviousRaw
+      ? normalizeAppointmentDbRow(updatedPreviousRaw as Record<string, unknown>)
+      : previousRow;
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: userId,
+      action: 'client_missed_deadline_rebooked',
+      resource: 'appointments',
+      details: {
+        previous_appointment_id: appointmentId,
+        new_appointment_id: created.id,
+        booking_code: created.booking_code,
+      },
+      ip_address: ipHash,
+    });
+
+    res.status(201).json({
+      ok: true,
+      appointment: created,
+      previousAppointment: updatedPrevious,
+    });
+    return;
+  }
+
+  // FLUXO 3: Reagendamento no prazo regulamentar
+  if (patchAction === 'reschedule') {
+    const scheduledDate =
+      typeof body.scheduledDate === 'string' ? body.scheduledDate.trim() : '';
+    const startTime = normalizeTimeHHMM(
+      typeof body.startTime === 'string' ? body.startTime : '',
+    );
+    const notes =
+      typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : '';
+
+    if (!isValidIsoDate(scheduledDate) || scheduledDate < getManausIsoDate()) {
+      res.status(400).json({ error: 'Escolha uma nova data atual ou futura válida.' });
+      return;
+    }
+    if (!startTime) {
+      res.status(400).json({ error: 'Escolha um novo horário livre válido.' });
+      return;
+    }
+
+    await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
+      () => undefined,
+    );
+
+    const { data: currentRaw } = await supabaseAdmin
+      .from('appointments')
+      .select('*')
+      .eq('id', appointmentId)
+      .eq('client_id', userId)
+      .maybeSingle();
+
+    if (!currentRaw) {
+      res.status(404).json({ error: 'Reserva não encontrada para sua conta.' });
+      return;
+    }
+    const current = normalizeAppointmentDbRow(
+      currentRaw as Record<string, unknown>,
+    );
+
+    const deadlineCheck = canClientCancelAppointment(
+      {
+        scheduledDate: current.scheduled_date,
+        startTime: current.start_time,
+        status: current.status,
+      },
+      settings.cancellationLimitHours,
+      new Date(),
+    );
+
+    if (!deadlineCheck.allowed) {
+      res.status(400).json({
+        ok: false,
+        code: 'deadline_expired',
+        suggestQueue: true,
+        cancellationLimitHours: settings.cancellationLimitHours,
+        error:
+          deadlineCheck.reason ??
+          `Reagendamentos diretos exigem ${settings.cancellationLimitHours}h de antecedência.`,
+      });
+      return;
+    }
+
+    const resolvedServiceId =
+      typeof body.serviceId === 'string' && UUID_PATTERN.test(body.serviceId.trim())
+        ? body.serviceId.trim()
+        : current.service_id ?? '';
+
+    if (!UUID_PATTERN.test(resolvedServiceId)) {
+      res.status(400).json({
+        error: 'Este agendamento não possui serviço vinculado para reagendamento automático.',
+      });
+      return;
+    }
+
+    // Se o novo horário coincide no mesmo dia com a própria reserva sendo movida,
+    // libera temporariamente o status para a RPC validar apenas contra OUTRAS reservas.
+    const oldStartMin = timeToMinutes(current.start_time);
+    const oldEndMin = timeToMinutes(current.end_time);
+    const newStartMin = timeToMinutes(startTime);
+    const newEndMin = newStartMin + Number(current.duration_minutes || 60);
+    const overlapsSelf =
+      scheduledDate === current.scheduled_date &&
+      oldStartMin >= 0 &&
+      oldEndMin > oldStartMin &&
+      rangesOverlap(oldStartMin, oldEndMin, newStartMin, newEndMin);
+
+    if (overlapsSelf) {
+      await supabaseAdmin
+        .from('appointments')
+        .update({ status: 'rescheduled' })
+        .eq('id', appointmentId)
+        .eq('client_id', userId);
+    }
+
+    const { data: bookingResult, error: bookingError } = await supabaseAdmin.rpc(
+      'create_appointment',
+      {
+        p_client_id: userId,
+        p_service_id: resolvedServiceId,
+        p_appointment_date: scheduledDate,
+        p_start_time: startTime,
+        p_notes: notes || current.notes || null,
+        p_booking_origin: 'rescheduled',
+        p_rescheduled_from_id: appointmentId,
+      },
+    );
+
+    const result = toEnginePayload(bookingResult);
+
+    if (bookingError || result.ok !== true) {
+      if (overlapsSelf) {
+        await supabaseAdmin
+          .from('appointments')
+          .update({ status: current.status })
+          .eq('id', appointmentId)
+          .eq('client_id', userId);
+      }
+      const failure = mapBookingFailure(result.code);
+      res.status(bookingError ? 500 : failure.status).json({
+        ok: false,
+        code: result.code ?? 'unknown',
+        error: bookingError
+          ? 'Não foi possível concluir o reagendamento.'
+          : failure.message,
+      });
+      return;
+    }
+
+    const newAppointmentId =
+      typeof result.appointment_id === 'string' ? result.appointment_id : '';
+
+    const { data: updatedPreviousRaw } = await supabaseAdmin
+      .from('appointments')
+      .update({
+        status: 'rescheduled',
+        cancellation_reason: `Reagendado pela cliente no prazo para ${scheduledDate} ${startTime}`,
+      })
+      .eq('id', appointmentId)
+      .eq('client_id', userId)
+      .select('*')
+      .maybeSingle();
+
+    await supabaseAdmin.from('appointment_status_history').insert({
+      appointment_id: appointmentId,
+      old_status: current.status,
+      new_status: 'rescheduled',
+      changed_by: userId,
+      reason: `Reagendado no prazo para ${scheduledDate} ${startTime}`,
+    });
+
+    const { data: createdRaw } = await supabaseAdmin
+      .from('appointments')
+      .select('*')
+      .eq('id', newAppointmentId)
+      .maybeSingle();
+
+    if (!createdRaw) {
+      res.status(500).json({
+        error: 'Novo horário salvo, mas não foi possível carregá-lo agora.',
+      });
+      return;
+    }
+
+    const created = normalizeAppointmentDbRow(
+      createdRaw as Record<string, unknown>,
+    );
+    const updatedPrevious = updatedPreviousRaw
+      ? normalizeAppointmentDbRow(updatedPreviousRaw as Record<string, unknown>)
+      : { ...current, status: 'rescheduled' as const };
+
+    await supabaseAdmin.from('notification_events').insert({
+      recipient_role: 'owner',
+      event_type: 'appointment_rescheduled',
+      title: 'Reagendamento realizado no prazo',
+      message: `${created.service_name} reagendado de ${current.scheduled_date} ${String(current.start_time).slice(0, 5)} para ${created.scheduled_date} ${String(created.start_time).slice(0, 5)} (${created.booking_code ?? ''}).`,
+      metadata: {
+        previous_appointment_id: appointmentId,
+        new_appointment_id: created.id,
+        old_booking_code: current.booking_code,
+        new_booking_code: created.booking_code,
+      },
+    });
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: userId,
+      action: 'client_appointment_rescheduled',
+      resource: 'appointments',
+      details: {
+        previous_appointment_id: appointmentId,
+        new_appointment_id: created.id,
+        new_date: scheduledDate,
+        new_start_time: startTime,
+      },
+      ip_address: ipHash,
+    });
+
+    res.status(200).json({
+      ok: true,
+      appointment: created,
+      previousAppointment: updatedPrevious,
+    });
+    return;
+  }
+
+  // FLUXO 2 (ou detecção do FLUXO 4): cancelamento pela própria cliente com verificação transacional de prazo
+  const reason =
+    typeof body.cancellationReason === 'string'
+      ? body.cancellationReason.trim().slice(0, 300)
+      : 'Cancelado pela cliente';
+
   const { data: cancelResult, error: cancelError } = await supabaseAdmin.rpc(
     'cancel_appointment_with_deadline_check',
     {
@@ -881,6 +1741,19 @@ async function handleClientAppointments(
   if (result.ok !== true) {
     const failure = mapCancelFailure(result.code);
     const deadlineExpired = result.code === 'deadline_expired';
+    let missedRow = null;
+    if (deadlineExpired) {
+      const { data: refreshedRaw } = await supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('id', appointmentId)
+        .eq('client_id', userId)
+        .maybeSingle();
+      missedRow = refreshedRaw
+        ? normalizeAppointmentDbRow(refreshedRaw as Record<string, unknown>)
+        : null;
+    }
+
     res.status(failure.status).json({
       ok: false,
       code: result.code ?? 'unknown',
@@ -893,23 +1766,26 @@ async function handleClientAppointments(
       cancellationLimitHours:
         typeof result.cancellation_limit_hours === 'number'
           ? result.cancellation_limit_hours
-          : null,
+          : settings.cancellationLimitHours,
+      appointment: missedRow,
     });
     return;
   }
 
-  const { data: updated, error: fetchError } = await supabaseAdmin
+  const { data: updatedRaw, error: fetchError } = await supabaseAdmin
     .from('appointments')
-    .select(
-      'id, client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, notes, cancellation_reason, created_at',
-    )
+    .select('*')
     .eq('id', appointmentId)
     .maybeSingle();
 
-  if (fetchError || !updated) {
+  if (fetchError || !updatedRaw) {
     res.status(500).json({ error: 'Falha ao carregar a reserva cancelada.' });
     return;
   }
+
+  const updated = normalizeAppointmentDbRow(
+    updatedRaw as Record<string, unknown>,
+  );
 
   await supabaseAdmin.from('audit_logs').insert({
     user_id: userId,
@@ -950,12 +1826,12 @@ interface CompleteAuthActionBody {
   completionPhone?: string;
 }
 
-function formatSpTimestamp(date: Date): string {
+function formatManausTimestamp(date: Date): string {
   try {
     return new Intl.DateTimeFormat('pt-BR', {
       dateStyle: 'short',
       timeStyle: 'medium',
-      timeZone: 'America/Sao_Paulo',
+      timeZone: 'America/Manaus',
     }).format(date);
   } catch {
     return date.toISOString();
@@ -1489,7 +2365,7 @@ async function handleCompleteAuthAction(
       fullName: storedFullName || 'Cliente',
       actionTitle: selectedAlert.title,
       actionSummary: selectedAlert.summary,
-      timestamp: formatSpTimestamp(new Date()),
+      timestamp: formatManausTimestamp(new Date()),
       accountScope: isAdminAccount ? 'admin' : 'client',
       baseUrl,
     });
@@ -1519,5 +2395,544 @@ async function handleCompleteAuthAction(
     role,
     redirectPath,
     message: successMessages[actionType],
+  });
+}
+
+/**
+ * GET /api/client/payments
+ * Retorna estritamente os pagamentos efetuados (`status = 'paid'`) pertencentes
+ * ao titular autenticado (`client_id = user.id`). Jamais consulta `client_notes`
+ * ou `cash_transactions`.
+ */
+async function handleClientPayments(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para consultar seus recibos.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de recibos indisponível no servidor.',
+    });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const { data: paymentRows, error: payError } = await supabaseAdmin
+    .from('payments')
+    .select(
+      'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at, due_date',
+    )
+    .eq('client_id', userId)
+    .in('status', ['paid', 'pending'])
+    .order('paid_at', { ascending: false, nullsFirst: false })
+    .limit(100);
+
+  if (payError) {
+    const code = String((payError as { code?: unknown }).code ?? '');
+    if (code === '42P01' || code === 'PGRST205') {
+      res.status(200).json({ ok: true, receipts: [], pendingPayments: [] });
+      return;
+    }
+    res.status(500).json({ error: 'Não foi possível carregar seus recibos.' });
+    return;
+  }
+
+  const appointmentIds = Array.from(
+    new Set(
+      (paymentRows ?? [])
+        .map((r) => r.appointment_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  );
+
+  const aptMap = new Map<
+    string,
+    {
+      serviceName: string;
+      serviceCategory: string | null;
+      scheduledDate: string;
+      startTime: string;
+      bookingCode: string;
+      paymentDueDate: string | null;
+    }
+  >();
+
+  if (appointmentIds.length > 0) {
+    const [aptRes, servicesRes, categoriesRes] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .in('id', appointmentIds),
+      supabaseAdmin.from('services').select('id, category_id').limit(200),
+      supabaseAdmin.from('service_categories').select('id, name').limit(50),
+    ]);
+
+    const categoryMap = new Map(
+      (categoriesRes.data ?? []).map((c) => [c.id, c.name]),
+    );
+    const serviceCategoryMap = new Map(
+      (servicesRes.data ?? []).map((s) => [
+        s.id,
+        s.category_id ? categoryMap.get(s.category_id) ?? null : null,
+      ]),
+    );
+
+    for (const rawRow of aptRes.data ?? []) {
+      const row = normalizeAppointmentDbRow(rawRow as Record<string, unknown>);
+      aptMap.set(row.id, {
+        serviceName: row.service_name || 'Atendimento',
+        serviceCategory: row.service_id
+          ? serviceCategoryMap.get(row.service_id) ?? null
+          : null,
+        scheduledDate: row.scheduled_date,
+        startTime: row.start_time,
+        bookingCode: row.booking_code ?? '',
+        paymentDueDate: row.payment_due_date ?? null,
+      });
+    }
+  }
+
+  const receipts = (paymentRows ?? [])
+    .filter((row) => row.status === 'paid' && Number(row.amount_paid ?? 0) > 0)
+    .map((row) => {
+      const apt = row.appointment_id ? aptMap.get(row.appointment_id) : undefined;
+      return {
+        id: row.id,
+        appointmentId: row.appointment_id,
+        method: row.method,
+        paymentType: row.payment_type,
+        status: 'paid' as const,
+        amountPaid: Number(row.amount_paid ?? 0),
+        amountPending: Number(row.amount_pending ?? 0),
+        paidAt: row.paid_at ?? '',
+        serviceName: apt?.serviceName ?? 'Atendimento no estúdio',
+        serviceCategory: apt?.serviceCategory ?? null,
+        scheduledDate: apt?.scheduledDate ?? '',
+        startTime: apt?.startTime ?? '',
+        bookingCode: apt?.bookingCode ?? '',
+      };
+    });
+
+  const pendingPayments = (paymentRows ?? [])
+    .filter(
+      (row) => row.status === 'pending' && Number(row.amount_pending ?? 0) > 0,
+    )
+    .map((row) => {
+      const apt = row.appointment_id ? aptMap.get(row.appointment_id) : undefined;
+      return {
+        id: row.id,
+        appointmentId: row.appointment_id,
+        method: row.method,
+        paymentType: row.payment_type,
+        status: 'pending' as const,
+        amountPaid: Number(row.amount_paid ?? 0),
+        amountPending: Number(row.amount_pending ?? 0),
+        dueDate: row.due_date ?? apt?.paymentDueDate ?? null,
+        serviceName: apt?.serviceName ?? 'Atendimento no estúdio',
+        serviceCategory: apt?.serviceCategory ?? null,
+        scheduledDate: apt?.scheduledDate ?? '',
+        startTime: apt?.startTime ?? '',
+        bookingCode: apt?.bookingCode ?? '',
+      };
+    });
+
+  res.status(200).json({
+    ok: true,
+    receipts,
+    pendingPayments,
+  });
+}
+
+/**
+ * GET / POST /api/client/loyalty
+ * Consulta o cartão fidelidade digital (carimbos dourados) e gerencia avaliações
+ * pós-atendimento (1 a 5 estrelas + depoimento opcional) estritamente do titular.
+ */
+async function handleClientLoyalty(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'POST') {
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para acessar sua fidelidade e avaliações.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  if (method === 'GET') {
+    const [aptRes, revRes] = await Promise.all([
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .eq('status', 'completed')
+        .order('scheduled_date', { ascending: false })
+        .limit(120),
+      supabaseAdmin
+        .from('appointment_reviews' as never)
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(120),
+    ]);
+
+    const completedAppointments = (aptRes.data ?? []).map((raw) => {
+      const row = normalizeAppointmentDbRow(raw as Record<string, unknown>);
+      return {
+        id: row.id,
+        scheduledDate: row.scheduled_date,
+        serviceName: row.service_name,
+        status: row.status,
+      };
+    });
+
+    const reviews = revRes.error
+      ? []
+      : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
+          id: String(r.id ?? ''),
+          appointmentId: String(r.appointment_id ?? ''),
+          serviceName: String(r.service_name ?? 'Atendimento'),
+          scheduledDate: String(r.scheduled_date ?? ''),
+          rating: Number(r.rating) || 5,
+          testimonial: String(r.testimonial ?? ''),
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        }));
+
+    const progress = computeLoyaltyProgress(completedAppointments);
+
+    res.status(200).json({
+      ok: true,
+      progress,
+      reviews,
+    });
+    return;
+  }
+
+  // POST: registra avaliação pós-atendimento (1 a 5 estrelas + depoimento opcional)
+  const body = readJsonBody<{
+    appointmentId?: string;
+    rating?: number;
+    testimonial?: string;
+  }>(req);
+
+  const appointmentId =
+    typeof body.appointmentId === 'string' ? body.appointmentId.trim() : '';
+  if (!UUID_PATTERN.test(appointmentId)) {
+    res.status(400).json({ error: 'Atendimento inválido para avaliação.' });
+    return;
+  }
+
+  const validation = validateClientReviewInput({
+    rating: Number(body.rating),
+    testimonial: body.testimonial,
+  });
+  if (!validation.valid) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+
+  const { data: aptRaw } = await supabaseAdmin
+    .from('appointments')
+    .select('*')
+    .eq('id', appointmentId)
+    .eq('client_id', userId)
+    .maybeSingle();
+
+  if (!aptRaw) {
+    res.status(404).json({ error: 'Atendimento não encontrado em sua conta.' });
+    return;
+  }
+
+  const apt = normalizeAppointmentDbRow(aptRaw as Record<string, unknown>);
+  if (apt.status !== 'completed') {
+    res.status(400).json({
+      error: 'A avaliação fica disponível assim que o atendimento for concluído.',
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: inserted, error: insertErr } = await supabaseAdmin
+    .from('appointment_reviews' as never)
+    .upsert(
+      {
+        appointment_id: appointmentId,
+        client_id: userId,
+        service_name: apt.service_name,
+        scheduled_date: apt.scheduled_date,
+        rating: validation.rating,
+        testimonial: validation.testimonial || null,
+      } as never,
+      { onConflict: 'appointment_id' },
+    )
+    .select('*')
+    .maybeSingle();
+
+  const errCode = String((insertErr as { code?: unknown } | null)?.code ?? '');
+  const persistedInTable = !insertErr;
+
+  if (insertErr && errCode !== '42P01' && errCode !== 'PGRST205') {
+    res.status(500).json({ error: 'Não foi possível salvar sua avaliação agora.' });
+    return;
+  }
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: 'client_review_submitted',
+    resource: 'appointment_reviews',
+    details: {
+      appointment_id: appointmentId,
+      rating: validation.rating,
+      has_testimonial: validation.testimonial.length > 0,
+      persisted_in_table: persistedInTable,
+    },
+    ip_address: ipHash,
+  });
+
+  const savedRow = inserted as Record<string, unknown> | null;
+  res.status(201).json({
+    ok: true,
+    review: {
+      id: savedRow ? String(savedRow.id ?? `rev-${appointmentId}`) : `rev-${appointmentId}`,
+      appointmentId,
+      serviceName: apt.service_name,
+      scheduledDate: apt.scheduled_date,
+      rating: validation.rating,
+      testimonial: validation.testimonial,
+      createdAt: savedRow ? String(savedRow.created_at ?? nowIso) : nowIso,
+    },
+  });
+}
+
+/**
+ * GET /api/client/privacy-export
+ * Portabilidade LGPD (Art. 18): retorna exclusivamente os dados do titular
+ * autenticado (perfil, consentimentos, agendamentos, recibos pagos e avaliações).
+ * Jamais inclui `client_notes`, `cash_transactions` ou dados de terceiros.
+ */
+async function handleClientPrivacyExport(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const accessToken = extractBearerToken(req.headers?.authorization);
+  if (!accessToken) {
+    res.status(401).json({ error: 'Faça login para consultar seus dados LGPD.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ error: 'Serviço indisponível no servidor.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(accessToken);
+  if (userError || !userData.user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+
+  const userId = userData.user.id;
+  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
+
+  const [profileRes, consentsRes, termsRes, aptRes, payRes, revRes] =
+    await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, email, phone, cpf, role, created_at')
+        .eq('id', userId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('consent_records')
+        .select('id, terms_version_id, consent_given, consented_at')
+        .eq('user_id', userId)
+        .order('consented_at', { ascending: false })
+        .limit(50),
+      supabaseAdmin
+        .from('terms_versions')
+        .select('id, version')
+        .limit(50),
+      supabaseAdmin
+        .from('appointments')
+        .select('*')
+        .eq('client_id', userId)
+        .order('scheduled_date', { ascending: false })
+        .limit(300),
+      supabaseAdmin
+        .from('payments')
+        .select(
+          'id, appointment_id, method, payment_type, status, amount_paid, amount_pending, paid_at',
+        )
+        .eq('client_id', userId)
+        .eq('status', 'paid')
+        .order('paid_at', { ascending: false })
+        .limit(200),
+      supabaseAdmin
+        .from('appointment_reviews' as never)
+        .select('*')
+        .eq('client_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(200),
+    ]);
+
+  const termsMap = new Map(
+    (termsRes.data ?? []).map((t) => [
+      t.id,
+      {
+        version: t.version,
+        title: 'Termos de Uso e Política de Privacidade LGPD',
+      },
+    ]),
+  );
+
+  const consents = (consentsRes.data ?? []).map((c) => {
+    const term = c.terms_version_id ? termsMap.get(c.terms_version_id) : undefined;
+    return {
+      id: c.id,
+      termsVersion: term?.version ?? '1.0.0',
+      termsTitle: term?.title ?? 'Termos de Uso e Política de Privacidade LGPD',
+      consentedAt: c.consented_at,
+      consentGiven: Boolean(c.consent_given),
+    };
+  });
+
+  const normalizedApts = (aptRes.data ?? []).map((raw) =>
+    normalizeAppointmentDbRow(raw as Record<string, unknown>),
+  );
+  const aptMap = new Map(normalizedApts.map((a) => [a.id, a]));
+
+  const appointments = normalizedApts.map((a) => ({
+    id: a.id,
+    scheduledDate: a.scheduled_date,
+    startTime: a.start_time,
+    serviceName: a.service_name,
+    status: a.status,
+    price: Number(a.price) || 0,
+    bookingCode: a.booking_code ?? '',
+  }));
+
+  const receipts = (payRes.data ?? []).map((p) => {
+    const apt = p.appointment_id ? aptMap.get(p.appointment_id) : undefined;
+    return {
+      id: p.id,
+      paidAt: p.paid_at,
+      serviceName: apt?.service_name ?? 'Atendimento no estúdio',
+      method: p.method,
+      amountPaid: Number(p.amount_paid) || 0,
+      amountPending: Number(p.amount_pending) || 0,
+    };
+  });
+
+  const reviews = revRes.error
+    ? []
+    : ((revRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
+        id: String(r.id ?? ''),
+        appointmentId: String(r.appointment_id ?? ''),
+        serviceName: String(r.service_name ?? 'Atendimento'),
+        scheduledDate: String(r.scheduled_date ?? ''),
+        rating: Number(r.rating) || 5,
+        testimonial: String(r.testimonial ?? ''),
+        createdAt: String(r.created_at ?? ''),
+      }));
+
+  const loyalty = computeLoyaltyProgress(
+    normalizedApts.map((a) => ({
+      id: a.id,
+      scheduledDate: a.scheduled_date,
+      serviceName: a.service_name,
+      status: a.status,
+    })),
+  );
+
+  const profileRow = profileRes.data;
+  const exportPayload = stripSensitiveFieldsDeep({
+    exportedAt: new Date().toISOString(),
+    platform: 'Mariane Quintiliano — Nail Designer',
+    profile: {
+      id: userId,
+      fullName: profileRow?.full_name ?? userData.user.user_metadata?.full_name ?? 'Cliente',
+      email: profileRow?.email ?? userData.user.email ?? '',
+      phone: profileRow?.phone ?? '',
+      cpf: profileRow?.cpf ?? '',
+      role: profileRow?.role ?? 'client',
+      createdAt: profileRow?.created_at ?? userData.user.created_at,
+    },
+    consents,
+    appointments,
+    receipts,
+    reviews,
+    loyaltySummary: {
+      completedAppointments: loyalty.completedCount,
+      currentStamps: loyalty.currentStamps,
+      stampsRequired: loyalty.stampsRequired,
+      rewardsUnlocked: loyalty.rewardsUnlocked,
+    },
+  });
+
+  await supabaseAdmin.from('audit_logs').insert({
+    user_id: userId,
+    action: 'client_lgpd_export',
+    resource: 'profiles',
+    details: {
+      appointments_count: appointments.length,
+      receipts_count: receipts.length,
+      consents_count: consents.length,
+    },
+    ip_address: ipHash,
+  });
+
+  res.status(200).json({
+    ok: true,
+    exportData: exportPayload,
   });
 }

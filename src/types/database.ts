@@ -39,16 +39,49 @@ export type ServicePeriod = 'morning' | 'afternoon' | 'night';
 export type AppointmentBookingOrigin =
   | 'standard'
   | 'rescheduled'
-  | 'missed_deadline_queue';
+  | 'missed_deadline_queue'
+  | 'admin_manual'
+  | 'admin_pre_registered'
+  | 'admin_for_registered'
+  | 'admin_for_preregistered'
+  | 'renewal_rescheduled';
+export type PaymentMethod = 'cash' | 'pix' | 'card';
+export type PaymentType = 'full' | 'partial' | 'deposit' | 'deferred';
+export type PaymentStatus = 'paid' | 'pending' | 'refunded';
+export type AppointmentPaymentStatus =
+  | 'unpaid'
+  | 'paid'
+  | 'partial'
+  | 'deferred'
+  | 'refunded'
+  | 'not_applicable';
+export type AdminPendencyType =
+  | 'service_closure'
+  | 'deferred_payment_due'
+  | 'partial_payment_due';
+export type AdminPendencyStatus = 'open' | 'snoozed' | 'resolved' | 'cancelled';
+export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
   | 'confirmed'
+  | 'in_progress'
   | 'completed'
+  | 'suspended'
+  | 'cancelled_after_suspension'
   | 'cancelled'
   | 'cancelled_in_time'
+  | 'cancelled_by_admin'
   | 'rescheduled'
   | 'missed_deadline'
   | 'no_show';
+export type WhatsappProviderMode = 'wa_me_business' | 'cloud_api';
+export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
+export type PreRegistrationStatus = 'pending' | 'converted' | 'cancelled';
+export type RenewalRequestStatus =
+  | 'pending'
+  | 'reschedule_late'
+  | 'require_new_booking'
+  | 'resolved';
 
 export interface Database {
   public: {
@@ -58,6 +91,8 @@ export interface Database {
           id: string;
           studio_name: string;
           phone_whatsapp: string | null;
+          whatsapp_mode: WhatsappProviderMode | null;
+          late_tolerance_minutes: number;
           cancellation_limit_hours: number;
           slot_interval_minutes: number;
           morning_start: string | null;
@@ -72,6 +107,8 @@ export interface Database {
           id?: string;
           studio_name?: string;
           phone_whatsapp?: string | null;
+          whatsapp_mode?: WhatsappProviderMode | null;
+          late_tolerance_minutes?: number;
           cancellation_limit_hours?: number;
           slot_interval_minutes?: number;
           morning_start?: string | null;
@@ -276,7 +313,8 @@ export interface Database {
       appointments: TableSchema<
         {
           id: string;
-          client_id: string;
+          client_id: string | null;
+          pre_registered_client_id: string | null;
           service_id: string | null;
           service_name: string;
           price: number;
@@ -293,12 +331,17 @@ export interface Database {
           rescheduled_from_id: string | null;
           booking_code: string;
           price_snapshot: number;
+          suspended_at: string | null;
+          replaced_by_appointment_id: string | null;
+          payment_status?: AppointmentPaymentStatus | null;
+          payment_due_date?: string | null;
           created_at: string;
           updated_at: string;
         },
         {
           id?: string;
-          client_id: string;
+          client_id?: string | null;
+          pre_registered_client_id?: string | null;
           service_id?: string | null;
           service_name: string;
           price: number;
@@ -315,6 +358,86 @@ export interface Database {
           rescheduled_from_id?: string | null;
           booking_code?: string;
           price_snapshot?: number;
+          suspended_at?: string | null;
+          replaced_by_appointment_id?: string | null;
+          payment_status?: AppointmentPaymentStatus | null;
+          payment_due_date?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      pre_registered_clients: TableSchema<
+        {
+          id: string;
+          first_name: string;
+          phone: string | null;
+          contact_channel: PreRegistrationContactChannel;
+          status: PreRegistrationStatus;
+          claimed_user_id: string | null;
+          claimed_at: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          first_name: string;
+          phone?: string | null;
+          contact_channel?: PreRegistrationContactChannel;
+          status?: PreRegistrationStatus;
+          claimed_user_id?: string | null;
+          claimed_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      pre_registration_tokens: TableSchema<
+        {
+          id: string;
+          pre_registered_client_id: string;
+          appointment_id: string | null;
+          token_hash: string;
+          status: 'active' | 'used' | 'expired' | 'revoked';
+          expires_at: string;
+          used_at: string | null;
+          created_by: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          pre_registered_client_id: string;
+          appointment_id?: string | null;
+          token_hash: string;
+          status?: 'active' | 'used' | 'expired' | 'revoked';
+          expires_at: string;
+          used_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        }
+      >;
+      appointment_renewal_requests: TableSchema<
+        {
+          id: string;
+          appointment_id: string;
+          client_id: string;
+          justification: string | null;
+          status: RenewalRequestStatus;
+          admin_note: string | null;
+          decided_by: string | null;
+          decided_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          appointment_id: string;
+          client_id: string;
+          justification?: string | null;
+          status?: RenewalRequestStatus;
+          admin_note?: string | null;
+          decided_by?: string | null;
+          decided_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -385,22 +508,306 @@ export interface Database {
         {
           id: string;
           recipient_role: string;
+          recipient_user_id: string | null;
           event_type: string;
+          category: string;
+          severity: string;
           title: string;
           message: string;
+          summary_short: string | null;
+          related_entity_type: string | null;
+          related_entity_id: string | null;
+          action_url: string | null;
           metadata: Json | null;
           is_read: boolean;
+          push_dispatched_at: string | null;
           created_at: string;
         },
         {
           id?: string;
           recipient_role?: string;
+          recipient_user_id?: string | null;
           event_type: string;
+          category?: string;
+          severity?: string;
           title: string;
           message: string;
+          summary_short?: string | null;
+          related_entity_type?: string | null;
+          related_entity_id?: string | null;
+          action_url?: string | null;
           metadata?: Json | null;
           is_read?: boolean;
+          push_dispatched_at?: string | null;
           created_at?: string;
+        }
+      >;
+      system_archives: TableSchema<
+        {
+          id: string;
+          archive_category:
+            | 'appointment_completed'
+            | 'appointment_cancelled'
+            | 'appointment_deleted'
+            | 'client_account_deleted'
+            | 'payment_record'
+            | 'system_record';
+          source_table: string;
+          source_record_id: string | null;
+          owner_user_id: string | null;
+          client_display_label: string;
+          is_anonymized: boolean;
+          title: string;
+          subtitle: string | null;
+          original_status: string | null;
+          archive_reason: string | null;
+          amount_snapshot: number | null;
+          reference_date: string | null;
+          payload: Json;
+          archived_by: string | null;
+          archived_at: string;
+        },
+        {
+          id?: string;
+          archive_category: string;
+          source_table: string;
+          source_record_id?: string | null;
+          owner_user_id?: string | null;
+          client_display_label: string;
+          is_anonymized?: boolean;
+          title: string;
+          subtitle?: string | null;
+          original_status?: string | null;
+          archive_reason?: string | null;
+          amount_snapshot?: number | null;
+          reference_date?: string | null;
+          payload?: Json;
+          archived_by?: string | null;
+          archived_at?: string;
+        }
+      >;
+      notification_user_states: TableSchema<
+        {
+          notification_id: string;
+          user_id: string;
+          is_read: boolean;
+          read_at: string | null;
+          cleared_from_popover: boolean;
+          cleared_from_popover_at: string | null;
+        },
+        {
+          notification_id: string;
+          user_id: string;
+          is_read?: boolean;
+          read_at?: string | null;
+          cleared_from_popover?: boolean;
+          cleared_from_popover_at?: string | null;
+        }
+      >;
+      client_notes: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          author_id: string | null;
+          note_text: string;
+          is_pinned: boolean;
+          created_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          author_id?: string | null;
+          note_text: string;
+          is_pinned?: boolean;
+          created_at?: string;
+        }
+      >;
+      payments: TableSchema<
+        {
+          id: string;
+          appointment_id: string | null;
+          client_id: string | null;
+          pre_client_id?: string | null;
+          method: PaymentMethod | null;
+          payment_type: PaymentType;
+          status: PaymentStatus;
+          amount_paid: number;
+          amount_pending: number;
+          notes: string | null;
+          paid_at: string | null;
+          due_date: string | null;
+        },
+        {
+          id?: string;
+          appointment_id?: string | null;
+          client_id?: string | null;
+          pre_client_id?: string | null;
+          method?: PaymentMethod | null;
+          payment_type: PaymentType;
+          status?: PaymentStatus;
+          amount_paid: number;
+          amount_pending?: number;
+          notes?: string | null;
+          paid_at?: string | null;
+          due_date?: string | null;
+        }
+      >;
+      admin_pendencies: TableSchema<
+        {
+          id: string;
+          pendency_type: AdminPendencyType;
+          appointment_id: string | null;
+          payment_id: string | null;
+          client_id: string | null;
+          pre_client_id: string | null;
+          title: string;
+          description: string | null;
+          amount_due: number;
+          due_date: string | null;
+          status: AdminPendencyStatus;
+          snoozed_until: string | null;
+          snooze_count: number;
+          last_snoozed_by: string | null;
+          resolved_at: string | null;
+          resolved_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          pendency_type: AdminPendencyType;
+          appointment_id?: string | null;
+          payment_id?: string | null;
+          client_id?: string | null;
+          pre_client_id?: string | null;
+          title: string;
+          description?: string | null;
+          amount_due?: number;
+          due_date?: string | null;
+          status?: AdminPendencyStatus;
+          snoozed_until?: string | null;
+          snooze_count?: number;
+          last_snoozed_by?: string | null;
+          resolved_at?: string | null;
+          resolved_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      cash_transactions: TableSchema<
+        {
+          id: string;
+          type: CashTransactionType;
+          category: string;
+          description: string;
+          amount: number;
+          transaction_date: string;
+          created_by: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          type: CashTransactionType;
+          category: string;
+          description: string;
+          amount: number;
+          transaction_date?: string;
+          created_by?: string | null;
+          created_at?: string;
+        }
+      >;
+      payment_receipts: TableSchema<
+        {
+          id: string;
+          receipt_number: string;
+          payment_id: string;
+          appointment_id: string | null;
+          client_id: string | null;
+          studio_name: string;
+          studio_phone: string | null;
+          client_name: string;
+          client_cpf_masked: string | null;
+          client_phone: string | null;
+          client_contact_channel: string;
+          service_name: string;
+          appointment_date: string | null;
+          appointment_time: string | null;
+          payment_method: string;
+          payment_type: string;
+          payment_status: string;
+          amount_paid: number;
+          amount_pending: number;
+          total_amount: number;
+          notes: string | null;
+          paid_at: string;
+          issued_by: string | null;
+          issued_at: string;
+          created_at: string;
+        },
+        {
+          id?: string;
+          receipt_number: string;
+          payment_id: string;
+          appointment_id?: string | null;
+          client_id?: string | null;
+          studio_name?: string;
+          studio_phone?: string | null;
+          client_name: string;
+          client_cpf_masked?: string | null;
+          client_phone?: string | null;
+          client_contact_channel?: string;
+          service_name: string;
+          appointment_date?: string | null;
+          appointment_time?: string | null;
+          payment_method: string;
+          payment_type: string;
+          payment_status?: string;
+          amount_paid: number;
+          amount_pending?: number;
+          total_amount: number;
+          notes?: string | null;
+          paid_at: string;
+          issued_by?: string | null;
+          issued_at?: string;
+          created_at?: string;
+        }
+      >;
+      push_subscriptions: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          role: string;
+          device_fingerprint: string;
+          device_type: string;
+          device_label: string;
+          endpoint: string;
+          p256dh: string;
+          auth: string;
+          is_enabled: boolean;
+          sound_enabled: boolean;
+          preferences: Json;
+          user_agent: string | null;
+          last_seen_at: string;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          role?: string;
+          device_fingerprint: string;
+          device_type: string;
+          device_label: string;
+          endpoint: string;
+          p256dh: string;
+          auth: string;
+          is_enabled?: boolean;
+          sound_enabled?: boolean;
+          preferences?: Json;
+          user_agent?: string | null;
+          last_seen_at?: string;
+          created_at?: string;
+          updated_at?: string;
         }
       >;
     };
@@ -419,6 +826,10 @@ export interface Database {
         Returns: boolean;
       };
       is_owner_or_admin: {
+        Args: Record<PropertyKey, never>;
+        Returns: boolean;
+      };
+      is_admin_or_owner: {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
@@ -475,6 +886,84 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_update_business_settings: {
+        Args: {
+          p_studio_name?: string | null;
+          p_phone_whatsapp?: string | null;
+          p_whatsapp_mode?: string | null;
+          p_late_tolerance_minutes?: number | null;
+          p_cancellation_limit_hours?: number | null;
+          p_slot_interval_minutes?: number | null;
+          p_morning_start?: string | null;
+          p_morning_end?: string | null;
+          p_afternoon_start?: string | null;
+          p_afternoon_end?: string | null;
+          p_night_start?: string | null;
+          p_night_end?: string | null;
+        };
+        Returns: Json;
+      };
+      sync_overdue_appointments: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_create_appointment: {
+        Args: {
+          p_client_id?: string | null;
+          p_pre_registered_client_id?: string | null;
+          p_service_id?: string | null;
+          p_service_name?: string | null;
+          p_price?: number | null;
+          p_duration_minutes?: number | null;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_end_time?: string | null;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      request_suspended_renewal: {
+        Args: {
+          p_appointment_id: string;
+          p_justification?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_decide_renewal: {
+        Args: {
+          p_renewal_request_id: string;
+          p_decision: 'reschedule_late' | 'require_new_booking';
+          p_new_date?: string | null;
+          p_new_start_time?: string | null;
+          p_admin_note?: string | null;
+        };
+        Returns: Json;
+      };
+      client_book_replacing_suspended: {
+        Args: {
+          p_client_id?: string | null;
+          p_service_id: string;
+          p_appointment_date: string;
+          p_start_time: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_create_pre_registered_client: {
+        Args: {
+          p_first_name: string;
+          p_contact_channel?: PreRegistrationContactChannel;
+          p_phone?: string | null;
+        };
+        Returns: Json;
+      };
+      claim_pre_registered_account: {
+        Args: {
+          p_token_hash: string;
+          p_new_user_id: string;
+        };
+        Returns: Json;
+      };
       book_from_missed_deadline_queue: {
         Args: {
           p_client_id: string;
@@ -482,6 +971,207 @@ export interface Database {
           p_service_id: string;
           p_appointment_date: string;
           p_start_time: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      get_dashboard_metrics: {
+        Args: {
+          p_start_date: string;
+          p_end_date: string;
+        };
+        Returns: Json;
+      };
+      admin_reschedule_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_new_date: string;
+          p_new_start_time: string;
+          p_new_end_time?: string | null;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_cancel_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_cancel_type?: 'cancelled_by_admin' | 'no_show';
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      issue_payment_receipt: {
+        Args: {
+          p_payment_id: string;
+        };
+        Returns: Json;
+      };
+      upsert_push_subscription: {
+        Args: {
+          p_device_fingerprint: string;
+          p_device_type: string;
+          p_device_label: string;
+          p_endpoint: string;
+          p_p256dh: string;
+          p_auth: string;
+          p_preferences?: Json | null;
+          p_sound_enabled?: boolean | null;
+          p_user_agent?: string | null;
+        };
+        Returns: Json;
+      };
+      update_device_notification_settings: {
+        Args: {
+          p_device_fingerprint: string;
+          p_is_enabled?: boolean | null;
+          p_sound_enabled?: boolean | null;
+          p_preferences?: Json | null;
+        };
+        Returns: Json;
+      };
+      remove_push_subscription: {
+        Args: {
+          p_endpoint: string;
+        };
+        Returns: boolean;
+      };
+      list_system_archives: {
+        Args: {
+          p_category?: string;
+          p_search?: string | null;
+          p_date_from?: string | null;
+          p_date_to?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      admin_soft_delete_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      archive_and_erase_client_account: {
+        Args: {
+          p_client_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      get_my_notifications: {
+        Args: {
+          p_scope?: string;
+          p_filter?: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      clear_quick_notifications_panel: {
+        Args: Record<string, never>;
+        Returns: number;
+      };
+      mark_notification_read: {
+        Args: {
+          p_notification_id?: string | null;
+          p_mark_all?: boolean;
+        };
+        Returns: boolean;
+      };
+      get_notification_detail: {
+        Args: {
+          p_notification_id: string;
+        };
+        Returns: Json;
+      };
+      staff_list_system_archives: {
+        Args: {
+          p_actor: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_date_from?: string | null;
+          p_date_to?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      staff_get_my_notifications: {
+        Args: {
+          p_actor: string;
+          p_scope?: string;
+          p_filter?: string;
+          p_category?: string;
+          p_search?: string | null;
+          p_limit?: number;
+          p_offset?: number;
+        };
+        Returns: Json;
+      };
+      staff_clear_quick_notifications_panel: {
+        Args: {
+          p_actor: string;
+        };
+        Returns: number;
+      };
+      staff_mark_notification_read: {
+        Args: {
+          p_actor: string;
+          p_notification_id?: string | null;
+          p_mark_all?: boolean;
+        };
+        Returns: boolean;
+      };
+      staff_get_notification_detail: {
+        Args: {
+          p_actor: string;
+          p_notification_id: string;
+        };
+        Returns: Json;
+      };
+      staff_admin_soft_delete_appointment: {
+        Args: {
+          p_actor: string;
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      sync_and_get_admin_pendencies: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_snooze_pendency: {
+        Args: {
+          p_pendency_id: string;
+          p_hours?: number;
+        };
+        Returns: Json;
+      };
+      admin_resolve_service_pendency: {
+        Args: {
+          p_appointment_id: string;
+          p_final_status: string;
+          p_payment_mode?: string | null;
+          p_payment_method?: string | null;
+          p_payment_type?: string | null;
+          p_amount_paid?: number | null;
+          p_due_date?: string | null;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_settle_deferred_payment: {
+        Args: {
+          p_payment_id: string;
+          p_action?: string;
+          p_payment_method?: string | null;
+          p_amount_paid?: number | null;
+          p_new_due_date?: string | null;
           p_notes?: string | null;
         };
         Returns: Json;

@@ -3,9 +3,14 @@ import type { UserRole } from '../../src/types/database.ts';
 
 export type AdminSubroute =
   | 'login'
+  | 'dashboard'
   | 'agenda'
+  | 'crm'
+  | 'caixa'
   | 'servicos'
   | 'horarios'
+  | 'arquivos'
+  | 'notificacoes'
   | 'convites'
   | 'aceitar-convite';
 
@@ -100,14 +105,32 @@ export function resolveAdminPortalRoute(pathname: string): {
   if (normalized === basePath) {
     return { isAdminPortal: true, subroute: 'login' };
   }
+  if (normalized === `${basePath}/dashboard`) {
+    return { isAdminPortal: true, subroute: 'dashboard' };
+  }
   if (normalized === `${basePath}/agenda`) {
     return { isAdminPortal: true, subroute: 'agenda' };
+  }
+  if (normalized === `${basePath}/crm`) {
+    return { isAdminPortal: true, subroute: 'crm' };
+  }
+  if (normalized === `${basePath}/caixa`) {
+    return { isAdminPortal: true, subroute: 'caixa' };
   }
   if (normalized === `${basePath}/servicos`) {
     return { isAdminPortal: true, subroute: 'servicos' };
   }
   if (normalized === `${basePath}/horarios`) {
     return { isAdminPortal: true, subroute: 'horarios' };
+  }
+  if (normalized === `${basePath}/arquivos`) {
+    return { isAdminPortal: true, subroute: 'arquivos' };
+  }
+  if (
+    normalized === `${basePath}/notificacoes` ||
+    normalized.startsWith(`${basePath}/notificacoes/`)
+  ) {
+    return { isAdminPortal: true, subroute: 'notificacoes' };
   }
   if (normalized === `${basePath}/convites`) {
     return { isAdminPortal: true, subroute: 'convites' };

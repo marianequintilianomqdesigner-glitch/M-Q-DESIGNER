@@ -1,25 +1,139 @@
-import { useState } from 'react';
-import { CalendarClock, LogIn, Sparkles, User } from 'lucide-react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
+import { CalendarClock, Loader2, LogIn, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
+import type { NotificationsPageFilters } from '../../pages/NotificationsPage';
 import type { AppNavId } from '../../types/layout';
 import type {
   CatalogServiceItem,
   PendingBookingIntent,
 } from '../../utils/catalog';
 import { isStaffRole } from '../../utils/scheduling';
-import { AccountProfileView } from '../account/AccountProfileView';
-import { AdminAppointmentsManager } from '../admin/AdminAppointmentsManager';
-import { AdminInvitesManager } from '../admin/AdminInvitesManager';
-import { AdminScheduleSettingsManager } from '../admin/AdminScheduleSettingsManager';
-import { AdminServicesManager } from '../admin/AdminServicesManager';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
-import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
-import { ClientAppointmentsView } from '../client/ClientAppointmentsView';
-import { ClientBookingView } from '../client/ClientBookingView';
+import { PwaInstallBar } from '../pwa/PwaInstallBar';
+
+const ArchivesPage = lazy(() =>
+  import('../../pages/ArchivesPage').then((m) => ({ default: m.ArchivesPage })),
+);
+const NotificationDetailPage = lazy(() =>
+  import('../../pages/NotificationDetailPage').then((m) => ({
+    default: m.NotificationDetailPage,
+  })),
+);
+const NotificationsPage = lazy(() =>
+  import('../../pages/NotificationsPage').then((m) => ({
+    default: m.NotificationsPage,
+  })),
+);
+const AccountProfileView = lazy(() =>
+  import('../account/AccountProfileView').then((m) => ({
+    default: m.AccountProfileView,
+  })),
+);
+const AdminAppointmentsManager = lazy(() =>
+  import('../admin/AdminAppointmentsManager').then((m) => ({
+    default: m.AdminAppointmentsManager,
+  })),
+);
+const AdminCashFlowView = lazy(() =>
+  import('../admin/AdminCashFlowView').then((m) => ({
+    default: m.AdminCashFlowView,
+  })),
+);
+const AdminCrmView = lazy(() =>
+  import('../admin/AdminCrmView').then((m) => ({ default: m.AdminCrmView })),
+);
+const AdminDashboardView = lazy(() =>
+  import('../admin/AdminDashboardView').then((m) => ({
+    default: m.AdminDashboardView,
+  })),
+);
+const AdminInventoryView = lazy(() =>
+  import('../admin/AdminInventoryView').then((m) => ({
+    default: m.AdminInventoryView,
+  })),
+);
+const AdminInvitesManager = lazy(() =>
+  import('../admin/AdminInvitesManager').then((m) => ({
+    default: m.AdminInvitesManager,
+  })),
+);
+const AdminReportsView = lazy(() =>
+  import('../admin/AdminReportsView').then((m) => ({
+    default: m.AdminReportsView,
+  })),
+);
+const AdminScheduleSettingsManager = lazy(() =>
+  import('../admin/AdminScheduleSettingsManager').then((m) => ({
+    default: m.AdminScheduleSettingsManager,
+  })),
+);
+const AdminServicesManager = lazy(() =>
+  import('../admin/AdminServicesManager').then((m) => ({
+    default: m.AdminServicesManager,
+  })),
+);
+const PublicServicesShowcase = lazy(() =>
+  import('../catalog/PublicServicesShowcase').then((m) => ({
+    default: m.PublicServicesShowcase,
+  })),
+);
+const ClientAppointmentsView = lazy(() =>
+  import('../client/ClientAppointmentsView').then((m) => ({
+    default: m.ClientAppointmentsView,
+  })),
+);
+const ClientBookingView = lazy(() =>
+  import('../client/ClientBookingView').then((m) => ({
+    default: m.ClientBookingView,
+  })),
+);
+const ClientDashboardView = lazy(() =>
+  import('../client/ClientDashboardView').then((m) => ({
+    default: m.ClientDashboardView,
+  })),
+);
+const ClientMessagesReceiptsView = lazy(() =>
+  import('../client/ClientMessagesReceiptsView').then((m) => ({
+    default: m.ClientMessagesReceiptsView,
+  })),
+);
+
+const INITIAL_NOTIFICATIONS_FILTERS: NotificationsPageFilters = {
+  filter: 'all',
+  category: 'all',
+  search: '',
+};
+
+function ModuleSuspense({ children }: { readonly children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div
+          aria-live="polite"
+          className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-mq-black px-6"
+        >
+          <div className="flex items-center gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-2.5 text-xs font-medium text-mq-muted">
+            <Loader2
+              size={15}
+              className="animate-spin text-mq-gold"
+              aria-hidden="true"
+            />
+            <span>Carregando módulo...</span>
+          </div>
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 interface CleanModuleCanvasProps {
   readonly activeSlotId: AppNavId;
+  readonly activeNotificationId?: string | null;
+  readonly notificationBackLabel?: string;
+  readonly focusArchiveId?: string | null;
   readonly user: AuthenticatedUserSummary | null;
   readonly adminSessionToken?: string | null;
   readonly terms: ActiveTermsVersion;
@@ -27,6 +141,10 @@ interface CleanModuleCanvasProps {
   readonly selectedBookingIntent: PendingBookingIntent | null;
   readonly onBookService: (service: CatalogServiceItem) => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
+  readonly onOpenNotificationDetail?: (notificationId: string) => void;
+  readonly onCloseNotificationDetail?: () => void;
+  readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onConsumeFocusArchiveId?: () => void;
   readonly onClearBookingIntent: () => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
@@ -34,6 +152,9 @@ interface CleanModuleCanvasProps {
 
 export function CleanModuleCanvas({
   activeSlotId,
+  activeNotificationId = null,
+  notificationBackLabel = 'Voltar',
+  focusArchiveId = null,
   user,
   adminSessionToken = null,
   terms,
@@ -41,17 +162,112 @@ export function CleanModuleCanvas({
   selectedBookingIntent,
   onBookService,
   onNavigateSlot,
+  onOpenNotificationDetail,
+  onCloseNotificationDetail,
+  onOpenArchiveRecord,
+  onConsumeFocusArchiveId,
   onClearBookingIntent,
   onOpenAuth,
   onSignOut,
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
+  const [notificationsFilters, setNotificationsFilters] =
+    useState<NotificationsPageFilters>(INITIAL_NOTIFICATIONS_FILTERS);
   const staff = user ? isStaffRole(user.role) : false;
+
+  const renderSlotContent = (): ReactNode => {
+    // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
+    if (user && activeNotificationId) {
+      return (
+        <NotificationDetailPage
+          isStaff={staff}
+          sessionToken={adminSessionToken}
+          notificationId={activeNotificationId}
+          backLabel={notificationBackLabel}
+          onBack={() => {
+            if (onCloseNotificationDetail) {
+              onCloseNotificationDetail();
+            } else {
+              onNavigateSlot('notificacoes');
+            }
+          }}
+          onNavigateSlot={(targetSlot) => {
+            onCloseNotificationDetail?.();
+            onNavigateSlot(targetSlot);
+          }}
+          onOpenArchiveRecord={(archiveId) => {
+            if (onOpenArchiveRecord) {
+              onOpenArchiveRecord(archiveId);
+            } else {
+              onCloseNotificationDetail?.();
+              onNavigateSlot('arquivos');
+            }
+          }}
+        />
+      );
+    }
+
+  // Tela completa de Notificações (Admin e Cliente, 100dvh)
+  if (user && activeSlotId === 'notificacoes') {
+    return (
+      <NotificationsPage
+        isStaff={staff}
+        sessionToken={adminSessionToken}
+        filters={notificationsFilters}
+        onFiltersChange={setNotificationsFilters}
+        onOpenDetail={(notificationId) => {
+          onOpenNotificationDetail?.(notificationId);
+        }}
+      />
+    );
+  }
+
+  // Tela completa de Arquivos (Admin: Arquivos do Sistema / Cliente: Meus Arquivos, 100dvh)
+  if (user && activeSlotId === 'arquivos') {
+    return (
+      <ArchivesPage
+        isStaff={staff}
+        sessionToken={adminSessionToken}
+        initialFocusArchiveId={focusArchiveId}
+        onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+      />
+    );
+  }
 
   // Módulos Administrativos (acessíveis apenas para role owner | admin)
   if (staff && user) {
+    if (activeSlotId === 'admin-dashboard') {
+      return (
+        <AdminDashboardView
+          sessionToken={adminSessionToken}
+          onNavigateSlot={onNavigateSlot}
+        />
+      );
+    }
+
     if (activeSlotId === 'admin-agenda') {
       return <AdminAppointmentsManager sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-crm') {
+      return <AdminCrmView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-caixa') {
+      return <AdminCashFlowView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-relatorios') {
+      return <AdminReportsView sessionToken={adminSessionToken} />;
+    }
+
+    if (activeSlotId === 'admin-estoque') {
+      return (
+        <AdminInventoryView
+          sessionToken={adminSessionToken}
+          actorName={user.fullName}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-servicos') {
@@ -79,8 +295,17 @@ export function CleanModuleCanvas({
     }
   }
 
-  // Tela Início: limpa, elegante e adaptada ao papel
+  // Tela Início: Dashboard do Cliente (autenticada) ou boas-vindas
   if (activeSlotId === 'inicio') {
+    if (user && !staff) {
+      return (
+        <ClientDashboardView
+          clientName={user.fullName}
+          onNavigateSlot={onNavigateSlot}
+        />
+      );
+    }
+
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
         <BrandLogo size="xl" />
@@ -105,7 +330,7 @@ export function CleanModuleCanvas({
               <button
                 type="button"
                 onClick={() =>
-                  onNavigateSlot(staff ? 'admin-agenda' : 'servicos')
+                  onNavigateSlot(staff ? 'admin-dashboard' : 'servicos')
                 }
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-mq-gold px-7 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
               >
@@ -115,7 +340,7 @@ export function CleanModuleCanvas({
                   <Sparkles size={16} aria-hidden="true" />
                 )}
                 <span>
-                  {staff ? 'Abrir gestão da agenda' : 'Explorar serviços'}
+                  {staff ? 'Abrir painel executivo' : 'Explorar serviços'}
                 </span>
               </button>
             </div>
@@ -139,6 +364,10 @@ export function CleanModuleCanvas({
             </>
           )}
         </div>
+
+        <div className="mt-6 flex w-full justify-center">
+          <PwaInstallBar variant="card" />
+        </div>
       </div>
     );
   }
@@ -148,10 +377,11 @@ export function CleanModuleCanvas({
     return <PublicServicesShowcase onBookService={onBookService} />;
   }
 
-  // Tela Agendar (Fluxo completo de reserva para Cliente)
+  // Tela Agendar (Fluxo completo de reserva em 3 passos para Cliente)
   if (activeSlotId === 'agendar') {
     return (
       <ClientBookingView
+        clientName={user?.fullName}
         selectedBookingIntent={selectedBookingIntent}
         onClearBookingIntent={onClearBookingIntent}
         onBookingConfirmed={() =>
@@ -167,8 +397,19 @@ export function CleanModuleCanvas({
   if (activeSlotId === 'reservas') {
     return (
       <ClientAppointmentsView
+        clientName={user?.fullName}
         refreshKey={appointmentsRefreshKey}
         onNewBooking={() => onNavigateSlot('agendar')}
+      />
+    );
+  }
+
+  // Tela Mensagens e Recibos (Agradecimentos do Estúdio, Serviços, Valores, Horários e Recibos)
+  if (user && !staff && activeSlotId === 'mensagens') {
+    return (
+      <ClientMessagesReceiptsView
+        clientId={user.id}
+        clientName={user.fullName}
       />
     );
   }
@@ -207,21 +448,25 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela Conta (Identifica Cliente vs Administradora/Proprietária)
-  return (
-    <AccountProfileView
-      user={user}
-      terms={terms}
-      termsLoading={termsLoading}
-      onSignOut={onSignOut}
-      onOpenReservations={
-        !staff ? () => onNavigateSlot('reservas') : undefined
-      }
-      onOpenTeamInvites={
-        user.role === 'owner'
-          ? () => onNavigateSlot('admin-equipe')
-          : undefined
-      }
-    />
-  );
+    // Tela Conta (Identifica Cliente vs Administradora/Proprietária)
+    return (
+      <AccountProfileView
+        user={user}
+        terms={terms}
+        termsLoading={termsLoading}
+        adminSessionToken={adminSessionToken}
+        onSignOut={onSignOut}
+        onOpenReservations={
+          !staff ? () => onNavigateSlot('reservas') : undefined
+        }
+        onOpenTeamInvites={
+          user.role === 'owner'
+            ? () => onNavigateSlot('admin-equipe')
+            : undefined
+        }
+      />
+    );
+  };
+
+  return <ModuleSuspense>{renderSlotContent()}</ModuleSuspense>;
 }
