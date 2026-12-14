@@ -27,6 +27,7 @@ import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
 import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
+import { WhatsappFirstLoginGate } from './components/client/WhatsappFirstLoginGate';
 import type { IdentityAccessCheckResult } from './services/moderationService';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
@@ -68,6 +69,7 @@ import {
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
+import { fetchMyWhatsappVerificationStatus } from './services/whatsappVerificationService';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -342,6 +344,11 @@ export default function App() {
   const [terms, setTerms] = useState<ActiveTermsVersion>(FALLBACK_LGPD_TERMS);
   const [termsLoading, setTermsLoading] = useState<boolean>(false);
 
+  // Confirmação de WhatsApp no primeiro login (somente contas de cliente)
+  const [whatsappGate, setWhatsappGate] = useState<
+    'idle' | 'checking' | 'required'
+  >('idle');
+
   const roleSlots = useMemo(
     () => getSlotsForRole(userSummary?.role ?? 'client'),
     [userSummary?.role],
@@ -350,6 +357,30 @@ export default function App() {
   const isStaffSessionActive = Boolean(
     userSummary && isStaffRole(userSummary.role) && portalStatus.state === 'public',
   );
+
+  useEffect(() => {
+    if (!userSummary || userSummary.role !== 'client' || initialPreviewUser) {
+      setWhatsappGate('idle');
+      return;
+    }
+
+    let active = true;
+    setWhatsappGate('checking');
+
+    void fetchMyWhatsappVerificationStatus()
+      .then((status) => {
+        if (!active) return;
+        setWhatsappGate(status?.requiresVerification ? 'required' : 'idle');
+      })
+      .catch(() => {
+        // Falha de leitura nunca deve bloquear a cliente.
+        if (active) setWhatsappGate('idle');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [userSummary?.id, userSummary?.role, initialPreviewUser]);
 
   const staffPendencies = useAdminPendencies({
     enabled: isStaffSessionActive,
@@ -1044,6 +1075,15 @@ export default function App() {
         </div>
       );
     }
+  } else if (whatsappGate !== 'idle') {
+    // Confirmação de WhatsApp pendente: bloqueia o app até a aprovação.
+    content = (
+      <WhatsappFirstLoginGate
+        fullName={userSummary.fullName}
+        onVerified={() => setWhatsappGate('idle')}
+        onSignOut={handleSignOut}
+      />
+    );
   } else {
     // MODO AUTENTICADO (Cliente ou Administrador/Proprietária em Shell Mobile/Desktop 100dvh)
     const workspace = (

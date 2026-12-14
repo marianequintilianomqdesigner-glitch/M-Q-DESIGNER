@@ -273,6 +273,11 @@ async function handleClientAction(
     return;
   }
 
+  if (action === 'whatsapp-verification') {
+    await handleClientWhatsappVerification(req, res);
+    return;
+  }
+
   if (action === 'record-consent') {
     await handleRecordConsent(req, res);
     return;
@@ -3781,6 +3786,213 @@ async function handleClientWhatsappOtp(
     email: profile.email,
     tokenHash,
     message: 'Código confirmado pelo WhatsApp Business! Liberando seu acesso...',
+  });
+}
+
+// ============================================================================
+// Confirmação de WhatsApp no primeiro login (tela do cliente)
+// ============================================================================
+const WHATSAPP_VERIFICATION_COOLDOWN_SECONDS = 60;
+
+function onlyDigits(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\D/g, '') : '';
+}
+
+/**
+ * POST /api/client/whatsapp-verification
+ *
+ * Cria o pedido de confirmação usando `service_role` (a tabela
+ * `client_whatsapp_verifications` não tem acesso para `authenticated`).
+ * O código é guardado só como hash; a mensagem pronta leva o código para o
+ * WhatsApp Business do estúdio, enviada pelo próprio número da cliente
+ * (modo gratuito `free_assisted`). O trigger do banco avisa a administração.
+ */
+async function handleClientWhatsappVerification(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Serviço de confirmação via WhatsApp indisponível no momento.',
+    });
+    return;
+  }
+
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (!bearer) {
+    res.status(401).json({ error: 'Entre na sua conta para confirmar o WhatsApp.' });
+    return;
+  }
+
+  const { data: userData, error: userError } =
+    await supabaseAdmin.auth.getUser(bearer);
+  const userId = userData?.user?.id ?? null;
+  if (userError || !userId) {
+    res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+    return;
+  }
+
+  const { data: profile } = await supabaseAdmin
+    .from('profiles')
+    .select(
+      'id, role, full_name, phone, is_active, whatsapp_verified, whatsapp_verified_at',
+    )
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (!profile || profile.is_active === false) {
+    res.status(403).json({ error: 'Conta indisponível para confirmação.' });
+    return;
+  }
+
+  if (profile.role !== 'client') {
+    res.status(200).json({
+      ok: true,
+      verified: true,
+      requiresVerification: false,
+      message: 'Contas administrativas não usam esta confirmação.',
+    });
+    return;
+  }
+
+  const { data: settingsRow } = await supabaseAdmin
+    .from('business_settings')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const requireVerification =
+    settingsRow?.require_whatsapp_first_login ?? true;
+  const expiryMinutes = Math.min(
+    60,
+    Math.max(5, Number(settingsRow?.whatsapp_otp_expiry_minutes ?? 15)),
+  );
+  const dispatchMode =
+    settingsRow?.whatsapp_otp_dispatch_mode ?? 'free_assisted';
+  const studioDigits = normalizeWhatsappPhone(
+    settingsRow?.phone_whatsapp ?? '',
+  );
+
+  if (!requireVerification || profile.whatsapp_verified) {
+    res.status(200).json({
+      ok: true,
+      verified: true,
+      requiresVerification: false,
+      whatsappVerifiedAt: profile.whatsapp_verified_at,
+      message: 'WhatsApp já confirmado.',
+    });
+    return;
+  }
+
+  const phone = onlyDigits(profile.phone);
+  if (phone.length < 10 || phone.length > 15) {
+    res.status(400).json({
+      error:
+        'Salve um WhatsApp válido com DDI e DDD (10 a 15 dígitos) antes de enviar o código.',
+      code: 'invalid_phone',
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+
+  await supabaseAdmin
+    .from('client_whatsapp_verifications')
+    .update({ status: 'expired' })
+    .eq('user_id', userId)
+    .in('status', ['pending', 'sent_to_whatsapp'])
+    .lt('expires_at', nowIso);
+
+  const { data: current } = await supabaseAdmin
+    .from('client_whatsapp_verifications')
+    .select('id, created_at, expires_at, status')
+    .eq('user_id', userId)
+    .in('status', ['pending', 'sent_to_whatsapp'])
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (current) {
+    const elapsedSeconds =
+      (Date.now() - new Date(current.created_at).getTime()) / 1000;
+    const retryAfterSeconds = Math.ceil(
+      WHATSAPP_VERIFICATION_COOLDOWN_SECONDS - elapsedSeconds,
+    );
+
+    if (retryAfterSeconds > 0) {
+      res.status(429).json({
+        error: `Aguarde ${retryAfterSeconds}s para pedir um novo código.`,
+        retryAfterSeconds,
+        expiresAt: current.expires_at,
+      });
+      return;
+    }
+
+    await supabaseAdmin
+      .from('client_whatsapp_verifications')
+      .update({ status: 'revoked' })
+      .eq('id', current.id);
+  }
+
+  const code = generateNumericOtp6();
+  const expiresAt = new Date(
+    Date.now() + expiryMinutes * 60 * 1000,
+  ).toISOString();
+
+  const { data: created, error: insertError } = await supabaseAdmin
+    .from('client_whatsapp_verifications')
+    .insert({
+      user_id: userId,
+      phone,
+      code_hash: hashLoginCode(code),
+      encrypted_code: null,
+      dispatch_mode: dispatchMode,
+      status: 'pending',
+      expires_at: expiresAt,
+      max_attempts: 5,
+    })
+    .select('id, expires_at')
+    .single();
+
+  if (insertError || !created) {
+    console.error('[whatsapp-verification] Falha ao criar pedido:', insertError);
+    res.status(500).json({
+      error: 'Não foi possível gerar o código agora. Tente novamente.',
+    });
+    return;
+  }
+
+  const firstName = extractSafeFirstName(profile.full_name);
+  const whatsappMessage =
+    `Olá! Sou ${firstName} e quero confirmar meu WhatsApp no estúdio. ` +
+    `Código: ${code}`;
+  const studioWhatsappUrl = studioDigits
+    ? `https://wa.me/${studioDigits}?text=${encodeURIComponent(whatsappMessage)}`
+    : null;
+
+  res.status(200).json({
+    ok: true,
+    verified: false,
+    requiresVerification: true,
+    requestId: created.id,
+    code,
+    expiresAt: created.expires_at,
+    expiresInMinutes: expiryMinutes,
+    dispatchMode,
+    phone,
+    studioWhatsappDigits: studioDigits || null,
+    studioWhatsappUrl,
+    message: studioWhatsappUrl
+      ? 'Código gerado. Abra o WhatsApp do estúdio e envie a mensagem pronta.'
+      : 'Código gerado. Envie o código ao WhatsApp do estúdio.',
   });
 }
 
