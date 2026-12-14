@@ -14,6 +14,10 @@ import {
   type ApiResponse,
 } from '../../server/lib/http.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import {
+  decryptCode,
+  encryptCode,
+} from '../utils/whatsappOtpCrypto.ts';
 
 interface CreateTokenBody {
   preRegisteredClientId?: string;
@@ -33,6 +37,8 @@ const UUID_PATTERN =
  * - Gera token criptográfico forte de 32 bytes (`crypto.randomBytes(32)`).
  * - Salva EXCLUSIVAMENTE o hash SHA-256 em `pre_registration_tokens` via Service Role.
  * - Retorna o link único `{APP_BASE_URL}/concluir-cadastro?token={RAW_TOKEN}`.
+ * - Reaproveita o MESMO link enquanto o token estiver ativo, não usado e não
+ *   expirado (token bruto guardado cifrado em `encrypted_token`).
  */
 export default async function handler(
   req: ApiRequest,
@@ -115,33 +121,73 @@ export default async function handler(
   const contactChannel =
     preClient.contact_channel === 'instagram' ? 'instagram' : 'whatsapp';
 
-  // Revoga tokens ativos anteriores deste pré-cadastro para manter link único ativo
-  await supabaseAdmin
-    .from('pre_registration_tokens')
-    .update({ status: 'revoked' })
-    .eq('pre_registered_client_id', preRegisteredClientId)
-    .eq('status', 'active')
-    .is('used_at', null);
+  // 1) Tenta reaproveitar o link individual ainda ativo (mesmo token).
+  let rawToken = '';
+  let expiresAt = '';
+  let reusedExistingToken = false;
 
-  // Token criptográfico forte de 32 bytes (256 bits de entropia); apenas SHA-256 vai ao banco
-  const rawToken = crypto.randomBytes(32).toString('base64url');
-  const tokenHash = sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000).toISOString();
+  const { data: preparedRaw } = await supabaseAdmin.rpc(
+    'get_or_prepare_preregistration_token',
+    { p_pre_client_id: preRegisteredClientId },
+  );
+  const prepared =
+    preparedRaw && typeof preparedRaw === 'object' && !Array.isArray(preparedRaw)
+      ? (preparedRaw as Record<string, unknown>)
+      : {};
 
-  const { error: insertErr } = await supabaseAdmin
-    .from('pre_registration_tokens')
-    .insert({
-      pre_registered_client_id: preRegisteredClientId,
-      appointment_id: appointmentId,
-      token_hash: tokenHash,
-      status: 'active',
-      expires_at: expiresAt,
-      created_by: auth.context.profile.id,
-    });
+  if (
+    prepared.has_existing_token === true &&
+    typeof prepared.encrypted_token === 'string' &&
+    prepared.encrypted_token.trim()
+  ) {
+    try {
+      rawToken = decryptCode(prepared.encrypted_token);
+      expiresAt = new Date(String(prepared.expires_at ?? '')).toISOString();
+      reusedExistingToken = true;
+    } catch {
+      rawToken = '';
+      expiresAt = '';
+      reusedExistingToken = false;
+    }
+  }
 
-  if (insertErr) {
-    res.status(500).json({ error: 'Não foi possível gerar o link único de pré-cadastro.' });
-    return;
+  if (reusedExistingToken) {
+    await supabaseAdmin
+      .from('pre_registration_tokens')
+      .update({ last_shared_at: new Date().toISOString() })
+      .eq('pre_registered_client_id', preRegisteredClientId)
+      .eq('status', 'active')
+      .is('used_at', null);
+  } else {
+    // Revoga tokens ativos anteriores deste pré-cadastro para manter link único ativo
+    await supabaseAdmin
+      .from('pre_registration_tokens')
+      .update({ status: 'revoked' })
+      .eq('pre_registered_client_id', preRegisteredClientId)
+      .eq('status', 'active')
+      .is('used_at', null);
+
+    // Token criptográfico forte de 32 bytes (256 bits de entropia); apenas SHA-256 vai ao banco
+    rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(rawToken);
+    expiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000).toISOString();
+
+    const { error: insertErr } = await supabaseAdmin
+      .from('pre_registration_tokens')
+      .insert({
+        pre_registered_client_id: preRegisteredClientId,
+        appointment_id: appointmentId,
+        token_hash: tokenHash,
+        encrypted_token: encryptCode(rawToken),
+        status: 'active',
+        expires_at: expiresAt,
+        created_by: auth.context.profile.id,
+      });
+
+    if (insertErr) {
+      res.status(500).json({ error: 'Não foi possível gerar o link único de pré-cadastro.' });
+      return;
+    }
   }
 
   const hostRaw = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
@@ -167,6 +213,9 @@ export default async function handler(
   res.status(201).json({
     ok: true,
     registrationLink,
+    registrationUrl: registrationLink,
+    url: registrationLink,
+    reused: reusedExistingToken,
     expiresAt,
     firstName: preClient.first_name,
     phone: preClient.phone ?? null,

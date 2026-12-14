@@ -602,6 +602,8 @@ export interface Database {
           pre_registered_client_id: string;
           appointment_id: string | null;
           token_hash: string;
+          encrypted_token: string | null;
+          last_shared_at: string | null;
           status: 'active' | 'used' | 'expired' | 'revoked';
           expires_at: string;
           used_at: string | null;
@@ -613,6 +615,8 @@ export interface Database {
           pre_registered_client_id: string;
           appointment_id?: string | null;
           token_hash: string;
+          encrypted_token?: string | null;
+          last_shared_at?: string | null;
           status?: 'active' | 'used' | 'expired' | 'revoked';
           expires_at: string;
           used_at?: string | null;
@@ -1181,6 +1185,28 @@ export interface Database {
       };
       admin_get_whatsapp_bot_dashboard: {
         Args: Record<PropertyKey, never>;
+        Returns: Record<string, unknown>;
+      };
+      admin_save_whatsapp_full_config: {
+        Args: {
+          p_phone_whatsapp: string;
+          p_whatsapp_official_link: string;
+          p_whatsapp_link_strategy: string;
+          p_whatsapp_bot_enabled: boolean;
+          p_whatsapp_bot_mode: string;
+          p_require_whatsapp_first_login: boolean;
+          p_allow_whatsapp_password_reset: boolean;
+          p_whatsapp_otp_expiry_minutes: number;
+          p_instagram_handle?: string | null;
+        };
+        Returns: Record<string, unknown>;
+      };
+      get_or_prepare_preregistration_token: {
+        Args: { p_pre_client_id: string };
+        Returns: Record<string, unknown>;
+      };
+      admin_get_appointment_reminder_payload: {
+        Args: { p_appointment_id: string };
         Returns: Record<string, unknown>;
       };
       jwt_role: {

@@ -1152,6 +1152,7 @@ export async function generatePreRegistrationLink(
   });
   const body = await readApiJsonSafe<{
     ok?: boolean;
+    registrationLink?: string;
     registrationUrl?: string;
     url?: string;
     expiresAt?: string;
@@ -1165,7 +1166,7 @@ export async function generatePreRegistrationLink(
       ),
     );
   }
-  const url = body.registrationUrl ?? body.url ?? '';
+  const url = body.registrationLink ?? body.registrationUrl ?? body.url ?? '';
   if (!url) {
     throw new Error('Link de cadastro não retornado pelo servidor.');
   }
