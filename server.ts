@@ -74,23 +74,18 @@ async function startServer() {
     next();
   });
 
-  // Rotas Serverless montadas localmente com carregamento sob demanda para inicialização instantânea
+  // Rotas Serverless montadas localmente com carregamento sob demanda para inicialização instantânea.
+  // Em produção (Vercel Hobby) cada pasta abaixo é UMA Serverless Function; os
+  // módulos de rota ficam em serverless/ e os arquivos em api/ são só routers.
   app.all('/api/health', createLazyApiHandler(() => import('./api/health.ts')));
-  app.all('/api/admin/services', createLazyApiHandler(() => import('./api/admin/services.ts')));
-  app.all('/api/admin/finance', createLazyApiHandler(() => import('./api/admin/finance.ts')));
-  app.all('/api/admin/whatsapp-verifications/prepare-send', createLazyApiHandler(() => import('./api/admin/whatsapp-verifications/prepare-send.ts')));
-  app.all('/api/admin/whatsapp-verifications/manage', createLazyApiHandler(() => import('./api/admin/whatsapp-verifications/manage.ts')));
-  app.all('/api/admin/:action', createLazyApiHandler(() => import('./api/admin/[action].ts'), true));
-  app.all('/api/client/:action', createLazyApiHandler(() => import('./api/client/[action].ts'), true));
-  app.all('/api/whatsapp-auth/request-code', createLazyApiHandler(() => import('./api/whatsapp-auth/request-code.ts')));
-  app.all('/api/whatsapp-auth/verify-code', createLazyApiHandler(() => import('./api/whatsapp-auth/verify-code.ts')));
-  app.all('/api/whatsapp/dispatch', createLazyApiHandler(() => import('./api/whatsapp/dispatch.ts')));
-  app.all('/api/pre-registration/create-token', createLazyApiHandler(() => import('./api/pre-registration/create-token.ts')));
-  app.all('/api/pre-registration/validate', createLazyApiHandler(() => import('./api/pre-registration/validate.ts')));
-  app.all('/api/pre-registration/complete', createLazyApiHandler(() => import('./api/pre-registration/complete.ts')));
-  app.all('/api/push/dispatch', createLazyApiHandler(() => import('./api/push/dispatch.ts')));
-  app.all('/api/account/delete', createLazyApiHandler(() => import('./api/account/delete.ts')));
-  app.all('/api/auth/check-identity', createLazyApiHandler(() => import('./api/auth/check-identity.ts')));
+  app.all('/api/admin/*', createLazyApiHandler(() => import('./api/admin/[...path].ts')));
+  app.all('/api/client/:action', createLazyApiHandler(() => import('./api/client/[...path].ts'), true));
+  app.all('/api/whatsapp-auth/*', createLazyApiHandler(() => import('./api/whatsapp-auth/[...path].ts')));
+  app.all('/api/whatsapp/*', createLazyApiHandler(() => import('./api/whatsapp/[...path].ts')));
+  app.all('/api/pre-registration/*', createLazyApiHandler(() => import('./api/pre-registration/[...path].ts')));
+  app.all('/api/push/*', createLazyApiHandler(() => import('./api/push/[...path].ts')));
+  app.all('/api/account/*', createLazyApiHandler(() => import('./api/account/[...path].ts')));
+  app.all('/api/auth/*', createLazyApiHandler(() => import('./api/auth/[...path].ts')));
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html
   app.use('/api', (_req, res) => {

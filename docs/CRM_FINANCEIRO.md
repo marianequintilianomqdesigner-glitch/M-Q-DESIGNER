@@ -153,7 +153,7 @@ Só `owner`/`admin` executam. `anon` e `client` recebem `FORBIDDEN`.
 
 | Caminho | Uso |
 | --- | --- |
-| `api/admin/services.ts` | `create/update/delete-pre-registered-client`, `create-appointment` |
+| `serverless/admin/services.ts` | `create/update/delete-pre-registered-client`, `create-appointment` |
 | `api/pre-registration/create-token.ts` | gera o link `/concluir-cadastro?token=…` |
 | `api/pre-registration/validate.ts` | valida o token e devolve o resumo |
 | `api/pre-registration/complete.ts` | cria a conta e chama `claim_pre_registered_account` |
