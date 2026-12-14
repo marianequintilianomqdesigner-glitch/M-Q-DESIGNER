@@ -75,17 +75,6 @@ export type AppointmentLifecycleStatus =
   | 'missed_deadline'
   | 'no_show';
 export type WhatsappProviderMode = 'wa_me_business' | 'cloud_api';
-export type WhatsappOtpDispatchMode =
-  | 'free_assisted'
-  | 'selfhosted_webhook'
-  | 'meta_cloud_api';
-export type WhatsappVerificationStatus =
-  | 'pending'
-  | 'sent_to_whatsapp'
-  | 'verified'
-  | 'expired'
-  | 'revoked'
-  | 'locked';
 export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
 export type PreRegistrationStatus = 'pending' | 'converted' | 'cancelled';
 export type RenewalRequestStatus =
@@ -103,6 +92,12 @@ export interface Database {
           studio_name: string;
           phone_whatsapp: string | null;
           whatsapp_mode: WhatsappProviderMode | null;
+          require_whatsapp_first_login: boolean;
+          whatsapp_otp_dispatch_mode:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          whatsapp_otp_expiry_minutes: number;
           late_tolerance_minutes: number;
           cancellation_limit_hours: number;
           slot_interval_minutes: number;
@@ -112,9 +107,6 @@ export interface Database {
           afternoon_end: string | null;
           night_start: string | null;
           night_end: string | null;
-          require_whatsapp_first_login: boolean;
-          whatsapp_otp_dispatch_mode: WhatsappOtpDispatchMode;
-          whatsapp_otp_expiry_minutes: number;
           updated_at: string;
         },
         {
@@ -122,6 +114,12 @@ export interface Database {
           studio_name?: string;
           phone_whatsapp?: string | null;
           whatsapp_mode?: WhatsappProviderMode | null;
+          require_whatsapp_first_login?: boolean;
+          whatsapp_otp_dispatch_mode?:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          whatsapp_otp_expiry_minutes?: number;
           late_tolerance_minutes?: number;
           cancellation_limit_hours?: number;
           slot_interval_minutes?: number;
@@ -131,9 +129,6 @@ export interface Database {
           afternoon_end?: string | null;
           night_start?: string | null;
           night_end?: string | null;
-          require_whatsapp_first_login?: boolean;
-          whatsapp_otp_dispatch_mode?: WhatsappOtpDispatchMode;
-          whatsapp_otp_expiry_minutes?: number;
           updated_at?: string;
         }
       >;
@@ -221,6 +216,60 @@ export interface Database {
           whatsapp_verified_at?: string | null;
           first_login_completed_at?: string | null;
           whatsapp_verified_phone?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      client_whatsapp_verifications: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          phone: string;
+          code_hash: string;
+          encrypted_code: string | null;
+          dispatch_mode:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          status:
+            | 'pending'
+            | 'sent_to_whatsapp'
+            | 'verified'
+            | 'expired'
+            | 'revoked'
+            | 'locked';
+          attempts: number;
+          max_attempts: number;
+          expires_at: string;
+          sent_at: string | null;
+          verified_at: string | null;
+          verified_by_admin_id: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          phone: string;
+          code_hash: string;
+          encrypted_code?: string | null;
+          dispatch_mode?:
+            | 'free_assisted'
+            | 'selfhosted_webhook'
+            | 'meta_cloud_api';
+          status?:
+            | 'pending'
+            | 'sent_to_whatsapp'
+            | 'verified'
+            | 'expired'
+            | 'revoked'
+            | 'locked';
+          attempts?: number;
+          max_attempts?: number;
+          expires_at: string;
+          sent_at?: string | null;
+          verified_at?: string | null;
+          verified_by_admin_id?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -752,8 +801,6 @@ export interface Database {
           amount: number;
           transaction_date: string;
           created_by: string | null;
-          payment_id: string | null;
-          appointment_id: string | null;
           created_at: string;
         },
         {
@@ -764,45 +811,7 @@ export interface Database {
           amount: number;
           transaction_date?: string;
           created_by?: string | null;
-          payment_id?: string | null;
-          appointment_id?: string | null;
           created_at?: string;
-        }
-      >;
-      client_whatsapp_verifications: TableSchema<
-        {
-          id: string;
-          user_id: string;
-          phone: string;
-          code_hash: string;
-          encrypted_code: string | null;
-          dispatch_mode: WhatsappOtpDispatchMode;
-          status: WhatsappVerificationStatus;
-          attempts: number;
-          max_attempts: number;
-          expires_at: string;
-          sent_at: string | null;
-          verified_at: string | null;
-          verified_by_admin_id: string | null;
-          created_at: string;
-          updated_at: string;
-        },
-        {
-          id?: string;
-          user_id: string;
-          phone: string;
-          code_hash: string;
-          encrypted_code?: string | null;
-          dispatch_mode?: WhatsappOtpDispatchMode;
-          status?: WhatsappVerificationStatus;
-          attempts?: number;
-          max_attempts?: number;
-          expires_at: string;
-          sent_at?: string | null;
-          verified_at?: string | null;
-          verified_by_admin_id?: string | null;
-          created_at?: string;
-          updated_at?: string;
         }
       >;
       payment_receipts: TableSchema<
@@ -1478,44 +1487,35 @@ export interface Database {
         };
         Returns: Json;
       };
-      is_client_whatsapp_verified: {
-        Args: { p_user_id: string };
-        Returns: boolean;
-      };
       get_my_whatsapp_verification_status: {
-        Args: Record<PropertyKey, never>;
+        Args: Record<string, never>;
         Returns: Json;
       };
       client_update_unverified_phone: {
-        Args: { p_new_phone: string };
+        Args: {
+          p_new_phone: string;
+        };
         Returns: Json;
       };
       admin_list_pending_whatsapp_verifications: {
-        Args: { p_search?: string | null };
+        Args: {
+          p_search?: string | null;
+        };
         Returns: Json;
       };
       admin_approve_whatsapp_verification: {
-        Args: { p_verification_id: string; p_note?: string | null };
+        Args: {
+          p_verification_id: string;
+          p_note?: string | null;
+        };
         Returns: Json;
       };
       admin_update_whatsapp_verification_settings: {
         Args: {
-          p_require_whatsapp_first_login?: boolean | null;
-          p_whatsapp_otp_dispatch_mode?: string | null;
-          p_whatsapp_otp_expiry_minutes?: number | null;
+          p_require_whatsapp_first_login: boolean;
+          p_dispatch_mode: string;
+          p_expiry_minutes: number;
         };
-        Returns: Json;
-      };
-      admin_delete_financial_entry: {
-        Args: {
-          p_entry_type: string;
-          p_entry_id: string;
-          p_reason?: string | null;
-        };
-        Returns: Json;
-      };
-      admin_get_cash_overview: {
-        Args: { p_start_date?: string | null; p_end_date?: string | null };
         Returns: Json;
       };
     };

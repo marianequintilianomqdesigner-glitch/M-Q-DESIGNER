@@ -96,13 +96,17 @@ test('normalizePushPreferences preserves explicit false flags and defaults missi
   assert.equal(normalized.reschedules, true);
   assert.equal(normalized.cancellations, true);
   assert.equal(normalized.reminders, true);
+  assert.equal(normalized.verifications, true);
 });
 
 test('applyCategoryOptionToggle updates grouped keys consistently for admin and client', () => {
   const adminOptions = getPushCategoryOptionsForRole(true);
   const lateOption = adminOptions.find((o) => o.id === 'late_renewals');
+  const verifOption = adminOptions.find((o) => o.id === 'verifications');
   assert.ok(lateOption);
+  assert.ok(verifOption);
   assert.equal(isCategoryOptionEnabled(DEFAULT_PUSH_PREFERENCES, lateOption), true);
+  assert.equal(isCategoryOptionEnabled(DEFAULT_PUSH_PREFERENCES, verifOption), true);
 
   const disabled = applyCategoryOptionToggle(
     DEFAULT_PUSH_PREFERENCES,
@@ -112,6 +116,13 @@ test('applyCategoryOptionToggle updates grouped keys consistently for admin and 
   assert.equal(disabled.late_suspensions, false);
   assert.equal(disabled.renewal_requests, false);
   assert.equal(isCategoryOptionEnabled(disabled, lateOption), false);
+
+  const disabledVerif = applyCategoryOptionToggle(
+    DEFAULT_PUSH_PREFERENCES,
+    verifOption,
+    false,
+  );
+  assert.equal(disabledVerif.verifications, false);
 
   for (const opt of [...adminOptions, ...getPushCategoryOptionsForRole(false)]) {
     assert.ok(!opt.label.includes('&'));

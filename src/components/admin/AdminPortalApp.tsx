@@ -101,6 +101,8 @@ function derivePortalBasePath(pathname: string): string {
     '/dashboard',
     '/agenda',
     '/crm',
+    '/clientes',
+    '/verificacoes',
     '/caixa',
     '/horarios',
   ]) {

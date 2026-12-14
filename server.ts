@@ -78,8 +78,12 @@ async function startServer() {
   app.all('/api/health', createLazyApiHandler(() => import('./api/health.ts')));
   app.all('/api/admin/services', createLazyApiHandler(() => import('./api/admin/services.ts')));
   app.all('/api/admin/finance', createLazyApiHandler(() => import('./api/admin/finance.ts')));
+  app.all('/api/admin/whatsapp-verifications/prepare-send', createLazyApiHandler(() => import('./api/admin/whatsapp-verifications/prepare-send.ts')));
+  app.all('/api/admin/whatsapp-verifications/manage', createLazyApiHandler(() => import('./api/admin/whatsapp-verifications/manage.ts')));
   app.all('/api/admin/:action', createLazyApiHandler(() => import('./api/admin/[action].ts'), true));
   app.all('/api/client/:action', createLazyApiHandler(() => import('./api/client/[action].ts'), true));
+  app.all('/api/whatsapp-auth/request-code', createLazyApiHandler(() => import('./api/whatsapp-auth/request-code.ts')));
+  app.all('/api/whatsapp-auth/verify-code', createLazyApiHandler(() => import('./api/whatsapp-auth/verify-code.ts')));
   app.all('/api/whatsapp/dispatch', createLazyApiHandler(() => import('./api/whatsapp/dispatch.ts')));
   app.all('/api/pre-registration/create-token', createLazyApiHandler(() => import('./api/pre-registration/create-token.ts')));
   app.all('/api/pre-registration/validate', createLazyApiHandler(() => import('./api/pre-registration/validate.ts')));
@@ -96,6 +100,21 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+
+  // Impede cache obsoleto de HTML, manifesto, version.json e scripts do Service Worker
+  app.use((req, res, next) => {
+    if (
+      req.path === '/' ||
+      req.path === '/index.html' ||
+      req.path === '/version.json' ||
+      req.path === '/manifest.webmanifest' ||
+      req.path === '/sw.js' ||
+      req.path === '/registerSW.js'
+    ) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+    next();
+  });
 
   if (!isProduction) {
     const viteReadyPromise = (async () => {
@@ -128,6 +147,7 @@ async function startServer() {
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(indexFile);
       } else {
         res.status(503).send('Aplicação ainda não compilada.');

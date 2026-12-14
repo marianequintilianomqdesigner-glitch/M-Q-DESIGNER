@@ -23,10 +23,13 @@ import type {
   PaymentType,
 } from '../../src/types/database.ts';
 import {
+  computeAppointmentPaymentStateFromPayments,
   computeDailyCashSummary,
   computeForecastRevenueSummary,
   computePaymentAmounts,
   filterActiveTodayQueue,
+  filterNonMirroredCashTransactions,
+  findMirroredCashTransactionIdsForPayment,
   getCurrentWeekRangeIso,
   isClientActiveLast30Days,
   roundMoney,
@@ -452,12 +455,23 @@ async function handleAdminFinance(
       let weekCashIncome = 0;
       let weekCashExpense = 0;
 
-      for (const tx of cashRes.data ?? []) {
-        const amount = Number(tx.amount) || 0;
-        const isToday = tx.transaction_date === todayIso;
+      const normalizedCashRows = (cashRes.data ?? []).map((tx) => ({
+        type: tx.type as CashTransactionType,
+        category: String(tx.category ?? ''),
+        amount: Number(tx.amount) || 0,
+        transactionDate: String(tx.transaction_date ?? ''),
+      }));
+      const dedupedDashboardCash = filterNonMirroredCashTransactions(
+        normalizedCashRows,
+        payments,
+      );
+
+      for (const tx of dedupedDashboardCash) {
+        const amount = tx.amount;
+        const isToday = tx.transactionDate === todayIso;
         const inWeek =
-          tx.transaction_date >= weekRange.startIso &&
-          tx.transaction_date <= weekRange.endIso;
+          tx.transactionDate >= weekRange.startIso &&
+          tx.transactionDate <= weekRange.endIso;
         if (tx.type === 'income') {
           if (inWeek) weekCashIncome += amount;
           if (isToday) todayCashIncome += amount;
@@ -620,6 +634,9 @@ async function handleAdminFinance(
           blockedClauseCode: safeProfileString(p, 'blocked_clause_code') || null,
           blockedReasonNote: safeProfileString(p, 'blocked_reason_note') || null,
           blockedAt: safeProfileString(p, 'blocked_at') || null,
+          whatsappVerified: p.whatsapp_verified === true,
+          whatsappVerifiedAt: safeProfileString(p, 'whatsapp_verified_at') || null,
+          whatsappVerifiedPhone: safeProfileString(p, 'whatsapp_verified_phone') || null,
           createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
@@ -754,6 +771,9 @@ async function handleAdminFinance(
           blockedClauseCode: safeProfileString(profileRow, 'blocked_clause_code') || null,
           blockedReasonNote: safeProfileString(profileRow, 'blocked_reason_note') || null,
           blockedAt: safeProfileString(profileRow, 'blocked_at') || null,
+          whatsappVerified: profileRow.whatsapp_verified === true,
+          whatsappVerifiedAt: safeProfileString(profileRow, 'whatsapp_verified_at') || null,
+          whatsappVerifiedPhone: safeProfileString(profileRow, 'whatsapp_verified_phone') || null,
           createdAt:
             safeProfileString(profileRow, 'created_at') ||
             new Date().toISOString(),
@@ -1600,16 +1620,45 @@ async function handleAdminFinance(
         fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
         supabaseAdmin
           .from('payments')
-          .select('paid_at, status, amount_paid')
-          .eq('status', 'paid')
+          .select('paid_at, due_date, status, amount_paid')
+          .neq('status', 'refunded')
           .limit(2000),
         supabaseAdmin
           .from('cash_transactions')
-          .select('transaction_date, type, amount')
+          .select('transaction_date, type, category, amount')
           .limit(2000),
       ]);
 
       const activeGoal = goals.find((g) => g.monthKey === monthKey) ?? null;
+
+      const goalPayments = (
+        (paymentsRes.data ?? []) as unknown as Record<string, unknown>[]
+      ).map((p) => ({
+        paidAt: toIsoDateOnly(
+          typeof p.paid_at === 'string' ? p.paid_at : null,
+        ),
+        dueDate: toIsoDateOnly(
+          typeof p.due_date === 'string' ? p.due_date : null,
+        ),
+        status: String(p.status ?? '') as PaymentStatus,
+        amountPaid: Number(p.amount_paid ?? 0),
+      }));
+
+      const rawGoalCash = (
+        (cashRes.data ?? []) as Record<string, unknown>[]
+      ).map((tx) => ({
+        transactionDate: toIsoDateOnly(
+          typeof tx.transaction_date === 'string' ? tx.transaction_date : null,
+        ),
+        type: (tx.type === 'expense' ? 'expense' : 'income') as CashTransactionType,
+        category: String(tx.category ?? ''),
+        amount: Number(tx.amount ?? 0),
+      }));
+
+      const dedupedGoalCash = filterNonMirroredCashTransactions(
+        rawGoalCash,
+        goalPayments,
+      );
 
       const progress = computeMonthlyGoalProgress({
         monthKey,
@@ -1619,24 +1668,16 @@ async function handleAdminFinance(
           status: a.status,
           price: Number(a.price ?? 0),
         })),
-        payments: ((paymentsRes.data ?? []) as unknown as Record<string, unknown>[]).map(
-          (p) => ({
-            paidAt: toIsoDateOnly(
-              typeof p.paid_at === 'string' ? p.paid_at : null,
-            ),
-            status: String(p.status ?? ''),
-            amountPaid: Number(p.amount_paid ?? 0),
-          }),
-        ),
-        cashTransactions: ((cashRes.data ?? []) as Record<string, unknown>[]).map(
-          (tx) => ({
-            transactionDate: toIsoDateOnly(
-              typeof tx.transaction_date === 'string' ? tx.transaction_date : null,
-            ),
-            type: tx.type === 'expense' ? 'expense' : 'income',
-            amount: Number(tx.amount ?? 0),
-          }),
-        ),
+        payments: goalPayments.map((p) => ({
+          paidAt: p.paidAt,
+          status: p.amountPaid > 0 ? 'paid' : p.status,
+          amountPaid: p.amountPaid,
+        })),
+        cashTransactions: dedupedGoalCash.map((tx) => ({
+          transactionDate: tx.transactionDate,
+          type: tx.type,
+          amount: tx.amount,
+        })),
       });
 
       res.status(200).json({
@@ -3596,6 +3637,12 @@ async function handleAdminFinance(
       res.status(400).json({ error: 'Identificador de lançamento inválido.' });
       return;
     }
+    const { data: existingTx } = await supabaseAdmin
+      .from('cash_transactions')
+      .select('id, type, category, description, amount, transaction_date')
+      .eq('id', transactionId)
+      .maybeSingle();
+
     const { error } = await supabaseAdmin
       .from('cash_transactions')
       .delete()
@@ -3608,10 +3655,16 @@ async function handleAdminFinance(
       user_id: actorId,
       action: 'cash_transaction_deleted',
       resource: 'cash_transactions',
-      details: { transaction_id: transactionId },
+      details: {
+        transaction_id: transactionId,
+        type: existingTx?.type ?? null,
+        category: existingTx?.category ?? null,
+        amount: existingTx?.amount ?? null,
+        transaction_date: existingTx?.transaction_date ?? null,
+      },
       ip_address: ipHash,
     });
-    res.status(200).json({ ok: true });
+    res.status(200).json({ ok: true, deletedTransactionId: transactionId });
     return;
   }
 
@@ -3620,6 +3673,134 @@ async function handleAdminFinance(
       res.status(400).json({ error: 'Identificador de pagamento inválido.' });
       return;
     }
+
+    // 1. Lê o pagamento antes da exclusão (resiliente se pre_client_id não existir em schemas antigos)
+    type TargetPaymentSnapshot = {
+      id: string;
+      appointment_id: string | null;
+      client_id: string | null;
+      pre_client_id?: string | null;
+      amount_paid: number | null;
+      amount_pending: number | null;
+      status: string | null;
+      paid_at: string | null;
+      due_date: string | null;
+    };
+
+    let targetPayment: TargetPaymentSnapshot | null = null;
+    const primaryPayLookup = await supabaseAdmin
+      .from('payments')
+      .select(
+        'id, appointment_id, client_id, pre_client_id, amount_paid, amount_pending, status, paid_at, due_date',
+      )
+      .eq('id', paymentId)
+      .maybeSingle();
+
+    if (primaryPayLookup.error) {
+      const fallbackPayLookup = await supabaseAdmin
+        .from('payments')
+        .select(
+          'id, appointment_id, client_id, amount_paid, amount_pending, status, paid_at, due_date',
+        )
+        .eq('id', paymentId)
+        .maybeSingle();
+      targetPayment = (fallbackPayLookup.data as TargetPaymentSnapshot | null) ?? null;
+    } else {
+      targetPayment = (primaryPayLookup.data as TargetPaymentSnapshot | null) ?? null;
+    }
+
+    let serviceNameHint = '';
+    let clientNameHint = '';
+    const linkedAppointmentId = targetPayment?.appointment_id
+      ? String(targetPayment.appointment_id)
+      : null;
+
+    if (targetPayment) {
+      const [aptRes, cliRes, preRes] = await Promise.all([
+        linkedAppointmentId
+          ? supabaseAdmin
+              .from('appointments')
+              .select('id, service_name, client_id, pre_registered_client_id')
+              .eq('id', linkedAppointmentId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        targetPayment.client_id
+          ? supabaseAdmin
+              .from('profiles')
+              .select('full_name')
+              .eq('id', String(targetPayment.client_id))
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        targetPayment.pre_client_id
+          ? supabaseAdmin
+              .from('pre_registered_clients')
+              .select('first_name')
+              .eq('id', String(targetPayment.pre_client_id))
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+      const aptData = aptRes.data as Record<string, unknown> | null;
+      const cliData = cliRes.data as Record<string, unknown> | null;
+      const preData = preRes.data as Record<string, unknown> | null;
+      serviceNameHint =
+        typeof aptData?.service_name === 'string' ? aptData.service_name : '';
+      clientNameHint =
+        (typeof cliData?.full_name === 'string' ? cliData.full_name : '') ||
+        (typeof preData?.first_name === 'string' ? preData.first_name : '');
+    }
+
+    // 2. Remove recibos e pendências financeiras vinculadas a este pagamento
+    await Promise.allSettled([
+      supabaseAdmin
+        .from('payment_receipts')
+        .delete()
+        .eq('payment_id', paymentId),
+      supabaseAdmin
+        .from('admin_pendencies')
+        .delete()
+        .eq('payment_id', paymentId),
+    ]);
+
+    // 3. Remove lançamentos espelhados em cash_transactions (Atendimento / Recebimento Pendente)
+    let deletedMirroredTransactionIds: string[] = [];
+    if (targetPayment && Number(targetPayment.amount_paid ?? 0) > 0) {
+      const { data: candidateTx } = await supabaseAdmin
+        .from('cash_transactions')
+        .select('id, type, category, description, amount, transaction_date')
+        .eq('type', 'income')
+        .order('transaction_date', { ascending: false })
+        .limit(1000);
+
+      deletedMirroredTransactionIds = findMirroredCashTransactionIdsForPayment(
+        {
+          amountPaid: Number(targetPayment.amount_paid) || 0,
+          paidAt: targetPayment.paid_at ?? null,
+          dueDate: targetPayment.due_date ?? null,
+        },
+        (candidateTx ?? []).map((tx) => ({
+          id: String(tx.id),
+          type: tx.type as CashTransactionType,
+          category: String(tx.category ?? ''),
+          description: String(tx.description ?? ''),
+          amount: Number(tx.amount) || 0,
+          transactionDate: String(tx.transaction_date ?? ''),
+        })),
+        {
+          serviceName: serviceNameHint,
+          clientName: clientNameHint,
+        },
+      );
+
+      if (deletedMirroredTransactionIds.length > 0) {
+        await supabaseAdmin
+          .from('cash_transactions')
+          .delete()
+          .in('id', deletedMirroredTransactionIds)
+          .then(undefined, () => undefined);
+      }
+    }
+
+    // 4. Exclui o pagamento em si
     const { error } = await supabaseAdmin
       .from('payments')
       .delete()
@@ -3628,14 +3809,55 @@ async function handleAdminFinance(
       res.status(500).json({ error: 'Não foi possível excluir o pagamento.' });
       return;
     }
+
+    // 5. Recalcula e sincroniza o status financeiro do agendamento vinculado (se existir)
+    let recalculatedPaymentStatus: string | null = null;
+    if (linkedAppointmentId) {
+      const { data: remainingPayRows } = await supabaseAdmin
+        .from('payments')
+        .select('status, amount_paid, amount_pending, due_date')
+        .eq('appointment_id', linkedAppointmentId);
+
+      const nextState = computeAppointmentPaymentStateFromPayments(
+        (remainingPayRows ?? []).map((p) => ({
+          status: String(p.status ?? ''),
+          amountPaid: Number(p.amount_paid) || 0,
+          amountPending: Number(p.amount_pending) || 0,
+          dueDate: p.due_date ?? null,
+        })),
+      );
+      recalculatedPaymentStatus = nextState.paymentStatus;
+
+      await supabaseAdmin
+        .from('appointments')
+        .update({
+          payment_status: nextState.paymentStatus,
+          payment_due_date: nextState.paymentDueDate,
+        })
+        .eq('id', linkedAppointmentId)
+        .then(undefined, () => undefined);
+    }
+
     await supabaseAdmin.from('audit_logs').insert({
       user_id: actorId,
       action: 'payment_deleted',
       resource: 'payments',
-      details: { payment_id: paymentId },
+      details: {
+        payment_id: paymentId,
+        appointment_id: linkedAppointmentId,
+        amount_paid: targetPayment ? Number(targetPayment.amount_paid) || 0 : null,
+        deleted_mirrored_transaction_ids: deletedMirroredTransactionIds,
+        recalculated_payment_status: recalculatedPaymentStatus,
+      },
       ip_address: ipHash,
     });
-    res.status(200).json({ ok: true });
+    res.status(200).json({
+      ok: true,
+      deletedPaymentId: paymentId,
+      deletedMirroredTransactionIds,
+      appointmentId: linkedAppointmentId,
+      recalculatedPaymentStatus,
+    });
     return;
   }
 

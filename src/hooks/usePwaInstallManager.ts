@@ -273,13 +273,13 @@ export function usePwaInstallManager(): PwaInstallManagerState {
     };
   }, [syncRuntimeState, verifyInstalledRelatedApps]);
 
-  // Atualização silenciosa e automática ao focar ou retornar à aba (/version.json?t=...)
+  // Atualização silenciosa e automática ao iniciar, focar ou retornar à aba (/version.json?t=...)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const checkRemoteVersionSilently = async () => {
+    const checkRemoteVersionSilently = async (forceCheck = false) => {
       const now = Date.now();
-      if (now - lastVersionCheckRef.current < 30_000) return;
+      if (!forceCheck && now - lastVersionCheckRef.current < 30_000) return;
       lastVersionCheckRef.current = now;
 
       try {
@@ -290,7 +290,18 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         });
         if (!response.ok) return;
         const data = (await response.json()) as { version?: string };
-        if (shouldTriggerSilentUpdate(APP_VERSION, data.version)) {
+        const remoteVersion = typeof data.version === 'string' ? data.version.trim() : '';
+        if (shouldTriggerSilentUpdate(APP_VERSION, remoteVersion)) {
+          const reloadGuardKey = 'mq_pwa_reloaded_version';
+          try {
+            if (window.sessionStorage.getItem(reloadGuardKey) === remoteVersion) {
+              return;
+            }
+            window.sessionStorage.setItem(reloadGuardKey, remoteVersion);
+          } catch {
+            // Segue com a atualização mesmo se sessionStorage estiver restrito
+          }
+
           if ('caches' in window) {
             const cacheNames = await window.caches
               .keys()
@@ -299,9 +310,8 @@ export function usePwaInstallManager(): PwaInstallManagerState {
               cacheNames
                 .filter(
                   (name) =>
-                    name.includes('manifest') ||
-                    name.includes('pages') ||
-                    name.includes('precache'),
+                    !name.includes('google-fonts') &&
+                    !name.includes('gstatic-fonts'),
                 )
                 .map((name) => window.caches.delete(name).catch(() => false)),
             );
@@ -311,6 +321,9 @@ export function usePwaInstallManager(): PwaInstallManagerState {
               .getRegistration()
               .catch(() => undefined);
             if (registration) {
+              if (registration.waiting) {
+                registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
               await registration.update().catch(() => undefined);
             }
           }
@@ -321,14 +334,17 @@ export function usePwaInstallManager(): PwaInstallManagerState {
       }
     };
 
+    // Verifica imediatamente ao abrir o app/PWA para eliminar bundle antigo em cache
+    void checkRemoteVersionSilently(true);
+
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void checkRemoteVersionSilently();
+        void checkRemoteVersionSilently(false);
       }
     };
 
     const handleFocus = () => {
-      void checkRemoteVersionSilently();
+      void checkRemoteVersionSilently(false);
     };
 
     document.addEventListener('visibilitychange', handleVisibility);

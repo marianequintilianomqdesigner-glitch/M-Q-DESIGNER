@@ -37,6 +37,15 @@ if (typeof window !== 'undefined') {
     try {
       const isTopLevel = window.self === window.top;
       if (isTopLevel) {
+        const hadExistingController = Boolean(navigator.serviceWorker.controller);
+        let reloadedForSwUpdate = false;
+        if (hadExistingController) {
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (reloadedForSwUpdate) return;
+            reloadedForSwUpdate = true;
+            window.location.reload();
+          });
+        }
         registerSW({ immediate: true });
       }
     } catch {

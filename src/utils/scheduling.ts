@@ -15,12 +15,19 @@ export type AppointmentStatus =
   | 'no_show';
 
 export type WhatsappMode = 'wa_me_business' | 'cloud_api';
+export type WhatsappOtpDispatchMode =
+  | 'free_assisted'
+  | 'selfhosted_webhook'
+  | 'meta_cloud_api';
 
 export interface BusinessSettingsData {
   readonly id?: string;
   readonly studioName: string;
   readonly phoneWhatsapp: string;
   readonly whatsappMode: WhatsappMode;
+  readonly requireWhatsappFirstLogin?: boolean;
+  readonly whatsappOtpDispatchMode?: WhatsappOtpDispatchMode;
+  readonly whatsappOtpExpiryMinutes?: number;
   readonly lateToleranceMinutes: number;
   readonly cancellationLimitHours: number;
   readonly slotIntervalMinutes: number;

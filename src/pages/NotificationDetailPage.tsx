@@ -10,11 +10,13 @@ import {
   CheckCircle2,
   Clock,
   ClockAlert,
+  Loader2,
   MessageCircle,
   MessageSquare,
   Package,
   ReceiptText,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Star,
   UserCheck,
@@ -47,7 +49,19 @@ import {
 import { formatPriceBRL } from '../utils/catalog';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
-import { buildWhatsappUrl } from '../utils/whatsapp';
+import {
+  buildWhatsappUrl,
+  openExternalMessengerLink,
+} from '../utils/whatsapp';
+import { prepareAdminWhatsappVerificationSend } from '../services/whatsappVerificationService';
+import { toast } from '../utils/toastBus';
+import {
+  formatPhoneDisplayBR,
+  getDispatchModeLabel,
+  getVerificationStatusLabel,
+  type WhatsappOtpDispatchMode,
+  type WhatsappVerificationStatus,
+} from '../utils/whatsappVerification';
 
 export interface NotificationDetailPageProps {
   readonly isStaff: boolean;
@@ -127,6 +141,8 @@ function renderKindHeroIcon(kind: NotificationDetailKind) {
   switch (kind) {
     case 'whatsapp_login_code':
       return <MessageCircle size={20} className="text-emerald-300" aria-hidden="true" />;
+    case 'whatsapp_verification':
+      return <ShieldCheck size={20} className="text-mq-gold" aria-hidden="true" />;
     case 'direct_message':
       return <MessageSquare size={20} className="text-mq-gold" aria-hidden="true" />;
     case 'account_moderation':
@@ -192,6 +208,8 @@ export function NotificationDetailPage({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState<boolean>(false);
+  const [sendingVerificationCode, setSendingVerificationCode] =
+    useState<boolean>(false);
 
   const fetchDetail = useCallback(async () => {
     setLoading(true);
@@ -236,6 +254,7 @@ export function NotificationDetailPage({
   const archiveObj = useMemo(() => asObj(related.archive), [related]);
   const inventoryObj = useMemo(() => asObj(related.product ?? related.inventory), [related]);
   const reviewObj = useMemo(() => asObj(related.review ?? related.loyalty), [related]);
+  const verificationObj = useMemo(() => asObj(related.verification), [related]);
 
   const sources = useMemo(
     () => [
@@ -246,6 +265,7 @@ export function NotificationDetailPage({
       archiveObj,
       inventoryObj,
       reviewObj,
+      verificationObj,
       clientObj,
       related,
       meta,
@@ -261,6 +281,7 @@ export function NotificationDetailPage({
       related,
       renewalObj,
       reviewObj,
+      verificationObj,
     ],
   );
 
@@ -391,6 +412,10 @@ export function NotificationDetailPage({
             'whatsapp_message',
             'client_phone',
             'client_email',
+            'phone',
+            'expiry_minutes',
+            'verified_at',
+            'approved_manually',
           ];
     return formatPayloadEntries(notification.metadata, skipForStructured);
   }, [kind, notification]);
@@ -1195,6 +1220,99 @@ export function NotificationDetailPage({
                 </div>
               )}
 
+              {/* 8G. Verificação de WhatsApp Business (1º Login) */}
+              {kind === 'whatsapp_verification' && (
+                <div
+                  data-testid="notification-whatsapp-verification-card"
+                  className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 sm:p-5"
+                >
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-mq-gold">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>Verificação de WhatsApp — 1º Login</span>
+                    </h2>
+                    <span className="rounded-md border border-mq-gold/35 bg-mq-gold/10 px-2 py-0.5 text-[11px] font-semibold text-mq-gold">
+                      {getVerificationStatusLabel(
+                        (readStr(sources, 'status') ??
+                          (notification.eventType ===
+                          'whatsapp_verification_completed'
+                            ? 'verified'
+                            : 'pending')) as WhatsappVerificationStatus,
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <DetailTile
+                      label="Cliente"
+                      value={
+                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
+                      }
+                    />
+                    <DetailTile
+                      label="WhatsApp cadastrado"
+                      value={formatPhoneDisplayBR(
+                        readStr(
+                          sources,
+                          'phone',
+                          'registered_phone',
+                          'client_phone',
+                          'whatsapp_verified_phone',
+                        ),
+                      )}
+                      mono
+                      gold
+                    />
+                    {readStr(sources, 'client_email') && (
+                      <DetailTile
+                        label="E-mail"
+                        value={readStr(sources, 'client_email')!}
+                      />
+                    )}
+                    {readStr(sources, 'expires_at') && (
+                      <DetailTile
+                        label="Validade do código"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'expires_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'verified_at', 'whatsapp_verified_at') && (
+                      <DetailTile
+                        label="Confirmado em"
+                        value={formatManausDateTimeBR(
+                          readStr(sources, 'verified_at', 'whatsapp_verified_at'),
+                        )}
+                        mono
+                      />
+                    )}
+                    {readStr(sources, 'dispatch_mode') && (
+                      <DetailTile
+                        label="Modo de envio"
+                        value={getDispatchModeLabel(
+                          readStr(sources, 'dispatch_mode') as WhatsappOtpDispatchMode,
+                        )}
+                      />
+                    )}
+                  </div>
+
+                  {isStaff &&
+                    notification.eventType ===
+                      'whatsapp_verification_requested' && (
+                      <p className="mt-3 text-xs leading-relaxed text-mq-muted">
+                        Use{' '}
+                        <strong className="text-mq-gold">
+                          Enviar Código no WhatsApp
+                        </strong>{' '}
+                        para abrir o WhatsApp Business já com a mensagem e o
+                        código de 6 dígitos prontos, ou abra a fila de
+                        Verificações para aprovar manualmente.
+                      </p>
+                    )}
+                </div>
+              )}
+
               {/* 9. Geral / Convite / Segurança / Informações Complementares traduzidas */}
               {extraHumanEntries.length > 0 && (
                 <div className="rounded-xl border border-mq-border bg-mq-charcoal p-4 sm:p-5">
@@ -1353,8 +1471,94 @@ export function NotificationDetailPage({
                 </button>
               )}
 
+            {/* Ações: Verificação de WhatsApp (1º Login) para Admin */}
+            {isStaff &&
+              (kind === 'whatsapp_verification' ||
+                actionsSet.has('open_whatsapp_verifications')) && (
+                <>
+                  {notification.eventType !==
+                    'whatsapp_verification_completed' &&
+                    (readStr([verificationObj, meta], 'id', 'verification_id') ||
+                      notification.relatedEntityId) && (
+                      <button
+                        type="button"
+                        data-testid="notification-send-whatsapp-otp-btn"
+                        disabled={sendingVerificationCode}
+                        onClick={async () => {
+                          const verifId =
+                            readStr(
+                              [verificationObj, meta],
+                              'id',
+                              'verification_id',
+                            ) ?? notification.relatedEntityId;
+                          if (!verifId || sendingVerificationCode) return;
+                          setSendingVerificationCode(true);
+                          try {
+                            const res =
+                              await prepareAdminWhatsappVerificationSend(
+                                verifId,
+                                sessionToken,
+                              );
+                            if (!res.ok || !res.whatsappSendUrl) {
+                              toast.error(
+                                res.error ||
+                                  'Não foi possível preparar o envio do código no WhatsApp.',
+                              );
+                              return;
+                            }
+                            openExternalMessengerLink(res.whatsappSendUrl);
+                            toast.success(
+                              'Mensagem com código pronta no WhatsApp Business!',
+                            );
+                          } finally {
+                            setSendingVerificationCode(false);
+                          }
+                        }}
+                        className="inline-flex h-10 items-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-60"
+                      >
+                        {sendingVerificationCode ? (
+                          <Loader2
+                            size={15}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <MessageCircle size={15} aria-hidden="true" />
+                        )}
+                        <span>Enviar Código no WhatsApp</span>
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    data-testid="notification-open-verifications-btn"
+                    onClick={() => {
+                      if (typeof window !== 'undefined') {
+                        const url = new URL(window.location.href);
+                        url.searchParams.set('aba', 'verificacoes');
+                        window.history.replaceState(
+                          {},
+                          '',
+                          `${url.pathname}${url.search}${url.hash}`,
+                        );
+                      }
+                      onNavigateSlot('admin-crm');
+                      window.setTimeout(() => {
+                        window.dispatchEvent(
+                          new CustomEvent('mq:open-crm-verifications'),
+                        );
+                      }, 60);
+                    }}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                  >
+                    <ShieldCheck size={15} aria-hidden="true" />
+                    <span>Abrir Verificações</span>
+                  </button>
+                </>
+              )}
+
             {/* Ação: Avisar / Enviar Código no WhatsApp Business (Admin com telefone) */}
-            {whatsappHref && (
+            {whatsappHref && kind !== 'whatsapp_verification' && (
               <a
                 href={whatsappHref}
                 target="_blank"

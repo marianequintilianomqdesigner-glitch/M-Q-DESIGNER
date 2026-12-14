@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAccountingLedgerCsv,
+  computeAppointmentPaymentStateFromPayments,
   computeConsolidatedCashSummary,
   computeDailyCashSummary,
   computeForecastRevenueSummary,
   computePaymentAmounts,
   computePaymentMethodBreakdown,
   filterNonMirroredCashTransactions,
+  findMirroredCashTransactionIdsForPayment,
   formatPaymentMethodLabel,
   type CashTransactionRecord,
   type PaymentRecord,
@@ -333,4 +335,116 @@ test('computeConsolidatedCashSummary and computePaymentMethodBreakdown synchroni
   const dayMethods = computePaymentMethodBreakdown(payments, '2026-12-09');
   assert.equal(dayMethods.pix, 0);
   assert.equal(dayMethods.card, 80);
+});
+
+test('deleting a payment removes mirrored cash_transactions (Atendimento / Recebimento Pendente) and drops totals cleanly', () => {
+  const payments: PaymentRecord[] = [
+    {
+      id: 'pay-1',
+      appointmentId: 'apt-1',
+      clientId: 'cli-1',
+      clientName: 'Camila Ferreira',
+      serviceName: 'Alongamento em Fibra de Vidro',
+      method: 'pix',
+      paymentType: 'full',
+      status: 'paid',
+      amountPaid: 220,
+      amountPending: 0,
+      notes: '',
+      paidAt: '2026-12-13T14:00:00.000Z',
+    },
+  ];
+  const transactions: CashTransactionRecord[] = [
+    {
+      id: 'tx-mirror-1',
+      type: 'income',
+      category: 'Atendimento',
+      description: 'Alongamento em Fibra de Vidro — Camila Ferreira',
+      amount: 220,
+      transactionDate: '2026-12-13',
+      createdBy: 'owner-1',
+      createdAt: '2026-12-13T14:00:00.000Z',
+    },
+    {
+      id: 'tx-manual-sale',
+      type: 'income',
+      category: 'Venda de produto',
+      description: 'Óleo de cutículas',
+      amount: 35,
+      transactionDate: '2026-12-13',
+      createdBy: 'owner-1',
+      createdAt: '2026-12-13T15:00:00.000Z',
+    },
+  ];
+
+  // Antes da exclusão: R$ 220 (pagamento) + R$ 35 (venda) = R$ 255 (sem duplicar espelho)
+  const beforeDaily = computeDailyCashSummary(transactions, payments, '2026-12-13');
+  assert.equal(beforeDaily.totalIncome, 255);
+
+  // Ao excluir pay-1, localiza e remove o espelho tx-mirror-1 preservando tx-manual-sale
+  const mirroredIds = findMirroredCashTransactionIdsForPayment(
+    payments[0],
+    transactions,
+    { serviceName: payments[0].serviceName, clientName: payments[0].clientName },
+  );
+  assert.deepEqual(mirroredIds, ['tx-mirror-1']);
+
+  const remainingPayments = payments.filter((p) => p.id !== 'pay-1');
+  const remainingTx = transactions.filter((t) => !mirroredIds.includes(t.id));
+
+  const afterDaily = computeDailyCashSummary(remainingTx, remainingPayments, '2026-12-13');
+  const afterConsolidated = computeConsolidatedCashSummary(remainingTx, remainingPayments);
+  assert.equal(afterDaily.totalIncome, 35);
+  assert.equal(afterDaily.balance, 35);
+  assert.equal(afterConsolidated.totalIncome, 35);
+  assert.equal(afterConsolidated.paymentsIncome, 0);
+});
+
+test('findMirroredCashTransactionIdsForPayment handles split partial + Recebimento Pendente mirrors and recomputes appointment status', () => {
+  const splitTx: CashTransactionRecord[] = [
+    {
+      id: 'tx-part-1',
+      type: 'income',
+      category: 'Atendimento',
+      description: 'Blindagem em Gel — Beatriz Oliveira',
+      amount: 50,
+      transactionDate: '2026-12-10',
+      createdBy: 'owner-1',
+      createdAt: '2026-12-10T10:00:00.000Z',
+    },
+    {
+      id: 'tx-part-2',
+      type: 'income',
+      category: 'Recebimento Pendente',
+      description: 'Blindagem em Gel — Beatriz Oliveira',
+      amount: 100,
+      transactionDate: '2026-12-13',
+      createdBy: 'owner-1',
+      createdAt: '2026-12-13T11:00:00.000Z',
+    },
+  ];
+
+  const matched = findMirroredCashTransactionIdsForPayment(
+    { amountPaid: 150, paidAt: '2026-12-13T11:00:00.000Z' },
+    splitTx,
+    { serviceName: 'Blindagem em Gel', clientName: 'Beatriz Oliveira' },
+  );
+  assert.deepEqual(matched, ['tx-part-1', 'tx-part-2']);
+
+  assert.deepEqual(computeAppointmentPaymentStateFromPayments([]), {
+    paymentStatus: 'unpaid',
+    paymentDueDate: null,
+  });
+  assert.deepEqual(
+    computeAppointmentPaymentStateFromPayments([
+      { status: 'pending', amountPaid: 50, amountPending: 100, dueDate: '2026-12-20' },
+    ]),
+    { paymentStatus: 'partial', paymentDueDate: '2026-12-20' },
+  );
+  assert.deepEqual(
+    computeAppointmentPaymentStateFromPayments([
+      { status: 'paid', amountPaid: 150, amountPending: 0, dueDate: null },
+    ]),
+    { paymentStatus: 'paid', paymentDueDate: null },
+  );
 });

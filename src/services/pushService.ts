@@ -12,7 +12,8 @@ export type PushNotificationCategory =
   | 'payments'
   | 'reminders'
   | 'messages'
-  | 'accounts';
+  | 'accounts'
+  | 'verifications';
 
 export interface DispatchPushParams {
   readonly event_type: string;

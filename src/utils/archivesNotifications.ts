@@ -30,6 +30,7 @@ export type NotificationDetailKind =
   | 'preregistration'
   | 'pendency'
   | 'whatsapp_login_code'
+  | 'whatsapp_verification'
   | 'general';
 
 export interface ArchiveCategoryMeta {
@@ -244,6 +245,9 @@ export function classifyNotificationDetailKind(
   if (evt.includes('whatsapp_login_code')) {
     return 'whatsapp_login_code';
   }
+  if (evt.includes('whatsapp_verification') || cat === 'verifications') {
+    return 'whatsapp_verification';
+  }
   if (
     evt.includes('direct_message') ||
     evt.includes('message_received') ||
@@ -355,6 +359,12 @@ export interface NotificationCategoryOption {
 
 export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
+  {
+    id: 'verifications',
+    label: 'Verificações WhatsApp',
+    matchCategories: ['verifications'],
+    matchEventHints: ['whatsapp_verification'],
+  },
   {
     id: 'messages',
     label: 'Mensagens',
@@ -507,6 +517,8 @@ export function getNotificationCategoryLabel(
   switch (kind) {
     case 'whatsapp_login_code':
       return 'Código de Login (WhatsApp)';
+    case 'whatsapp_verification':
+      return 'Verificação de WhatsApp (1º Login)';
     case 'direct_message':
       return 'Mensagem Direta';
     case 'account_moderation':
@@ -596,6 +608,12 @@ const HUMAN_FIELD_LABELS: Record<string, string> = {
   invite_email: 'E-mail convidado',
   invited_role: 'Perfil convidado',
   expires_at: 'Validade',
+  expiry_minutes: 'Tempo de validade (min)',
+  registered_phone: 'WhatsApp cadastrado',
+  client_email: 'E-mail da cliente',
+  approved_manually: 'Aprovação manual',
+  dispatch_mode: 'Modo de envio',
+  verified_at: 'Confirmado em',
   ip_region: 'Origem do acesso',
   channel: 'Canal de envio',
 };
@@ -604,6 +622,7 @@ const HIDDEN_TECHNICAL_KEYS = new Set([
   'id',
   'user_id',
   'client_id',
+  'verification_id',
   'pre_registered_client_id',
   'service_id',
   'appointment_id',

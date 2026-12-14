@@ -87,6 +87,12 @@ import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
 } from './PreRegistrationChannelControls';
+import { AdminWhatsappVerificationsPanel } from './AdminWhatsappVerificationsPanel';
+import {
+  listPendingWhatsappVerifications,
+  subscribeWhatsappVerificationsChanged,
+} from '../../services/whatsappVerificationService';
+import { subscribeNotificationsSync } from '../../services/notificationsService';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -150,11 +156,23 @@ export function AdminCrmView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros e Bloqueadas)
+  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros, Bloqueadas e Verificações)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'inactive' | 'blocked' | 'prereg'
-  >('all');
+    'all' | 'active' | 'inactive' | 'blocked' | 'prereg' | 'verificacoes'
+  >(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const aba = (params.get('aba') ?? '').trim().toLowerCase();
+      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (aba === 'verificacoes' || path.endsWith('/verificacoes')) {
+        return 'verificacoes';
+      }
+    }
+    return 'all';
+  });
+  const [pendingVerificationsCount, setPendingVerificationsCount] =
+    useState<number>(0);
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
   >([]);
@@ -258,6 +276,42 @@ export function AdminCrmView({
       })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken]);
+
+  useEffect(() => {
+    let active = true;
+    const syncVerificationsCount = async () => {
+      const res = await listPendingWhatsappVerifications(sessionToken);
+      if (active) {
+        setPendingVerificationsCount(res.pendingCount);
+      }
+    };
+    void syncVerificationsCount();
+
+    const unsubVerif = subscribeWhatsappVerificationsChanged(() => {
+      void syncVerificationsCount();
+    });
+    const unsubNotif = subscribeNotificationsSync(() => {
+      void syncVerificationsCount();
+    });
+    const handleOpenVerificationsTab = () => {
+      setStatusFilter('verificacoes');
+      void syncVerificationsCount();
+    };
+    window.addEventListener(
+      'mq:open-crm-verifications',
+      handleOpenVerificationsTab,
+    );
+
+    return () => {
+      active = false;
+      unsubVerif();
+      unsubNotif();
+      window.removeEventListener(
+        'mq:open-crm-verifications',
+        handleOpenVerificationsTab,
+      );
+    };
   }, [sessionToken]);
 
   const openDossier = async (client: CrmClientSummary) => {
@@ -718,11 +772,11 @@ export function AdminCrmView({
             />
           </div>
 
-          <div className="grid shrink-0 grid-cols-5 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1">
+          <div className="grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 sm:grid-cols-6">
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'all'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -733,7 +787,7 @@ export function AdminCrmView({
             <button
               type="button"
               onClick={() => setStatusFilter('active')}
-              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'active'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -744,7 +798,7 @@ export function AdminCrmView({
             <button
               type="button"
               onClick={() => setStatusFilter('inactive')}
-              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'inactive'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -756,7 +810,7 @@ export function AdminCrmView({
               type="button"
               data-testid="crm-filter-blocked-btn"
               onClick={() => setStatusFilter('blocked')}
-              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'blocked'
                   ? 'bg-amber-400 text-mq-black'
                   : 'text-mq-muted hover:text-amber-300'
@@ -768,13 +822,27 @@ export function AdminCrmView({
               type="button"
               data-testid="crm-filter-prereg-btn"
               onClick={() => setStatusFilter('prereg')}
-              className={`min-h-[32px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 statusFilter === 'prereg'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
               }`}
             >
               Pré-cad. ({pendingPreRegistered.length})
+            </button>
+            <button
+              type="button"
+              data-testid="crm-filter-verificacoes-btn"
+              onClick={() => setStatusFilter('verificacoes')}
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'verificacoes'
+                  ? 'bg-mq-gold text-mq-black'
+                  : pendingVerificationsCount > 0
+                    ? 'border border-mq-gold/45 bg-mq-gold/10 text-mq-gold hover:bg-mq-gold/20'
+                    : 'text-mq-muted hover:text-mq-white'
+              }`}
+            >
+              Verif. ({pendingVerificationsCount})
             </button>
           </div>
         </div>
@@ -789,7 +857,23 @@ export function AdminCrmView({
         </div>
       )}
 
-      {/* Lista de Clientes com scroll interno isolado */}
+      {/* Lista de Clientes ou Painel de Verificações de WhatsApp com scroll interno isolado */}
+      {statusFilter === 'verificacoes' ? (
+        <section
+          aria-label="Verificações de WhatsApp"
+          data-testid="crm-verificacoes-panel"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <AdminWhatsappVerificationsPanel
+            sessionToken={sessionToken}
+            externalSearch={searchQuery}
+            onCountChange={setPendingVerificationsCount}
+            onClientApproved={() => {
+              void loadCrm(true);
+            }}
+          />
+        </section>
+      ) : (
       <section
         aria-label="Lista de clientes"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
@@ -898,6 +982,28 @@ export function AdminCrmView({
                           <span>{isActive ? 'Cliente Ativa' : 'Inativa'}</span>
                         </span>
                       )}
+                      {client.whatsappVerified ? (
+                        <span
+                          data-testid={`crm-whatsapp-verified-${client.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/35 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200"
+                          title={
+                            client.whatsappVerifiedAt
+                              ? `Verificado em ${formatIsoManaus(client.whatsappVerifiedAt)}`
+                              : 'WhatsApp verificado'
+                          }
+                        >
+                          <ShieldCheck size={11} className="text-mq-gold" aria-hidden="true" />
+                          <span>WhatsApp Verificado</span>
+                        </span>
+                      ) : (
+                        <span
+                          data-testid={`crm-whatsapp-pending-${client.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/40 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+                        >
+                          <MessageCircle size={11} aria-hidden="true" />
+                          <span>Aguardando 1º Login WhatsApp</span>
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-mq-muted">
@@ -937,6 +1043,7 @@ export function AdminCrmView({
           )}
         </div>
       </section>
+      )}
 
       {/* Gaveta Lateral (Drawer) com Ficha Individual em 4 Abas */}
       {selectedClient && (
@@ -1115,6 +1222,34 @@ export function AdminCrmView({
                       <span className="truncate text-mq-white">
                         {selectedClient.email}
                       </span>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                      <span className="text-mq-muted">WhatsApp 1º Login</span>
+                      {selectedClient.whatsappVerified ||
+                      detail?.client.whatsappVerified ? (
+                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                          <ShieldCheck size={13} className="text-mq-gold" aria-hidden="true" />
+                          <span>
+                            WhatsApp Verificado
+                            {(detail?.client.whatsappVerifiedAt ??
+                              selectedClient.whatsappVerifiedAt) && (
+                              <span className="ml-1 font-mono text-[10px] text-mq-muted">
+                                (
+                                {formatIsoManaus(
+                                  detail?.client.whatsappVerifiedAt ??
+                                    selectedClient.whatsappVerifiedAt,
+                                )}
+                                )
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 font-medium text-amber-300">
+                          <MessageCircle size={13} aria-hidden="true" />
+                          <span>Aguardando 1º Login WhatsApp</span>
+                        </span>
+                      )}
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-mq-muted">Atendimentos</span>
