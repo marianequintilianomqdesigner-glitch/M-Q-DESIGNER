@@ -9,30 +9,95 @@ import {
 } from '../../../server/lib/http.ts';
 import { invalidateBusinessSettingsCache } from '../../../server/lib/settingsCache.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
+import {
+  DEFAULT_OFFICIAL_WHATSAPP_LINK,
+  DEFAULT_STUDIO_PHONE_WA,
+} from '../../utils/whatsappBotEngine.ts';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type DispatchMode = 'free_assisted' | 'selfhosted_webhook' | 'meta_cloud_api';
+type BotMode = 'meta_cloud_free_window' | 'universal_bridge' | 'manual_assisted';
+type LinkStrategy = 'official_link_copy' | 'phone_prefill';
 
 interface ManageBody {
   readonly action?: unknown;
   readonly verificationId?: unknown;
   readonly note?: unknown;
   readonly requireWhatsappFirstLogin?: unknown;
+  readonly allowWhatsappPasswordReset?: unknown;
   readonly dispatchMode?: unknown;
   readonly expiryMinutes?: unknown;
+  readonly whatsappBotEnabled?: unknown;
+  readonly whatsappBotMode?: unknown;
+  readonly whatsappOfficialLink?: unknown;
+  readonly whatsappLinkStrategy?: unknown;
+  readonly whatsappBotMonthlyCap?: unknown;
+  readonly phoneWhatsapp?: unknown;
+}
+
+function normalizeBotMode(raw: unknown): BotMode {
+  if (
+    raw === 'meta_cloud_free_window' ||
+    raw === 'universal_bridge' ||
+    raw === 'manual_assisted'
+  ) {
+    return raw;
+  }
+  return 'meta_cloud_free_window';
+}
+
+function normalizeLinkStrategy(raw: unknown): LinkStrategy {
+  return raw === 'phone_prefill' ? 'phone_prefill' : 'official_link_copy';
+}
+
+function sanitizeOfficialLink(raw: unknown): string {
+  const candidate = typeof raw === 'string' ? raw.trim() : '';
+  if (!candidate) return DEFAULT_OFFICIAL_WHATSAPP_LINK;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return DEFAULT_OFFICIAL_WHATSAPP_LINK;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'wa.me' ||
+      host.endsWith('.wa.me') ||
+      host === 'api.whatsapp.com' ||
+      host === 'chat.whatsapp.com' ||
+      host === 'whatsapp.com' ||
+      host.endsWith('.whatsapp.com')
+    ) {
+      return parsed.toString();
+    }
+    return DEFAULT_OFFICIAL_WHATSAPP_LINK;
+  } catch {
+    return DEFAULT_OFFICIAL_WHATSAPP_LINK;
+  }
+}
+
+function sanitizePhoneWhatsapp(raw: unknown, fallback: string): string {
+  const digits = typeof raw === 'string' ? raw.replace(/\D/g, '') : '';
+  if (digits.length >= 10 && digits.length <= 15) {
+    return digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+  }
+  return fallback || DEFAULT_STUDIO_PHONE_WA;
+}
+
+function currentMonthKey(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
 }
 
 /**
  * Serverless Function: GET/POST /api/admin/whatsapp-verifications/manage
  *
- * Ponte administrativa autenticada via `requireAdminRole` (compatível tanto com
- * sessão HttpOnly 2FA do portal administrativo quanto com Bearer JWT Supabase):
  * - GET ?resource=pending&search=... -> lista verificações pendentes de clientes
- * - GET ?resource=settings -> lê configurações de verificação de primeiro login
+ * - GET ?resource=settings -> lê configurações de verificação e robô
+ * - GET ?resource=bot-dashboard -> estatísticas de custo zero (X/950), modo e logs recentes do robô
  * - POST { action: 'approve', verificationId, note } -> aprovação manual imediata
- * - POST { action: 'update-settings', requireWhatsappFirstLogin, dispatchMode, expiryMinutes } -> salva configurações
+ * - POST { action: 'update-settings', ... } -> salva configurações do robô e 1º login
  */
 export default async function handler(
   req: ApiRequest,
@@ -70,11 +135,111 @@ export default async function handler(
   if (method === 'GET') {
     const resource = readQueryParam(req, 'resource').trim().toLowerCase();
 
+    if (resource === 'bot-dashboard') {
+      const monthKey = currentMonthKey();
+
+      const [{ data: settingsRaw }, { data: monthLogs }, { data: recentLogs }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('business_settings')
+            .select(
+              'phone_whatsapp, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_mode, whatsapp_bot_enabled, whatsapp_bot_monthly_cap, require_whatsapp_first_login, allow_whatsapp_password_reset, whatsapp_otp_expiry_minutes, whatsapp_otp_dispatch_mode, updated_at',
+            )
+            .limit(1)
+            .maybeSingle(),
+          supabaseAdmin
+            .from('whatsapp_bot_logs')
+            .select('direction, matched_type, status')
+            .eq('month_key', monthKey),
+          supabaseAdmin
+            .from('whatsapp_bot_logs')
+            .select(
+              'id, direction, provider, sender_phone_canonical, matched_type, status, error_detail, created_at',
+            )
+            .order('created_at', { ascending: false })
+            .limit(20),
+        ]);
+
+      const settingsRow = (settingsRaw ?? {}) as Record<string, unknown>;
+      const logs = (monthLogs ?? []) as Array<Record<string, unknown>>;
+
+      const monthlyOutboundUsed = logs.filter(
+        (l) => l.direction === 'outbound' && l.status === 'sent',
+      ).length;
+      const monthlyInbound = logs.filter((l) => l.direction === 'inbound').length;
+      const monthlyOtpAutoDelivered = logs.filter(
+        (l) =>
+          l.direction === 'outbound' &&
+          l.status === 'sent' &&
+          String(l.matched_type ?? '').startsWith('otp_'),
+      ).length;
+      const monthlyOutboxEvents = logs.filter(
+        (l) =>
+          l.direction === 'outbound' &&
+          l.status === 'sent' &&
+          String(l.matched_type ?? '').startsWith('outbox_'),
+      ).length;
+      const monthlySkippedCap = logs.filter(
+        (l) => l.status === 'skipped_cap',
+      ).length;
+
+      const monthlyCap = Math.min(
+        1000,
+        Math.max(100, Number(settingsRow.whatsapp_bot_monthly_cap) || 950),
+      );
+
+      res.status(200).json({
+        ok: true,
+        dashboard: {
+          month_key: monthKey,
+          monthly_outbound_used: monthlyOutboundUsed,
+          monthly_cap: monthlyCap,
+          remaining_free: Math.max(0, monthlyCap - monthlyOutboundUsed),
+          monthly_inbound: monthlyInbound,
+          monthly_otp_auto_delivered: monthlyOtpAutoDelivered,
+          monthly_outbox_events: monthlyOutboxEvents,
+          monthly_skipped_cap: monthlySkippedCap,
+          whatsapp_bot_mode: normalizeBotMode(settingsRow.whatsapp_bot_mode),
+          whatsapp_bot_enabled: settingsRow.whatsapp_bot_enabled !== false,
+          whatsapp_official_link: sanitizeOfficialLink(
+            settingsRow.whatsapp_official_link,
+          ),
+          whatsapp_link_strategy: normalizeLinkStrategy(
+            settingsRow.whatsapp_link_strategy,
+          ),
+          phone_whatsapp: String(
+            settingsRow.phone_whatsapp ?? DEFAULT_STUDIO_PHONE_WA,
+          ),
+          whatsapp_otp_expiry_minutes:
+            Number(settingsRow.whatsapp_otp_expiry_minutes) || 15,
+          require_whatsapp_first_login:
+            settingsRow.require_whatsapp_first_login !== false,
+          allow_whatsapp_password_reset:
+            settingsRow.allow_whatsapp_password_reset !== false,
+          last_logs: (recentLogs ?? []).map((entry) => {
+            const rec = entry as Record<string, unknown>;
+            return {
+              id: String(rec.id ?? ''),
+              direction: String(rec.direction ?? 'outbound'),
+              provider: String(rec.provider ?? 'meta_cloud_free_window'),
+              sender_phone_canonical: String(rec.sender_phone_canonical ?? ''),
+              matched_type: String(rec.matched_type ?? ''),
+              status: String(rec.status ?? ''),
+              error_detail:
+                typeof rec.error_detail === 'string' ? rec.error_detail : null,
+              created_at: String(rec.created_at ?? ''),
+            };
+          }),
+        },
+      });
+      return;
+    }
+
     if (resource === 'settings') {
       const { data: row, error } = await supabaseAdmin
         .from('business_settings')
         .select(
-          'require_whatsapp_first_login, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, phone_whatsapp, updated_at',
+          'require_whatsapp_first_login, allow_whatsapp_password_reset, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, whatsapp_bot_enabled, whatsapp_bot_mode, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_monthly_cap, phone_whatsapp, updated_at',
         )
         .limit(1)
         .maybeSingle();
@@ -92,13 +257,25 @@ export default async function handler(
         ok: true,
         settings: {
           require_whatsapp_first_login: raw.require_whatsapp_first_login !== false,
+          allow_whatsapp_password_reset:
+            raw.allow_whatsapp_password_reset !== false,
           whatsapp_otp_dispatch_mode:
             raw.whatsapp_otp_dispatch_mode === 'selfhosted_webhook' ||
             raw.whatsapp_otp_dispatch_mode === 'meta_cloud_api'
               ? raw.whatsapp_otp_dispatch_mode
               : 'free_assisted',
           whatsapp_otp_expiry_minutes: Number(raw.whatsapp_otp_expiry_minutes) || 15,
-          studio_whatsapp: String(raw.phone_whatsapp ?? ''),
+          whatsapp_bot_enabled: raw.whatsapp_bot_enabled !== false,
+          whatsapp_bot_mode: normalizeBotMode(raw.whatsapp_bot_mode),
+          whatsapp_official_link: sanitizeOfficialLink(raw.whatsapp_official_link),
+          whatsapp_link_strategy: normalizeLinkStrategy(
+            raw.whatsapp_link_strategy,
+          ),
+          whatsapp_bot_monthly_cap: Math.min(
+            1000,
+            Math.max(100, Number(raw.whatsapp_bot_monthly_cap) || 950),
+          ),
+          studio_whatsapp: String(raw.phone_whatsapp ?? DEFAULT_STUDIO_PHONE_WA),
           updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
         },
       });
@@ -108,7 +285,6 @@ export default async function handler(
     const search = readQueryParam(req, 'search').trim().toLowerCase();
     const nowIso = new Date().toISOString();
 
-    // Expira automaticamente códigos vencidos antes de listar
     await supabaseAdmin
       .from('client_whatsapp_verifications')
       .update({
@@ -330,50 +506,112 @@ export default async function handler(
   }
 
   if (action === 'update-settings') {
+    const { data: existing } = await supabaseAdmin
+      .from('business_settings')
+      .select(
+        'id, phone_whatsapp, require_whatsapp_first_login, allow_whatsapp_password_reset, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, whatsapp_bot_enabled, whatsapp_bot_mode, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_monthly_cap',
+      )
+      .limit(1)
+      .maybeSingle();
+
+    const cur = (existing ?? {}) as Record<string, unknown>;
+
     const requireWhatsappFirstLogin =
       typeof body?.requireWhatsappFirstLogin === 'boolean'
         ? body.requireWhatsappFirstLogin
-        : true;
-    const rawMode =
-      typeof body?.dispatchMode === 'string' ? body.dispatchMode.trim() : '';
+        : cur.require_whatsapp_first_login !== false;
+
+    const allowWhatsappPasswordReset =
+      typeof body?.allowWhatsappPasswordReset === 'boolean'
+        ? body.allowWhatsappPasswordReset
+        : cur.allow_whatsapp_password_reset !== false;
+
+    const rawDispatch =
+      typeof body?.dispatchMode === 'string'
+        ? body.dispatchMode.trim()
+        : String(cur.whatsapp_otp_dispatch_mode ?? 'free_assisted');
     const dispatchMode: DispatchMode =
-      rawMode === 'selfhosted_webhook' || rawMode === 'meta_cloud_api'
-        ? rawMode
+      rawDispatch === 'selfhosted_webhook' || rawDispatch === 'meta_cloud_api'
+        ? rawDispatch
         : 'free_assisted';
-    const rawExpiry = Number(body?.expiryMinutes);
+
+    const rawExpiry =
+      body?.expiryMinutes !== undefined
+        ? Number(body.expiryMinutes)
+        : Number(cur.whatsapp_otp_expiry_minutes ?? 15);
     const expiryMinutes =
       Number.isFinite(rawExpiry) && rawExpiry >= 5 && rawExpiry <= 60
         ? Math.round(rawExpiry)
         : 15;
 
-    const { data: existing } = await supabaseAdmin
-      .from('business_settings')
-      .select('id, phone_whatsapp')
-      .limit(1)
-      .maybeSingle();
+    const whatsappBotEnabled =
+      typeof body?.whatsappBotEnabled === 'boolean'
+        ? body.whatsappBotEnabled
+        : cur.whatsapp_bot_enabled !== false;
+
+    const whatsappBotMode =
+      body?.whatsappBotMode !== undefined
+        ? normalizeBotMode(body.whatsappBotMode)
+        : normalizeBotMode(cur.whatsapp_bot_mode);
+
+    const whatsappOfficialLink =
+      body?.whatsappOfficialLink !== undefined
+        ? sanitizeOfficialLink(body.whatsappOfficialLink)
+        : sanitizeOfficialLink(cur.whatsapp_official_link);
+
+    const whatsappLinkStrategy =
+      body?.whatsappLinkStrategy !== undefined
+        ? normalizeLinkStrategy(body.whatsappLinkStrategy)
+        : normalizeLinkStrategy(cur.whatsapp_link_strategy);
+
+    const rawCap =
+      body?.whatsappBotMonthlyCap !== undefined
+        ? Number(body.whatsappBotMonthlyCap)
+        : Number(cur.whatsapp_bot_monthly_cap ?? 950);
+    const whatsappBotMonthlyCap =
+      Number.isFinite(rawCap) && rawCap >= 100 && rawCap <= 1000
+        ? Math.round(rawCap)
+        : 950;
+
+    const phoneWhatsapp =
+      body?.phoneWhatsapp !== undefined
+        ? sanitizePhoneWhatsapp(
+            body.phoneWhatsapp,
+            String(cur.phone_whatsapp ?? DEFAULT_STUDIO_PHONE_WA),
+          )
+        : String(cur.phone_whatsapp ?? DEFAULT_STUDIO_PHONE_WA);
 
     const nowIso = new Date().toISOString();
+    const patchPayload = {
+      require_whatsapp_first_login: requireWhatsappFirstLogin,
+      allow_whatsapp_password_reset: allowWhatsappPasswordReset,
+      whatsapp_otp_dispatch_mode: dispatchMode,
+      whatsapp_otp_expiry_minutes: expiryMinutes,
+      whatsapp_bot_enabled: whatsappBotEnabled,
+      whatsapp_bot_mode: whatsappBotMode,
+      whatsapp_official_link: whatsappOfficialLink,
+      whatsapp_link_strategy: whatsappLinkStrategy,
+      whatsapp_bot_monthly_cap: whatsappBotMonthlyCap,
+      phone_whatsapp: phoneWhatsapp,
+      updated_at: nowIso,
+    };
+
     let updated: Record<string, unknown> | null = null;
 
-    if (existing?.id) {
+    if (cur.id) {
       const { data: saved, error: updErr } = await supabaseAdmin
         .from('business_settings')
-        .update({
-          require_whatsapp_first_login: requireWhatsappFirstLogin,
-          whatsapp_otp_dispatch_mode: dispatchMode,
-          whatsapp_otp_expiry_minutes: expiryMinutes,
-          updated_at: nowIso,
-        })
-        .eq('id', existing.id)
+        .update(patchPayload)
+        .eq('id', String(cur.id))
         .select(
-          'require_whatsapp_first_login, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, phone_whatsapp, updated_at',
+          'require_whatsapp_first_login, allow_whatsapp_password_reset, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, whatsapp_bot_enabled, whatsapp_bot_mode, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_monthly_cap, phone_whatsapp, updated_at',
         )
         .single();
 
       if (updErr) {
         res.status(500).json({
           ok: false,
-          error: 'Não foi possível salvar as configurações de verificação.',
+          error: 'Não foi possível salvar as configurações do WhatsApp Business.',
         });
         return;
       }
@@ -381,20 +619,16 @@ export default async function handler(
     } else {
       const { data: inserted, error: insErr } = await supabaseAdmin
         .from('business_settings')
-        .insert({
-          require_whatsapp_first_login: requireWhatsappFirstLogin,
-          whatsapp_otp_dispatch_mode: dispatchMode,
-          whatsapp_otp_expiry_minutes: expiryMinutes,
-        })
+        .insert(patchPayload)
         .select(
-          'require_whatsapp_first_login, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, phone_whatsapp, updated_at',
+          'require_whatsapp_first_login, allow_whatsapp_password_reset, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes, whatsapp_bot_enabled, whatsapp_bot_mode, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_monthly_cap, phone_whatsapp, updated_at',
         )
         .single();
 
       if (insErr) {
         res.status(500).json({
           ok: false,
-          error: 'Não foi possível criar as configurações de verificação.',
+          error: 'Não foi possível criar as configurações do WhatsApp Business.',
         });
         return;
       }
@@ -409,9 +643,7 @@ export default async function handler(
       resource: 'business_settings',
       details: {
         actor_role: authCheck.context.profile.role,
-        require_whatsapp_first_login: requireWhatsappFirstLogin,
-        whatsapp_otp_dispatch_mode: dispatchMode,
-        whatsapp_otp_expiry_minutes: expiryMinutes,
+        ...patchPayload,
       },
     });
 
@@ -420,9 +652,16 @@ export default async function handler(
       settings: {
         require_whatsapp_first_login:
           updated?.require_whatsapp_first_login !== false,
+        allow_whatsapp_password_reset:
+          updated?.allow_whatsapp_password_reset !== false,
         whatsapp_otp_dispatch_mode: dispatchMode,
         whatsapp_otp_expiry_minutes: expiryMinutes,
-        studio_whatsapp: String(updated?.phone_whatsapp ?? ''),
+        whatsapp_bot_enabled: updated?.whatsapp_bot_enabled !== false,
+        whatsapp_bot_mode: whatsappBotMode,
+        whatsapp_official_link: whatsappOfficialLink,
+        whatsapp_link_strategy: whatsappLinkStrategy,
+        whatsapp_bot_monthly_cap: whatsappBotMonthlyCap,
+        studio_whatsapp: String(updated?.phone_whatsapp ?? phoneWhatsapp),
         updated_at:
           typeof updated?.updated_at === 'string' ? updated.updated_at : nowIso,
       },

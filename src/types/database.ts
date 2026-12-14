@@ -92,7 +92,16 @@ export interface Database {
           studio_name: string;
           phone_whatsapp: string | null;
           whatsapp_mode: WhatsappProviderMode | null;
+          whatsapp_official_link: string | null;
+          whatsapp_link_strategy: 'official_link_copy' | 'phone_prefill';
+          whatsapp_bot_mode:
+            | 'meta_cloud_free_window'
+            | 'universal_bridge'
+            | 'manual_assisted';
+          whatsapp_bot_enabled: boolean;
+          whatsapp_bot_monthly_cap: number;
           require_whatsapp_first_login: boolean;
+          allow_whatsapp_password_reset: boolean;
           whatsapp_otp_dispatch_mode:
             | 'free_assisted'
             | 'selfhosted_webhook'
@@ -114,7 +123,16 @@ export interface Database {
           studio_name?: string;
           phone_whatsapp?: string | null;
           whatsapp_mode?: WhatsappProviderMode | null;
+          whatsapp_official_link?: string | null;
+          whatsapp_link_strategy?: 'official_link_copy' | 'phone_prefill';
+          whatsapp_bot_mode?:
+            | 'meta_cloud_free_window'
+            | 'universal_bridge'
+            | 'manual_assisted';
+          whatsapp_bot_enabled?: boolean;
+          whatsapp_bot_monthly_cap?: number;
           require_whatsapp_first_login?: boolean;
+          allow_whatsapp_password_reset?: boolean;
           whatsapp_otp_dispatch_mode?:
             | 'free_assisted'
             | 'selfhosted_webhook'
@@ -225,6 +243,9 @@ export interface Database {
           id: string;
           user_id: string;
           phone: string;
+          phone_canonical: string | null;
+          purpose: 'first_login' | 'password_reset';
+          request_token: string | null;
           code_hash: string;
           encrypted_code: string | null;
           dispatch_mode:
@@ -242,6 +263,9 @@ export interface Database {
           max_attempts: number;
           expires_at: string;
           sent_at: string | null;
+          auto_replied_at: string | null;
+          wa_inbound_message_id: string | null;
+          wa_outbound_message_id: string | null;
           verified_at: string | null;
           verified_by_admin_id: string | null;
           created_at: string;
@@ -251,6 +275,9 @@ export interface Database {
           id?: string;
           user_id: string;
           phone: string;
+          phone_canonical?: string | null;
+          purpose?: 'first_login' | 'password_reset';
+          request_token?: string | null;
           code_hash: string;
           encrypted_code?: string | null;
           dispatch_mode?:
@@ -266,12 +293,91 @@ export interface Database {
             | 'locked';
           attempts?: number;
           max_attempts?: number;
-          expires_at: string;
+          expires_at?: string;
           sent_at?: string | null;
+          auto_replied_at?: string | null;
+          wa_inbound_message_id?: string | null;
+          wa_outbound_message_id?: string | null;
           verified_at?: string | null;
           verified_by_admin_id?: string | null;
           created_at?: string;
           updated_at?: string;
+        }
+      >;
+      whatsapp_bot_outbox: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          phone: string;
+          phone_canonical: string;
+          event_type:
+            | 'new_booking'
+            | 'cancelled_in_time'
+            | 'rescheduled_booking'
+            | 'missed_deadline_queue'
+            | 'renewal_requested'
+            | 'replacing_suspended'
+            | 'payment_receipt'
+            | 'general_confirmation';
+          reference_code: string;
+          related_entity_id: string | null;
+          reply_text: string;
+          status: 'pending' | 'sent' | 'expired';
+          expires_at: string;
+          sent_at: string | null;
+          wa_inbound_message_id: string | null;
+          wa_outbound_message_id: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          phone: string;
+          phone_canonical: string;
+          event_type:
+            | 'new_booking'
+            | 'cancelled_in_time'
+            | 'rescheduled_booking'
+            | 'missed_deadline_queue'
+            | 'renewal_requested'
+            | 'replacing_suspended'
+            | 'payment_receipt'
+            | 'general_confirmation';
+          reference_code: string;
+          related_entity_id?: string | null;
+          reply_text: string;
+          status?: 'pending' | 'sent' | 'expired';
+          expires_at?: string;
+          sent_at?: string | null;
+          wa_inbound_message_id?: string | null;
+          wa_outbound_message_id?: string | null;
+          created_at?: string;
+        }
+      >;
+      whatsapp_bot_logs: TableSchema<
+        {
+          id: string;
+          month_key: string;
+          direction: 'inbound' | 'outbound';
+          provider: 'meta_cloud_free_window' | 'universal_bridge';
+          wa_message_id: string | null;
+          sender_phone_canonical: string;
+          matched_type: string | null;
+          status: 'processed' | 'sent' | 'skipped_cap' | 'failed';
+          error_detail: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          month_key?: string;
+          direction: 'inbound' | 'outbound';
+          provider: 'meta_cloud_free_window' | 'universal_bridge';
+          wa_message_id?: string | null;
+          sender_phone_canonical: string;
+          matched_type?: string | null;
+          status: 'processed' | 'sent' | 'skipped_cap' | 'failed';
+          error_detail?: string | null;
+          created_at?: string;
         }
       >;
       consent_records: TableSchema<
@@ -1051,6 +1157,32 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      get_public_whatsapp_config: {
+        Args: Record<PropertyKey, never>;
+        Returns: Record<string, unknown>;
+      };
+      enqueue_whatsapp_bot_reply: {
+        Args: {
+          p_event_type: string;
+          p_reference_code: string;
+          p_reply_text: string;
+          p_related_entity_id?: string | null;
+        };
+        Returns: Record<string, unknown>;
+      };
+      bot_resolve_inbound_context: {
+        Args: {
+          p_sender_phone: string;
+          p_inbound_text: string;
+          p_wa_message_id?: string | null;
+          p_provider?: string;
+        };
+        Returns: Record<string, unknown>;
+      };
+      admin_get_whatsapp_bot_dashboard: {
+        Args: Record<PropertyKey, never>;
+        Returns: Record<string, unknown>;
+      };
       jwt_role: {
         Args: Record<PropertyKey, never>;
         Returns: string | null;

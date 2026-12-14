@@ -1099,6 +1099,10 @@ export async function createClientAppointment(input: {
       bookingOrigin: 'standard',
       rescheduledFromId: null,
     };
+    const hadSuspended = previewAppointmentsStore.some(
+      (item) =>
+        item.clientId === 'preview-client-1' && item.status === 'suspended',
+    );
     // Se houver agendamento suspenso da mesma cliente, substitui automaticamente
     // marcando o anterior como `cancelled_after_suspension` (espelho de `client_book_replacing_suspended`).
     previewAppointmentsStore = previewAppointmentsStore.map((item) =>
@@ -1110,13 +1114,16 @@ export async function createClientAppointment(input: {
           }
         : item,
     );
-    previewAppointmentsStore = [created, ...previewAppointmentsStore];
+    const createdWithFlag: AppointmentRecord = hadSuspended
+      ? { ...created, replacedSuspended: true }
+      : created;
+    previewAppointmentsStore = [createdWithFlag, ...previewAppointmentsStore];
     pushPreviewNotification(
       'appointment_created',
       'Novo agendamento confirmado',
       `${created.serviceName} em ${created.scheduledDate} às ${created.startTime} (${bookingCode}).`,
     );
-    return created;
+    return createdWithFlag;
   }
 
   const headers = await buildAuthHeaders(null, true);
@@ -1136,6 +1143,7 @@ export async function createClientAppointment(input: {
     ok?: boolean;
     code?: string;
     appointment?: RawAppointmentRow;
+    replacedSuspended?: boolean;
     error?: unknown;
   }>(response);
 
@@ -1148,7 +1156,10 @@ export async function createClientAppointment(input: {
   }
 
   invalidateSchedulingCaches();
-  return mapAppointment(data.appointment);
+  const mapped = mapAppointment(data.appointment);
+  return data.replacedSuspended
+    ? { ...mapped, replacedSuspended: true }
+    : mapped;
 }
 
 /**

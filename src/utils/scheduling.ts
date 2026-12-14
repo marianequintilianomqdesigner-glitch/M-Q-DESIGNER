@@ -113,6 +113,7 @@ export interface AppointmentRecord {
   readonly endTime: string; // HH:MM or HH:MM:SS
   readonly status: AppointmentStatus;
   readonly notes: string;
+  readonly replacedSuspended?: boolean;
   readonly cancellationReason: string;
   readonly bookingCode?: string;
   readonly period?: ServicePeriod;

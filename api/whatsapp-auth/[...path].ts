@@ -1,5 +1,7 @@
 import requestCodeHandler from '../../serverless/whatsapp-auth/request-code.ts';
 import verifyCodeHandler from '../../serverless/whatsapp-auth/verify-code.ts';
+import requestPasswordResetHandler from '../../serverless/whatsapp-auth/request-password-reset.ts';
+import verifyPasswordResetHandler from '../../serverless/whatsapp-auth/verify-password-reset.ts';
 import {
   applyApiSecurityHeaders,
   type ApiRequest,
@@ -11,6 +13,8 @@ type RouteHandler = (req: ApiRequest, res: ApiResponse) => Promise<void> | void;
 const ROUTES: Record<string, RouteHandler> = {
   'request-code': requestCodeHandler,
   'verify-code': verifyCodeHandler,
+  'request-password-reset': requestPasswordResetHandler,
+  'verify-password-reset': verifyPasswordResetHandler,
 };
 
 function resolveSegment(req: ApiRequest): string {
@@ -19,7 +23,7 @@ function resolveSegment(req: ApiRequest): string {
   return (match?.[1] ?? '').trim().toLowerCase();
 }
 
-/** 1 função para /api/whatsapp-auth/{request-code,verify-code}. */
+/** 1 função para /api/whatsapp-auth/{request-code,verify-code,request-password-reset,verify-password-reset}. */
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse,

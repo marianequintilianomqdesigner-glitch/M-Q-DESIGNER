@@ -3,7 +3,9 @@ import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -11,6 +13,15 @@ import {
   MailCheck,
   MessageCircle,
 } from 'lucide-react';
+import {
+  copyTextSafely,
+  DEFAULT_OFFICIAL_WHATSAPP_LINK,
+  openStudioWhatsappOfficial,
+  requestWhatsappPasswordReset,
+  verifyWhatsappPasswordReset,
+  type RequestWhatsappPasswordResetResult,
+} from '../../services/whatsappBotService';
+import { toast } from '../../utils/toastBus';
 import { supabase } from '../../lib/supabase';
 import {
   CLIENT_PASSWORD_MIN_LENGTH,
@@ -193,8 +204,19 @@ export function AuthClientView({
   const [pendingConsentRecorded, setPendingConsentRecorded] =
     useState<boolean>(false);
 
-  // Recuperação de Senha
+  // Recuperação de Senha (WhatsApp Business automático ou E-mail)
+  const [resetChannel, setResetChannel] = useState<'whatsapp' | 'email'>(
+    'whatsapp',
+  );
   const [resetEmail, setResetEmail] = useState<string>('');
+  const [resetWaIdentifier, setResetWaIdentifier] = useState<string>('');
+  const [resetWaStep, setResetWaStep] = useState<1 | 2>(1);
+  const [resetWaSession, setResetWaSession] =
+    useState<RequestWhatsappPasswordResetResult | null>(null);
+  const [resetWaCode, setResetWaCode] = useState<string>('');
+  const [resetWaNewPassword, setResetWaNewPassword] = useState<string>('');
+  const [showResetWaPassword, setShowResetWaPassword] = useState<boolean>(false);
+  const [resetWaCopied, setResetWaCopied] = useState<boolean>(false);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
@@ -810,6 +832,102 @@ export function AuthClientView({
     }
   };
 
+  const handleRequestWhatsappPasswordReset = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    setFeedback(null);
+
+    const trimmed = resetWaIdentifier.trim();
+    if (trimmed.length < 4) {
+      toast.error('Informe seu e-mail ou WhatsApp cadastrado com DDD.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await requestWhatsappPasswordReset(trimmed);
+      if (!result.ok) {
+        toast.error(
+          result.error ??
+            'Não foi possível gerar o código de recuperação pelo WhatsApp.',
+        );
+        return;
+      }
+
+      setResetWaSession(result);
+      setResetWaStep(2);
+      setResetWaCode('');
+      setResetWaNewPassword('');
+
+      const opened = await openStudioWhatsappOfficial({
+        officialLink: result.officialLink || DEFAULT_OFFICIAL_WHATSAPP_LINK,
+        linkStrategy: result.linkStrategy,
+        triggerMessage: result.clientTriggerMessage,
+      });
+
+      toast.success(
+        opened.copied
+          ? 'Mensagem copiada! Envie no WhatsApp Business do estúdio para receber o código na hora.'
+          : 'WhatsApp Business aberto! Envie a mensagem para receber seu código de 6 dígitos.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyWhatsappPasswordReset = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    setFeedback(null);
+
+    const cleanCode = stripDigits(resetWaCode);
+    if (cleanCode.length !== 6) {
+      toast.error(
+        'Digite os 6 dígitos do código recebido no WhatsApp Business.',
+      );
+      return;
+    }
+
+    const pwdCheck = validateClientPassword(resetWaNewPassword);
+    if (!pwdCheck.valid) {
+      toast.error(pwdCheck.reason ?? 'Informe uma nova senha válida.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await verifyWhatsappPasswordReset({
+        identifier: resetWaIdentifier,
+        code: cleanCode,
+        newPassword: resetWaNewPassword,
+      });
+
+      if (!result.ok) {
+        toast.error(result.error ?? 'Código inválido ou expirado.');
+        return;
+      }
+
+      if (result.email) {
+        setLoginEmail(result.email);
+      } else if (resetWaIdentifier.includes('@')) {
+        setLoginEmail(resetWaIdentifier.trim().toLowerCase());
+      }
+      setLoginPassword('');
+      setResetWaStep(1);
+      setResetWaSession(null);
+      setResetWaCode('');
+      setResetWaNewPassword('');
+      setMode('login');
+      toast.success(
+        'Senha redefinida com sucesso! Agora entre com sua nova senha.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleResetPasswordSubmit = async (
     event: FormEvent<HTMLFormElement>,
   ) => {
@@ -1099,8 +1217,13 @@ export function AuthClientView({
               <div className="flex items-center justify-between text-xs">
                 <button
                   type="button"
+                  data-testid="client-forgot-password-btn"
                   onClick={() => {
                     setResetEmail(loginEmail);
+                    setResetWaIdentifier(loginEmail);
+                    setResetChannel('whatsapp');
+                    setResetWaStep(1);
+                    setResetWaSession(null);
                     switchMode('reset');
                   }}
                   className="py-1 font-medium text-mq-muted hover:text-mq-gold"
@@ -1705,63 +1828,331 @@ export function AuthClientView({
             </div>
           )}
 
-          {/* TELA: RECUPERAR SENHA */}
+          {/* TELA: RECUPERAR SENHA (WHATSAPP BUSINESS AUTOMÁTICO OU E-MAIL — ZERO SCROLL) */}
           {mode === 'reset' && (
-            <form
-              onSubmit={(event) => {
-                void handleResetPasswordSubmit(event);
-              }}
-              noValidate
-              className="mt-3 space-y-2.5 sm:space-y-3"
-            >
-              <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-xs leading-snug text-mq-muted">
-                <KeyRound
-                  size={15}
-                  className="mt-0.5 shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-                <span>
-                  Informe seu e-mail cadastrado para receber o link de
-                  redefinição de senha.
-                </span>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="client-reset-email"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  E-mail cadastrado
-                </label>
-                <input
-                  id="client-reset-email"
-                  type="email"
-                  required
-                  value={resetEmail}
-                  onChange={(event) => setResetEmail(event.target.value)}
-                  placeholder="voce@exemplo.com"
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+            <div className="mt-2.5 space-y-2.5">
+              {/* Alternador compacto WhatsApp Business / E-mail */}
+              <div
+                role="tablist"
+                aria-label="Escolher canal para recuperar senha"
+                className="grid grid-cols-2 rounded-lg border border-mq-border bg-mq-black p-1"
               >
-                {submitting ? 'Enviando...' : 'Enviar link de recuperação'}
-              </button>
-
-              <div className="text-center">
                 <button
                   type="button"
-                  onClick={() => switchMode('login')}
-                  className="py-1 text-xs font-medium text-mq-muted hover:text-mq-gold"
+                  role="tab"
+                  data-testid="reset-channel-whatsapp-tab"
+                  aria-selected={resetChannel === 'whatsapp'}
+                  onClick={() => {
+                    setFeedback(null);
+                    setResetChannel('whatsapp');
+                  }}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    resetChannel === 'whatsapp'
+                      ? 'bg-emerald-500 text-mq-black'
+                      : 'text-mq-muted hover:text-mq-white'
+                  }`}
                 >
-                  Voltar ao login
+                  <MessageCircle size={13} aria-hidden="true" />
+                  <span>WhatsApp Business</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="reset-channel-email-tab"
+                  aria-selected={resetChannel === 'email'}
+                  onClick={() => {
+                    setFeedback(null);
+                    setResetChannel('email');
+                  }}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    resetChannel === 'email'
+                      ? 'bg-mq-gold text-mq-black'
+                      : 'text-mq-muted hover:text-mq-white'
+                  }`}
+                >
+                  <KeyRound size={13} aria-hidden="true" />
+                  <span>E-mail</span>
                 </button>
               </div>
-            </form>
+
+              {resetChannel === 'whatsapp' ? (
+                resetWaStep === 1 ? (
+                  <form
+                    onSubmit={(event) => {
+                      void handleRequestWhatsappPasswordReset(event);
+                    }}
+                    noValidate
+                    className="space-y-2.5"
+                  >
+                    <p className="rounded-lg border border-emerald-500/30 bg-mq-black px-3 py-2 text-[11px] leading-snug text-mq-muted">
+                      1. Envie a mensagem pronta no nosso WhatsApp Business · 2.
+                      Receba seu código de 6 dígitos na hora para criar a nova
+                      senha.
+                    </p>
+
+                    <div>
+                      <label
+                        htmlFor="client-reset-wa-identifier"
+                        className="block text-xs font-medium text-mq-white"
+                      >
+                        E-mail ou WhatsApp cadastrado
+                      </label>
+                      <input
+                        id="client-reset-wa-identifier"
+                        type="text"
+                        required
+                        value={resetWaIdentifier}
+                        onChange={(event) =>
+                          setResetWaIdentifier(event.target.value)
+                        }
+                        placeholder="voce@exemplo.com ou (69) 99999-8888"
+                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      data-testid="reset-wa-request-btn"
+                      disabled={submitting}
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11 sm:text-sm"
+                    >
+                      <MessageCircle size={15} aria-hidden="true" />
+                      <span>
+                        {submitting
+                          ? 'Preparando código...'
+                          : 'Solicitar código no WhatsApp Business'}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('login')}
+                        className="py-1 font-medium text-mq-muted hover:text-mq-gold"
+                      >
+                        Voltar ao login
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFeedback(null);
+                          setResetWaStep(2);
+                        }}
+                        className="py-1 font-medium text-mq-gold hover:underline"
+                      >
+                        Já tenho o código
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form
+                    onSubmit={(event) => {
+                      void handleVerifyWhatsappPasswordReset(event);
+                    }}
+                    noValidate
+                    className="space-y-2"
+                  >
+                    {resetWaSession && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openStudioWhatsappOfficial({
+                              officialLink: resetWaSession.officialLink,
+                              linkStrategy: resetWaSession.linkStrategy,
+                              triggerMessage:
+                                resetWaSession.clientTriggerMessage,
+                            });
+                          }}
+                          className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-950/30 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/40 whitespace-nowrap"
+                        >
+                          <ExternalLink size={12} aria-hidden="true" />
+                          <span>Abrir WhatsApp</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void copyTextSafely(
+                              resetWaSession.clientTriggerMessage,
+                            ).then((ok) => {
+                              if (ok) {
+                                setResetWaCopied(true);
+                                window.setTimeout(
+                                  () => setResetWaCopied(false),
+                                  2000,
+                                );
+                              }
+                            });
+                          }}
+                          className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-mq-gold/40 bg-mq-black px-2.5 font-mono text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/15 whitespace-nowrap"
+                        >
+                          {resetWaCopied ? (
+                            <Check size={12} aria-hidden="true" />
+                          ) : (
+                            <Copy size={12} aria-hidden="true" />
+                          )}
+                          <span>#{resetWaSession.requestToken}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="client-reset-wa-code"
+                          className="block text-[11px] font-medium text-mq-white sm:text-xs"
+                        >
+                          Código (6 dígitos)
+                        </label>
+                        <input
+                          id="client-reset-wa-code"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          required
+                          value={resetWaCode}
+                          onChange={(event) =>
+                            setResetWaCode(
+                              stripDigits(event.target.value).slice(0, 6),
+                            )
+                          }
+                          placeholder="000000"
+                          className="mt-1 h-10 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-2 text-center font-mono text-sm font-semibold tracking-[0.2em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none sm:text-base sm:tracking-[0.28em]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="client-reset-wa-password"
+                          className="block text-[11px] font-medium text-mq-white sm:text-xs"
+                        >
+                          Nova senha
+                        </label>
+                        <div className="relative mt-1">
+                          <input
+                            id="client-reset-wa-password"
+                            type={showResetWaPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            required
+                            value={resetWaNewPassword}
+                            onChange={(event) =>
+                              setResetWaNewPassword(event.target.value)
+                            }
+                            placeholder="Mín. 4 caracteres"
+                            className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-9 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowResetWaPassword((prev) => !prev)
+                            }
+                            aria-label={
+                              showResetWaPassword
+                                ? 'Ocultar senha'
+                                : 'Mostrar senha'
+                            }
+                            className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-mq-muted hover:text-mq-gold"
+                          >
+                            {showResetWaPassword ? (
+                              <EyeOff size={14} aria-hidden="true" />
+                            ) : (
+                              <Eye size={14} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      data-testid="reset-wa-confirm-btn"
+                      disabled={submitting}
+                      className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {submitting
+                        ? 'Salvando nova senha...'
+                        : 'Redefinir senha'}
+                    </button>
+
+                    <div className="flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFeedback(null);
+                          setResetWaStep(1);
+                        }}
+                        className="py-1 font-medium text-mq-muted hover:text-mq-white"
+                      >
+                        Pedir novo código
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchMode('login')}
+                        className="py-1 font-medium text-mq-gold hover:underline"
+                      >
+                        Voltar ao login
+                      </button>
+                    </div>
+                  </form>
+                )
+              ) : (
+                <form
+                  onSubmit={(event) => {
+                    void handleResetPasswordSubmit(event);
+                  }}
+                  noValidate
+                  className="space-y-2.5"
+                >
+                  <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-xs leading-snug text-mq-muted">
+                    <KeyRound
+                      size={15}
+                      className="mt-0.5 shrink-0 text-mq-gold"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Informe seu e-mail cadastrado para receber o link de
+                      redefinição de senha.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="client-reset-email"
+                      className="block text-xs font-medium text-mq-white"
+                    >
+                      E-mail cadastrado
+                    </label>
+                    <input
+                      id="client-reset-email"
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(event) => setResetEmail(event.target.value)}
+                      placeholder="voce@exemplo.com"
+                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+                  >
+                    {submitting ? 'Enviando...' : 'Enviar link de recuperação'}
+                  </button>
+
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="py-1 text-xs font-medium text-mq-muted hover:text-mq-gold"
+                    >
+                      Voltar ao login
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           )}
           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-mq-border/60 pt-2 text-[11px] text-mq-muted">
             <button

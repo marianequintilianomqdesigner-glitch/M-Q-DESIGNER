@@ -1342,6 +1342,7 @@ async function handleClientAppointments(
       ok: true,
       appointment: created,
       bookingCode: result.booking_code ?? created.booking_code ?? null,
+      replacedSuspended: hasSuspended,
     });
     return;
   }

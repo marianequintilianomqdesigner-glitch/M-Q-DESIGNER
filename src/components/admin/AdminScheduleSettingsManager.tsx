@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   Clock,
-  Loader2,
   MessageCircle,
   Save,
-  ShieldCheck,
   Sliders,
   Timer,
+  AlertCircle,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
@@ -29,16 +27,8 @@ import {
   parseClampedInteger,
   sanitizeIntegerInput,
 } from '../../utils/numericInput';
-import {
-  formatWhatsappBrazilianDisplay,
-  normalizeWhatsappPhone,
-} from '../../utils/whatsapp';
-import {
-  fetchWhatsappVerificationSettings,
-  updateWhatsappVerificationSettings,
-} from '../../services/whatsappVerificationService';
-import { toast } from '../../utils/toastBus';
-import type { WhatsappOtpDispatchMode } from '../../utils/whatsappVerification';
+import { formatWhatsappBrazilianDisplay } from '../../utils/whatsapp';
+import { AdminWhatsappBotPanel } from './AdminWhatsappBotPanel';
 
 interface AdminScheduleSettingsManagerProps {
   readonly sessionToken: string | null;
@@ -68,16 +58,6 @@ export function AdminScheduleSettingsManager({
   );
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [saving, setSaving] = useState<boolean>(false);
-  const [requireWhatsappFirstLogin, setRequireWhatsappFirstLogin] =
-    useState<boolean>(() => initialCached?.requireWhatsappFirstLogin ?? true);
-  const [otpDispatchMode, setOtpDispatchMode] =
-    useState<WhatsappOtpDispatchMode>(
-      () => initialCached?.whatsappOtpDispatchMode ?? 'free_assisted',
-    );
-  const [otpExpiryMinutes, setOtpExpiryMinutes] = useState<number>(
-    () => initialCached?.whatsappOtpExpiryMinutes ?? 15,
-  );
-  const [savingOtpSettings, setSavingOtpSettings] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success';
     readonly message: string;
@@ -92,20 +72,6 @@ export function AdminScheduleSettingsManager({
         const data = await fetchAdminBusinessSettings(sessionToken);
         setSettings(data);
         setPhoneInput(formatWhatsappBrazilianDisplay(data.phoneWhatsapp));
-        if (typeof data.requireWhatsappFirstLogin === 'boolean') {
-          setRequireWhatsappFirstLogin(data.requireWhatsappFirstLogin);
-        }
-        if (data.whatsappOtpDispatchMode) {
-          setOtpDispatchMode(data.whatsappOtpDispatchMode);
-        }
-        if (typeof data.whatsappOtpExpiryMinutes === 'number') {
-          setOtpExpiryMinutes(data.whatsappOtpExpiryMinutes);
-        }
-        // Sincroniza diretamente as configurações de verificação de 1º login
-        const otpSettings = await fetchWhatsappVerificationSettings(sessionToken);
-        setRequireWhatsappFirstLogin(otpSettings.requireWhatsappFirstLogin);
-        setOtpDispatchMode(otpSettings.dispatchMode);
-        setOtpExpiryMinutes(otpSettings.expiryMinutes);
       } catch (err) {
         setFeedback({
           type: 'error',
@@ -124,39 +90,6 @@ export function AdminScheduleSettingsManager({
   useEffect(() => {
     void loadSettings(Boolean(initialCached));
   }, [loadSettings, initialCached]);
-
-  const handleSaveOtpSettings = async () => {
-    if (savingOtpSettings) return;
-    setSavingOtpSettings(true);
-    try {
-      const result = await updateWhatsappVerificationSettings(
-        {
-          requireWhatsappFirstLogin,
-          dispatchMode: otpDispatchMode,
-          expiryMinutes: otpExpiryMinutes,
-        },
-        sessionToken,
-      );
-      if (!result.ok) {
-        toast.error(
-          result.error ||
-            'Não foi possível salvar a configuração de verificação no primeiro login.',
-        );
-        return;
-      }
-      toast.success(
-        'Configurações de confirmação no primeiro login salvas com sucesso!',
-      );
-    } finally {
-      setSavingOtpSettings(false);
-    }
-  };
-
-  const normalizedWhatsappDigits = useMemo(
-    () => normalizeWhatsappPhone(phoneInput),
-    [phoneInput],
-  );
-  const whatsappConnected = normalizedWhatsappDigits.length >= 12;
 
   const previewSlots = useMemo(
     () =>
@@ -479,230 +412,11 @@ export function AdminScheduleSettingsManager({
               </p>
             </div>
           ) : activeTab === 'whatsapp' ? (
-            <div
-              data-testid="admin-whatsapp-settings-panel"
-              className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto pr-0.5 lg:grid-cols-12 lg:content-stretch"
-            >
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4 lg:col-span-5">
-                <div>
-                  <h2 className="font-display text-base font-semibold text-mq-white">
-                    Central WhatsApp Business
-                  </h2>
-                  <p className="mt-0.5 text-xs text-mq-muted">
-                    Número usado automaticamente em novos agendamentos,
-                    cancelamentos, reagendamentos e pré-cadastros.
-                  </p>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="settings-whatsapp-central"
-                    className="block text-xs font-medium text-mq-white"
-                  >
-                    Número do WhatsApp Business (com DDD)
-                  </label>
-                  <input
-                    id="settings-whatsapp-central"
-                    data-testid="settings-whatsapp-input"
-                    type="tel"
-                    inputMode="tel"
-                    value={phoneInput}
-                    onChange={(event) => {
-                      setPhoneInput(
-                        formatWhatsappBrazilianDisplay(event.target.value),
-                      );
-                    }}
-                    placeholder="+55 (69) 99999-0000"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
-                    <span className="truncate">
-                      DDI+DDD:{' '}
-                      <strong className="font-mono text-mq-gold tabular-nums">
-                        {normalizedWhatsappDigits || 'Aguardando'}
-                      </strong>
-                    </span>
-                    <span className="shrink-0 font-mono text-mq-muted">
-                      wa.me gratuito
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  data-testid="whatsapp-connection-status"
-                  className={`flex items-start gap-2 rounded-lg border p-3 text-xs ${
-                    whatsappConnected
-                      ? 'border-emerald-400/45 bg-emerald-950/30 text-emerald-100'
-                      : 'border-amber-400/45 bg-amber-950/30 text-amber-100'
-                  }`}
-                >
-                  {whatsappConnected ? (
-                    <CheckCircle2
-                      size={15}
-                      className="mt-0.5 shrink-0 text-emerald-300"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <AlertCircle
-                      size={15}
-                      className="mt-0.5 shrink-0 text-amber-300"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <p className="font-semibold">
-                      {whatsappConnected
-                        ? 'Conectado e ativo para todos os fluxos'
-                        : 'Informe DDD + número para ativar os botões'}
-                    </p>
-                    <p className="mt-0.5 text-[11px] opacity-85">
-                      {whatsappConnected
-                        ? 'Ao salvar, todos os fluxos do cliente e da administração usam este número imediatamente.'
-                        : 'O DDI 55 do Brasil é aplicado automaticamente.'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Nova seção: Confirmação de Código no Primeiro Login */}
-              <div
-                data-testid="whatsapp-first-login-settings-card"
-                className="flex flex-col justify-between gap-3.5 rounded-xl border border-mq-gold/35 bg-mq-charcoal p-4 lg:col-span-7"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 text-mq-gold">
-                        <ShieldCheck size={16} aria-hidden="true" />
-                        <h3 className="font-display text-base font-semibold text-mq-white">
-                          Confirmação de Código no Primeiro Login
-                        </h3>
-                      </div>
-                      <p className="mt-0.5 text-xs text-mq-muted">
-                        Protege o cadastro exigindo validação do WhatsApp Business
-                        com código de 6 dígitos no primeiro acesso da cliente.
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Toggle liga/desliga */}
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-mq-border bg-mq-black px-3.5 py-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-mq-white">
-                        Exigir código via WhatsApp Business no primeiro login do cliente
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-mq-muted">
-                        {requireWhatsappFirstLogin
-                          ? 'Ativado: novas clientes confirmam o WhatsApp antes de agendar.'
-                          : 'Desativado: clientes entram direto sem código de 6 dígitos.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={requireWhatsappFirstLogin}
-                      data-testid="toggle-require-whatsapp-first-login"
-                      onClick={() =>
-                        setRequireWhatsappFirstLogin((prev) => !prev)
-                      }
-                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
-                        requireWhatsappFirstLogin
-                          ? 'border-mq-gold bg-mq-gold'
-                          : 'border-mq-white/20 bg-mq-charcoal'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-5 w-5 transform rounded-full bg-mq-black transition-transform ${
-                          requireWhatsappFirstLogin
-                            ? 'translate-x-6'
-                            : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Seletor de modo de disparo */}
-                  <div>
-                    <label
-                      htmlFor="settings-whatsapp-otp-mode"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Modo de envio do código de 6 dígitos
-                    </label>
-                    <select
-                      id="settings-whatsapp-otp-mode"
-                      data-testid="select-whatsapp-otp-mode"
-                      value={otpDispatchMode}
-                      onChange={(event) =>
-                        setOtpDispatchMode(
-                          event.target.value as WhatsappOtpDispatchMode,
-                        )
-                      }
-                      className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
-                    >
-                      <option value="free_assisted">
-                        WhatsApp Business Gratuito (Envio em 1 toque pelo Admin)
-                      </option>
-                      <option value="selfhosted_webhook">
-                        Envio Automático via Webhook Próprio
-                      </option>
-                      <option value="meta_cloud_api">
-                        WhatsApp Cloud API
-                      </option>
-                    </select>
-                  </div>
-
-                  {/* Seletor de validade do código */}
-                  <div>
-                    <p className="text-xs font-medium text-mq-white">
-                      Validade do código de 6 dígitos
-                    </p>
-                    <div className="mt-1.5 grid grid-cols-3 gap-2">
-                      {[10, 15, 30].map((minutes) => {
-                        const selected = otpExpiryMinutes === minutes;
-                        return (
-                          <button
-                            key={minutes}
-                            type="button"
-                            data-testid={`otp-expiry-${minutes}`}
-                            onClick={() => setOtpExpiryMinutes(minutes)}
-                            className={`min-h-[40px] rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors ${
-                              selected
-                                ? 'border-mq-gold bg-mq-gold text-mq-black'
-                                : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-                            }`}
-                          >
-                            {minutes} minutos
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end border-t border-mq-border/70 pt-3">
-                  <button
-                    type="button"
-                    data-testid="save-whatsapp-otp-settings-btn"
-                    onClick={() => void handleSaveOtpSettings()}
-                    disabled={savingOtpSettings}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:brightness-105 disabled:opacity-60"
-                  >
-                    {savingOtpSettings ? (
-                      <>
-                        <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                        <span>Salvando...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Save size={14} aria-hidden="true" />
-                        <span>Salvar Confirmação de 1º Login</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <AdminWhatsappBotPanel
+              phoneInput={phoneInput}
+              onPhoneInputChange={setPhoneInput}
+              onSettingsSynced={() => void loadSettings(true)}
+            />
           ) : activeTab === 'rules' ? (
             <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 content-start gap-3 pr-0.5 lg:grid-cols-12 lg:content-stretch">
               <div className="flex flex-col justify-between gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4 lg:col-span-7">

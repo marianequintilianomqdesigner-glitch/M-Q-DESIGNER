@@ -44,6 +44,10 @@ import {
   type BusinessSettingsData,
 } from '../../utils/scheduling';
 import {
+  enqueueWhatsappBotReply,
+  type EnqueueBotReplyResult,
+} from '../../services/whatsappBotService';
+import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
@@ -117,6 +121,9 @@ export function ClientBookingView({
     useState<AppointmentRecord | null>(null);
   const [whatsappResult, setWhatsappResult] =
     useState<WhatsappMessageResult | null>(null);
+  const [botReceipt, setBotReceipt] = useState<EnqueueBotReplyResult | null>(
+    null,
+  );
 
   useEffect(() => {
     let active = true;
@@ -279,8 +286,18 @@ export function ClientBookingView({
         studioPhone: settings.phoneWhatsapp,
       });
 
+      const enqueued = await enqueueWhatsappBotReply({
+        eventType: created.replacedSuspended
+          ? 'replacing_suspended'
+          : 'new_booking',
+        referenceCode: created.bookingCode,
+        replyText: wa.message,
+        relatedEntityId: created.id,
+      });
+
       setConfirmedAppointment(created);
       setWhatsappResult(wa);
+      setBotReceipt(enqueued);
       setNotes('');
       setAcceptedRules(false);
       onClearBookingIntent();
@@ -308,6 +325,7 @@ export function ClientBookingView({
   const resetWizard = () => {
     setConfirmedAppointment(null);
     setWhatsappResult(null);
+    setBotReceipt(null);
     setSelectedSlot(null);
     setAcceptedRules(false);
     setErrorMessage(null);
@@ -320,7 +338,7 @@ export function ClientBookingView({
     return <Moon size={14} aria-hidden="true" />;
   };
 
-  // Tela de Conclusão — Fluxo 1 (Novo Agendamento + Botão WhatsApp Business)
+  // Tela de Conclusão — Fluxo 1 e 6 (Novo Agendamento / Substituindo Suspenso + Robô WhatsApp Business)
   if (confirmedAppointment && whatsappResult) {
     return (
       <div
@@ -331,6 +349,7 @@ export function ClientBookingView({
           <WhatsappConfirmationCard
             result={whatsappResult}
             bookingCode={confirmedAppointment.bookingCode}
+            botReceipt={botReceipt}
             instagramTarget="studio"
             primaryActionLabel="Ver minhas reservas"
             onPrimaryAction={onOpenReservations}

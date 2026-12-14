@@ -11,16 +11,22 @@ import {
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import { dispatchPushInternal } from '../push/dispatch.ts';
 import {
+  buildClientOtpTriggerMessage,
+  DEFAULT_OFFICIAL_WHATSAPP_LINK,
+  DEFAULT_STUDIO_PHONE_WA,
+} from '../utils/whatsappBotEngine.ts';
+import {
   encryptCode,
   generateSixDigitCode,
   hashCode,
 } from '../utils/whatsappOtpCrypto.ts';
 
 type DispatchMode = 'free_assisted' | 'selfhosted_webhook' | 'meta_cloud_api';
+type BotMode = 'meta_cloud_free_window' | 'universal_bridge' | 'manual_assisted';
+type LinkStrategy = 'official_link_copy' | 'phone_prefill';
 
 const COOLDOWN_SECONDS = 60;
 const DEFAULT_EXPIRY_MINUTES = 15;
-const DEFAULT_STUDIO_WHATSAPP = '5569993626777';
 
 function digitsOnly(value: string | null | undefined): string {
   return (value ?? '').replace(/\D/g, '');
@@ -58,6 +64,21 @@ function normalizeDispatchMode(raw: unknown): DispatchMode {
   return 'free_assisted';
 }
 
+function normalizeBotMode(raw: unknown): BotMode {
+  if (
+    raw === 'meta_cloud_free_window' ||
+    raw === 'universal_bridge' ||
+    raw === 'manual_assisted'
+  ) {
+    return raw;
+  }
+  return 'meta_cloud_free_window';
+}
+
+function normalizeLinkStrategy(raw: unknown): LinkStrategy {
+  return raw === 'phone_prefill' ? 'phone_prefill' : 'official_link_copy';
+}
+
 function cleanEnv(raw: string | undefined): string {
   if (!raw) return '';
   return raw.trim().replace(/^["']+|["']+$/g, '').trim();
@@ -88,9 +109,10 @@ function parseSafeExternalWebhookUrl(raw: string): URL | null {
 /**
  * Serverless Function: POST /api/whatsapp-auth/request-code
  *
- * Gera um código OTP numérico de 6 dígitos seguro para verificação de WhatsApp
- * no primeiro login da cliente e executa o disparo híbrido conforme
- * `business_settings.whatsapp_otp_dispatch_mode`.
+ * Gera um código OTP numérico de 6 dígitos seguro (`purpose = 'first_login'`),
+ * sempre salva `encrypted_code` criptografado com AES-256-GCM para o Robô de
+ * Resposta Automática (ou envio assistido em 1 toque pelo Admin) e retorna
+ * o `requestToken` (#COD-XXXX) + link oficial do WhatsApp Business do estúdio.
  *
  * SEGURANÇA:
  * - Valida Bearer Token no Supabase Auth e confirma role = 'client' e account_status = 'active'.
@@ -202,6 +224,7 @@ export default async function handler(
     .from('client_whatsapp_verifications')
     .select('id, created_at')
     .eq('user_id', userId)
+    .eq('purpose', 'first_login')
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -221,17 +244,26 @@ export default async function handler(
     }
   }
 
-  // Lê configurações globais de business_settings
+  // Lê configurações globais de business_settings (incluindo parâmetros do Robô gratuito)
   const { data: settingsRaw } = await supabaseAdmin
     .from('business_settings')
     .select(
-      'studio_name, phone_whatsapp, require_whatsapp_first_login, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes',
+      'studio_name, phone_whatsapp, whatsapp_official_link, whatsapp_link_strategy, whatsapp_bot_enabled, whatsapp_bot_mode, require_whatsapp_first_login, whatsapp_otp_dispatch_mode, whatsapp_otp_expiry_minutes',
     )
     .limit(1)
     .maybeSingle();
 
   const settingsRow = (settingsRaw ?? {}) as Record<string, unknown>;
   const dispatchMode = normalizeDispatchMode(settingsRow.whatsapp_otp_dispatch_mode);
+  const botMode = normalizeBotMode(settingsRow.whatsapp_bot_mode);
+  const botEnabled = settingsRow.whatsapp_bot_enabled !== false;
+  const linkStrategy = normalizeLinkStrategy(settingsRow.whatsapp_link_strategy);
+  const officialLink =
+    typeof settingsRow.whatsapp_official_link === 'string' &&
+    settingsRow.whatsapp_official_link.trim().startsWith('https://')
+      ? settingsRow.whatsapp_official_link.trim()
+      : DEFAULT_OFFICIAL_WHATSAPP_LINK;
+
   const rawExpiry = Number(settingsRow.whatsapp_otp_expiry_minutes);
   const expiryMinutes =
     Number.isFinite(rawExpiry) && rawExpiry >= 5 && rawExpiry <= 60
@@ -239,9 +271,9 @@ export default async function handler(
       : DEFAULT_EXPIRY_MINUTES;
   const studioWhatsapp =
     normalizeBrazilWhatsapp(String(settingsRow.phone_whatsapp ?? '')) ||
-    DEFAULT_STUDIO_WHATSAPP;
+    DEFAULT_STUDIO_PHONE_WA;
 
-  // Revoga códigos pendentes anteriores do mesmo usuário
+  // Revoga códigos pendentes anteriores de primeiro login do mesmo usuário
   await supabaseAdmin
     .from('client_whatsapp_verifications')
     .update({
@@ -250,23 +282,23 @@ export default async function handler(
       updated_at: new Date().toISOString(),
     })
     .eq('user_id', userId)
+    .eq('purpose', 'first_login')
     .in('status', ['pending', 'sent_to_whatsapp']);
 
-  // Gera código seguro de 6 dígitos (nunca retornado ao cliente!)
+  // Gera código seguro de 6 dígitos e SEMPRE criptografa com AES-256-GCM
+  // para resposta automática pelo Robô ou fallback assistido pelo Admin.
   const plainCode = generateSixDigitCode();
   const codeHash = hashCode(plainCode);
-  let encryptedCode: string | null = null;
+  let encryptedCode: string;
 
-  if (dispatchMode === 'free_assisted') {
-    try {
-      encryptedCode = encryptCode(plainCode);
-    } catch {
-      res.status(500).json({
-        ok: false,
-        error: 'Falha ao proteger o código de verificação no servidor.',
-      });
-      return;
-    }
+  try {
+    encryptedCode = encryptCode(plainCode);
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: 'Falha ao proteger o código de verificação no servidor.',
+    });
+    return;
   }
 
   const expiresAt = new Date(Date.now() + expiryMinutes * 60_000).toISOString();
@@ -278,6 +310,7 @@ export default async function handler(
     .insert({
       user_id: userId,
       phone: normalizedClientPhone,
+      purpose: 'first_login',
       code_hash: codeHash,
       encrypted_code: encryptedCode,
       dispatch_mode: dispatchMode,
@@ -286,7 +319,7 @@ export default async function handler(
       max_attempts: 5,
       expires_at: expiresAt,
     })
-    .select('id, expires_at')
+    .select('id, expires_at, request_token')
     .single();
 
   if (insertErr || !inserted?.id) {
@@ -297,75 +330,158 @@ export default async function handler(
     return;
   }
 
-  const verificationId = String(inserted.id);
+  const insertedRow = inserted as Record<string, unknown>;
+  const verificationId = String(insertedRow.id);
+  const requestToken =
+    typeof insertedRow.request_token === 'string' && insertedRow.request_token.trim()
+      ? insertedRow.request_token.trim()
+      : `COD-${verificationId.slice(0, 4).toUpperCase()}`;
+
+  const clientTriggerMessage = buildClientOtpTriggerMessage({
+    purpose: 'first_login',
+    requestToken,
+  });
+
+  const whatsappRequestUrl = `https://wa.me/${studioWhatsapp}?text=${encodeURIComponent(clientTriggerMessage)}`;
   const adminActionUrl = `/${getAdminPortalSlug()}/clientes?aba=verificacoes`;
   const formattedClientPhone = formatPhoneDisplay(normalizedClientPhone);
 
-  // MODO 1: free_assisted (100% gratuito via App WhatsApp Business + Push real para Admin)
-  if (dispatchMode === 'free_assisted') {
-    // Reutiliza a notificação criada pelo trigger do banco (atualizando action_url oficial)
-    // ou insere caso não exista, evitando duplicidade.
-    let notificationId: string | null = null;
-    const { data: existingNotif } = await supabaseAdmin
-      .from('notification_events')
-      .select('id')
-      .eq('related_entity_type', 'whatsapp_verification')
-      .eq('related_entity_id', verificationId)
-      .eq('event_type', 'whatsapp_verification_requested')
-      .limit(1)
-      .maybeSingle();
+  // Webhook legado selfhosted_webhook (somente se explicitamente ativo E robô desativado)
+  if (dispatchMode === 'selfhosted_webhook' && !botEnabled) {
+    const rawWebhookUrl = cleanEnv(process.env.WHATSAPP_WEBHOOK_URL);
+    const webhookToken = cleanEnv(process.env.WHATSAPP_WEBHOOK_TOKEN);
+    const parsedUrl = parseSafeExternalWebhookUrl(rawWebhookUrl);
 
-    const notifTitle = 'Verificação de WhatsApp solicitada';
-    const notifMessage = `${clientName} (${formattedClientPhone}) solicitou o código de 6 dígitos para liberar o primeiro acesso.`;
+    if (parsedUrl) {
+      const message = [
+        `Olá, ${clientName}! ✨`,
+        `Segue o seu código de confirmação do WhatsApp para liberar o seu primeiro acesso no portal Mariane Quintiliano — Nail Designer:`,
+        `🔐 Código: ${plainCode}`,
+        `Digite este código na tela do aplicativo/site (válido por ${expiryMinutes} minutos). Seja muito bem-vinda! 💅`,
+      ].join('\n');
 
-    if (existingNotif?.id) {
-      notificationId = String(existingNotif.id);
-      await supabaseAdmin
-        .from('notification_events')
-        .update({
-          category: 'verifications',
-          title: notifTitle,
-          message: notifMessage,
-          action_url: adminActionUrl,
-          metadata: {
-            verification_id: verificationId,
-            client_id: userId,
-            client_name: clientName,
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (webhookToken) {
+          headers.Authorization = `Bearer ${webhookToken}`;
+        }
+
+        const response = await fetch(parsedUrl.toString(), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
             phone: normalizedClientPhone,
-            expires_at: expiresAt,
-            expiry_minutes: expiryMinutes,
-          },
-        })
-        .eq('id', notificationId);
-    } else {
-      const { data: createdNotif } = await supabaseAdmin
-        .from('notification_events')
-        .insert({
-          recipient_role: 'admin',
-          event_type: 'whatsapp_verification_requested',
-          category: 'verifications',
-          title: notifTitle,
-          message: notifMessage,
-          related_entity_type: 'whatsapp_verification',
-          related_entity_id: verificationId,
-          action_url: adminActionUrl,
-          metadata: {
-            verification_id: verificationId,
-            client_id: userId,
-            client_name: clientName,
-            phone: normalizedClientPhone,
-            expires_at: expiresAt,
-            expiry_minutes: expiryMinutes,
-          },
-        })
-        .select('id')
-        .maybeSingle();
-      if (createdNotif?.id) {
-        notificationId = String(createdNotif.id);
+            code: plainCode,
+            message,
+          }),
+        });
+
+        if (response.ok) {
+          const sentAt = new Date().toISOString();
+          await supabaseAdmin
+            .from('client_whatsapp_verifications')
+            .update({
+              status: 'sent_to_whatsapp',
+              sent_at: sentAt,
+              updated_at: sentAt,
+            })
+            .eq('id', verificationId);
+
+          res.status(200).json({
+            ok: true,
+            mode: 'selfhosted_webhook',
+            autoSent: true,
+            verificationId,
+            requestToken,
+            officialLink,
+            linkStrategy,
+            botEnabled,
+            botMode,
+            clientTriggerMessage,
+            whatsappRequestUrl,
+            expiresAt,
+            expiryMinutes,
+            cooldownSeconds: COOLDOWN_SECONDS,
+          });
+          return;
+        }
+      } catch {
+        // Fallback gracioso para atendimento via WhatsApp Business / Admin
       }
     }
+  }
 
-    // Dispara Web Push real para todos os dispositivos ativos dos administradores
+  // Notificação + Push para Admin (sempre disponível como fallback em 1 toque,
+  // e principal quando botMode === 'manual_assisted' ou !botEnabled).
+  let notificationId: string | null = null;
+  const { data: existingNotif } = await supabaseAdmin
+    .from('notification_events')
+    .select('id')
+    .eq('related_entity_type', 'whatsapp_verification')
+    .eq('related_entity_id', verificationId)
+    .eq('event_type', 'whatsapp_verification_requested')
+    .limit(1)
+    .maybeSingle();
+
+  const notifTitle = 'Verificação de WhatsApp solicitada';
+  const notifMessage = `${clientName} (${formattedClientPhone}) solicitou o código de 6 dígitos (#${requestToken}) para liberar o primeiro acesso.`;
+
+  if (existingNotif?.id) {
+    notificationId = String(existingNotif.id);
+    await supabaseAdmin
+      .from('notification_events')
+      .update({
+        category: 'verifications',
+        title: notifTitle,
+        message: notifMessage,
+        action_url: adminActionUrl,
+        metadata: {
+          verification_id: verificationId,
+          request_token: requestToken,
+          client_id: userId,
+          client_name: clientName,
+          phone: normalizedClientPhone,
+          expires_at: expiresAt,
+          expiry_minutes: expiryMinutes,
+          bot_enabled: botEnabled,
+          bot_mode: botMode,
+        },
+      })
+      .eq('id', notificationId);
+  } else {
+    const { data: createdNotif } = await supabaseAdmin
+      .from('notification_events')
+      .insert({
+        recipient_role: 'admin',
+        event_type: 'whatsapp_verification_requested',
+        category: 'verifications',
+        title: notifTitle,
+        message: notifMessage,
+        related_entity_type: 'whatsapp_verification',
+        related_entity_id: verificationId,
+        action_url: adminActionUrl,
+        metadata: {
+          verification_id: verificationId,
+          request_token: requestToken,
+          client_id: userId,
+          client_name: clientName,
+          phone: normalizedClientPhone,
+          expires_at: expiresAt,
+          expiry_minutes: expiryMinutes,
+          bot_enabled: botEnabled,
+          bot_mode: botMode,
+        },
+      })
+      .select('id')
+      .maybeSingle();
+    if (createdNotif?.id) {
+      notificationId = String(createdNotif.id);
+    }
+  }
+
+  if (!botEnabled || botMode === 'manual_assisted') {
     await dispatchPushInternal(supabaseAdmin, {
       event_type: 'whatsapp_verification_requested',
       category: 'verifications',
@@ -375,197 +491,19 @@ export default async function handler(
       body: notifMessage,
       url: adminActionUrl,
     }).catch(() => null);
-
-    const requestText = [
-      `Olá, Mariane! ✨`,
-      `Acabei de me cadastrar no portal Mariane Quintiliano — Nail Designer e solicitei meu código de confirmação de primeiro acesso.`,
-      `Nome: ${clientName}`,
-      `WhatsApp: ${formattedClientPhone}`,
-      `Pode me enviar o código de 6 dígitos por aqui?`,
-    ].join('\n');
-
-    const whatsappRequestUrl = `https://wa.me/${studioWhatsapp}?text=${encodeURIComponent(requestText)}`;
-
-    res.status(200).json({
-      ok: true,
-      mode: 'free_assisted',
-      verificationId,
-      expiresAt,
-      expiryMinutes,
-      cooldownSeconds: COOLDOWN_SECONDS,
-      whatsappRequestUrl,
-    });
-    return;
   }
-
-  // MODO 2: selfhosted_webhook (Evolution API / Baileys / Webhook próprio gratuito)
-  if (dispatchMode === 'selfhosted_webhook') {
-    const rawWebhookUrl = cleanEnv(process.env.WHATSAPP_WEBHOOK_URL);
-    const webhookToken = cleanEnv(process.env.WHATSAPP_WEBHOOK_TOKEN);
-    const parsedUrl = parseSafeExternalWebhookUrl(rawWebhookUrl);
-
-    if (!parsedUrl) {
-      await supabaseAdmin
-        .from('client_whatsapp_verifications')
-        .update({ status: 'revoked', updated_at: new Date().toISOString() })
-        .eq('id', verificationId);
-      res.status(503).json({
-        ok: false,
-        error:
-          'O envio automático via Webhook ainda não está configurado no servidor. Avise o estúdio.',
-      });
-      return;
-    }
-
-    const message = [
-      `Olá, ${clientName}! ✨`,
-      `Segue o seu código de confirmação do WhatsApp para liberar o seu primeiro acesso no portal Mariane Quintiliano — Nail Designer:`,
-      `🔐 Código: ${plainCode}`,
-      `Digite este código na tela do aplicativo/site (válido por ${expiryMinutes} minutos). Seja muito bem-vinda! 💅`,
-    ].join('\n');
-
-    try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (webhookToken) {
-        headers.Authorization = `Bearer ${webhookToken}`;
-      }
-
-      const response = await fetch(parsedUrl.toString(), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          phone: normalizedClientPhone,
-          code: plainCode,
-          message,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Webhook respondeu com status ${response.status}`);
-      }
-    } catch {
-      await supabaseAdmin
-        .from('client_whatsapp_verifications')
-        .update({ status: 'revoked', updated_at: new Date().toISOString() })
-        .eq('id', verificationId);
-      res.status(502).json({
-        ok: false,
-        error:
-          'Não foi possível enviar o código automaticamente pelo WhatsApp agora. Tente novamente em instantes.',
-      });
-      return;
-    }
-
-    const sentAt = new Date().toISOString();
-    await supabaseAdmin
-      .from('client_whatsapp_verifications')
-      .update({
-        status: 'sent_to_whatsapp',
-        sent_at: sentAt,
-        updated_at: sentAt,
-      })
-      .eq('id', verificationId);
-
-    res.status(200).json({
-      ok: true,
-      mode: 'selfhosted_webhook',
-      autoSent: true,
-      verificationId,
-      expiresAt,
-      expiryMinutes,
-      cooldownSeconds: COOLDOWN_SECONDS,
-    });
-    return;
-  }
-
-  // MODO 3: meta_cloud_api (Opcional futuro via Graph API oficial)
-  const cloudToken = cleanEnv(process.env.WHATSAPP_CLOUD_API_TOKEN);
-  const phoneNumberId = cleanEnv(
-    process.env.WHATSAPP_PHONE_NUMBER_ID ??
-      process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID,
-  );
-  const templateName =
-    cleanEnv(process.env.WHATSAPP_OTP_TEMPLATE_NAME) || 'mq_whatsapp_auth_code';
-
-  if (!cloudToken || !phoneNumberId) {
-    await supabaseAdmin
-      .from('client_whatsapp_verifications')
-      .update({ status: 'revoked', updated_at: new Date().toISOString() })
-      .eq('id', verificationId);
-    res.status(503).json({
-      ok: false,
-      error:
-        'As credenciais da WhatsApp Cloud API não estão configuradas no servidor.',
-    });
-    return;
-  }
-
-  try {
-    const graphRes = await fetch(
-      `https://graph.facebook.com/v20.0/${encodeURIComponent(phoneNumberId)}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cloudToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: normalizedClientPhone,
-          type: 'template',
-          template: {
-            name: templateName,
-            language: { code: 'pt_BR' },
-            components: [
-              {
-                type: 'body',
-                parameters: [{ type: 'text', text: plainCode }],
-              },
-              {
-                type: 'button',
-                sub_type: 'url',
-                index: '0',
-                parameters: [{ type: 'text', text: plainCode }],
-              },
-            ],
-          },
-        }),
-      },
-    );
-
-    if (!graphRes.ok) {
-      throw new Error(`Meta Graph API respondeu ${graphRes.status}`);
-    }
-  } catch {
-    await supabaseAdmin
-      .from('client_whatsapp_verifications')
-      .update({ status: 'revoked', updated_at: new Date().toISOString() })
-      .eq('id', verificationId);
-    res.status(502).json({
-      ok: false,
-      error:
-        'Não foi possível enviar o código pela WhatsApp Cloud API. Tente novamente em instantes.',
-    });
-    return;
-  }
-
-  const sentAt = new Date().toISOString();
-  await supabaseAdmin
-    .from('client_whatsapp_verifications')
-    .update({
-      status: 'sent_to_whatsapp',
-      sent_at: sentAt,
-      updated_at: sentAt,
-    })
-    .eq('id', verificationId);
 
   res.status(200).json({
     ok: true,
-    mode: 'meta_cloud_api',
-    autoSent: true,
+    mode: botEnabled && botMode !== 'manual_assisted' ? botMode : 'free_assisted',
     verificationId,
+    requestToken,
+    officialLink,
+    linkStrategy,
+    botEnabled,
+    botMode,
+    clientTriggerMessage,
+    whatsappRequestUrl,
     expiresAt,
     expiryMinutes,
     cooldownSeconds: COOLDOWN_SECONDS,

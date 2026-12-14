@@ -34,6 +34,10 @@ import {
 } from '../../services/appointmentsService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import {
+  enqueueWhatsappBotReply,
+  type EnqueueBotReplyResult,
+} from '../../services/whatsappBotService';
+import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
@@ -139,6 +143,7 @@ export function ClientAppointmentsView({
   const [whatsappModal, setWhatsappModal] = useState<{
     readonly result: WhatsappMessageResult;
     readonly bookingCode?: string;
+    readonly botReceipt?: EnqueueBotReplyResult | null;
   } | null>(null);
 
   // Modal de Solicitação de Renovação para agendamento suspenso por atraso
@@ -369,6 +374,12 @@ export function ClientAppointmentsView({
           reason: result.appointment.cancellationReason,
           studioPhone: settings.phoneWhatsapp,
         });
+        const botReceipt = await enqueueWhatsappBotReply({
+          eventType: 'cancelled_in_time',
+          referenceCode: result.appointment.bookingCode,
+          replyText: wa.message,
+          relatedEntityId: result.appointment.id,
+        });
         setFeedback({
           type: 'success',
           message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo.`,
@@ -376,6 +387,7 @@ export function ClientAppointmentsView({
         setWhatsappModal({
           result: wa,
           bookingCode: result.appointment.bookingCode,
+          botReceipt,
         });
       } else {
         // FLUXO 4: Banco registrou perda de prazo (missed_deadline) e libera entrada na Fila
@@ -443,6 +455,13 @@ export function ClientAppointmentsView({
           studioPhone: settings.phoneWhatsapp,
         });
 
+        const botReceipt = await enqueueWhatsappBotReply({
+          eventType: 'rescheduled_booking',
+          referenceCode: res.appointment.bookingCode,
+          replyText: wa.message,
+          relatedEntityId: res.appointment.id,
+        });
+
         setPickerMode(null);
         setFeedback({
           type: 'success',
@@ -451,6 +470,7 @@ export function ClientAppointmentsView({
         setWhatsappModal({
           result: wa,
           bookingCode: res.appointment.bookingCode,
+          botReceipt,
         });
       } else {
         const res = await rebookMissedDeadlineQueue({
@@ -486,6 +506,13 @@ export function ClientAppointmentsView({
           studioPhone: settings.phoneWhatsapp,
         });
 
+        const botReceipt = await enqueueWhatsappBotReply({
+          eventType: 'missed_deadline_queue',
+          referenceCode: res.appointment.bookingCode,
+          replyText: wa.message,
+          relatedEntityId: res.appointment.id,
+        });
+
         setPickerMode(null);
         setFeedback({
           type: 'success',
@@ -494,6 +521,7 @@ export function ClientAppointmentsView({
         setWhatsappModal({
           result: wa,
           bookingCode: res.appointment.bookingCode,
+          botReceipt,
         });
       }
     } catch (err) {
@@ -542,6 +570,13 @@ export function ClientAppointmentsView({
         studioPhone: settings.phoneWhatsapp,
       });
 
+      const botReceipt = await enqueueWhatsappBotReply({
+        eventType: 'renewal_requested',
+        referenceCode: renewalModalApt.bookingCode,
+        replyText: wa.message,
+        relatedEntityId: renewalModalApt.id,
+      });
+
       const bookingCode = renewalModalApt.bookingCode;
       setRenewalModalApt(null);
       setRenewalJustification('');
@@ -553,6 +588,7 @@ export function ClientAppointmentsView({
       setWhatsappModal({
         result: wa,
         bookingCode,
+        botReceipt,
       });
     } catch (err) {
       setFeedback({
@@ -1441,6 +1477,7 @@ export function ClientAppointmentsView({
         <WhatsappConfirmationModal
           result={whatsappModal.result}
           bookingCode={whatsappModal.bookingCode}
+          botReceipt={whatsappModal.botReceipt}
           instagramTarget="studio"
           onClose={() => setWhatsappModal(null)}
         />

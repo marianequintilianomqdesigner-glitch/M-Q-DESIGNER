@@ -5,7 +5,6 @@ import {
 } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
-  formatPhoneDisplayBR,
   type ActiveVerificationRequest,
   type ClientWhatsappVerificationStatus,
   type PendingWhatsappVerificationItem,
@@ -20,6 +19,15 @@ export interface RequestWhatsappCodeResult {
   readonly mode?: WhatsappOtpDispatchMode;
   readonly autoSent?: boolean;
   readonly verificationId?: string;
+  readonly requestToken?: string;
+  readonly officialLink?: string;
+  readonly linkStrategy?: 'official_link_copy' | 'phone_prefill';
+  readonly botEnabled?: boolean;
+  readonly botMode?:
+    | 'meta_cloud_free_window'
+    | 'universal_bridge'
+    | 'manual_assisted';
+  readonly clientTriggerMessage?: string;
   readonly expiresAt?: string;
   readonly expiryMinutes?: number;
   readonly cooldownSeconds?: number;
@@ -341,25 +349,24 @@ export async function requestWhatsappVerificationCode(): Promise<RequestWhatsapp
       cooldownSecondsRemaining: 60,
     };
 
-    const requestText = [
-      'Olá, Mariane! ✨',
-      'Acabei de me cadastrar no portal Mariane Quintiliano — Nail Designer e solicitei meu código de confirmação de primeiro acesso.',
-      `WhatsApp: ${formatPhoneDisplayBR(previewStore.clientPhone)}`,
-      'Pode me enviar o código de 6 dígitos por aqui?',
-    ].join('\n');
+    const requestToken = `COD-${String(now).slice(-4)}`;
+    const clientTriggerMessage = `Olá, Mariane! Solicito meu código de confirmação do WhatsApp (#${requestToken}).`;
 
     return {
       ok: true,
       mode,
       autoSent: mode !== 'free_assisted',
       verificationId,
+      requestToken,
+      officialLink: 'https://wa.me/message/HAYNZGWGHWPUM1',
+      linkStrategy: 'official_link_copy',
+      botEnabled: true,
+      botMode: 'meta_cloud_free_window',
+      clientTriggerMessage,
       expiresAt,
       expiryMinutes: previewStore.settings.expiryMinutes,
       cooldownSeconds: 60,
-      whatsappRequestUrl:
-        mode === 'free_assisted'
-          ? `https://wa.me/${previewStore.studioWhatsapp}?text=${encodeURIComponent(requestText)}`
-          : undefined,
+      whatsappRequestUrl: `https://wa.me/${previewStore.studioWhatsapp}?text=${encodeURIComponent(clientTriggerMessage)}`,
     };
   }
 
@@ -405,6 +412,28 @@ export async function requestWhatsappVerificationCode(): Promise<RequestWhatsapp
       verificationId:
         typeof payload?.verificationId === 'string'
           ? payload.verificationId
+          : undefined,
+      requestToken:
+        typeof payload?.requestToken === 'string'
+          ? payload.requestToken
+          : undefined,
+      officialLink:
+        typeof payload?.officialLink === 'string'
+          ? payload.officialLink
+          : 'https://wa.me/message/HAYNZGWGHWPUM1',
+      linkStrategy:
+        payload?.linkStrategy === 'phone_prefill'
+          ? 'phone_prefill'
+          : 'official_link_copy',
+      botEnabled: payload?.botEnabled !== false,
+      botMode:
+        payload?.botMode === 'universal_bridge' ||
+        payload?.botMode === 'manual_assisted'
+          ? payload.botMode
+          : 'meta_cloud_free_window',
+      clientTriggerMessage:
+        typeof payload?.clientTriggerMessage === 'string'
+          ? payload.clientTriggerMessage
           : undefined,
       expiresAt:
         typeof payload?.expiresAt === 'string' ? payload.expiresAt : undefined,

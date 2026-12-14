@@ -13,12 +13,15 @@ export interface ApiRequest {
   headers?: Record<string, string | string[] | undefined>;
   query?: Record<string, unknown>;
   body?: unknown;
+  rawBody?: Buffer | string;
 }
 
 export interface ApiResponse {
   status(code: number): ApiResponse;
   setHeader(name: string, value: string | string[]): void;
   json(payload: unknown): void;
+  send?(payload: string | Buffer): void;
+  end?(chunk?: string | Buffer): void;
 }
 
 export const ADMIN_SESSION_COOKIE_NAME = 'mq_admin_session';
