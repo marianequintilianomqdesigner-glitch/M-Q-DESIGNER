@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
@@ -159,6 +160,13 @@ export function AdminDashboardView({
       window.removeEventListener('mq:finance-updated', onFinanceUpdated);
     };
   }, [loadDashboard]);
+
+  useFinancialSync({
+    enabled: true,
+    onRefresh: () => {
+      void loadDashboard(true);
+    },
+  });
 
   useSyncOverdueAppointments({
     sessionToken,

@@ -721,6 +721,33 @@ export default function App() {
     };
   }, [userSummary]);
 
+  // Atualiza nome e telefone em tempo real quando a cliente edita o perfil na tela Conta
+  useEffect(() => {
+    const handleProfileUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ fullName?: string; phone?: string }>
+      ).detail;
+      if (!detail) return;
+      setUserSummary((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          fullName: detail.fullName?.trim() || prev.fullName,
+          phone:
+            typeof detail.phone === 'string' ? detail.phone : prev.phone,
+        };
+      });
+    };
+
+    window.addEventListener('mq:user-profile-updated', handleProfileUpdated);
+    return () => {
+      window.removeEventListener(
+        'mq:user-profile-updated',
+        handleProfileUpdated,
+      );
+    };
+  }, []);
+
   // Escuta cliques em Push Notifications vindos do Service Worker (`MQ_OPEN_NOTIFICATION_URL`)
   useEffect(() => {
     if (

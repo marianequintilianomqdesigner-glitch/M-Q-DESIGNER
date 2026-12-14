@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import {
@@ -333,6 +334,13 @@ export function AdminAppointmentsManager({
     enabled: true,
     sessionToken,
     onSynced: () => {
+      void loadData({ forceRefresh: true, silent: true });
+    },
+  });
+
+  useFinancialSync({
+    enabled: true,
+    onRefresh: () => {
       void loadData({ forceRefresh: true, silent: true });
     },
   });

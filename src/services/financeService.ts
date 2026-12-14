@@ -1570,6 +1570,94 @@ export async function deleteAdminCashTransaction(
   invalidateFinanceCaches();
 }
 
+export function isFinancePreviewMode(sessionToken?: string | null): boolean {
+  return isPreviewMode(sessionToken);
+}
+
+export function getPreviewFinanceSnapshot(): {
+  readonly payments: readonly PaymentRecord[];
+  readonly transactions: readonly CashTransactionRecord[];
+  readonly appointments: readonly AppointmentRecord[];
+} {
+  const st = ensurePreviewState();
+  return {
+    payments: st.payments,
+    transactions: st.transactions,
+    appointments: st.appointments,
+  };
+}
+
+export function deletePreviewFinancialEntryState(
+  entryType: 'payment' | 'cash_transaction',
+  entryId: string,
+): {
+  readonly removedAmount: number;
+  readonly appointmentId: string | null;
+  readonly appointmentPaymentStatus: string | null;
+} {
+  const st = ensurePreviewState();
+
+  if (entryType === 'cash_transaction') {
+    const targetTx = st.transactions.find((tx) => tx.id === entryId);
+    if (!targetTx) {
+      throw new Error('Lançamento do caixa não encontrado.');
+    }
+    const removedAmount = targetTx.amount;
+    st.transactions = st.transactions.filter((tx) => tx.id !== entryId);
+    invalidateFinanceCaches();
+    return {
+      removedAmount,
+      appointmentId: null,
+      appointmentPaymentStatus: null,
+    };
+  }
+
+  const targetPay = st.payments.find((p) => p.id === entryId);
+  if (!targetPay) {
+    throw new Error('Lançamento de pagamento não encontrado.');
+  }
+  const removedAmount = targetPay.amountPaid;
+  const mirroredIds = findMirroredCashTransactionIdsForPayment(
+    targetPay,
+    st.transactions,
+    {
+      serviceName: targetPay.serviceName,
+      clientName: targetPay.clientName,
+    },
+  );
+  if (mirroredIds.length > 0) {
+    st.transactions = st.transactions.filter(
+      (tx) => !mirroredIds.includes(tx.id),
+    );
+  }
+  st.payments = st.payments.filter((p) => p.id !== entryId);
+
+  let nextStatus: string | null = null;
+  if (targetPay.appointmentId) {
+    const remaining = st.payments.filter(
+      (p) => p.appointmentId === targetPay.appointmentId,
+    );
+    const nextState = computeAppointmentPaymentStateFromPayments(remaining);
+    nextStatus = nextState.paymentStatus;
+    st.appointments = st.appointments.map((apt) =>
+      apt.id === targetPay.appointmentId
+        ? {
+            ...apt,
+            paymentStatus: nextState.paymentStatus,
+            paymentDueDate: nextState.paymentDueDate,
+          }
+        : apt,
+    );
+  }
+
+  invalidateFinanceCaches();
+  return {
+    removedAmount,
+    appointmentId: targetPay.appointmentId,
+    appointmentPaymentStatus: nextStatus,
+  };
+}
+
 /**
  * Consulta o panorama de pagamentos da cliente autenticada:
  * - `receipts`: recibos pagos (`status = 'paid'` ou com valor pago)

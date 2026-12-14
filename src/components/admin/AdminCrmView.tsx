@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
@@ -362,18 +363,15 @@ export function AdminCrmView({
     }
   }, [selectedClient, sessionToken, loadCrm]);
 
-  useEffect(() => {
-    const onFinanceUpdated = () => {
+  useFinancialSync({
+    enabled: true,
+    onRefresh: () => {
       void loadCrm(true);
       if (selectedClient) {
         void refreshSelectedDossier();
       }
-    };
-    window.addEventListener('mq:finance-updated', onFinanceUpdated);
-    return () => {
-      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
-    };
-  }, [loadCrm, selectedClient, refreshSelectedDossier]);
+    },
+  });
 
   const filteredClients = useMemo(() => {
     const base = crmPayload?.clients ?? [];

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFinancialSync } from './useFinancialSync';
 import {
   subscribePendenciesUpdated,
   syncAndGetAdminPendencies,
@@ -137,6 +138,13 @@ export function useAdminPendencies({
       unsubscribe();
     };
   }, [enabled, refresh]);
+
+  useFinancialSync({
+    enabled,
+    onRefresh: () => {
+      void refresh({ silent: true });
+    },
+  });
 
   const openModal = useCallback((pendencyId?: string | null) => {
     setFocusedPendencyId(pendencyId ?? null);

@@ -2760,7 +2760,9 @@ async function handleAdminFinance(
             amount: calc.amountPaid,
             transaction_date: todayIso,
             created_by: actorId,
-          })
+            payment_id: createdPay.id,
+            appointment_id: appointmentId,
+          } as never)
           .then(undefined, () => undefined);
       }
 
@@ -3086,7 +3088,9 @@ async function handleAdminFinance(
           amount: paidNowRaw,
           transaction_date: todayIso,
           created_by: actorId,
-        })
+          payment_id: paymentId,
+          appointment_id: normApt?.id ?? null,
+        } as never)
         .then(undefined, () => undefined);
 
       if (normApt) {

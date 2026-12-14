@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { loadArchives } from '../../services/archivesService';
 import {
@@ -281,16 +282,12 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
     void loadModuleDataset(activeModule, false);
   }, [activeModule, loadModuleDataset, clock.todayIso]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onFinanceUpdated = () => {
+  useFinancialSync({
+    enabled: true,
+    onRefresh: () => {
       void loadModuleDataset(activeModule, true);
-    };
-    window.addEventListener('mq:finance-updated', onFinanceUpdated);
-    return () => {
-      window.removeEventListener('mq:finance-updated', onFinanceUpdated);
-    };
-  }, [activeModule, loadModuleDataset]);
+    },
+  });
 
   const report = useMemo(() => {
     return aggregateConsolidatedReport(
