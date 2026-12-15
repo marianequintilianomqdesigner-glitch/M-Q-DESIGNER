@@ -4,7 +4,6 @@ import {
   CalendarClock,
   CheckCircle2,
   FileText,
-  Instagram,
   Loader2,
   Lock,
   Mail,
@@ -55,7 +54,6 @@ import {
 } from '../../services/moderationService';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
-  buildCrmWhatsappTemplates,
   buildTelHref,
   filterClientsPredictive,
   formatMaskedCpf,
@@ -78,22 +76,11 @@ import {
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { toast } from '../../utils/toastBus';
-import {
-  openExternalMessengerLink,
-  resolveInstagramDirectHref,
-  STUDIO_OFFICIAL_INSTAGRAM_HANDLE,
-} from '../../utils/whatsapp';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
 } from './PreRegistrationChannelControls';
-import { AdminWhatsappVerificationsPanel } from './AdminWhatsappVerificationsPanel';
-import {
-  listPendingWhatsappVerifications,
-  subscribeWhatsappVerificationsChanged,
-} from '../../services/whatsappVerificationService';
-import { subscribeNotificationsSync } from '../../services/notificationsService';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -157,23 +144,11 @@ export function AdminCrmView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros, Bloqueadas e Verificações)
+  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros e Bloqueadas)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'inactive' | 'blocked' | 'prereg' | 'verificacoes'
-  >(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const aba = (params.get('aba') ?? '').trim().toLowerCase();
-      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-      if (aba === 'verificacoes' || path.endsWith('/verificacoes')) {
-        return 'verificacoes';
-      }
-    }
-    return 'all';
-  });
-  const [pendingVerificationsCount, setPendingVerificationsCount] =
-    useState<number>(0);
+    'all' | 'active' | 'inactive' | 'blocked' | 'prereg'
+  >('all');
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
   >([]);
@@ -277,42 +252,6 @@ export function AdminCrmView({
       })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken]);
-
-  useEffect(() => {
-    let active = true;
-    const syncVerificationsCount = async () => {
-      const res = await listPendingWhatsappVerifications(sessionToken);
-      if (active) {
-        setPendingVerificationsCount(res.pendingCount);
-      }
-    };
-    void syncVerificationsCount();
-
-    const unsubVerif = subscribeWhatsappVerificationsChanged(() => {
-      void syncVerificationsCount();
-    });
-    const unsubNotif = subscribeNotificationsSync(() => {
-      void syncVerificationsCount();
-    });
-    const handleOpenVerificationsTab = () => {
-      setStatusFilter('verificacoes');
-      void syncVerificationsCount();
-    };
-    window.addEventListener(
-      'mq:open-crm-verifications',
-      handleOpenVerificationsTab,
-    );
-
-    return () => {
-      active = false;
-      unsubVerif();
-      unsubNotif();
-      window.removeEventListener(
-        'mq:open-crm-verifications',
-        handleOpenVerificationsTab,
-      );
-    };
   }, [sessionToken]);
 
   const openDossier = async (client: CrmClientSummary) => {
@@ -426,37 +365,6 @@ export function AdminCrmView({
 
   const detailAppointments = detail?.appointments ?? [];
   const detailNotes = detail?.notes ?? [];
-
-  const whatsappTemplates = useMemo(() => {
-    if (!selectedClient) return [];
-    const nextApt = (detail?.appointments ?? []).find(
-      (a) => a.status === 'confirmed' || a.status === 'pending',
-    );
-    const lastPay = (detail?.payments ?? []).find((p) => p.status === 'paid');
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : '';
-    return buildCrmWhatsappTemplates({
-      clientName: selectedClient.fullName,
-      clientPhone: selectedClient.phone,
-      nextAppointment: nextApt
-        ? {
-            serviceName: nextApt.serviceName,
-            scheduledDate: nextApt.scheduledDate,
-            startTime: nextApt.startTime,
-          }
-        : null,
-      lastPayment: lastPay
-        ? {
-            serviceName: lastPay.serviceName,
-            amountPaid: lastPay.amountPaid,
-            amountPending: lastPay.amountPending,
-            method: lastPay.method,
-            paymentType: lastPay.paymentType,
-          }
-        : null,
-      portalUrl: origin,
-    });
-  }, [selectedClient, detail]);
 
   const handleSaveNote = async (event: FormEvent) => {
     event.preventDefault();
@@ -828,20 +736,6 @@ export function AdminCrmView({
             >
               Pré-cad. ({pendingPreRegistered.length})
             </button>
-            <button
-              type="button"
-              data-testid="crm-filter-verificacoes-btn"
-              onClick={() => setStatusFilter('verificacoes')}
-              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                statusFilter === 'verificacoes'
-                  ? 'bg-mq-gold text-mq-black'
-                  : pendingVerificationsCount > 0
-                    ? 'border border-mq-gold/45 bg-mq-gold/10 text-mq-gold hover:bg-mq-gold/20'
-                    : 'text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              Verif. ({pendingVerificationsCount})
-            </button>
           </div>
         </div>
       </header>
@@ -855,23 +749,7 @@ export function AdminCrmView({
         </div>
       )}
 
-      {/* Lista de Clientes ou Painel de Verificações de WhatsApp com scroll interno isolado */}
-      {statusFilter === 'verificacoes' ? (
-        <section
-          aria-label="Verificações de WhatsApp"
-          data-testid="crm-verificacoes-panel"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          <AdminWhatsappVerificationsPanel
-            sessionToken={sessionToken}
-            externalSearch={searchQuery}
-            onCountChange={setPendingVerificationsCount}
-            onClientApproved={() => {
-              void loadCrm(true);
-            }}
-          />
-        </section>
-      ) : (
+      {/* Lista de Clientes com scroll interno isolado */}
       <section
         aria-label="Lista de clientes"
         className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
@@ -980,28 +858,6 @@ export function AdminCrmView({
                           <span>{isActive ? 'Cliente Ativa' : 'Inativa'}</span>
                         </span>
                       )}
-                      {client.whatsappVerified ? (
-                        <span
-                          data-testid={`crm-whatsapp-verified-${client.id}`}
-                          className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/35 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200"
-                          title={
-                            client.whatsappVerifiedAt
-                              ? `Verificado em ${formatIsoManaus(client.whatsappVerifiedAt)}`
-                              : 'WhatsApp verificado'
-                          }
-                        >
-                          <ShieldCheck size={11} className="text-mq-gold" aria-hidden="true" />
-                          <span>WhatsApp Verificado</span>
-                        </span>
-                      ) : (
-                        <span
-                          data-testid={`crm-whatsapp-pending-${client.id}`}
-                          className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/40 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
-                        >
-                          <MessageCircle size={11} aria-hidden="true" />
-                          <span>Aguardando 1º Login WhatsApp</span>
-                        </span>
-                      )}
                     </div>
 
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-mq-muted">
@@ -1041,7 +897,6 @@ export function AdminCrmView({
           )}
         </div>
       </section>
-      )}
 
       {/* Gaveta Lateral (Drawer) com Ficha Individual em 4 Abas */}
       {selectedClient && (
@@ -1222,32 +1077,11 @@ export function AdminCrmView({
                       </span>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
-                      <span className="text-mq-muted">WhatsApp 1º Login</span>
-                      {selectedClient.whatsappVerified ||
-                      detail?.client.whatsappVerified ? (
-                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
-                          <ShieldCheck size={13} className="text-mq-gold" aria-hidden="true" />
-                          <span>
-                            WhatsApp Verificado
-                            {(detail?.client.whatsappVerifiedAt ??
-                              selectedClient.whatsappVerifiedAt) && (
-                              <span className="ml-1 font-mono text-[10px] text-mq-muted">
-                                (
-                                {formatIsoManaus(
-                                  detail?.client.whatsappVerifiedAt ??
-                                    selectedClient.whatsappVerifiedAt,
-                                )}
-                                )
-                              </span>
-                            )}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 font-medium text-amber-300">
-                          <MessageCircle size={13} aria-hidden="true" />
-                          <span>Aguardando 1º Login WhatsApp</span>
-                        </span>
-                      )}
+                      <span className="text-mq-muted">Comunicação</span>
+                      <span className="inline-flex items-center gap-1.5 font-medium text-mq-gold">
+                        <Mail size={13} aria-hidden="true" />
+                        <span>Gmail + Push Inteligente</span>
+                      </span>
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-mq-muted">Atendimentos</span>
@@ -1697,65 +1531,17 @@ export function AdminCrmView({
                     )}
                   </div>
 
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                      WhatsApp Business & Instagram Direct (1 toque)
+                  <div className="rounded-xl border border-mq-gold/35 bg-mq-black p-3.5 text-xs leading-relaxed text-mq-white/90">
+                    <p className="font-semibold text-mq-gold">
+                      Canal Oficial para Clientes Cadastradas: Gmail + Push
                     </p>
-                    {whatsappTemplates.map((tpl) => (
-                      <div
-                        key={tpl.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black p-3"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-mq-white">
-                            {tpl.label}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-mq-muted">
-                            {tpl.description}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {tpl.url ? (
-                            <a
-                              href={tpl.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid={`crm-whatsapp-${tpl.id}`}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                            >
-                              <MessageCircle size={14} aria-hidden="true" />
-                              <span>WhatsApp</span>
-                            </a>
-                          ) : (
-                            <span className="text-[11px] text-mq-muted">
-                              Sem número
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            data-testid={`crm-instagram-${tpl.id}`}
-                            onClick={() => {
-                              const decodedMsg = tpl.url
-                                ? decodeURIComponent(tpl.url.split('text=')[1] ?? '')
-                                : `Olá, ${selectedClient.fullName.split(' ')[0]}!`;
-                              void navigator.clipboard
-                                ?.writeText(decodedMsg)
-                                .catch(() => undefined);
-                              openExternalMessengerLink(
-                                resolveInstagramDirectHref(undefined, 'inbox'),
-                              );
-                              toast.info(
-                                `Mensagem copiada! Abrindo Instagram Direct (@${STUDIO_OFFICIAL_INSTAGRAM_HANDLE}).`,
-                              );
-                            }}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap"
-                          >
-                            <Instagram size={13} aria-hidden="true" />
-                            <span>Instagram</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                    <p className="mt-1 text-[11px] text-mq-muted">
+                      Use o envio rápido acima ou a Central de Mensagens para conversar com{' '}
+                      <strong className="text-mq-white">{selectedClient.fullName}</strong>.
+                      Todas as mensagens, confirmações e recibos são entregues automaticamente via
+                      Gmail e Push Inteligente. WhatsApp e Instagram ficam reservados exclusivamente
+                      para convites de pré-cadastro.
+                    </p>
                   </div>
                 </div>
               ) : (

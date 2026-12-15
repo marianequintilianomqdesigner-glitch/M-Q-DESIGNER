@@ -12,7 +12,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  MessageCircle,
   Pencil,
   ShieldCheck,
   Trash2,
@@ -29,10 +28,6 @@ import {
   fetchClientPrivacyData,
   fetchOwnerOperationalBackup,
 } from '../../services/loyaltyPrivacyService';
-import {
-  fetchMyWhatsappVerificationStatus,
-  subscribeWhatsappVerificationsChanged,
-} from '../../services/whatsappVerificationService';
 import {
   getAccountInitials,
   resolveAccountDisplayName,
@@ -117,13 +112,6 @@ export function AccountProfileView({
     setLocalPhone(user.phone ?? '');
   }, [user.fullName, user.phone]);
 
-  // Status de verificação do WhatsApp (somente para clientes)
-  const [whatsappVerified, setWhatsappVerified] = useState<boolean | null>(
-    null,
-  );
-  const [whatsappRequiresVerification, setWhatsappRequiresVerification] =
-    useState(false);
-
   // Modal Editar Perfil (Cliente)
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editNameInput, setEditNameInput] = useState('');
@@ -182,33 +170,6 @@ export function AccountProfileView({
     setLegalModalTab(tab);
     setLegalModalOpen(true);
   };
-
-  // Carrega status real do WhatsApp Verificado para clientes
-  useEffect(() => {
-    if (isStaff) return;
-    let active = true;
-
-    const loadWhatsappStatus = async () => {
-      try {
-        const status = await fetchMyWhatsappVerificationStatus();
-        if (!active || !status) return;
-        setWhatsappVerified(status.whatsappVerified);
-        setWhatsappRequiresVerification(status.requiresVerification);
-      } catch {
-        // Falha silenciosa: mantém UI limpa sem travar a tela de conta
-      }
-    };
-
-    void loadWhatsappStatus();
-    const unsub = subscribeWhatsappVerificationsChanged(() => {
-      void loadWhatsappStatus();
-    });
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [isStaff, user.id]);
 
   useEffect(() => {
     if (activeTab !== 'privacy' || isStaff) return;
@@ -429,12 +390,6 @@ export function AccountProfileView({
     } finally {
       setSavingPassword(false);
     }
-  };
-
-  const handleOpenWhatsappConfirmation = () => {
-    if (typeof window === 'undefined') return;
-    window.history.pushState(null, '', '/confirmar-whatsapp');
-    window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
   // LGPD: arquiva o dossiê anonimizado e apaga os dados pessoais do perfil + Supabase Auth.
@@ -953,39 +908,6 @@ export function AccountProfileView({
                       >
                         {displayName}
                       </h1>
-
-                      {/* Status do WhatsApp Verificado (exclusivo para Cliente) */}
-                      {!isStaff && whatsappVerified !== null && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          {whatsappVerified ? (
-                            <span
-                              data-testid="client-whatsapp-verified-badge"
-                              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300"
-                            >
-                              <CheckCircle2
-                                size={12}
-                                className="shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>WhatsApp Verificado</span>
-                            </span>
-                          ) : whatsappRequiresVerification ? (
-                            <button
-                              type="button"
-                              data-testid="client-confirm-whatsapp-btn"
-                              onClick={handleOpenWhatsappConfirmation}
-                              className="inline-flex min-h-[28px] items-center gap-1.5 rounded-md border border-mq-gold/65 bg-mq-gold/15 px-2.5 py-0.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                            >
-                              <MessageCircle
-                                size={12}
-                                className="shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>Confirmar WhatsApp</span>
-                            </button>
-                          ) : null}
-                        </div>
-                      )}
                     </div>
                   </div>
 

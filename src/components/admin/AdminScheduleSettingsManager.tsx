@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Bot,
   CheckCircle2,
   Clock,
-  MessageCircle,
   Save,
   Sliders,
   Timer,
@@ -27,14 +27,13 @@ import {
   parseClampedInteger,
   sanitizeIntegerInput,
 } from '../../utils/numericInput';
-import { formatWhatsappBrazilianDisplay } from '../../utils/whatsapp';
-import { AdminWhatsappBotPanel } from './AdminWhatsappBotPanel';
+import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 interface AdminScheduleSettingsManagerProps {
   readonly sessionToken: string | null;
 }
 
-type SettingsTab = 'schedule' | 'rules' | 'whatsapp';
+type SettingsTab = 'schedule' | 'rules' | 'bot';
 type MobileTurnosSubView = 'edit' | 'preview';
 
 export function AdminScheduleSettingsManager({
@@ -53,9 +52,6 @@ export function AdminScheduleSettingsManager({
   const [settings, setSettings] = useState<BusinessSettingsData>(
     () => initialCached ?? DEFAULT_BUSINESS_SETTINGS,
   );
-  const [phoneInput, setPhoneInput] = useState<string>(() =>
-    formatWhatsappBrazilianDisplay(initialCached?.phoneWhatsapp ?? ''),
-  );
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [saving, setSaving] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -71,7 +67,6 @@ export function AdminScheduleSettingsManager({
       try {
         const data = await fetchAdminBusinessSettings(sessionToken);
         setSettings(data);
-        setPhoneInput(formatWhatsappBrazilianDisplay(data.phoneWhatsapp));
       } catch (err) {
         setFeedback({
           type: 'error',
@@ -129,13 +124,8 @@ export function AdminScheduleSettingsManager({
     event.preventDefault();
     setFeedback(null);
 
-    const payloadCandidate: BusinessSettingsData = {
-      ...settings,
-      phoneWhatsapp: phoneInput,
-    };
-
     const validated = validateBusinessSettingsInput(
-      payloadCandidate as unknown as Record<string, unknown>,
+      settings as unknown as Record<string, unknown>,
     );
     if (!validated.ok) {
       setFeedback({ type: 'error', message: validated.error });
@@ -149,13 +139,10 @@ export function AdminScheduleSettingsManager({
         validated.data,
       );
       setSettings(saved);
-      setPhoneInput(formatWhatsappBrazilianDisplay(saved.phoneWhatsapp));
       setFeedback({
         type: 'success',
         message:
-          activeTab === 'whatsapp'
-            ? 'Número do WhatsApp Business salvo e propagado para todos os fluxos.'
-            : 'Horários, tolerância de atraso e regras da agenda atualizados com sucesso.',
+          'Horários, tolerância de atraso e regras da agenda atualizados com sucesso.',
       });
     } catch (err) {
       setFeedback({
@@ -293,25 +280,21 @@ export function AdminScheduleSettingsManager({
                 Configurações do Estúdio
               </h1>
               <p className="hidden truncate text-xs text-mq-muted sm:block">
-                Gerencie turnos, tolerância de atrasos e o WhatsApp Business do estúdio.
+                Gerencie turnos, regras da agenda e o Robô Gmail &amp; Push do estúdio.
               </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={saving || loading}
-              data-testid="settings-save-btn"
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55 whitespace-nowrap lg:h-10 lg:px-4"
-            >
-              <Save size={14} aria-hidden="true" />
-              <span>
-                {saving
-                  ? 'Salvando...'
-                  : activeTab === 'whatsapp'
-                    ? 'Salvar WhatsApp'
-                    : 'Salvar'}
-              </span>
-            </button>
+            {activeTab !== 'bot' && (
+              <button
+                type="submit"
+                disabled={saving || loading}
+                data-testid="settings-save-btn"
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55 whitespace-nowrap lg:h-10 lg:px-4"
+              >
+                <Save size={14} aria-hidden="true" />
+                <span>{saving ? 'Salvando...' : 'Salvar'}</span>
+              </button>
+            )}
           </div>
 
           <div
@@ -360,20 +343,21 @@ export function AdminScheduleSettingsManager({
             <button
               type="button"
               role="tab"
-              data-testid="settings-tab-whatsapp"
-              aria-selected={activeTab === 'whatsapp'}
+              data-testid="settings-tab-bot"
+              aria-selected={activeTab === 'bot'}
               onClick={() => {
-                setActiveTab('whatsapp');
+                setActiveTab('bot');
                 setFeedback(null);
               }}
-              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3.5 sm:text-xs ${
-                activeTab === 'whatsapp'
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3.5 sm:text-xs ${
+                activeTab === 'bot'
                   ? 'border-mq-gold bg-mq-gold text-mq-black'
                   : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
               }`}
             >
-              <MessageCircle size={13} aria-hidden="true" />
-              <span>WhatsApp</span>
+              <Bot size={13} aria-hidden="true" />
+              <span className="sm:hidden">Gmail &amp; Push</span>
+              <span className="hidden sm:inline">Robô Gmail &amp; Push</span>
             </button>
           </div>
         </div>
@@ -411,12 +395,8 @@ export function AdminScheduleSettingsManager({
                 Carregando configurações do estúdio...
               </p>
             </div>
-          ) : activeTab === 'whatsapp' ? (
-            <AdminWhatsappBotPanel
-              phoneInput={phoneInput}
-              onPhoneInputChange={setPhoneInput}
-              onSettingsSynced={() => void loadSettings(true)}
-            />
+          ) : activeTab === 'bot' ? (
+            <AdminGmailPushBotPanel sessionToken={sessionToken} />
           ) : activeTab === 'rules' ? (
             <div className="mq-scroll-isolated grid min-h-0 flex-1 grid-cols-1 content-start gap-3 pr-0.5 lg:grid-cols-12 lg:content-stretch">
               <div className="flex flex-col justify-between gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-4 lg:col-span-7">

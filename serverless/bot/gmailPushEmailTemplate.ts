@@ -1,0 +1,228 @@
+import {
+  DEFAULT_PRODUCTION_APP_URL,
+  escapeHtml,
+  resolveOfficialLogoUrl,
+  resolveSafeEmailBaseUrl,
+} from '../../server/lib/emailTemplates.ts';
+
+export type GmailPushBotFlow =
+  | 'first_login_code'
+  | 'password_reset_code'
+  | 'booking_confirmed'
+  | 'booking_cancelled'
+  | 'booking_rescheduled'
+  | 'booking_missed_deadline'
+  | 'renewal_requested'
+  | 'renewal_decided'
+  | 'direct_message'
+  | 'payment_receipt'
+  | 'appointment_reminder'
+  | 'account_moderation';
+
+export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
+  'first_login_code',
+  'password_reset_code',
+  'booking_confirmed',
+  'booking_cancelled',
+  'booking_rescheduled',
+  'booking_missed_deadline',
+  'renewal_requested',
+  'renewal_decided',
+  'direct_message',
+  'payment_receipt',
+  'appointment_reminder',
+  'account_moderation',
+];
+
+const FLOW_CATEGORY_META: Record<
+  GmailPushBotFlow,
+  { readonly categoryLabel: string; readonly ctaLabel: string }
+> = {
+  first_login_code: {
+    categoryLabel: 'SEGURANÇA · VERIFICAÇÃO DE ACESSO',
+    ctaLabel: 'Abrir Portal da Cliente',
+  },
+  password_reset_code: {
+    categoryLabel: 'SEGURANÇA · REDEFINIÇÃO DE SENHA',
+    ctaLabel: 'Acessar Recuperação',
+  },
+  booking_confirmed: {
+    categoryLabel: 'AGENDA · CONFIRMAÇÃO DE HORÁRIO',
+    ctaLabel: 'Ver Meu Agendamento',
+  },
+  booking_cancelled: {
+    categoryLabel: 'AGENDA · CANCELAMENTO REGISTRADO',
+    ctaLabel: 'Abrir Minha Agenda',
+  },
+  booking_rescheduled: {
+    categoryLabel: 'AGENDA · HORÁRIO REAGENDADO',
+    ctaLabel: 'Ver Novo Horário',
+  },
+  booking_missed_deadline: {
+    categoryLabel: 'AGENDA · REMARCAÇÃO PRIORITÁRIA',
+    ctaLabel: 'Acompanhar Agendamento',
+  },
+  renewal_requested: {
+    categoryLabel: 'AGENDA · SOLICITAÇÃO DE RENOVAÇÃO',
+    ctaLabel: 'Ver Solicitação',
+  },
+  renewal_decided: {
+    categoryLabel: 'AGENDA · DECISÃO DE RENOVAÇÃO',
+    ctaLabel: 'Ver Detalhes na Agenda',
+  },
+  direct_message: {
+    categoryLabel: 'MENSAGENS · COMUNICAÇÃO DO ESTÚDIO',
+    ctaLabel: 'Responder no Portal',
+  },
+  payment_receipt: {
+    categoryLabel: 'FINANCEIRO · RECIBO OFICIAL',
+    ctaLabel: 'Visualizar Recibo',
+  },
+  appointment_reminder: {
+    categoryLabel: 'AGENDA · LEMBRETE DE ATENDIMENTO',
+    ctaLabel: 'Ver Detalhes do Horário',
+  },
+  account_moderation: {
+    categoryLabel: 'CONTA · AVISO ADMINISTRATIVO',
+    ctaLabel: 'Acessar Minha Conta',
+  },
+};
+
+export interface BuildBotEmailInput {
+  readonly botFlow: GmailPushBotFlow;
+  readonly recipientName?: string | null;
+  readonly subject: string;
+  readonly bodyText: string;
+  readonly actionUrl?: string | null;
+  readonly baseUrl?: string;
+  readonly highlightCode?: string | null;
+}
+
+export function resolveBotAbsoluteActionUrl(
+  actionUrl?: string | null,
+  baseUrl?: string,
+): string {
+  const safeBase = resolveSafeEmailBaseUrl(baseUrl ?? DEFAULT_PRODUCTION_APP_URL);
+  if (!actionUrl || typeof actionUrl !== 'string') {
+    return safeBase;
+  }
+  const trimmed = actionUrl.trim();
+  if (!trimmed) return safeBase;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return `${safeBase}${trimmed}`;
+  }
+  if (trimmed.startsWith('#')) {
+    return `${safeBase}/${trimmed}`;
+  }
+  if (trimmed.startsWith(safeBase)) {
+    return trimmed;
+  }
+  return safeBase;
+}
+
+export function maskEmailAddress(email: string | null | undefined): string {
+  if (!email) return 'Não configurado';
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 1) return '***';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  const visible = local.slice(0, Math.min(3, local.length));
+  return `${visible}***@${domain}`;
+}
+
+export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
+  const meta =
+    FLOW_CATEGORY_META[input.botFlow] ?? FLOW_CATEGORY_META.direct_message;
+  const safeBase = resolveSafeEmailBaseUrl(input.baseUrl);
+  const logoUrl = escapeHtml(resolveOfficialLogoUrl(safeBase));
+  const headline = escapeHtml(input.subject.trim() || 'Atualização do Estúdio');
+  const categoryLabel = escapeHtml(meta.categoryLabel);
+  const greetingName = input.recipientName?.trim()
+    ? `Olá, <strong style="color:#F7F7F5;">${escapeHtml(input.recipientName.trim())}</strong>,`
+    : 'Olá,';
+
+  const paragraphs = input.bodyText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(
+      (line) =>
+        `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#E5E5E2;">${escapeHtml(line)}</p>`,
+    )
+    .join('\n');
+
+  const safeCode = input.highlightCode?.trim();
+  const codeBlockHtml = safeCode
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;background-color:#1C1C1C;border:1px solid #3A3A38;border-radius:10px;">
+        <tr>
+          <td align="center" style="padding:18px 16px;">
+            <p style="margin:0 0 8px 0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#A3A3A0;">Código de segurança</p>
+            <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#F2D27A;line-height:1.2;">${escapeHtml(safeCode)}</p>
+          </td>
+        </tr>
+      </table>`
+    : '';
+
+  const resolvedAction = escapeHtml(
+    resolveBotAbsoluteActionUrl(input.actionUrl, safeBase),
+  );
+  const ctaLabel = escapeHtml(meta.ctaLabel);
+
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${headline}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#1C1C1C;color:#F7F7F5;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${headline}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#1C1C1C;margin:0;padding:28px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:540px;background-color:#2A2A2A;border:1px solid #D4AF55;border-radius:14px;overflow:hidden;">
+          <tr>
+            <td style="height:4px;background-color:#D4AF55;background-image:linear-gradient(90deg,#9E7B2C 0%,#F2D27A 50%,#9E7B2C 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td align="center" style="background-color:#1C1C1C;padding:26px 24px 20px 24px;border-bottom:1px solid #3A3A38;">
+              <img src="${logoUrl}" alt="Mariane Quintiliano — Nail Designer" width="76" height="76" style="display:block;width:76px;height:76px;border-radius:50%;border:2px solid #D4AF55;background-color:#1C1C1C;object-fit:cover;margin:0 auto 12px auto;" />
+              <p style="margin:0;color:#F7F7F5;font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:600;letter-spacing:1px;line-height:1.2;">Mariane Quintiliano</p>
+              <p style="margin:6px 0 0 0;color:#D4AF55;font-size:10px;font-weight:700;letter-spacing:2.4px;text-transform:uppercase;">${categoryLabel}</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px 24px 22px 24px;text-align:left;">
+              <h1 style="margin:0 0 14px 0;color:#F7F7F5;font-family:Georgia,'Times New Roman',serif;font-size:20px;font-weight:600;line-height:1.3;text-align:center;">${headline}</h1>
+              <p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#F7F7F5;">${greetingName}</p>
+              ${paragraphs}
+              ${codeBlockHtml}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 16px 0;">
+                <tr>
+                  <td align="center">
+                    <a href="${resolvedAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#D4AF55;color:#1C1C1C;font-size:14px;font-weight:700;letter-spacing:0.3px;text-decoration:none;padding:13px 26px;border-radius:8px;border:1px solid #F2D27A;">${ctaLabel}</a>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;background-color:#1C1C1C;border-left:3px solid #D4AF55;border-radius:6px;">
+                <tr>
+                  <td style="padding:12px 14px;font-size:12px;line-height:1.5;color:#D4D4D0;">
+                    Comunicação automática enviada pelo canal oficial <strong style="color:#F7F7F5;">Gmail + Push Inteligente</strong> do estúdio.
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="background-color:#1C1C1C;padding:16px 20px;border-top:1px solid #3A3A38;">
+              <p style="margin:0;font-size:11px;line-height:1.5;color:#8F8F8B;">Mariane Quintiliano — Nail Designer · Dados protegidos conforme a LGPD.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}

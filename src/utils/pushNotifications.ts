@@ -96,8 +96,8 @@ const ADMIN_CATEGORY_OPTIONS: readonly PushCategoryOption[] = [
   },
   {
     id: 'verifications',
-    label: 'Verificações de WhatsApp (1º Login)',
-    description: 'Quando uma nova cliente solicitar código de 6 dígitos no primeiro acesso',
+    label: 'Códigos e validações (Gmail + Push)',
+    description: 'Alertas de segurança e confirmações automáticas de acesso',
     keys: ['verifications'],
   },
 ];

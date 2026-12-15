@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import {
   buildThankYouForReceipt,
   classifyThankYouServiceDomain,
@@ -35,14 +36,17 @@ import {
   issueOfficialPaymentReceipt,
   type GeneratedReceiptImage,
 } from '../../services/receiptImageGenerator';
+import { formatPriceBRL } from '../../utils/catalog';
 import {
   buildDirectPortalMessageFromReceipt,
   classifyClientAccount,
 } from '../../utils/clientAccountClassification';
+import { PAYMENT_METHOD_LABELS } from '../../utils/crmFinance';
 import { buildPaymentReceiptPdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   buildReceiptShareCaption,
+  formatReceiptDateTimeBR,
   type PaymentReceiptData,
   type ReceiptFallbackInput,
 } from '../../utils/receiptFormatting';
@@ -203,9 +207,37 @@ export function PaymentReceiptModal({
     setActionFeedback(null);
     try {
       await sendStudioDirectMessageToClient(payload, sessionToken);
+      if (receiptData.clientId) {
+        const formattedAmount = formatPriceBRL(receiptData.amountPaid);
+        const methodLabel =
+          PAYMENT_METHOD_LABELS[receiptData.paymentMethod] ??
+          receiptData.paymentMethod;
+        const formattedPaidAt = formatReceiptDateTimeBR(receiptData.paidAt);
+
+        void triggerGmailPushBotEvent({
+          botFlow: 'payment_receipt',
+          targetScope: 'client_user',
+          targetUserId: receiptData.clientId,
+          pushCategory: 'payments',
+          title: `Recibo oficial disponível · ${receiptData.receiptCode}`,
+          body: `${receiptData.serviceName} (${formattedAmount}) — agradecemos sua preferência!`,
+          actionUrl: '/mensagens',
+          templatePayload: {
+            clientName: receiptData.clientName,
+            serviceName: receiptData.serviceName,
+            amountFormatted: formattedAmount,
+            receiptCode: receiptData.receiptCode,
+            paymentMethod: methodLabel,
+            paidAt: formattedPaidAt,
+            thankYouMessage: effectiveMessage,
+          },
+          relatedEntityId: receiptData.paymentId,
+          sessionToken,
+        });
+      }
       setSentToPortal(true);
       setActionFeedback(
-        'Agradecimento, detalhes do serviço, valores, horários e recibo enviados direto para o Portal da Cliente (Mensagens e Recibos)!',
+        'Recibo enviado no Portal da Cliente e disparado automaticamente via Gmail e Push!',
       );
     } catch (err) {
       setActionFeedback(
@@ -464,85 +496,75 @@ export function PaymentReceiptModal({
                     )}
                     <span>
                       {sendingToPortal
-                        ? 'Enviando ao Portal...'
+                        ? 'Enviando via Gmail + Push...'
                         : sentToPortal
-                          ? 'Enviado no Portal da Cliente!'
-                          : 'Enviar no Portal da Cliente'}
+                          ? 'Enviado via Gmail + Push!'
+                          : 'Enviar via Gmail + Push (Portal)'}
                     </span>
                   </button>
                 )}
 
                 {isAdmin && clientClassification.isPreRegistered && (
-                  <p
-                    data-testid="receipt-prereg-portal-hint"
-                    className="rounded-lg border border-amber-400/35 bg-amber-950/20 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-200"
-                  >
-                    Cliente em pré-cadastro: envie o recibo pelo WhatsApp ou Instagram. Assim que ela concluir o cadastro pelo link, todo o histórico migra automaticamente.
-                  </p>
-                )}
+                  <>
+                    <p
+                      data-testid="receipt-prereg-portal-hint"
+                      className="rounded-lg border border-amber-400/35 bg-amber-950/20 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-200"
+                    >
+                      Cliente em pré-cadastro: envie o recibo pelo WhatsApp ou Instagram. Assim que ela concluir o cadastro pelo link, receberá tudo via Gmail e Push.
+                    </p>
 
-                <button
-                  type="button"
-                  disabled={!image}
-                  data-testid="receipt-whatsapp-btn"
-                  onClick={() => {
-                    void handleSendWhatsapp();
-                  }}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
-                >
-                  <MessageCircle size={15} aria-hidden="true" />
-                  <span>
-                    {isAdmin
-                      ? 'WhatsApp (Mensagem + Foto do Recibo)'
-                      : 'Enviar no WhatsApp do Estúdio'}
-                  </span>
-                </button>
+                    <button
+                      type="button"
+                      disabled={!image}
+                      data-testid="receipt-whatsapp-btn"
+                      onClick={() => {
+                        void handleSendWhatsapp();
+                      }}
+                      className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
+                    >
+                      <MessageCircle size={15} aria-hidden="true" />
+                      <span>WhatsApp (Pré-Cadastro · Recibo)</span>
+                    </button>
 
-                {waFallbackUrl && (
-                  <a
-                    href={waFallbackUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="receipt-whatsapp-open-link"
-                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500 hover:text-mq-black"
-                  >
-                    <span>Abrir conversa no WhatsApp</span>
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </a>
-                )}
+                    {waFallbackUrl && (
+                      <a
+                        href={waFallbackUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="receipt-whatsapp-open-link"
+                        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500 hover:text-mq-black"
+                      >
+                        <span>Abrir conversa no WhatsApp</span>
+                        <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                    )}
 
-                <button
-                  type="button"
-                  disabled={!image}
-                  data-testid="receipt-instagram-btn"
-                  onClick={() => {
-                    void handleSendInstagram();
-                  }}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
-                >
-                  <Instagram size={15} aria-hidden="true" />
-                  <span>
-                    {isAdmin
-                      ? 'Instagram Direct (Mensagem + Foto)'
-                      : 'Instagram Direct @mari_naildesigner16'}
-                  </span>
-                </button>
+                    <button
+                      type="button"
+                      disabled={!image}
+                      data-testid="receipt-instagram-btn"
+                      onClick={() => {
+                        void handleSendInstagram();
+                      }}
+                      className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
+                    >
+                      <Instagram size={15} aria-hidden="true" />
+                      <span>Instagram Direct (Pré-Cadastro)</span>
+                    </button>
 
-                {igReadyToOpen && (
-                  <a
-                    href={getInstagramDirectUrl(instagramTarget)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="receipt-instagram-open-link"
-                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                  >
-                    <span>
-                      {isAdmin
-                        ? 'Abrir Direct do Instagram'
-                        : 'Abrir Direct com @mari_naildesigner16'}
-                    </span>
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </a>
+                    {igReadyToOpen && (
+                      <a
+                        href={getInstagramDirectUrl(instagramTarget)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="receipt-instagram-open-link"
+                        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                      >
+                        <span>Abrir Direct do Instagram</span>
+                        <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                    )}
+                  </>
                 )}
 
                 <div className="grid grid-cols-2 gap-2">
