@@ -216,7 +216,7 @@ O endpoint `POST /api/push/process-queue` drena a fila `gmail_push_bot_queue`.
 Para rodar sozinho no plano gratuito, o próprio Postgres do Supabase agenda uma chamada a cada minuto com `pg_cron` + `pg_net`.
 O `vercel.json` não tem cron e nada é pago.
 
-Migration: `supabase/migrations/20261215120000_gatilho_gratuito_fila_gmail_push_bot.sql`
+Migration: `supabase/migrations/20261215200000_gatilho_gratuito_fila_gmail_push_bot.sql`
 
 Como funciona:
 

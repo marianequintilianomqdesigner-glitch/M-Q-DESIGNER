@@ -1,6 +1,6 @@
 -- ============================================================================
 -- M&Q DESIGNER — Verificação rápida do gatilho gratuito da fila Gmail + Push
--- Migração: 20261215120000_gatilho_gratuito_fila_gmail_push_bot.sql
+-- Migração: 20261215200000_gatilho_gratuito_fila_gmail_push_bot.sql
 -- Rodar no SQL Editor do Supabase (somente leitura).
 -- ============================================================================
 
