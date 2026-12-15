@@ -21,7 +21,7 @@ import {
   dispatchDeferredThankYouInstagram,
   dispatchDeferredThankYouWhatsapp,
 } from '../../services/messageDispatchService';
-import { dispatchPushNotification } from '../../services/pushService';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import type { PaymentMethod, PaymentType } from '../../types/database';
 import { formatPriceBRL } from '../../utils/catalog';
 import { classifyClientAccount } from '../../utils/clientAccountClassification';
@@ -239,18 +239,24 @@ export function AdminPaymentModal({
 
       const pushClientId = created.clientId ?? target.clientId ?? null;
       if (pushClientId && created.amountPaid > 0) {
-        void dispatchPushNotification(
-          {
-            event_type: 'payment_recorded',
-            recipient_role: 'client',
-            recipient_user_id: pushClientId,
-            category: 'payments',
-            title: 'Recibo de pagamento disponível',
-            body: `Pagamento de ${formatPriceBRL(created.amountPaid)} registrado para ${target.serviceName}. Veja seu recibo no portal.`,
-            url: '/#inicio',
+        void triggerGmailPushBotEvent({
+          botFlow: 'payment_receipt',
+          targetScope: 'client_user',
+          targetUserId: pushClientId,
+          pushCategory: 'payments',
+          title: 'Recibo de pagamento disponível',
+          body: `Pagamento de ${formatPriceBRL(created.amountPaid)} registrado para ${target.serviceName}. Veja seu recibo no portal.`,
+          actionUrl: '/mensagens',
+          templatePayload: {
+            clientName: target.clientName,
+            serviceName: target.serviceName,
+            amountFormatted: formatPriceBRL(created.amountPaid),
+            paymentMethod: created.method ?? 'pix',
+            bookingCode: target.bookingCode ?? null,
           },
+          relatedEntityId: created.id,
           sessionToken,
-        );
+        });
       }
     } catch (err) {
       setErrorMsg(
@@ -311,9 +317,27 @@ export function AdminPaymentModal({
           },
           sessionToken,
         );
+        void triggerGmailPushBotEvent({
+          botFlow: 'payment_receipt',
+          targetScope: 'client_user',
+          targetUserId: targetClientId,
+          pushCategory: 'payments',
+          title: `Pagamento combinado · ${target.serviceName}`,
+          body: `Valor combinado de ${formatPriceBRL(recordedPayment.amountPending)} para ${effectiveDueDate ? formatDateBR(effectiveDueDate) : 'data a definir'}.`,
+          actionUrl: '/mensagens',
+          templatePayload: {
+            clientName: target.clientName,
+            serviceName: target.serviceName,
+            amountFormatted: formatPriceBRL(recordedPayment.amountPending),
+            dueDate: effectiveDueDate ? formatDateBR(effectiveDueDate) : 'A definir',
+            thankYouMessage: deferredMessage,
+          },
+          relatedEntityId: recordedPayment.id,
+          sessionToken,
+        });
         setSentDeferredPortal(true);
         setDeferredFeedback(
-          'Agradecimento e detalhes do pagamento combinado enviados no Portal da Cliente!',
+          'Agradecimento e detalhes enviados no Portal da Cliente via Gmail e Push!',
         );
       } catch (err) {
         setDeferredFeedback(
@@ -389,60 +413,64 @@ export function AdminPaymentModal({
                 )}
                 <span>
                   {sendingDeferredPortal
-                    ? 'Enviando ao Portal...'
+                    ? 'Enviando via Gmail + Push...'
                     : sentDeferredPortal
-                      ? 'Enviado no Portal da Cliente!'
-                      : 'Enviar no Portal da Cliente'}
+                      ? 'Enviado via Gmail + Push!'
+                      : 'Enviar via Gmail + Push (Portal)'}
                 </span>
               </button>
             )}
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void dispatchDeferredThankYouWhatsapp({
-                    message: deferredMessage,
-                    targetPhone: target.clientPhone,
-                    autoOpen: true,
-                  }).then((outcome) => {
-                    if (outcome.fallbackUrl) setDeferredWaUrl(outcome.fallbackUrl);
-                    setDeferredFeedback(outcome.feedback);
-                  });
-                }}
-                className="flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
-              >
-                <MessageCircle size={15} aria-hidden="true" />
-                <span>Enviar no WhatsApp</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void dispatchDeferredThankYouInstagram({
-                    message: deferredMessage,
-                    target: 'inbox',
-                    autoOpen: true,
-                  }).then((outcome) => {
-                    setDeferredFeedback(outcome.feedback);
-                  });
-                }}
-                className="flex h-10 items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-              >
-                <Instagram size={15} aria-hidden="true" />
-                <span>Enviar no Instagram</span>
-              </button>
-            </div>
+            {targetClassification.isPreRegistered && (
+              <>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void dispatchDeferredThankYouWhatsapp({
+                        message: deferredMessage,
+                        targetPhone: target.clientPhone,
+                        autoOpen: true,
+                      }).then((outcome) => {
+                        if (outcome.fallbackUrl) setDeferredWaUrl(outcome.fallbackUrl);
+                        setDeferredFeedback(outcome.feedback);
+                      });
+                    }}
+                    className="flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
+                  >
+                    <MessageCircle size={15} aria-hidden="true" />
+                    <span>WhatsApp (Pré-Cadastro)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void dispatchDeferredThankYouInstagram({
+                        message: deferredMessage,
+                        target: 'inbox',
+                        autoOpen: true,
+                      }).then((outcome) => {
+                        setDeferredFeedback(outcome.feedback);
+                      });
+                    }}
+                    className="flex h-10 items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
+                  >
+                    <Instagram size={15} aria-hidden="true" />
+                    <span>Instagram (Pré-Cadastro)</span>
+                  </button>
+                </div>
 
-            {deferredWaUrl && (
-              <a
-                href={deferredWaUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500 hover:text-mq-black"
-              >
-                <span>Abrir conversa no WhatsApp</span>
-                <ExternalLink size={13} aria-hidden="true" />
-              </a>
+                {deferredWaUrl && (
+                  <a
+                    href={deferredWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500 hover:text-mq-black"
+                  >
+                    <span>Abrir conversa no WhatsApp</span>
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </a>
+                )}
+              </>
             )}
 
             {deferredFeedback && (

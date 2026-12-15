@@ -91,6 +91,7 @@ async function startServer() {
   app.all('/api/whatsapp/*', createLazyApiHandler(() => import('./api/whatsapp/[...path].ts')));
   app.all('/api/pre-registration/*', createLazyApiHandler(() => import('./api/pre-registration/[...path].ts')));
   app.all('/api/push/*', createLazyApiHandler(() => import('./api/push/[...path].ts')));
+  app.all('/api/bot/*', createLazyApiHandler(() => import('./api/bot/[...path].ts')));
   app.all('/api/account/*', createLazyApiHandler(() => import('./api/account/[...path].ts')));
   app.all('/api/auth/*', createLazyApiHandler(() => import('./api/auth/[...path].ts')));
 

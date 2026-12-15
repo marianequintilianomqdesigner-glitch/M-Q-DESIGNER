@@ -69,6 +69,8 @@ import {
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
+import { unlinkCurrentDevicePushSubscription } from './services/pushService';
+import { syncPendingIosChannelPreference } from './utils/iosPwaDetection';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -174,11 +176,12 @@ function isPreRegistrationPathname(): boolean {
   return pathname === '/concluir-cadastro';
 }
 
-function resolveInitialGuestAuthView(): 'login' | 'signup' | null {
+function resolveInitialGuestAuthView(): 'login' | 'signup' | 'reset' | null {
   if (typeof window === 'undefined') return null;
   const hash = window.location.hash.trim().toLowerCase();
   if (hash === '#entrar' || hash === '#login') return 'login';
   if (hash === '#cadastro' || hash === '#criar-conta') return 'signup';
+  if (hash === '#esqueci-senha' || hash === '#recuperar-senha') return 'reset';
   return null;
 }
 
@@ -332,7 +335,7 @@ export default function App() {
   );
 
   // Vitrine Pública abre instantaneamente sem exigir login; Entrar/Agendar conduz ao AuthClientView
-  const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | null>(
+  const [guestAuthView, setGuestAuthView] = useState<'login' | 'signup' | 'reset' | null>(
     () => (initialPreviewUser ? null : resolveInitialGuestAuthView()),
   );
   const [sessionRestriction, setSessionRestriction] =
@@ -541,7 +544,7 @@ export default function App() {
         const { data: profile } = await client
           .from('profiles')
           .select(
-            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code',
+            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel',
           )
           .eq('id', currentSession.user.id)
           .maybeSingle();
@@ -621,6 +624,11 @@ export default function App() {
         setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
+        void syncPendingIosChannelPreference(
+          hydrated.id,
+          (profile as { ios_preferred_channel?: 'gmail' | 'pwa_push' | null } | null)
+            ?.ios_preferred_channel ?? null,
+        );
 
         // Direciona automaticamente conforme a rota atual ou o perfil real identificado no banco
         if (
@@ -978,16 +986,19 @@ export default function App() {
   };
 
   const handleSignOut = () => {
-    const client = supabase;
-    if (client) {
-      void client.auth.signOut();
-    }
-    setUserSummary(null);
-    setGuestAuthView(null);
-    setActiveSlotId('servicos');
-    if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', '/');
-    }
+    void (async () => {
+      await unlinkCurrentDevicePushSubscription();
+      const client = supabase;
+      if (client) {
+        await client.auth.signOut().catch(() => undefined);
+      }
+      setUserSummary(null);
+      setGuestAuthView(null);
+      setActiveSlotId('servicos');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', '/');
+      }
+    })();
   };
 
   let content: ReactNode;

@@ -9,7 +9,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  MessageCircle,
   Moon,
   RefreshCw,
   Send,
@@ -32,15 +31,9 @@ import {
   rescheduleClientAppointment,
   SchedulingApiError,
 } from '../../services/appointmentsService';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
-import {
-  enqueueWhatsappBotReply,
-  type EnqueueBotReplyResult,
-} from '../../services/whatsappBotService';
-import {
-  whatsappService,
-  type WhatsappMessageResult,
-} from '../../services/whatsappService';
+import { toast } from '../../utils/toastBus';
 import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
 import {
   formatDuration,
@@ -65,7 +58,6 @@ import {
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
 import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
-import { WhatsappConfirmationModal } from './WhatsappConfirmationModal';
 
 interface ClientAppointmentsViewProps {
   readonly clientName?: string;
@@ -138,13 +130,6 @@ export function ClientAppointmentsView({
   } | null>(null);
 
   useAutoDismiss(feedback, () => setFeedback(null));
-
-  // Modal de WhatsApp Business para todos os fluxos de confirmação
-  const [whatsappModal, setWhatsappModal] = useState<{
-    readonly result: WhatsappMessageResult;
-    readonly bookingCode?: string;
-    readonly botReceipt?: EnqueueBotReplyResult | null;
-  } | null>(null);
 
   // Modal de Solicitação de Renovação para agendamento suspenso por atraso
   const [renewalModalApt, setRenewalModalApt] =
@@ -361,33 +346,30 @@ export function ClientAppointmentsView({
       );
 
       if (result.outcome === 'cancelled_in_time') {
-        // FLUXO 2: Cancelamento no prazo + botão WhatsApp Business
-        const wa = whatsappService.buildCancelInTime({
-          clientName,
-          serviceName: result.appointment.serviceName,
-          scheduledDate: result.appointment.scheduledDate,
-          period:
-            result.appointment.period ??
-            derivePeriodFromTime(result.appointment.startTime),
-          startTime: result.appointment.startTime,
-          bookingCode: result.appointment.bookingCode,
-          reason: result.appointment.cancellationReason,
-          studioPhone: settings.phoneWhatsapp,
-        });
-        const botReceipt = await enqueueWhatsappBotReply({
-          eventType: 'cancelled_in_time',
-          referenceCode: result.appointment.bookingCode,
-          replyText: wa.message,
+        void triggerGmailPushBotEvent({
+          botFlow: 'booking_cancelled',
+          targetScope: 'both',
+          targetUserId: result.appointment.clientId ?? null,
+          pushCategory: 'cancellations',
+          title: 'Agendamento cancelado no prazo',
+          body: `${result.appointment.serviceName} (${formatDateBR(result.appointment.scheduledDate)} às ${result.appointment.startTime}) foi cancelado dentro do prazo.`,
+          actionUrl: '/minhas-reservas',
+          templatePayload: {
+            clientName,
+            serviceName: result.appointment.serviceName,
+            scheduledDate: formatDateBR(result.appointment.scheduledDate),
+            startTime: result.appointment.startTime,
+            bookingCode: result.appointment.bookingCode,
+            reason: result.appointment.cancellationReason,
+          },
           relatedEntityId: result.appointment.id,
         });
+        toast.success(
+          `Reserva "${appointment.serviceName}" cancelada no prazo. Comprovante enviado via Gmail e Push.`,
+        );
         setFeedback({
           type: 'success',
-          message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo.`,
-        });
-        setWhatsappModal({
-          result: wa,
-          bookingCode: result.appointment.bookingCode,
-          botReceipt,
+          message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo (notificação enviada via Gmail e Push).`,
         });
       } else {
         // FLUXO 4: Banco registrou perda de prazo (missed_deadline) e libera entrada na Fila
@@ -437,40 +419,34 @@ export function ClientAppointmentsView({
           ),
         ]);
 
-        const wa = whatsappService.buildReschedule({
-          clientName,
-          serviceName: res.appointment.serviceName,
-          oldDate: pickerMode.appointment.scheduledDate,
-          oldPeriod:
-            pickerMode.appointment.period ??
-            derivePeriodFromTime(pickerMode.appointment.startTime),
-          oldStartTime: pickerMode.appointment.startTime,
-          oldBookingCode: pickerMode.appointment.bookingCode,
-          newDate: res.appointment.scheduledDate,
-          newPeriod: res.appointment.period ?? pickerSelectedSlot.period,
-          newStartTime: res.appointment.startTime,
-          newEndTime: res.appointment.endTime,
-          newBookingCode: res.appointment.bookingCode,
-          price: res.appointment.price,
-          studioPhone: settings.phoneWhatsapp,
-        });
-
-        const botReceipt = await enqueueWhatsappBotReply({
-          eventType: 'rescheduled_booking',
-          referenceCode: res.appointment.bookingCode,
-          replyText: wa.message,
+        void triggerGmailPushBotEvent({
+          botFlow: 'booking_rescheduled',
+          targetScope: 'both',
+          targetUserId: res.appointment.clientId ?? null,
+          pushCategory: 'reschedules',
+          title: 'Agendamento reagendado',
+          body: `${res.appointment.serviceName} remarcado para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
+          actionUrl: '/minhas-reservas',
+          templatePayload: {
+            clientName,
+            serviceName: res.appointment.serviceName,
+            oldDate: formatDateBR(pickerMode.appointment.scheduledDate),
+            oldStartTime: pickerMode.appointment.startTime,
+            scheduledDate: formatDateBR(res.appointment.scheduledDate),
+            startTime: res.appointment.startTime,
+            endTime: res.appointment.endTime,
+            bookingCode: res.appointment.bookingCode,
+          },
           relatedEntityId: res.appointment.id,
         });
 
         setPickerMode(null);
+        toast.success(
+          `Reserva reagendada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}. Confirmação enviada via Gmail e Push.`,
+        );
         setFeedback({
           type: 'success',
           message: `Reserva reagendada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
-        });
-        setWhatsappModal({
-          result: wa,
-          bookingCode: res.appointment.bookingCode,
-          botReceipt,
         });
       } else {
         const res = await rebookMissedDeadlineQueue({
@@ -488,40 +464,34 @@ export function ClientAppointmentsView({
           ),
         ]);
 
-        const wa = whatsappService.buildMissedDeadlineRebook({
-          clientName,
-          serviceName: res.appointment.serviceName,
-          lostDate: pickerMode.appointment.scheduledDate,
-          lostPeriod:
-            pickerMode.appointment.period ??
-            derivePeriodFromTime(pickerMode.appointment.startTime),
-          lostStartTime: pickerMode.appointment.startTime,
-          lostBookingCode: pickerMode.appointment.bookingCode,
-          newDate: res.appointment.scheduledDate,
-          newPeriod: res.appointment.period ?? pickerSelectedSlot.period,
-          newStartTime: res.appointment.startTime,
-          newEndTime: res.appointment.endTime,
-          newBookingCode: res.appointment.bookingCode,
-          price: res.appointment.price,
-          studioPhone: settings.phoneWhatsapp,
-        });
-
-        const botReceipt = await enqueueWhatsappBotReply({
-          eventType: 'missed_deadline_queue',
-          referenceCode: res.appointment.bookingCode,
-          replyText: wa.message,
+        void triggerGmailPushBotEvent({
+          botFlow: 'booking_missed_deadline',
+          targetScope: 'both',
+          targetUserId: res.appointment.clientId ?? null,
+          pushCategory: 'reschedules',
+          title: 'Nova marcação confirmada pela fila',
+          body: `${res.appointment.serviceName} agendado para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
+          actionUrl: '/minhas-reservas',
+          templatePayload: {
+            clientName,
+            serviceName: res.appointment.serviceName,
+            oldDate: formatDateBR(pickerMode.appointment.scheduledDate),
+            oldStartTime: pickerMode.appointment.startTime,
+            scheduledDate: formatDateBR(res.appointment.scheduledDate),
+            startTime: res.appointment.startTime,
+            endTime: res.appointment.endTime,
+            bookingCode: res.appointment.bookingCode,
+          },
           relatedEntityId: res.appointment.id,
         });
 
         setPickerMode(null);
+        toast.success(
+          `Nova marcação pela fila confirmada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}. Confirmação enviada via Gmail e Push.`,
+        );
         setFeedback({
           type: 'success',
           message: `Nova marcação pela fila confirmada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
-        });
-        setWhatsappModal({
-          result: wa,
-          bookingCode: res.appointment.bookingCode,
-          botReceipt,
         });
       }
     } catch (err) {
@@ -559,36 +529,34 @@ export function ClientAppointmentsView({
         ),
       );
 
-      const wa = whatsappService.buildSuspendedRenewalRequest({
-        clientName,
-        serviceName: renewalModalApt.serviceName,
-        scheduledDate: renewalModalApt.scheduledDate,
-        startTime: renewalModalApt.startTime,
-        bookingCode: renewalModalApt.bookingCode,
-        justification: renewalJustification.trim(),
-        lateToleranceMinutes: settings.lateToleranceMinutes,
-        studioPhone: settings.phoneWhatsapp,
-      });
-
-      const botReceipt = await enqueueWhatsappBotReply({
-        eventType: 'renewal_requested',
-        referenceCode: renewalModalApt.bookingCode,
-        replyText: wa.message,
+      void triggerGmailPushBotEvent({
+        botFlow: 'renewal_requested',
+        targetScope: 'both',
+        targetUserId: renewalModalApt.clientId ?? null,
+        pushCategory: 'reschedules',
+        title: 'Solicitação de renovação por atraso',
+        body: `${clientName} solicitou renovação para ${renewalModalApt.serviceName} (${formatDateBR(renewalModalApt.scheduledDate)} às ${renewalModalApt.startTime}).`,
+        actionUrl: '/minhas-reservas',
+        templatePayload: {
+          clientName,
+          serviceName: renewalModalApt.serviceName,
+          scheduledDate: formatDateBR(renewalModalApt.scheduledDate),
+          startTime: renewalModalApt.startTime,
+          bookingCode: renewalModalApt.bookingCode,
+          justification: renewalJustification.trim(),
+        },
         relatedEntityId: renewalModalApt.id,
       });
 
-      const bookingCode = renewalModalApt.bookingCode;
       setRenewalModalApt(null);
       setRenewalJustification('');
+      toast.success(
+        'Solicitação de renovação enviada ao estúdio via Gmail e Push!',
+      );
       setFeedback({
         type: 'success',
         message:
-          'Solicitação de renovação enviada ao estúdio! Você também pode avisar diretamente pelo WhatsApp.',
-      });
-      setWhatsappModal({
-        result: wa,
-        bookingCode,
-        botReceipt,
+          'Solicitação de renovação enviada! O estúdio foi notificado via Gmail e Push.',
       });
     } catch (err) {
       setFeedback({
@@ -952,9 +920,9 @@ export function ClientAppointmentsView({
                           </p>
                         ) : item.renewalRequest?.status === 'pending' ? (
                           <p className="mt-1 text-[11px] text-amber-100/90">
-                            Solicitação de renovação enviada — aguardando retorno do
-                            estúdio. Você também pode avisar no WhatsApp ou realizar um
-                            novo agendamento se preferir.
+                            Solicitação de renovação enviada — você receberá o retorno
+                            do estúdio automaticamente via Gmail e Push, ou pode
+                            realizar um novo agendamento se preferir.
                           </p>
                         ) : (
                           <p className="mt-1 text-[11px] text-amber-100/90">
@@ -980,42 +948,14 @@ export function ClientAppointmentsView({
                             <span>Fazer Novo Agendamento</span>
                           </button>
                         ) : item.renewalRequest?.status === 'pending' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const wa =
-                                  whatsappService.buildSuspendedRenewalRequest({
-                                    clientName,
-                                    serviceName: item.serviceName,
-                                    scheduledDate: item.scheduledDate,
-                                    startTime: item.startTime,
-                                    bookingCode: item.bookingCode,
-                                    justification:
-                                      item.renewalRequest?.justification,
-                                    lateToleranceMinutes:
-                                      settings.lateToleranceMinutes,
-                                    studioPhone: settings.phoneWhatsapp,
-                                  });
-                                setWhatsappModal({
-                                  result: wa,
-                                  bookingCode: item.bookingCode,
-                                });
-                              }}
-                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                            >
-                              <MessageCircle size={14} aria-hidden="true" />
-                              <span>Avisar no WhatsApp</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={onNewBooking}
-                              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
-                            >
-                              <CalendarPlus size={14} aria-hidden="true" />
-                              <span>Fazer Novo Agendamento</span>
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={onNewBooking}
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                          >
+                            <CalendarPlus size={14} aria-hidden="true" />
+                            <span>Fazer Novo Agendamento</span>
+                          </button>
                         ) : (
                           <>
                             <button
@@ -1470,17 +1410,6 @@ export function ClientAppointmentsView({
             </footer>
           </div>
         </div>
-      )}
-
-      {/* Modal de Confirmação com Botão WhatsApp Business (Fluxos 2, 3, 4 e Renovação) */}
-      {whatsappModal && (
-        <WhatsappConfirmationModal
-          result={whatsappModal.result}
-          bookingCode={whatsappModal.bookingCode}
-          botReceipt={whatsappModal.botReceipt}
-          instagramTarget="studio"
-          onClose={() => setWhatsappModal(null)}
-        />
       )}
 
       {/* Modal de Avaliação Pós-Atendimento (1 a 5 estrelas + depoimento opcional) */}

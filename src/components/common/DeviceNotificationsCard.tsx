@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -14,6 +15,9 @@ import {
 } from 'lucide-react';
 import { usePushNotifications } from '../../hooks/usePushNotifications';
 import { isCategoryOptionEnabled } from '../../utils/pushNotifications';
+import { saveIosChannelPreference } from '../../utils/iosPwaDetection';
+import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
+import { toast } from '../../utils/toastBus';
 
 interface DeviceNotificationsCardProps {
   readonly userId: string;
@@ -85,9 +89,11 @@ export function DeviceNotificationsCard({
     isStaff,
     adminSessionToken,
   });
+  const [iosGuideOpen, setIosGuideOpen] = useState(false);
 
   const isMobileDevice =
     push.deviceType.startsWith('android') || push.deviceType.startsWith('ios');
+  const isIosStandalone = push.deviceType === 'ios_pwa';
 
   const statusText = push.loading
     ? 'Verificando...'
@@ -191,6 +197,15 @@ export function DeviceNotificationsCard({
             <li>Escolha Adicionar à Tela de Início e confirme em Adicionar.</li>
             <li>Abra o ícone Mariane Quintiliano na sua tela inicial e ative os alertas aqui.</li>
           </ol>
+          <button
+            type="button"
+            data-testid="open-ios-visual-guide-btn"
+            onClick={() => setIosGuideOpen(true)}
+            className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+          >
+            <Smartphone size={14} aria-hidden="true" />
+            <span>Ver Guia Ilustrado (3 Passos)</span>
+          </button>
         </div>
       ) : push.permission === 'denied' ? (
         <div
@@ -230,7 +245,9 @@ export function DeviceNotificationsCard({
             <span>
               {push.busy
                 ? 'Ativando neste dispositivo...'
-                : 'Ativar notificações neste dispositivo'}
+                : isIosStandalone
+                  ? 'Ativar Push Inteligente neste iPhone'
+                  : 'Ativar notificações neste dispositivo'}
             </span>
           </button>
 
@@ -432,6 +449,17 @@ export function DeviceNotificationsCard({
           </div>
         </div>
       )}
+      <IosPwaChoiceModal
+        open={iosGuideOpen}
+        initialStep="guide"
+        onClose={() => setIosGuideOpen(false)}
+        onChooseChannel={async (channel) => {
+          await saveIosChannelPreference(channel, userId);
+          if (channel === 'gmail') {
+            toast.success('Preferência salva: avisos automáticos pelo Gmail.');
+          }
+        }}
+      />
     </section>
   );
 }

@@ -3,7 +3,7 @@ import { translateSupabaseError } from '../lib/safeSupabaseCall';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { validateDirectMessageContent } from '../utils/messaging';
-import { dispatchPushNotification } from './pushService';
+import { triggerGmailPushBotEvent } from './gmailPushBotService';
 
 export interface SelectableClientItem {
   readonly id: string;
@@ -851,21 +851,24 @@ export async function sendDirectMessage(
           : null;
 
     if (recipientUserId) {
-      void dispatchPushNotification(
-        {
-          event_type: 'direct_message_received',
-          category: 'messages',
-          recipient_role: recipientRole,
-          recipient_user_id: recipientUserId,
-          title: String(pushPayload.title ?? 'Nova mensagem'),
-          body: String(pushPayload.body ?? check.normalized.slice(0, 140)),
-          url: String(
-            pushPayload.url ??
-              `/mensagens?conversa=${String(payload.conversation_id ?? '')}`,
-          ),
+      void triggerGmailPushBotEvent({
+        botFlow: 'direct_message',
+        targetScope: recipientRole === 'admin' ? 'admin_only' : 'client_user',
+        targetUserId: recipientRole === 'admin' ? null : recipientUserId,
+        pushCategory: 'messages',
+        title: String(pushPayload.title ?? 'Nova mensagem no portal'),
+        body: String(pushPayload.body ?? check.normalized.slice(0, 140)),
+        actionUrl: String(
+          pushPayload.url ??
+            `/mensagens?conversa=${String(payload.conversation_id ?? '')}`,
+        ),
+        templatePayload: {
+          senderName: recipientRole === 'admin' ? 'Cliente do estúdio' : 'Estúdio Mariane Quintiliano',
+          preview: check.normalized.slice(0, 240),
         },
+        relatedEntityId: String(payload.message_id ?? payload.conversation_id ?? ''),
         sessionToken,
-      ).catch(() => undefined);
+      });
     }
 
     emitDirectMessagesUpdated();
@@ -913,20 +916,23 @@ export async function sendDirectMessage(
       );
     }
 
-    void dispatchPushNotification(
-      {
-        event_type: 'direct_message_received',
-        category: 'messages',
-        recipient_role: 'client',
-        recipient_user_id: input.targetClientId,
-        title: 'Nova mensagem do estúdio',
-        body: check.normalized.slice(0, 140),
-        url: body.conversationId
-          ? `/mensagens?conversa=${body.conversationId}`
-          : '/mensagens',
+    void triggerGmailPushBotEvent({
+      botFlow: 'direct_message',
+      targetScope: 'client_user',
+      targetUserId: input.targetClientId,
+      pushCategory: 'messages',
+      title: 'Nova mensagem do estúdio',
+      body: check.normalized.slice(0, 140),
+      actionUrl: body.conversationId
+        ? `/mensagens?conversa=${body.conversationId}`
+        : '/mensagens',
+      templatePayload: {
+        senderName: 'Estúdio Mariane Quintiliano',
+        preview: check.normalized.slice(0, 240),
       },
+      relatedEntityId: body.messageId ?? body.id ?? null,
       sessionToken,
-    ).catch(() => undefined);
+    });
 
     emitDirectMessagesUpdated();
 

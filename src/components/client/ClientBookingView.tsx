@@ -4,11 +4,14 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BellRing,
   CalendarDays,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Mail,
   Moon,
   ShieldCheck,
   Sparkles,
@@ -43,15 +46,8 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
-import {
-  enqueueWhatsappBotReply,
-  type EnqueueBotReplyResult,
-} from '../../services/whatsappBotService';
-import {
-  whatsappService,
-  type WhatsappMessageResult,
-} from '../../services/whatsappService';
-import { WhatsappConfirmationCard } from './WhatsappConfirmationModal';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
+import { toast } from '../../utils/toastBus';
 
 interface ClientBookingViewProps {
   readonly clientName?: string;
@@ -119,11 +115,6 @@ export function ClientBookingView({
   useAutoDismiss(errorMessage, () => setErrorMessage(null), 6000);
   const [confirmedAppointment, setConfirmedAppointment] =
     useState<AppointmentRecord | null>(null);
-  const [whatsappResult, setWhatsappResult] =
-    useState<WhatsappMessageResult | null>(null);
-  const [botReceipt, setBotReceipt] = useState<EnqueueBotReplyResult | null>(
-    null,
-  );
 
   useEffect(() => {
     let active = true;
@@ -273,35 +264,36 @@ export function ClientBookingView({
         notes: notes.trim(),
       });
 
-      const wa = whatsappService.buildNewBooking({
-        clientName,
-        serviceName: created.serviceName,
-        scheduledDate: created.scheduledDate,
-        period: created.period ?? selectedSlot.period,
-        startTime: created.startTime,
-        endTime: created.endTime,
-        price: created.price,
-        bookingCode: created.bookingCode,
-        notes: created.notes,
-        studioPhone: settings.phoneWhatsapp,
-      });
-
-      const enqueued = await enqueueWhatsappBotReply({
-        eventType: created.replacedSuspended
-          ? 'replacing_suspended'
-          : 'new_booking',
-        referenceCode: created.bookingCode,
-        replyText: wa.message,
+      void triggerGmailPushBotEvent({
+        botFlow: 'booking_confirmed',
+        targetScope: 'both',
+        targetUserId: created.clientId ?? null,
+        pushCategory: 'new_booking',
+        title: 'Agendamento confirmado · Mariane Quintiliano',
+        body: `${created.serviceName} em ${formatDateBR(created.scheduledDate)} às ${created.startTime} (${created.bookingCode ?? 'confirmado'}).`,
+        actionUrl: '/minhas-reservas',
+        templatePayload: {
+          clientName,
+          serviceName: created.serviceName,
+          scheduledDate: formatDateBR(created.scheduledDate),
+          startTime: created.startTime,
+          endTime: created.endTime,
+          periodLabel: SERVICE_PERIOD_LABELS[created.period ?? selectedSlot.period],
+          priceFormatted: formatPriceBRL(created.price),
+          bookingCode: created.bookingCode,
+          notes: created.notes,
+        },
         relatedEntityId: created.id,
       });
 
       setConfirmedAppointment(created);
-      setWhatsappResult(wa);
-      setBotReceipt(enqueued);
       setNotes('');
       setAcceptedRules(false);
       onClearBookingIntent();
       onBookingConfirmed();
+      toast.success(
+        'Agendamento confirmado! Comprovante enviado via Gmail e Push.',
+      );
     } catch (err) {
       const isConflict =
         err instanceof SchedulingApiError &&
@@ -324,8 +316,6 @@ export function ClientBookingView({
 
   const resetWizard = () => {
     setConfirmedAppointment(null);
-    setWhatsappResult(null);
-    setBotReceipt(null);
     setSelectedSlot(null);
     setAcceptedRules(false);
     setErrorMessage(null);
@@ -338,24 +328,89 @@ export function ClientBookingView({
     return <Moon size={14} aria-hidden="true" />;
   };
 
-  // Tela de Conclusão — Fluxo 1 e 6 (Novo Agendamento / Substituindo Suspenso + Robô WhatsApp Business)
-  if (confirmedAppointment && whatsappResult) {
+  // Tela de Conclusão — Confirmação automática via Gmail + Web Push PWA
+  if (confirmedAppointment) {
     return (
       <div
         data-testid="client-booking-confirmed"
         className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-4 lg:p-6"
       >
-        <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden">
-          <WhatsappConfirmationCard
-            result={whatsappResult}
-            bookingCode={confirmedAppointment.bookingCode}
-            botReceipt={botReceipt}
-            instagramTarget="studio"
-            primaryActionLabel="Ver minhas reservas"
-            onPrimaryAction={onOpenReservations}
-            secondaryActionLabel="Novo agendamento"
-            onSecondaryAction={resetWizard}
-          />
+        <div className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-mq-gold/55 bg-mq-charcoal p-5 shadow-2xl">
+          <div className="flex items-start gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-400/45 bg-emerald-950/35 text-emerald-300">
+              <CheckCircle2 size={22} aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-mq-gold">
+                Reserva Confirmada
+              </p>
+              <h2 className="mt-0.5 font-display text-lg font-semibold text-mq-white sm:text-xl">
+                {confirmedAppointment.serviceName}
+              </h2>
+              {confirmedAppointment.bookingCode && (
+                <p className="mt-0.5 font-mono text-xs text-mq-gold tabular-nums">
+                  Código: {confirmedAppointment.bookingCode}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-mq-border bg-mq-black p-3.5 text-xs">
+            <div>
+              <span className="text-[10px] text-mq-muted">Data</span>
+              <p className="mt-0.5 font-mono font-semibold text-mq-white tabular-nums">
+                {formatDateBR(confirmedAppointment.scheduledDate)}
+              </p>
+            </div>
+            <div>
+              <span className="text-[10px] text-mq-muted">Horário</span>
+              <p className="mt-0.5 font-mono font-semibold text-mq-gold tabular-nums">
+                {confirmedAppointment.startTime}–{confirmedAppointment.endTime}
+              </p>
+            </div>
+            <div>
+              <span className="text-[10px] text-mq-muted">Valor</span>
+              <p className="mt-0.5 font-mono font-bold text-mq-gold tabular-nums">
+                {formatPriceBRL(confirmedAppointment.price)}
+              </p>
+            </div>
+            <div>
+              <span className="text-[10px] text-mq-muted">Duração</span>
+              <p className="mt-0.5 font-mono text-mq-white tabular-nums">
+                {formatDuration(confirmedAppointment.durationMinutes)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2.5 rounded-xl border border-mq-gold/35 bg-mq-black/70 px-3.5 py-2.5 text-xs leading-relaxed text-mq-white/90">
+            <div className="mt-0.5 flex shrink-0 items-center gap-1 text-mq-gold">
+              <Mail size={14} aria-hidden="true" />
+              <BellRing size={14} aria-hidden="true" />
+            </div>
+            <p>
+              Confirmação disparada automaticamente via{' '}
+              <strong className="text-mq-gold">Gmail</strong> e{' '}
+              <strong className="text-mq-gold">Push Inteligente</strong> para você e para o estúdio.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={onOpenReservations}
+              data-testid="booking-confirmed-open-reservations"
+              className="flex h-10 items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+            >
+              Ver minhas reservas
+            </button>
+            <button
+              type="button"
+              onClick={resetWizard}
+              className="flex h-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+            >
+              Novo agendamento
+            </button>
+          </div>
         </div>
       </div>
     );

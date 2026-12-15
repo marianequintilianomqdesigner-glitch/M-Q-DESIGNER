@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   CalendarClock,
   CheckCheck,
   Clock,
-  ExternalLink,
-  Instagram,
   Mail,
   MailOpen,
-  MessageCircle,
   ReceiptText,
   RefreshCw,
   Sparkles,
@@ -19,7 +17,6 @@ import {
   subscribeClientMessagesUpdated,
   type ClientPortalMessageRecord,
 } from '../../services/clientMessagesService';
-import { getLiveWhatsappConfig } from '../../services/whatsappService';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
   formatPaymentMethodLabel,
@@ -27,14 +24,7 @@ import {
 } from '../../utils/crmFinance';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../../utils/scheduling';
-import {
-  buildWhatsappUrl,
-  resolveInstagramDirectHref,
-  resolveStudioWhatsappPhone,
-  STUDIO_OFFICIAL_INSTAGRAM_HANDLE,
-  STUDIO_OFFICIAL_INSTAGRAM_PROFILE_URL,
-  STUDIO_OFFICIAL_WHATSAPP_DISPLAY,
-} from '../../utils/whatsapp';
+import { STUDIO_OFFICIAL_WHATSAPP_DISPLAY } from '../../utils/whatsapp';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 
 interface ClientMessagesReceiptsViewProps {
@@ -133,19 +123,6 @@ export function ClientMessagesReceiptsView({
     }
     return messages;
   }, [messages, filter]);
-
-  const studioPhone = resolveStudioWhatsappPhone(
-    getLiveWhatsappConfig().studioPhone,
-  );
-  const studioWhatsappHref = useMemo(
-    () =>
-      buildWhatsappUrl(
-        studioPhone,
-        `Olá, Mariane! Sou ${clientName} e gostaria de falar com o estúdio pelo WhatsApp.`,
-      ) ?? 'https://wa.me/5569993626777',
-    [studioPhone, clientName],
-  );
-  const studioInstagramDmHref = resolveInstagramDirectHref(undefined, 'studio');
 
   const handleMarkRead = async (item: ClientPortalMessageRecord) => {
     if (item.isRead) return;
@@ -290,41 +267,10 @@ export function ClientMessagesReceiptsView({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={studioWhatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="client-studio-whatsapp-direct"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/35 px-3 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500 hover:text-mq-black whitespace-nowrap"
-            >
-              <MessageCircle size={13} aria-hidden="true" />
-              <span>WhatsApp {STUDIO_OFFICIAL_WHATSAPP_DISPLAY}</span>
-              <ExternalLink size={11} aria-hidden="true" />
-            </a>
-
-            <a
-              href={studioInstagramDmHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="client-studio-instagram-direct"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-            >
-              <Instagram size={13} aria-hidden="true" />
-              <span>Direct @{STUDIO_OFFICIAL_INSTAGRAM_HANDLE}</span>
-              <ExternalLink size={11} aria-hidden="true" />
-            </a>
-
-            <a
-              href={STUDIO_OFFICIAL_INSTAGRAM_PROFILE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Abrir perfil oficial do Instagram"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-medium text-mq-muted transition-colors hover:border-mq-gold/55 hover:text-mq-gold whitespace-nowrap"
-            >
-              <span>Perfil</span>
-              <ExternalLink size={11} aria-hidden="true" />
-            </a>
+          <div className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-mq-gold/40 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold">
+            <Mail size={12} aria-hidden="true" />
+            <BellRing size={12} aria-hidden="true" />
+            <span>Sincronizado via Gmail + Push</span>
           </div>
         </div>
       </header>

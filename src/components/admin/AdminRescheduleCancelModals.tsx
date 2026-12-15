@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Ban,
+  BellRing,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   ExternalLink,
   Instagram,
   Loader2,
+  Mail,
   MessageCircle,
   Moon,
   Sun,
@@ -22,10 +24,12 @@ import {
   type AdminCancelResult,
   type AdminRescheduleResult,
 } from '../../services/appointmentsService';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import {
   resolveInstagramDirectHref,
   whatsappService,
 } from '../../services/whatsappService';
+import { toast } from '../../utils/toastBus';
 import {
   formatPriceBRL,
   SERVICE_PERIOD_LABELS,
@@ -234,6 +238,33 @@ export function AdminRescheduleModal({
           ? 'instagram'
           : 'whatsapp',
       );
+      if (!appointment.isPreRegistered && appointment.clientId) {
+        void triggerGmailPushBotEvent({
+          botFlow: 'booking_rescheduled',
+          targetScope: 'client_user',
+          targetUserId: appointment.clientId,
+          pushCategory: 'reschedules',
+          title: 'Seu horário foi reagendado pelo estúdio',
+          body: `${result.serviceName}: novo horário em ${formatDateBR(result.newDate)} às ${result.newStartTime}–${result.newEndTime}.`,
+          actionUrl: '/minhas-reservas',
+          templatePayload: {
+            clientName: result.clientName,
+            serviceName: result.serviceName,
+            oldDate: formatDateBR(result.oldDate),
+            oldStartTime: result.oldStartTime,
+            scheduledDate: formatDateBR(result.newDate),
+            startTime: result.newStartTime,
+            endTime: result.newEndTime,
+            bookingCode: result.newBookingCode,
+            reason: reason.trim() || null,
+          },
+          relatedEntityId: appointment.id,
+          sessionToken,
+        });
+        toast.success(
+          'Reagendamento salvo! Cliente notificada automaticamente via Gmail e Push.',
+        );
+      }
       onRescheduled(result);
     } catch (err) {
       setSubmitError(
@@ -494,7 +525,7 @@ export function AdminRescheduleModal({
             </footer>
           </>
         ) : (
-          /* Etapa B: Envio Imediato em Canal Duplo (WhatsApp + Instagram) */
+          /* Etapa B: Cliente cadastrada -> Gmail + Push automático | Pré-cadastrada -> WhatsApp/Instagram com link */
           <>
             <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 px-4 py-3.5 sm:px-5">
               <div
@@ -526,86 +557,103 @@ export function AdminRescheduleModal({
                 </div>
               </div>
 
-              {/* Seletor de Canal (destacando o canal original da cliente) */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-mq-muted">
-                    Escolha o canal para enviar o aviso:
-                  </span>
-                  <span className="font-semibold text-mq-gold">
-                    Canal original:{' '}
-                    {completed.contactChannel === 'instagram'
-                      ? 'Instagram'
-                      : 'WhatsApp'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-black p-1">
-                  <button
-                    type="button"
-                    data-testid="reschedule-channel-whatsapp"
-                    onClick={() => setActiveChannel('whatsapp')}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      activeChannel === 'whatsapp'
-                        ? 'bg-emerald-500 text-mq-black'
-                        : 'text-mq-muted hover:text-mq-white'
-                    }`}
-                  >
-                    <MessageCircle size={14} aria-hidden="true" />
-                    <span>WhatsApp</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="reschedule-channel-instagram"
-                    onClick={() => setActiveChannel('instagram')}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      activeChannel === 'instagram'
-                        ? 'bg-mq-gold text-mq-black'
-                        : 'text-mq-muted hover:text-mq-white'
-                    }`}
-                  >
-                    <Instagram size={14} aria-hidden="true" />
-                    <span>Instagram Direct</span>
-                  </button>
-                </div>
-              </div>
-
-              {activeChannel === 'instagram' && (
-                <p className="rounded-lg border border-mq-gold/35 bg-mq-gold/10 px-3 py-2 text-[11px] text-mq-white">
-                  {copied
-                    ? 'Mensagem copiada automaticamente! Abra o Direct do Instagram, selecione a cliente e cole na conversa.'
-                    : 'Toque no botão abaixo para copiar a mensagem e abrir o Direct do Instagram.'}
-                </p>
-              )}
-
-              {currentPrepared && (
-                <div className="rounded-lg border border-mq-border bg-mq-black p-3">
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-mq-gold">
-                      Prévia da mensagem pronta
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void copyMessageToClipboard(currentPrepared.message);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-mq-muted hover:text-mq-gold"
-                    >
-                      {copied ? (
-                        <>
-                          <Check size={12} className="text-emerald-300" />
-                          <span className="text-emerald-300">Copiado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={12} />
-                          <span>Copiar texto</span>
-                        </>
-                      )}
-                    </button>
+              {appointment.isPreRegistered ? (
+                <>
+                  {/* Seletor de Canal (exclusivo para Cliente em Pré-Cadastro) */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-mq-muted">
+                        Pré-cadastro · Escolha o canal para enviar o novo convite:
+                      </span>
+                      <span className="font-semibold text-mq-gold">
+                        Canal original:{' '}
+                        {completed.contactChannel === 'instagram'
+                          ? 'Instagram'
+                          : 'WhatsApp'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-black p-1">
+                      <button
+                        type="button"
+                        data-testid="reschedule-channel-whatsapp"
+                        onClick={() => setActiveChannel('whatsapp')}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
+                          activeChannel === 'whatsapp'
+                            ? 'bg-emerald-500 text-mq-black'
+                            : 'text-mq-muted hover:text-mq-white'
+                        }`}
+                      >
+                        <MessageCircle size={14} aria-hidden="true" />
+                        <span>WhatsApp</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="reschedule-channel-instagram"
+                        onClick={() => setActiveChannel('instagram')}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
+                          activeChannel === 'instagram'
+                            ? 'bg-mq-gold text-mq-black'
+                            : 'text-mq-muted hover:text-mq-white'
+                        }`}
+                      >
+                        <Instagram size={14} aria-hidden="true" />
+                        <span>Instagram Direct</span>
+                      </button>
+                    </div>
                   </div>
-                  <pre className="mq-scroll-isolated max-h-36 whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
-                    {currentPrepared.message}
-                  </pre>
+
+                  {activeChannel === 'instagram' && (
+                    <p className="rounded-lg border border-mq-gold/35 bg-mq-gold/10 px-3 py-2 text-[11px] text-mq-white">
+                      {copied
+                        ? 'Mensagem copiada automaticamente! Abra o Direct do Instagram, selecione a cliente e cole na conversa.'
+                        : 'Toque no botão abaixo para copiar a mensagem e abrir o Direct do Instagram.'}
+                    </p>
+                  )}
+
+                  {currentPrepared && (
+                    <div className="rounded-lg border border-mq-border bg-mq-black p-3">
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-mq-gold">
+                          Prévia da mensagem pronta
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void copyMessageToClipboard(currentPrepared.message);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-mq-muted hover:text-mq-gold"
+                        >
+                          {copied ? (
+                            <>
+                              <Check size={12} className="text-emerald-300" />
+                              <span className="text-emerald-300">Copiado</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} />
+                              <span>Copiar texto</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <pre className="mq-scroll-isolated max-h-36 whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-mq-white/90">
+                        {currentPrepared.message}
+                      </pre>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-start gap-2.5 rounded-xl border border-mq-gold/35 bg-mq-black p-3.5 text-xs leading-relaxed text-mq-white/90">
+                  <div className="mt-0.5 flex shrink-0 items-center gap-1 text-mq-gold">
+                    <Mail size={15} aria-hidden="true" />
+                    <BellRing size={15} aria-hidden="true" />
+                  </div>
+                  <p>
+                    Cliente cadastrada: o aviso de reagendamento foi disparado
+                    automaticamente via <strong className="text-mq-gold">Gmail</strong>{' '}
+                    e <strong className="text-mq-gold">Push Inteligente</strong> no
+                    dispositivo dela.
+                  </p>
                 </div>
               )}
             </div>
@@ -614,52 +662,57 @@ export function AdminRescheduleModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex h-10 items-center rounded-lg border border-mq-border px-4 text-xs font-medium text-mq-muted hover:text-mq-white"
+                className={`inline-flex h-10 items-center rounded-lg px-5 text-xs font-semibold ${
+                  appointment.isPreRegistered
+                    ? 'border border-mq-border text-mq-muted hover:text-mq-white'
+                    : 'bg-mq-gold text-mq-black transition-opacity hover:opacity-90'
+                }`}
               >
                 Concluir
               </button>
 
-              {activeChannel === 'whatsapp' ? (
-                waPrepared?.url ? (
+              {appointment.isPreRegistered &&
+                (activeChannel === 'whatsapp' ? (
+                  waPrepared?.url ? (
+                    <a
+                      href={waPrepared.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="reschedule-send-whatsapp-link"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+                    >
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>Enviar no WhatsApp</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (waPrepared) void copyMessageToClipboard(waPrepared.message);
+                      }}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black"
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                      <span>Copiar mensagem (sem telefone)</span>
+                    </button>
+                  )
+                ) : (
                   <a
-                    href={waPrepared.url}
+                    href={resolveInstagramDirectHref()}
                     target="_blank"
                     rel="noopener noreferrer"
-                    data-testid="reschedule-send-whatsapp-link"
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+                    data-testid="reschedule-send-instagram-link"
+                    onClick={() => {
+                      if (igPrepared) void copyMessageToClipboard(igPrepared.message);
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
                   >
-                    <MessageCircle size={14} aria-hidden="true" />
-                    <span>Enviar no WhatsApp</span>
+                    <Instagram size={14} aria-hidden="true" />
+                    <span>Abrir Direct do Instagram</span>
                     <ExternalLink size={12} aria-hidden="true" />
                   </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (waPrepared) void copyMessageToClipboard(waPrepared.message);
-                    }}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black"
-                  >
-                    <Copy size={14} aria-hidden="true" />
-                    <span>Copiar mensagem (sem telefone)</span>
-                  </button>
-                )
-              ) : (
-                <a
-                  href={resolveInstagramDirectHref()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="reschedule-send-instagram-link"
-                  onClick={() => {
-                    if (igPrepared) void copyMessageToClipboard(igPrepared.message);
-                  }}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
-                >
-                  <Instagram size={14} aria-hidden="true" />
-                  <span>Abrir Direct do Instagram</span>
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-              )}
+                ))}
             </footer>
           </>
         )}
@@ -736,6 +789,33 @@ export function AdminCancelModal({
         reason: reason.trim() || undefined,
       });
       setCompleted(result);
+      if (!appointment.isPreRegistered && appointment.clientId) {
+        void triggerGmailPushBotEvent({
+          botFlow: 'booking_cancelled',
+          targetScope: 'client_user',
+          targetUserId: appointment.clientId,
+          pushCategory: 'cancellations',
+          title:
+            result.status === 'no_show'
+              ? 'Registro de ausência no atendimento'
+              : 'Agendamento cancelado pelo estúdio',
+          body: `${result.serviceName} (${formatDateBR(result.appointmentDate)} às ${result.startTime}) foi encerrado.`,
+          actionUrl: '/minhas-reservas',
+          templatePayload: {
+            clientName: result.clientName,
+            serviceName: result.serviceName,
+            scheduledDate: formatDateBR(result.appointmentDate),
+            startTime: result.startTime,
+            bookingCode: result.bookingCode,
+            reason: reason.trim() || null,
+          },
+          relatedEntityId: appointment.id,
+          sessionToken,
+        });
+        toast.success(
+          'Cancelamento registrado! Cliente notificada automaticamente via Gmail e Push.',
+        );
+      }
       onCancelled(result);
     } catch (err) {
       setError(
@@ -970,61 +1050,75 @@ export function AdminCancelModal({
                 </div>
               </div>
 
-              <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
-                <p className="text-[11px] font-semibold text-mq-gold">
-                  Avisar cliente (opcional):
-                </p>
-                {copiedNotice && (
-                  <p className="text-[11px] text-emerald-300">
-                    Mensagem copiada! Basta colar no Direct da cliente.
+              {appointment.isPreRegistered ? (
+                <div className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3">
+                  <p className="text-[11px] font-semibold text-mq-gold">
+                    Pré-cadastro · Avisar cliente (opcional):
                   </p>
-                )}
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {waNotice?.url ? (
+                  {copiedNotice && (
+                    <p className="text-[11px] text-emerald-300">
+                      Mensagem copiada! Basta colar no Direct da cliente.
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {waNotice?.url ? (
+                      <a
+                        href={waNotice.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="cancel-notify-whatsapp-link"
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500 hover:text-mq-black"
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>Avisar no WhatsApp</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-muted opacity-60"
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>Sem WhatsApp</span>
+                      </button>
+                    )}
+
                     <a
-                      href={waNotice.url}
+                      href={resolveInstagramDirectHref()}
                       target="_blank"
                       rel="noopener noreferrer"
-                      data-testid="cancel-notify-whatsapp-link"
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500 hover:text-mq-black"
+                      data-testid="cancel-notify-instagram-link"
+                      onClick={() => {
+                        if (igNotice) {
+                          void navigator.clipboard
+                            .writeText(igNotice.message)
+                            .then(() => {
+                              setCopiedNotice(true);
+                              window.setTimeout(() => setCopiedNotice(false), 2600);
+                            })
+                            .catch(() => undefined);
+                        }
+                      }}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
                     >
-                      <MessageCircle size={13} aria-hidden="true" />
-                      <span>Avisar no WhatsApp</span>
+                      <Instagram size={13} aria-hidden="true" />
+                      <span>Avisar no Instagram</span>
                     </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-muted opacity-60"
-                    >
-                      <MessageCircle size={13} aria-hidden="true" />
-                      <span>Sem WhatsApp</span>
-                    </button>
-                  )}
-
-                  <a
-                    href={resolveInstagramDirectHref()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="cancel-notify-instagram-link"
-                    onClick={() => {
-                      if (igNotice) {
-                        void navigator.clipboard
-                          .writeText(igNotice.message)
-                          .then(() => {
-                            setCopiedNotice(true);
-                            window.setTimeout(() => setCopiedNotice(false), 2600);
-                          })
-                          .catch(() => undefined);
-                      }
-                    }}
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-                  >
-                    <Instagram size={13} aria-hidden="true" />
-                    <span>Avisar no Instagram</span>
-                  </a>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="flex items-start gap-2.5 rounded-lg border border-mq-gold/35 bg-mq-black p-3 text-xs leading-relaxed text-mq-white/90">
+                  <div className="mt-0.5 flex shrink-0 items-center gap-1 text-mq-gold">
+                    <Mail size={14} aria-hidden="true" />
+                    <BellRing size={14} aria-hidden="true" />
+                  </div>
+                  <p>
+                    Cliente cadastrada: o aviso de cancelamento foi disparado
+                    automaticamente via <strong className="text-mq-gold">Gmail</strong>{' '}
+                    e <strong className="text-mq-gold">Push Inteligente</strong>.
+                  </p>
+                </div>
+              )}
             </div>
 
             <footer className="flex shrink-0 items-center justify-end border-t border-mq-border bg-mq-black px-4 py-3 sm:px-5">

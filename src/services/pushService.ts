@@ -15,16 +15,20 @@ export type PushNotificationCategory =
   | 'accounts'
   | 'verifications';
 
+export type PushTargetScope = 'admin_only' | 'client_user' | 'both';
+
 export interface DispatchPushParams {
   readonly event_type: string;
   readonly category: PushNotificationCategory;
-  readonly recipient_role: 'admin' | 'client';
+  readonly target_scope?: PushTargetScope;
+  readonly recipient_role?: 'admin' | 'client';
   readonly recipient_user_id?: string | null;
   readonly device_fingerprint?: string | null;
   readonly notification_event_id?: string | null;
   readonly title: string;
   readonly body: string;
   readonly url?: string;
+  readonly admin_url?: string;
 }
 
 export interface DispatchPushResponse {
@@ -33,6 +37,8 @@ export interface DispatchPushResponse {
   readonly sent?: number;
   readonly targeted?: number;
   readonly removed?: number;
+  readonly sentAdmin?: number;
+  readonly sentClient?: number;
   readonly message?: string;
   readonly error?: string;
 }
@@ -78,7 +84,47 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
 }
 
 /**
- * Dispara notificação Web Push VAPID real via `/api/push/dispatch`.
+ * Desvincula a inscrição Web Push do dispositivo atual da conta antes do logout
+ * ou troca de usuário, garantindo isolamento absoluto entre contas e perfis.
+ */
+export async function unlinkCurrentDevicePushSubscription(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+
+  try {
+    const swRegistration = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready.catch(() => null),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+    ]);
+
+    if (!swRegistration?.pushManager) {
+      return;
+    }
+
+    const existingSub = await swRegistration.pushManager.getSubscription();
+    if (!existingSub?.endpoint) {
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (client) {
+      await Promise.race([
+        client.rpc('remove_push_subscription', {
+          p_endpoint: existingSub.endpoint,
+        }),
+        new Promise((resolve) => window.setTimeout(resolve, 1200)),
+      ]);
+    }
+
+    await existingSub.unsubscribe().catch(() => undefined);
+  } catch {
+    // Nunca bloqueia o logout caso o navegador restrinja Service Worker
+  }
+}
+
+/**
+ * Dispara notificação Web Push VAPID isolada por conta e perfil via `/api/push/dispatch`.
  * Em modo preview local sem Supabase, retorna resultado simulado sem erro.
  */
 export async function dispatchPushNotification(
@@ -95,6 +141,10 @@ export async function dispatchPushNotification(
     };
   }
 
+  const resolvedScope: PushTargetScope =
+    params.target_scope ??
+    (params.recipient_role === 'admin' ? 'admin_only' : 'client_user');
+
   try {
     const headers = await buildAuthenticatedHeaders(sessionToken, true);
 
@@ -102,7 +152,10 @@ export async function dispatchPushNotification(
       method: 'POST',
       credentials: 'same-origin',
       headers,
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        ...params,
+        target_scope: resolvedScope,
+      }),
     });
 
     const data = (await response.json().catch(() => ({}))) as DispatchPushResponse;
@@ -112,6 +165,8 @@ export async function dispatchPushNotification(
       sent: data.sent ?? 0,
       targeted: data.targeted ?? 0,
       removed: data.removed ?? 0,
+      sentAdmin: data.sentAdmin ?? 0,
+      sentClient: data.sentClient ?? 0,
       message: data.message,
       error: data.error,
     };

@@ -45,11 +45,13 @@ import {
   type AdminServiceOption,
 } from '../../services/appointmentsService';
 import { softDeleteAppointment } from '../../services/archivesService';
+import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import {
   whatsappService,
   type WhatsappMessageResult,
 } from '../../services/whatsappService';
+import { toast } from '../../utils/toastBus';
 import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
 import {
   formatDuration,
@@ -549,28 +551,36 @@ export function AdminAppointmentsManager({
         adminNote: renewalNote,
       });
 
-      const waResult = whatsappService.buildAdminRenewalRescheduled({
-        clientPhone: rescheduleRenewalTarget.clientPhone ?? '',
-        clientName: rescheduleRenewalTarget.clientName ?? 'Cliente',
-        serviceName: rescheduleRenewalTarget.serviceName ?? 'Serviço',
-        newDate: renewalDate,
-        newStartTime: renewalTime,
-        bookingCode:
-          decisionRes.newBookingCode ?? rescheduleRenewalTarget.bookingCode,
-        adminNote: renewalNote.trim() || undefined,
-        lateToleranceMinutes: settings.lateToleranceMinutes,
+      void triggerGmailPushBotEvent({
+        botFlow: 'renewal_decided',
+        targetScope: 'client_user',
+        targetUserId: rescheduleRenewalTarget.clientId ?? null,
+        pushCategory: 'reschedules',
+        title: 'Renovação de agendamento aprovada',
+        body: `${rescheduleRenewalTarget.serviceName ?? 'Atendimento'} remarcado para ${formatDateBR(renewalDate)} às ${renewalTime}.`,
+        actionUrl: '/minhas-reservas',
+        templatePayload: {
+          clientName: rescheduleRenewalTarget.clientName ?? 'Cliente',
+          serviceName: rescheduleRenewalTarget.serviceName ?? 'Serviço',
+          scheduledDate: formatDateBR(renewalDate),
+          startTime: renewalTime,
+          bookingCode:
+            decisionRes.newBookingCode ?? rescheduleRenewalTarget.bookingCode,
+          decisionLabel: 'Renovação aprovada com novo horário',
+          adminNote: renewalNote.trim() || null,
+        },
+        relatedEntityId: rescheduleRenewalTarget.appointmentId ?? rescheduleRenewalTarget.id,
+        sessionToken,
       });
 
       setRescheduleRenewalTarget(null);
       setRenewalNote('');
-      setWhatsappModal({
-        result: waResult,
-        bookingCode:
-          decisionRes.newBookingCode ?? rescheduleRenewalTarget.bookingCode,
-      });
+      toast.success(
+        `Renovação aprovada! ${rescheduleRenewalTarget.clientName ?? 'Cliente'} notificada via Gmail e Push.`,
+      );
       setFeedback({
         type: 'success',
-        message: `Renovação aprovada com novo horário para ${rescheduleRenewalTarget.clientName ?? 'a cliente'}.`,
+        message: `Renovação aprovada com novo horário para ${rescheduleRenewalTarget.clientName ?? 'a cliente'} (notificação enviada via Gmail e Push).`,
       });
       await loadData();
     } catch (err) {
@@ -598,26 +608,34 @@ export function AdminAppointmentsManager({
         adminNote: 'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.',
       });
 
-      const waResult = whatsappService.buildAdminRenewalRequireNew({
-        clientPhone: reqItem.clientPhone ?? '',
-        clientName: reqItem.clientName ?? 'Cliente',
-        serviceName: reqItem.serviceName ?? 'Serviço',
-        scheduledDate: reqItem.scheduledDate ?? getLocalIsoDate(),
-        startTime: reqItem.startTime ?? '09:00',
-        bookingCode: reqItem.bookingCode,
-        adminNote:
-          'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.',
-        portalUrl:
-          typeof window !== 'undefined' ? window.location.origin : undefined,
+      void triggerGmailPushBotEvent({
+        botFlow: 'renewal_decided',
+        targetScope: 'client_user',
+        targetUserId: reqItem.clientId ?? null,
+        pushCategory: 'reschedules',
+        title: 'Retorno sobre sua solicitação de renovação',
+        body: `Sem encaixe imediato para ${reqItem.serviceName ?? 'seu atendimento'}. Escolha um novo horário disponível no app.`,
+        actionUrl: '/agendar',
+        templatePayload: {
+          clientName: reqItem.clientName ?? 'Cliente',
+          serviceName: reqItem.serviceName ?? 'Serviço',
+          scheduledDate: formatDateBR(reqItem.scheduledDate ?? getLocalIsoDate()),
+          startTime: reqItem.startTime ?? '09:00',
+          bookingCode: reqItem.bookingCode,
+          decisionLabel: 'Novo agendamento solicitado',
+          adminNote:
+            'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.',
+        },
+        relatedEntityId: reqItem.appointmentId ?? reqItem.id,
+        sessionToken,
       });
 
-      setWhatsappModal({
-        result: waResult,
-        bookingCode: reqItem.bookingCode,
-      });
+      toast.success(
+        'Solicitação atualizada! Cliente notificada via Gmail e Push para escolher novo horário.',
+      );
       setFeedback({
         type: 'success',
-        message: `Solicitação atualizada: cliente orientada a realizar novo agendamento.`,
+        message: `Solicitação atualizada: cliente orientada via Gmail e Push a realizar novo agendamento.`,
       });
       await loadData();
     } catch (err) {
@@ -845,43 +863,40 @@ export function AdminAppointmentsManager({
         });
 
         const selectedClient = clients.find((c) => c.id === form.clientId);
-        const waResult = whatsappService.buildAdminRegisteredBooking({
-          clientPhone: selectedClient?.phone ?? createdApt.clientPhone ?? '',
-          clientName: selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
-          serviceName: createdApt.serviceName,
-          scheduledDate: createdApt.scheduledDate,
-          period: createdApt.period,
-          startTime: createdApt.startTime,
-          endTime: createdApt.endTime,
-          price: createdApt.price,
-          bookingCode: createdApt.bookingCode,
-          lateToleranceMinutes: settings.lateToleranceMinutes,
-        });
-
-        setWhatsappModal({
-          result: waResult,
-          bookingCode: createdApt.bookingCode,
-          portalDelivery: form.clientId
-            ? {
-                clientId: form.clientId,
-                clientName:
-                  selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
-                kind: 'booking_confirmation',
-                title: `Agendamento Confirmado — ${createdApt.serviceName}`,
-                message: waResult.message,
-                serviceName: createdApt.serviceName,
-                scheduledDate: createdApt.scheduledDate,
-                startTime: createdApt.startTime,
-                bookingCode: createdApt.bookingCode,
-                appointmentId: createdApt.id,
-                totalServiceValue: createdApt.price,
-              }
-            : null,
-        });
+        if (form.clientId) {
+          void triggerGmailPushBotEvent({
+            botFlow: 'booking_confirmed',
+            targetScope: 'client_user',
+            targetUserId: form.clientId,
+            pushCategory: 'new_booking',
+            title: `Novo agendamento confirmado · ${createdApt.serviceName}`,
+            body: `${formatDateBR(createdApt.scheduledDate)} às ${createdApt.startTime}–${createdApt.endTime} (${formatPriceBRL(createdApt.price)}).`,
+            actionUrl: '/minhas-reservas',
+            templatePayload: {
+              clientName:
+                selectedClient?.fullName ?? createdApt.clientName ?? 'Cliente',
+              serviceName: createdApt.serviceName,
+              scheduledDate: formatDateBR(createdApt.scheduledDate),
+              startTime: createdApt.startTime,
+              endTime: createdApt.endTime,
+              periodLabel: createdApt.period
+                ? SERVICE_PERIOD_LABELS[createdApt.period]
+                : undefined,
+              priceFormatted: formatPriceBRL(createdApt.price),
+              bookingCode: createdApt.bookingCode,
+              notes: createdApt.notes,
+            },
+            relatedEntityId: createdApt.id,
+            sessionToken,
+          });
+        }
+        toast.success(
+          'Agendamento criado! Cliente cadastrada notificada automaticamente via Gmail e Push.',
+        );
         setFeedback({
           type: 'success',
           message:
-            'Novo agendamento criado na agenda com envio pronto no Portal da Cliente, WhatsApp ou Instagram.',
+            'Novo agendamento criado na agenda e confirmação disparada via Gmail e Push.',
         });
       }
 
@@ -3029,7 +3044,7 @@ export function AdminAppointmentsManager({
                 data-testid="confirm-renewal-reschedule-btn"
                 className="inline-flex min-h-[40px] items-center rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {renewalBusy ? 'Confirmando...' : 'Confirmar e abrir WhatsApp'}
+                {renewalBusy ? 'Confirmando...' : 'Confirmar e notificar (Gmail + Push)'}
               </button>
             </footer>
           </form>

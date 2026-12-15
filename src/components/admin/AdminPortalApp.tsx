@@ -30,6 +30,7 @@ import {
 } from '../../utils/archivesNotifications';
 import { isValidEmail, stripDigits } from '../../utils/validators';
 import { subscribeNotificationsRealtime } from '../../services/notificationsService';
+import { unlinkCurrentDevicePushSubscription } from '../../services/pushService';
 import { toast } from '../../utils/toastBus';
 import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
@@ -656,6 +657,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   const handleLogout = async () => {
     try {
+      await unlinkCurrentDevicePushSubscription();
       await fetch('/api/admin/session', {
         method: 'DELETE',
         credentials: 'same-origin',
