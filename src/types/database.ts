@@ -1096,6 +1096,76 @@ export interface Database {
           created_at?: string;
         }
       >;
+      bot_automation_settings: TableSchema<
+        {
+          id: string;
+          bot_enabled: boolean;
+          sender_name: string;
+          email_signature: string;
+          send_access_codes: boolean;
+          send_booking_confirmations: boolean;
+          send_booking_reminders: boolean;
+          reminder_hours_before: number;
+          send_late_suspension_alerts: boolean;
+          send_deadline_cancellation_alerts: boolean;
+          send_direct_message_alerts: boolean;
+          send_payment_receipt_alerts: boolean;
+          template_reminder_title: string;
+          template_reminder_body: string;
+          template_suspended_title: string;
+          template_suspended_body: string;
+          template_deadline_cancelled_title: string;
+          template_deadline_cancelled_body: string;
+          updated_at: string;
+          updated_by: string | null;
+        },
+        {
+          id?: string;
+          bot_enabled?: boolean;
+          sender_name?: string;
+          email_signature?: string;
+          send_access_codes?: boolean;
+          send_booking_confirmations?: boolean;
+          send_booking_reminders?: boolean;
+          reminder_hours_before?: number;
+          send_late_suspension_alerts?: boolean;
+          send_deadline_cancellation_alerts?: boolean;
+          send_direct_message_alerts?: boolean;
+          send_payment_receipt_alerts?: boolean;
+          template_reminder_title?: string;
+          template_reminder_body?: string;
+          template_suspended_title?: string;
+          template_suspended_body?: string;
+          template_deadline_cancelled_title?: string;
+          template_deadline_cancelled_body?: string;
+          updated_at?: string;
+          updated_by?: string | null;
+        }
+      >;
+      client_access_codes: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          purpose: 'first_login' | 'password_reset';
+          code_hash: string;
+          attempts: number;
+          max_attempts: number;
+          expires_at: string;
+          verified_at: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          purpose: 'first_login' | 'password_reset';
+          code_hash: string;
+          attempts?: number;
+          max_attempts?: number;
+          expires_at: string;
+          verified_at?: string | null;
+          created_at?: string;
+        }
+      >;
       legal_documents: TableSchema<
         {
           id: string;
@@ -1811,6 +1881,23 @@ export interface Database {
       admin_get_gmail_push_bot_status: {
         Args: Record<PropertyKey, never>;
         Returns: Json;
+      };
+      admin_get_bot_settings: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_update_bot_settings: {
+        Args: {
+          p_settings: Json;
+        };
+        Returns: Json;
+      };
+      enqueue_gmail_push_bot_appointment_status: {
+        Args: {
+          p_appointment_id: string;
+          p_flow: string;
+        };
+        Returns: string | null;
       };
     };
     Enums: Record<string, never>;
