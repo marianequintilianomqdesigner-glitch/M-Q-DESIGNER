@@ -1909,6 +1909,7 @@ export async function createAdminPreRegistrationToken(
     credentials: 'same-origin',
     headers,
     body: JSON.stringify({
+      preClientId: input.preRegisteredClientId,
       preRegisteredClientId: input.preRegisteredClientId,
       appointmentId: input.appointmentId ?? null,
     }),
@@ -1916,12 +1917,20 @@ export async function createAdminPreRegistrationToken(
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
+    success?: boolean;
+    link?: string;
+    url?: string;
     registrationLink?: string;
+    registrationUrl?: string;
+    message?: string;
     expiresAt?: string;
     error?: unknown;
   }>(response);
 
-  if (!response.ok || !data?.ok || !data.registrationLink) {
+  const resolvedLink =
+    data?.link ?? data?.registrationLink ?? data?.registrationUrl ?? data?.url ?? '';
+
+  if (!response.ok || (!data?.ok && !data?.success) || !resolvedLink) {
     throw new Error(
       extractApiErrorMessage(
         data,
@@ -1931,9 +1940,138 @@ export async function createAdminPreRegistrationToken(
   }
 
   return {
-    registrationLink: data.registrationLink,
+    registrationLink: resolvedLink,
     expiresAt: data.expiresAt ?? '',
   };
+}
+
+export interface AdminAppointmentReminderPayload {
+  readonly appointmentId: string;
+  readonly bookingCode: string | null;
+  readonly status: string;
+  readonly clientType: 'registered' | 'pre_registered';
+  readonly clientId: string | null;
+  readonly preClientId: string | null;
+  readonly contactChannel: 'whatsapp' | 'instagram' | null;
+  readonly clientName: string;
+  readonly clientEmail: string | null;
+  readonly clientPhone: string | null;
+  readonly serviceName: string;
+  readonly durationMinutes: number;
+  readonly appointmentDate: string;
+  readonly startTime: string;
+  readonly endTime: string;
+  readonly price: number;
+  readonly lateToleranceMinutes: number;
+}
+
+/**
+ * Busca os dados consolidados de um agendamento via RPC oficial
+ * `admin_get_appointment_reminder_payload` para envio imediato de lembrete
+ * (Gmail e Push para cliente cadastrada; WhatsApp/Instagram com link único
+ * para cliente pré-cadastrada).
+ */
+export async function fetchAdminAppointmentReminderPayload(
+  sessionToken: string | null,
+  appointment: AppointmentRecord,
+): Promise<AdminAppointmentReminderPayload> {
+  const fallback: AdminAppointmentReminderPayload = {
+    appointmentId: appointment.id,
+    bookingCode: appointment.bookingCode ?? null,
+    status: appointment.status,
+    clientType: appointment.isPreRegistered ? 'pre_registered' : 'registered',
+    clientId: appointment.clientId ?? null,
+    preClientId: appointment.preRegisteredClientId ?? null,
+    contactChannel: appointment.clientContactChannel ?? null,
+    clientName: appointment.clientName ?? 'Cliente',
+    clientEmail: null,
+    clientPhone: appointment.clientPhone ?? null,
+    serviceName: appointment.serviceName,
+    durationMinutes: appointment.durationMinutes,
+    appointmentDate: appointment.scheduledDate,
+    startTime: appointment.startTime,
+    endTime: appointment.endTime,
+    price: appointment.price,
+    lateToleranceMinutes: previewSettingsStore.lateToleranceMinutes ?? 15,
+  };
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken) || !client) {
+    return fallback;
+  }
+
+  try {
+    const { data, error } = await (client as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: { message?: string } | null }>;
+    }).rpc('admin_get_appointment_reminder_payload', {
+      p_appointment_id: appointment.id,
+    });
+
+    if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+      return fallback;
+    }
+
+    const row = data as Record<string, unknown>;
+    if (row.ok === false) {
+      return fallback;
+    }
+
+    return {
+      appointmentId: String(row.appointment_id ?? appointment.id),
+      bookingCode:
+        typeof row.booking_code === 'string'
+          ? row.booking_code
+          : fallback.bookingCode,
+      status: String(row.status ?? fallback.status),
+      clientType:
+        row.client_type === 'pre_registered' ? 'pre_registered' : 'registered',
+      clientId:
+        typeof row.client_id === 'string' ? row.client_id : fallback.clientId,
+      preClientId:
+        typeof row.pre_client_id === 'string'
+          ? row.pre_client_id
+          : fallback.preClientId,
+      contactChannel:
+        row.contact_channel === 'instagram'
+          ? 'instagram'
+          : row.contact_channel === 'whatsapp'
+            ? 'whatsapp'
+            : fallback.contactChannel,
+      clientName:
+        typeof row.client_name === 'string' && row.client_name.trim()
+          ? row.client_name.trim()
+          : fallback.clientName,
+      clientEmail:
+        typeof row.client_email === 'string' && row.client_email.trim()
+          ? row.client_email.trim()
+          : null,
+      clientPhone:
+        typeof row.client_phone === 'string' && row.client_phone.trim()
+          ? row.client_phone.trim()
+          : fallback.clientPhone,
+      serviceName:
+        typeof row.service_name === 'string' && row.service_name.trim()
+          ? row.service_name.trim()
+          : fallback.serviceName,
+      durationMinutes: Number(
+        row.duration_minutes ?? fallback.durationMinutes,
+      ),
+      appointmentDate: String(
+        row.appointment_date ?? fallback.appointmentDate,
+      ),
+      startTime: String(row.start_time ?? fallback.startTime).slice(0, 5),
+      endTime: String(row.end_time ?? fallback.endTime).slice(0, 5),
+      price: Number(row.price ?? fallback.price),
+      lateToleranceMinutes: Number(
+        row.late_tolerance_minutes ?? fallback.lateToleranceMinutes,
+      ),
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 /**

@@ -22,6 +22,7 @@ export type AppNavId =
   | 'servicos'
   | 'agendar'
   | 'reservas'
+  | 'pagamentos'
   | 'mensagens'
   | 'notificacoes'
   | 'arquivos'
@@ -61,11 +62,13 @@ export type NavIconKey =
   | 'archive'
   | 'users'
   | 'user'
-  | 'shield';
+  | 'shield'
+  | 'settings';
 
 export interface NavSlot {
   readonly id: AppNavId;
   readonly label: string;
+  readonly mobileLabel?: string;
   readonly path: string;
   readonly icon: NavIconKey;
   readonly showInMobileBottomBar?: boolean;

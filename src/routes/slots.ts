@@ -34,17 +34,18 @@ export const NAV_SLOTS: readonly NavSlot[] = [
   },
   {
     id: 'perfil',
-    label: 'Conta',
-    path: '#perfil',
-    icon: 'user',
+    label: 'Configurações',
+    mobileLabel: 'Config.',
+    path: '#configuracoes',
+    icon: 'settings',
     showInMobileBottomBar: true,
-    stageLabel: 'Conta',
-    summary: 'Dados cadastrais, perfil de acesso e privacidade LGPD.',
+    stageLabel: 'Configurações',
+    summary: 'Conta, alertas push, privacidade LGPD, arquivos e aplicativo.',
   },
 ] as const;
 
 /**
- * Navegação dedicada para Clientes (4 abas principais no Mobile + Sidebar Desktop completa).
+ * Navegação limpa e sem rolagem para Clientes (7 itens no Sidebar, 4 na barra inferior).
  */
 export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
   {
@@ -57,15 +58,6 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Próximo atendimento com contagem regressiva, atalhos e recibos.',
   },
   {
-    id: 'servicos',
-    label: 'Serviços',
-    path: '#servicos',
-    icon: 'sparkles',
-    showInMobileBottomBar: true,
-    stageLabel: 'Vitrine de Serviços',
-    summary: 'Explore serviços, valores, fotos e vídeos do estúdio.',
-  },
-  {
     id: 'agendar',
     label: 'Agendar',
     path: '#agendar',
@@ -76,12 +68,23 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
   },
   {
     id: 'reservas',
-    label: 'Reservas',
+    label: 'Meus Agendamentos',
+    mobileLabel: 'Reservas',
     path: '#reservas',
     icon: 'calendar-check',
     showInMobileBottomBar: true,
-    stageLabel: 'Minhas Reservas',
+    stageLabel: 'Meus Agendamentos',
     summary: 'Consulte seus agendamentos, horários, status e preços.',
+  },
+  {
+    id: 'pagamentos',
+    label: 'Meus Pagamentos',
+    mobileLabel: 'Pagamentos',
+    path: '#pagamentos',
+    icon: 'wallet',
+    showInMobileBottomBar: true,
+    stageLabel: 'Meus Pagamentos e Recibos',
+    summary: 'Recibos oficiais, comprovantes pagos e valores combinados.',
   },
   {
     id: 'mensagens',
@@ -90,7 +93,7 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     icon: 'message-square',
     showInMobileBottomBar: false,
     stageLabel: 'Mensagens',
-    summary: 'Converse direto com o estúdio e acesse agradecimentos e recibos oficiais.',
+    summary: 'Converse direto com o estúdio e acesse comunicados oficiais.',
   },
   {
     id: 'notificacoes',
@@ -102,32 +105,27 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Histórico completo de avisos, confirmações e recibos.',
   },
   {
-    id: 'arquivos',
-    label: 'Arquivos',
-    path: '#arquivos',
-    icon: 'archive',
-    showInMobileBottomBar: false,
-    stageLabel: 'Meus Arquivos',
-    summary: 'Histórico arquivado de atendimentos concluídos e cancelados.',
-  },
-  {
     id: 'perfil',
-    label: 'Conta',
-    path: '#perfil',
-    icon: 'user',
+    label: 'Configurações',
+    mobileLabel: 'Config.',
+    path: '#configuracoes',
+    icon: 'settings',
     showInMobileBottomBar: false,
-    stageLabel: 'Minha Conta',
-    summary: 'Identificação de Cliente, dados pessoais e termos LGPD.',
+    stageLabel: 'Configurações',
+    summary: 'Minha conta, alertas push, privacidade LGPD, arquivos e aplicativo PWA.',
   },
 ] as const;
 
 /**
- * Navegação dedicada para Administradoras e Proprietária (4 abas primárias no Mobile + Sidebar Desktop completa).
+ * Navegação executiva limpa e sem rolagem para Administradoras e Proprietária (9 itens exatos).
+ * Equipe, Arquivos, Relatórios, Horários e Regras, Robô Gmail e Push PWA e Alertas ficam
+ * unificados na Central de Configurações.
  */
 export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
   {
     id: 'admin-dashboard',
-    label: 'Painel',
+    label: 'Dashboard',
+    mobileLabel: 'Painel',
     path: '#admin-dashboard',
     icon: 'layout-dashboard',
     showInMobileBottomBar: true,
@@ -145,12 +143,23 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
   },
   {
     id: 'admin-crm',
-    label: 'CRM',
+    label: 'Clientes',
+    mobileLabel: 'Clientes',
     path: '#admin-crm',
     icon: 'contact',
     showInMobileBottomBar: true,
-    stageLabel: 'CRM de Clientes',
-    summary: 'Ficha individual, histórico, anotações privadas e contato rápido.',
+    stageLabel: 'Clientes e CRM',
+    summary: 'Ficha individual, histórico, anotações privadas e pré-cadastros.',
+  },
+  {
+    id: 'admin-servicos',
+    label: 'Vitrine e Serviços',
+    mobileLabel: 'Serviços',
+    path: '#admin-servicos',
+    icon: 'scissors',
+    showInMobileBottomBar: false,
+    stageLabel: 'Vitrine e Serviços',
+    summary: 'Edite serviços, preços, durações, fotos e vídeos da vitrine.',
   },
   {
     id: 'admin-caixa',
@@ -158,17 +167,8 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     path: '#admin-caixa',
     icon: 'wallet',
     showInMobileBottomBar: true,
-    stageLabel: 'Livro Caixa e Pagamentos',
-    summary: 'Escrituração de pagamentos, recibos, conciliação e livro caixa.',
-  },
-  {
-    id: 'admin-relatorios',
-    label: 'Relatórios',
-    path: '#admin-relatorios',
-    icon: 'bar-chart',
-    showInMobileBottomBar: false,
-    stageLabel: 'Relatórios e Exportação',
-    summary: 'Gráficos mensais, trimestrais e anuais com exportação CSV.',
+    stageLabel: 'Caixa e Financeiro',
+    summary: 'Escrituração de pagamentos, recibos, conciliação e extrato geral.',
   },
   {
     id: 'admin-estoque',
@@ -180,59 +180,13 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
   },
   {
-    id: 'admin-fidelizacao',
-    label: 'Fidelização',
-    path: '#admin-fidelizacao',
-    icon: 'award',
-    showInMobileBottomBar: false,
-    stageLabel: 'Fidelização e Promoções',
-    summary:
-      'Autorize cartão fidelidade, campanhas promocionais e segmentação exclusiva.',
-  },
-  {
-    id: 'admin-avaliacoes',
-    label: 'Avaliações',
-    path: '#admin-avaliacoes',
-    icon: 'star',
-    showInMobileBottomBar: false,
-    stageLabel: 'Avaliações Pós-Atendimento',
-    summary: 'Média de satisfação, depoimentos e controle de publicação.',
-  },
-  {
-    id: 'admin-metas',
-    label: 'Metas',
-    path: '#admin-metas',
-    icon: 'target',
-    showInMobileBottomBar: false,
-    stageLabel: 'Metas Mensais',
-    summary: 'Metas de faturamento e atendimentos com comparativo mensal.',
-  },
-  {
-    id: 'admin-servicos',
-    label: 'Serviços',
-    path: '#admin-servicos',
-    icon: 'scissors',
-    showInMobileBottomBar: false,
-    stageLabel: 'Serviços e Mídia',
-    summary: 'Edite serviços, preços, durações, fotos e vídeos da vitrine.',
-  },
-  {
-    id: 'admin-horarios',
-    label: 'Horários',
-    path: '#admin-horarios',
-    icon: 'sliders',
-    showInMobileBottomBar: false,
-    stageLabel: 'Horários do Estúdio',
-    summary: 'Configure turnos, intervalos e regras de cancelamento.',
-  },
-  {
     id: 'mensagens',
     label: 'Mensagens',
     path: '#mensagens',
     icon: 'message-square',
     showInMobileBottomBar: false,
     stageLabel: 'Central de Mensagens',
-    summary: 'Chat direto somente texto com clientes cadastradas e envio rápido para pré-cadastros.',
+    summary: 'Chat direto com clientes cadastradas e convites para pré-cadastros.',
   },
   {
     id: 'notificacoes',
@@ -244,38 +198,29 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Central completa de eventos da agenda, pagamentos e alertas.',
   },
   {
-    id: 'arquivos',
-    label: 'Arquivos',
-    path: '#arquivos',
-    icon: 'archive',
-    showInMobileBottomBar: false,
-    stageLabel: 'Arquivos do Sistema',
-    summary: 'Histórico permanente, exclusões e dossiês anonimizados LGPD.',
-  },
-  {
     id: 'perfil',
-    label: 'Conta',
-    path: '#perfil',
-    icon: 'shield',
+    label: 'Configurações',
+    mobileLabel: 'Config.',
+    path: '#configuracoes',
+    icon: 'settings',
     showInMobileBottomBar: false,
-    stageLabel: 'Conta Administrativa',
-    summary: 'Identificação de acesso administrativo, segurança e backup.',
+    stageLabel: 'Configurações',
+    summary: 'Conta, Robô Gmail e Push PWA, Equipe, Arquivos, Relatórios, Horários e Alertas.',
   },
 ] as const;
 
-export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
-  ...ADMIN_NAV_SLOTS.slice(0, 11),
-  {
-    id: 'admin-equipe',
-    label: 'Equipe',
-    path: '#admin-equipe',
-    icon: 'users',
-    showInMobileBottomBar: false,
-    stageLabel: 'Equipe e Convites',
-    summary: 'Emita e gerencie convites temporários de administradoras.',
-  },
-  ...ADMIN_NAV_SLOTS.slice(11),
-] as const;
+export const OWNER_NAV_SLOTS: readonly NavSlot[] = ADMIN_NAV_SLOTS;
+
+export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
+  servicos: 'Vitrine de Serviços',
+  arquivos: 'Arquivos',
+  'admin-equipe': 'Configurações · Equipe',
+  'admin-relatorios': 'Configurações · Relatórios',
+  'admin-horarios': 'Configurações · Horários e Regras',
+  'admin-fidelizacao': 'Fidelização e Promoções',
+  'admin-avaliacoes': 'Avaliações Pós-Atendimento',
+  'admin-metas': 'Metas Mensais',
+};
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
 
@@ -294,6 +239,9 @@ export function getDefaultSlotForRole(role: UserRole): AppNavId {
 
 export function resolveSlotByHash(hash: string): AppNavId {
   const normalized = hash.trim().toLowerCase();
+  if (normalized === '#conta' || normalized === '#perfil' || normalized === '#configuracoes') {
+    return 'perfil';
+  }
   const match = NAV_SLOTS.find((slot) => slot.path === normalized);
   return match ? match.id : DEFAULT_SLOT_ID;
 }
@@ -303,9 +251,27 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
   const slots = getSlotsForRole(role);
   const direct = slots.find((slot) => slot.path === normalized);
   if (direct) return direct.id;
-  if (normalized === '#conta') return 'perfil';
+  if (
+    normalized === '#conta' ||
+    normalized === '#perfil' ||
+    normalized === '#configuracoes'
+  ) {
+    return 'perfil';
+  }
+  if (normalized === '#pagamentos') {
+    return role === 'client' ? 'pagamentos' : 'admin-caixa';
+  }
+  if (normalized === '#servicos') {
+    return role === 'client' ? 'servicos' : 'admin-servicos';
+  }
   if (normalized === '#admin-notificacoes') return 'notificacoes';
-  if (normalized === '#admin-arquivos') return 'arquivos';
+  if (normalized === '#admin-arquivos' || normalized === '#arquivos') return 'arquivos';
+  if (normalized === '#admin-equipe' && (role === 'owner' || role === 'admin')) return 'admin-equipe';
+  if (normalized === '#admin-relatorios' && (role === 'owner' || role === 'admin')) return 'admin-relatorios';
+  if (normalized === '#admin-horarios' && (role === 'owner' || role === 'admin')) return 'admin-horarios';
+  if (normalized === '#admin-fidelizacao' && (role === 'owner' || role === 'admin')) return 'admin-fidelizacao';
+  if (normalized === '#admin-avaliacoes' && (role === 'owner' || role === 'admin')) return 'admin-avaliacoes';
+  if (normalized === '#admin-metas' && (role === 'owner' || role === 'admin')) return 'admin-metas';
   if (normalized === '#admin-mensagens' || normalized === '#mensagens') return 'mensagens';
   if (normalized === '#admin-moderacao') return 'admin-crm';
   return getDefaultSlotForRole(role);

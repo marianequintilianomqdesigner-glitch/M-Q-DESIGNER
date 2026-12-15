@@ -30,6 +30,7 @@ import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 interface ClientMessagesReceiptsViewProps {
   readonly clientId: string;
   readonly clientName: string;
+  readonly initialFilter?: MessagesFilter;
 }
 
 type MessagesFilter = 'all' | 'receipts' | 'unread';
@@ -52,7 +53,7 @@ function resolveKindBadge(kind: ClientPortalMessageRecord['kind']): {
   switch (kind) {
     case 'receipt_thank_you':
       return {
-        label: 'Agradecimento + Recibo',
+        label: 'Agradecimento e Recibo',
         className: 'border-mq-gold/55 bg-mq-gold/15 text-mq-gold',
       };
     case 'deferred_thank_you':
@@ -76,11 +77,12 @@ function resolveKindBadge(kind: ClientPortalMessageRecord['kind']): {
 export function ClientMessagesReceiptsView({
   clientId,
   clientName,
+  initialFilter = 'all',
 }: ClientMessagesReceiptsViewProps) {
   const [messages, setMessages] = useState<ClientPortalMessageRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [filter, setFilter] = useState<MessagesFilter>('all');
+  const [filter, setFilter] = useState<MessagesFilter>(initialFilter);
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
     readonly fallback: ReceiptFallbackInput;

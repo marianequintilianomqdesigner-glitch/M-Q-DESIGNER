@@ -1076,6 +1076,16 @@ async function handleAdminServices(
       const suspendedCount = Number(
         payload.suspended_count ?? payload.updated_count ?? payload.count ?? 0,
       );
+      if (suspendedCount > 0) {
+        try {
+          const { processGmailPushBotBatch } = await import(
+            '../bot/gmail-push-worker.ts'
+          );
+          await processGmailPushBotBatch(supabaseAdmin, 10);
+        } catch {
+          // não interrompe a sincronização de atrasos caso o disparo imediato falhe
+        }
+      }
       res.status(200).json({ ok: true, suspendedCount, result: payload });
       return;
     }

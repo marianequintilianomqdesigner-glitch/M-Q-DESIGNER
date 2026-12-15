@@ -120,6 +120,7 @@ export interface BuildBotEmailInput {
   readonly actionUrl?: string | null;
   readonly baseUrl?: string;
   readonly highlightCode?: string | null;
+  readonly signature?: string | null;
 }
 
 export function resolveBotAbsoluteActionUrl(
@@ -192,6 +193,10 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
     resolveBotAbsoluteActionUrl(input.actionUrl, safeBase),
   );
   const ctaLabel = escapeHtml(meta.ctaLabel);
+  const footerSignature = escapeHtml(
+    input.signature?.trim() ||
+      'Mariane Quintiliano — Nail Designer · Dados protegidos conforme a LGPD.',
+  );
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -232,7 +237,7 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;background-color:#1C1C1C;border-left:3px solid #D4AF55;border-radius:6px;">
                 <tr>
                   <td style="padding:12px 14px;font-size:12px;line-height:1.5;color:#D4D4D0;">
-                    Comunicação automática enviada pelo canal oficial <strong style="color:#F7F7F5;">Gmail + Push Inteligente</strong> do estúdio.
+                    Comunicação automática enviada pelo canal oficial <strong style="color:#F7F7F5;">Gmail e Push PWA</strong> do estúdio.
                   </td>
                 </tr>
               </table>
@@ -240,7 +245,7 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
           </tr>
           <tr>
             <td align="center" style="background-color:#1C1C1C;padding:16px 20px;border-top:1px solid #3A3A38;">
-              <p style="margin:0;font-size:11px;line-height:1.5;color:#8F8F8B;">Mariane Quintiliano — Nail Designer · Dados protegidos conforme a LGPD.</p>
+              <p style="margin:0;font-size:11px;line-height:1.5;color:#8F8F8B;">${footerSignature}</p>
             </td>
           </tr>
         </table>

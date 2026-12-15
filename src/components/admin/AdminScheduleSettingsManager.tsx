@@ -31,6 +31,7 @@ import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 interface AdminScheduleSettingsManagerProps {
   readonly sessionToken: string | null;
+  readonly hideBotTab?: boolean;
 }
 
 type SettingsTab = 'schedule' | 'rules' | 'bot';
@@ -38,6 +39,7 @@ type MobileTurnosSubView = 'edit' | 'preview';
 
 export function AdminScheduleSettingsManager({
   sessionToken,
+  hideBotTab = false,
 }: AdminScheduleSettingsManagerProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
@@ -264,7 +266,9 @@ export function AdminScheduleSettingsManager({
   return (
     <div
       data-testid="admin-schedule-settings"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4 lg:p-5"
+      className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+        hideBotTab ? '' : 'p-3 sm:p-4 lg:p-5'
+      }`}
     >
       <form
         onSubmit={(event) => {
@@ -272,15 +276,15 @@ export function AdminScheduleSettingsManager({
         }}
         className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 overflow-hidden"
       >
-        {/* Cabeçalho fixo com 3 abas zero-scroll */}
+        {/* Cabeçalho fixo com abas zero-scroll */}
         <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
           <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0">
               <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
-                Configurações do Estúdio
+                Horários e Regras do Estúdio
               </h1>
               <p className="hidden truncate text-xs text-mq-muted sm:block">
-                Gerencie turnos, regras da agenda e o Robô Gmail &amp; Push do estúdio.
+                Gerencie turnos de atendimento, intervalos, cancelamento e tolerância de atraso.
               </p>
             </div>
 
@@ -300,7 +304,9 @@ export function AdminScheduleSettingsManager({
           <div
             role="tablist"
             aria-label="Seções de configuração"
-            className="grid grid-cols-3 gap-1.5 border-t border-mq-border pt-2.5 sm:inline-flex"
+            className={`grid gap-1.5 border-t border-mq-border pt-2.5 sm:inline-flex ${
+              hideBotTab ? 'grid-cols-2' : 'grid-cols-3'
+            }`}
           >
             <button
               type="button"
@@ -340,25 +346,27 @@ export function AdminScheduleSettingsManager({
               <span>Regras</span>
             </button>
 
-            <button
-              type="button"
-              role="tab"
-              data-testid="settings-tab-bot"
-              aria-selected={activeTab === 'bot'}
-              onClick={() => {
-                setActiveTab('bot');
-                setFeedback(null);
-              }}
-              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3.5 sm:text-xs ${
-                activeTab === 'bot'
-                  ? 'border-mq-gold bg-mq-gold text-mq-black'
-                  : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              <Bot size={13} aria-hidden="true" />
-              <span className="sm:hidden">Gmail &amp; Push</span>
-              <span className="hidden sm:inline">Robô Gmail &amp; Push</span>
-            </button>
+            {!hideBotTab && (
+              <button
+                type="button"
+                role="tab"
+                data-testid="settings-tab-bot"
+                aria-selected={activeTab === 'bot'}
+                onClick={() => {
+                  setActiveTab('bot');
+                  setFeedback(null);
+                }}
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3.5 sm:text-xs ${
+                  activeTab === 'bot'
+                    ? 'border-mq-gold bg-mq-gold text-mq-black'
+                    : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
+                }`}
+              >
+                <Bot size={13} aria-hidden="true" />
+                <span className="sm:hidden">Gmail e Push</span>
+                <span className="hidden sm:inline">Robô Gmail e Push PWA</span>
+              </button>
+            )}
           </div>
         </div>
 

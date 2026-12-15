@@ -83,19 +83,39 @@ export function getAdminPortalSlug(): string {
   return raw.replace(/^\/+|\/+$/g, '') || 'gestao-mq-privado';
 }
 
-export function getAppBaseUrl(requestHost?: string, protocol = 'https'): string {
+export function getAppBaseUrl(
+  requestHost?: string | string[],
+  protocol?: string | string[],
+  originHeader?: string | string[],
+): string {
   const configured = (
     process.env.APP_BASE_URL ??
     process.env.APP_URL ??
     ''
   ).trim();
 
-  if (configured) {
+  if (configured && /^https?:\/\//i.test(configured)) {
     return configured.replace(/\/+$/, '');
   }
 
-  if (requestHost) {
-    return `${protocol}://${requestHost}`.replace(/\/+$/, '');
+  const vercelUrl = (process.env.VERCEL_URL ?? '').trim();
+  if (vercelUrl) {
+    const normalized = /^https?:\/\//i.test(vercelUrl)
+      ? vercelUrl
+      : `https://${vercelUrl}`;
+    return normalized.replace(/\/+$/, '');
+  }
+
+  const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+  if (rawOrigin && /^https?:\/\/[^/\s]+/i.test(rawOrigin.trim())) {
+    return rawOrigin.trim().replace(/\/+$/, '');
+  }
+
+  const rawHost = Array.isArray(requestHost) ? requestHost[0] : requestHost;
+  const rawProto = Array.isArray(protocol) ? protocol[0] : protocol;
+  const safeProto = (rawProto || 'https').split(',')[0].trim() || 'https';
+  if (rawHost && rawHost.trim()) {
+    return `${safeProto}://${rawHost.trim()}`.replace(/\/+$/, '');
   }
 
   return 'http://localhost:3000';

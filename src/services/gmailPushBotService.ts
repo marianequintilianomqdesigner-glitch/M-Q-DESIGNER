@@ -121,8 +121,33 @@ export interface GmailPushBotActionResult {
   readonly error?: string;
 }
 
+export interface GmailPushBotHealthStatus {
+  readonly ok: boolean;
+  readonly checkedAt: string;
+  readonly smtp: {
+    readonly ok: boolean;
+    readonly configured: boolean;
+    readonly senderMasked: string | null;
+    readonly host: string;
+    readonly port: number;
+    readonly error: string | null;
+  };
+  readonly push: {
+    readonly ok: boolean;
+    readonly vapidPublicConfigured: boolean;
+    readonly vapidPrivateConfigured: boolean;
+    readonly vapidSubjectConfigured: boolean;
+    readonly error: string | null;
+  };
+  readonly environment: {
+    readonly supabaseServiceRoleConfigured: boolean;
+    readonly otpEncryptionSecretConfigured: boolean;
+    readonly appBaseUrlConfigured: boolean;
+  };
+}
+
 /**
- * Enfileira e dispara imediatamente um evento no Robô Inteligente Gmail + Push.
+ * Enfileira e dispara imediatamente um evento no Robô Gmail e Push PWA.
  * Em modo prévia local sem Supabase, retorna sucesso simulado sem interromper a UX.
  */
 export async function triggerGmailPushBotEvent(
@@ -196,7 +221,7 @@ export async function triggerGmailPushBotEvent(
   } catch {
     return {
       ok: false,
-      error: 'Não foi possível acionar o robô Gmail + Push.',
+      error: 'Não foi possível acionar o robô Gmail e Push.',
     };
   }
 }
@@ -481,4 +506,59 @@ export async function runGmailPushBotTest(
     };
   }
   return data;
+}
+
+/**
+ * Executa o diagnóstico real em `GET /api/bot/health` (transporter.verify() do
+ * Gmail SMTP, chaves VAPID Push PWA e variáveis de ambiente críticas).
+ */
+export async function fetchGmailPushBotHealth(
+  sessionToken?: string | null,
+): Promise<GmailPushBotHealthStatus> {
+  const client = getSupabaseClient();
+  if (import.meta.env.DEV && !client && !sessionToken) {
+    return {
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      smtp: {
+        ok: true,
+        configured: true,
+        senderMasked: 'mar***@gmail.com',
+        host: 'smtp.gmail.com',
+        port: 465,
+        error: null,
+      },
+      push: {
+        ok: true,
+        vapidPublicConfigured: true,
+        vapidPrivateConfigured: true,
+        vapidSubjectConfigured: true,
+        error: null,
+      },
+      environment: {
+        supabaseServiceRoleConfigured: true,
+        otpEncryptionSecretConfigured: true,
+        appBaseUrlConfigured: true,
+      },
+    };
+  }
+
+  const headers = await buildAuthenticatedHeaders(sessionToken, false);
+  const response = await fetch('/api/bot/health', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
+
+  const data = (await response
+    .json()
+    .catch(() => ({}))) as Partial<GmailPushBotHealthStatus> & {
+    error?: string;
+  };
+  if (!response.ok || !data.ok || !data.smtp || !data.push || !data.environment) {
+    throw new Error(
+      data.error ?? 'Não foi possível verificar a conexão do Robô Gmail e Push.',
+    );
+  }
+  return data as GmailPushBotHealthStatus;
 }

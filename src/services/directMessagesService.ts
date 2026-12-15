@@ -1154,17 +1154,22 @@ export async function generatePreRegistrationLink(
     method: 'POST',
     credentials: 'same-origin',
     headers,
-    body: JSON.stringify({ preRegisteredClientId }),
+    body: JSON.stringify({
+      preClientId: preRegisteredClientId,
+      preRegisteredClientId,
+    }),
   });
   const body = await readApiJsonSafe<{
     ok?: boolean;
+    success?: boolean;
+    link?: string;
     registrationLink?: string;
     registrationUrl?: string;
     url?: string;
     expiresAt?: string;
     error?: unknown;
   }>(res);
-  if (!res.ok || !body?.ok) {
+  if (!res.ok || (!body?.ok && !body?.success)) {
     throw new Error(
       extractApiErrorMessage(
         body,
@@ -1172,7 +1177,8 @@ export async function generatePreRegistrationLink(
       ),
     );
   }
-  const url = body.registrationLink ?? body.registrationUrl ?? body.url ?? '';
+  const url =
+    body.link ?? body.registrationLink ?? body.registrationUrl ?? body.url ?? '';
   if (!url) {
     throw new Error('Link de cadastro não retornado pelo servidor.');
   }

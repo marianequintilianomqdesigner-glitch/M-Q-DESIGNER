@@ -4,6 +4,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Ban,
+  BellRing,
   CalendarClock,
   CalendarDays,
   CalendarOff,
@@ -14,6 +15,7 @@ import {
   Clock,
   FileText,
   List,
+  Loader2,
   MessageCircle,
   Moon,
   Pencil,
@@ -38,6 +40,7 @@ import {
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
   // exclusão lógica via RPC admin_soft_delete_appointment (arquiva em system_archives)
+  fetchAdminAppointmentReminderPayload,
   fetchAdminAppointments,
   peekCachedAdminAppointments,
   updateAdminAppointment,
@@ -239,6 +242,7 @@ export function AdminAppointmentsManager({
   const [renewalTime, setRenewalTime] = useState<string>('14:00');
   const [renewalNote, setRenewalNote] = useState<string>('');
   const [renewalBusy, setRenewalBusy] = useState<boolean>(false);
+  const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [editingAppointment, setEditingAppointment] =
@@ -909,6 +913,134 @@ export function AdminAppointmentsManager({
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSendAppointmentReminder = async (item: AppointmentRecord) => {
+    setReminderBusyId(item.id);
+    try {
+      const payload = await fetchAdminAppointmentReminderPayload(
+        sessionToken,
+        item,
+      );
+      const isPreRegistered =
+        payload.clientType === 'pre_registered' ||
+        item.isPreRegistered ||
+        Boolean(payload.preClientId ?? item.preRegisteredClientId);
+
+      if (isPreRegistered) {
+        const targetPreId = payload.preClientId ?? item.preRegisteredClientId;
+        if (!targetPreId) {
+          toast.error('Pré-cadastro vinculado não encontrado para este agendamento.');
+          return;
+        }
+        const { registrationLink } = await createAdminPreRegistrationToken(
+          sessionToken,
+          {
+            preRegisteredClientId: targetPreId,
+            appointmentId: item.id,
+          },
+        );
+        const channel =
+          payload.contactChannel ??
+          item.clientContactChannel ??
+          (payload.clientPhone || item.clientPhone ? 'whatsapp' : 'instagram');
+
+        if (channel === 'instagram') {
+          const igResult = whatsappService.buildPreRegisteredInstagramMessage({
+            firstName: payload.clientName,
+            serviceName: payload.serviceName,
+            scheduledDate: payload.appointmentDate,
+            period: item.period ?? derivePeriodFromTime(payload.startTime),
+            startTime: payload.startTime,
+            price: payload.price,
+            bookingCode: payload.bookingCode ?? item.bookingCode,
+            registrationLink,
+            lateToleranceMinutes: payload.lateToleranceMinutes,
+          });
+          setWhatsappModal({
+            result: igResult,
+            bookingCode: payload.bookingCode ?? item.bookingCode,
+          });
+          toast.success(
+            `Lembrete com link único pronto para ${payload.clientName} via Instagram Direct.`,
+          );
+        } else {
+          const waResult = whatsappService.buildAdminPreRegisteredBooking({
+            clientPhone: payload.clientPhone ?? item.clientPhone ?? '',
+            firstName: payload.clientName,
+            serviceName: payload.serviceName,
+            scheduledDate: payload.appointmentDate,
+            period: item.period ?? derivePeriodFromTime(payload.startTime),
+            startTime: payload.startTime,
+            endTime: payload.endTime,
+            price: payload.price,
+            bookingCode: payload.bookingCode ?? item.bookingCode,
+            registrationLink,
+            lateToleranceMinutes: payload.lateToleranceMinutes,
+          });
+          setWhatsappModal({
+            result: waResult,
+            bookingCode: payload.bookingCode ?? item.bookingCode,
+          });
+          toast.success(
+            `Lembrete com link único pronto para ${payload.clientName} via WhatsApp.`,
+          );
+        }
+        return;
+      }
+
+      const targetUserId = payload.clientId ?? item.clientId;
+      if (!targetUserId) {
+        toast.error('Cliente vinculada não encontrada para envio do lembrete.');
+        return;
+      }
+
+      const formattedDate = formatDateBR(payload.appointmentDate);
+      const reminderTitle = `Lembrete de agendamento · ${payload.serviceName}`;
+      const reminderBody = `Olá, ${payload.clientName}! Lembramos do seu atendimento de ${payload.serviceName} no dia ${formattedDate} às ${payload.startTime}–${payload.endTime} (${formatPriceBRL(payload.price)}). Tolerância máxima de atraso: ${payload.lateToleranceMinutes} min.`;
+
+      const result = await triggerGmailPushBotEvent({
+        botFlow: 'booking_reminder',
+        targetScope: 'client_user',
+        targetUserId,
+        recipientEmail: payload.clientEmail,
+        recipientName: payload.clientName,
+        pushCategory: 'reminders',
+        title: reminderTitle,
+        body: reminderBody,
+        actionUrl: '/minhas-reservas',
+        templatePayload: {
+          clientName: payload.clientName,
+          serviceName: payload.serviceName,
+          scheduledDate: formattedDate,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          priceFormatted: formatPriceBRL(payload.price),
+          bookingCode: payload.bookingCode ?? item.bookingCode,
+        },
+        relatedEntityId: item.id,
+        sessionToken,
+      });
+
+      if (!result.ok) {
+        toast.error(
+          result.error ?? 'Não foi possível enviar o lembrete agora.',
+        );
+        return;
+      }
+
+      toast.success(
+        `Lembrete enviado via Gmail e Push PWA para ${payload.clientName}.`,
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao preparar lembrete do agendamento.',
+      );
+    } finally {
+      setReminderBusyId(null);
     }
   };
 
@@ -1927,8 +2059,46 @@ export function AdminAppointmentsManager({
                                   <span>Concluir</span>
                                 </button>
                               )}
-                              {isActionableStatus(item.status) && (
+                                {isActionableStatus(item.status) && (
                                 <>
+                                  <button
+                                    type="button"
+                                    disabled={reminderBusyId === item.id}
+                                    data-testid={
+                                      item.isPreRegistered
+                                        ? 'agenda-remind-prereg-btn'
+                                        : 'agenda-remind-registered-btn'
+                                    }
+                                    onClick={() => {
+                                      void handleSendAppointmentReminder(item);
+                                    }}
+                                    aria-label={
+                                      item.isPreRegistered
+                                        ? `Relembrar cliente pré-cadastrada ${item.clientName ?? 'cliente'}`
+                                        : `Enviar lembrete agora para ${item.clientName ?? 'cliente'}`
+                                    }
+                                    title={
+                                      item.isPreRegistered
+                                        ? 'Relembrar cliente com link único (WhatsApp/Instagram)'
+                                        : 'Enviar lembrete agora (Gmail e Push PWA)'
+                                    }
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-mq-gold/55 bg-mq-black px-1.5 text-[10px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
+                                  >
+                                    {reminderBusyId === item.id ? (
+                                      <Loader2
+                                        size={11}
+                                        className="animate-spin"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <BellRing size={11} aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {item.isPreRegistered
+                                        ? 'Relembrar'
+                                        : 'Lembrete'}
+                                    </span>
+                                  </button>
                                   <button
                                     type="button"
                                     data-testid="agenda-reschedule-btn"
@@ -2105,6 +2275,34 @@ export function AdminAppointmentsManager({
                           )}
                           {isActionableStatus(item.status) && (
                             <>
+                              <button
+                                type="button"
+                                disabled={reminderBusyId === item.id}
+                                data-testid={
+                                  item.isPreRegistered
+                                    ? 'agenda-remind-prereg-btn'
+                                    : 'agenda-remind-registered-btn'
+                                }
+                                onClick={() => {
+                                  void handleSendAppointmentReminder(item);
+                                }}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-black px-2 text-[11px] font-semibold text-mq-gold disabled:opacity-50"
+                              >
+                                {reminderBusyId === item.id ? (
+                                  <Loader2
+                                    size={12}
+                                    className="animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <BellRing size={12} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {item.isPreRegistered
+                                    ? 'Relembrar Cliente'
+                                    : 'Enviar Lembrete Agora'}
+                                </span>
+                              </button>
                               <button
                                 type="button"
                                 data-testid="agenda-reschedule-btn"

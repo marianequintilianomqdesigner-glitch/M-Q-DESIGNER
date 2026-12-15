@@ -13,9 +13,6 @@ import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
 
-const ArchivesPage = lazy(() =>
-  import('../../pages/ArchivesPage').then((m) => ({ default: m.ArchivesPage })),
-);
 const NotificationDetailPage = lazy(() =>
   import('../../pages/NotificationDetailPage').then((m) => ({
     default: m.NotificationDetailPage,
@@ -24,11 +21,6 @@ const NotificationDetailPage = lazy(() =>
 const NotificationsPage = lazy(() =>
   import('../../pages/NotificationsPage').then((m) => ({
     default: m.NotificationsPage,
-  })),
-);
-const AccountProfileView = lazy(() =>
-  import('../account/AccountProfileView').then((m) => ({
-    default: m.AccountProfileView,
   })),
 );
 const AdminAppointmentsManager = lazy(() =>
@@ -54,16 +46,6 @@ const AdminInventoryView = lazy(() =>
     default: m.AdminInventoryView,
   })),
 );
-const AdminInvitesManager = lazy(() =>
-  import('../admin/AdminInvitesManager').then((m) => ({
-    default: m.AdminInvitesManager,
-  })),
-);
-const AdminReportsView = lazy(() =>
-  import('../admin/AdminReportsView').then((m) => ({
-    default: m.AdminReportsView,
-  })),
-);
 const AdminLoyaltyPromotionsView = lazy(() =>
   import('../admin/AdminLoyaltyPromotionsView').then((m) => ({
     default: m.AdminLoyaltyPromotionsView,
@@ -77,11 +59,6 @@ const AdminReviewsView = lazy(() =>
 const AdminGoalsView = lazy(() =>
   import('../admin/AdminGoalsView').then((m) => ({
     default: m.AdminGoalsView,
-  })),
-);
-const AdminScheduleSettingsManager = lazy(() =>
-  import('../admin/AdminScheduleSettingsManager').then((m) => ({
-    default: m.AdminScheduleSettingsManager,
   })),
 );
 const AdminServicesManager = lazy(() =>
@@ -102,6 +79,21 @@ const ClientBookingView = lazy(() =>
 const ClientDashboardView = lazy(() =>
   import('../client/ClientDashboardView').then((m) => ({
     default: m.ClientDashboardView,
+  })),
+);
+const AdminSettingsHub = lazy(() =>
+  import('../admin/AdminSettingsHub').then((m) => ({
+    default: m.AdminSettingsHub,
+  })),
+);
+const ClientSettingsHub = lazy(() =>
+  import('../client/ClientSettingsHub').then((m) => ({
+    default: m.ClientSettingsHub,
+  })),
+);
+const ClientMessagesReceiptsView = lazy(() =>
+  import('../client/ClientMessagesReceiptsView').then((m) => ({
+    default: m.ClientMessagesReceiptsView,
   })),
 );
 const AdminMessagesCenter = lazy(() =>
@@ -255,14 +247,32 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela completa de Arquivos (Admin: Arquivos do Sistema / Cliente: Meus Arquivos, 100dvh)
+  // Tela de Arquivos: abre diretamente na aba Arquivos dentro da Central de Configurações
   if (user && activeSlotId === 'arquivos') {
+    if (staff) {
+      return (
+        <AdminSettingsHub
+          user={user}
+          terms={terms}
+          termsLoading={termsLoading}
+          adminSessionToken={adminSessionToken}
+          initialTab="arquivos"
+          focusArchiveId={focusArchiveId}
+          onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+          onSignOut={onSignOut}
+        />
+      );
+    }
     return (
-      <ArchivesPage
-        isStaff={staff}
-        sessionToken={adminSessionToken}
-        initialFocusArchiveId={focusArchiveId}
+      <ClientSettingsHub
+        user={user}
+        terms={terms}
+        termsLoading={termsLoading}
+        initialTab="arquivos"
+        focusArchiveId={focusArchiveId}
         onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+        onOpenReservations={() => onNavigateSlot('reservas')}
+        onSignOut={onSignOut}
       />
     );
   }
@@ -308,7 +318,16 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-relatorios') {
-      return <AdminReportsView sessionToken={adminSessionToken} />;
+      return (
+        <AdminSettingsHub
+          user={user}
+          terms={terms}
+          termsLoading={termsLoading}
+          adminSessionToken={adminSessionToken}
+          initialTab="relatorios"
+          onSignOut={onSignOut}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-estoque') {
@@ -338,20 +357,26 @@ export function CleanModuleCanvas({
 
     if (activeSlotId === 'admin-horarios') {
       return (
-        <AdminScheduleSettingsManager sessionToken={adminSessionToken} />
+        <AdminSettingsHub
+          user={user}
+          terms={terms}
+          termsLoading={termsLoading}
+          adminSessionToken={adminSessionToken}
+          initialTab="horarios"
+          onSignOut={onSignOut}
+        />
       );
     }
 
     if (activeSlotId === 'admin-equipe') {
       return (
-        <AdminInvitesManager
-          admin={{
-            id: user.id,
-            role: user.role === 'owner' ? 'owner' : 'admin',
-            fullName: user.fullName,
-            email: user.email,
-          }}
-          sessionToken={adminSessionToken}
+        <AdminSettingsHub
+          user={user}
+          terms={terms}
+          termsLoading={termsLoading}
+          adminSessionToken={adminSessionToken}
+          initialTab="equipe"
+          onSignOut={onSignOut}
         />
       );
     }
@@ -466,6 +491,17 @@ export function CleanModuleCanvas({
     );
   }
 
+  // Tela Meus Pagamentos e Recibos (Cliente)
+  if (user && !staff && activeSlotId === 'pagamentos') {
+    return (
+      <ClientMessagesReceiptsView
+        clientId={user.id}
+        clientName={user.fullName}
+        initialFilter="receipts"
+      />
+    );
+  }
+
   // Tela Mensagens (Chat direto com o Estúdio + Recibos e Agradecimentos)
   if (user && !staff && activeSlotId === 'mensagens') {
     return (
@@ -477,7 +513,7 @@ export function CleanModuleCanvas({
     );
   }
 
-  // Tela Conta: quando não autenticada
+  // Tela Configurações: quando não autenticada
   if (!user) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
@@ -485,10 +521,10 @@ export function CleanModuleCanvas({
           <User size={20} aria-hidden="true" />
         </span>
         <h1 className="mt-4 text-2xl font-semibold text-mq-white sm:text-3xl">
-          Conta
+          Configurações
         </h1>
         <p className="mt-2 max-w-sm text-sm leading-relaxed text-mq-muted">
-          Acesse sua conta para consultar seus dados cadastrais e reservas.
+          Acesse sua conta para gerenciar seus dados cadastrais, alertas e reservas.
         </p>
         <div className="mt-6 flex flex-col items-center gap-3 sm:flex-row">
           <button
@@ -511,22 +547,32 @@ export function CleanModuleCanvas({
     );
   }
 
-    // Tela Conta (Identifica Cliente vs Administradora/Proprietária)
+    // Central de Configurações unificada (Admin vs Cliente)
+    if (staff) {
+      return (
+        <AdminSettingsHub
+          user={user}
+          terms={terms}
+          termsLoading={termsLoading}
+          adminSessionToken={adminSessionToken}
+          initialTab="conta"
+          focusArchiveId={focusArchiveId}
+          onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+          onSignOut={onSignOut}
+        />
+      );
+    }
+
     return (
-      <AccountProfileView
+      <ClientSettingsHub
         user={user}
         terms={terms}
         termsLoading={termsLoading}
-        adminSessionToken={adminSessionToken}
+        initialTab="conta"
+        focusArchiveId={focusArchiveId}
+        onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+        onOpenReservations={() => onNavigateSlot('reservas')}
         onSignOut={onSignOut}
-        onOpenReservations={
-          !staff ? () => onNavigateSlot('reservas') : undefined
-        }
-        onOpenTeamInvites={
-          user.role === 'owner'
-            ? () => onNavigateSlot('admin-equipe')
-            : undefined
-        }
       />
     );
   };

@@ -147,6 +147,24 @@ export default async function handler(
     return;
   }
 
+  let dynamicSenderName: string | null = null;
+  try {
+    const { data: botCfg } = await supabaseAdmin
+      .from('bot_automation_settings')
+      .select('sender_name')
+      .limit(1)
+      .maybeSingle();
+    if (
+      botCfg &&
+      typeof botCfg.sender_name === 'string' &&
+      botCfg.sender_name.trim()
+    ) {
+      dynamicSenderName = botCfg.sender_name.trim();
+    }
+  } catch {
+    // mantém remetente padrão
+  }
+
   const emailHtml = buildAdmin2faEmailHtml({
     accessTimestamp: formatAccessTimestamp(now),
     loginCode: code,
@@ -157,6 +175,7 @@ export default async function handler(
     subject: 'Código de confirmação de login — Portal Administrativo Mariane Quintiliano',
     html: emailHtml,
     text: `Seu código de confirmação de login administrativo é ${code}. Este código expira em 10 minutos.`,
+    senderName: dynamicSenderName,
   });
 
   if (!mailResult.ok) {

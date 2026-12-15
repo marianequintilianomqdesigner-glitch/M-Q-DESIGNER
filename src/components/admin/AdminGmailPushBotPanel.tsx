@@ -19,10 +19,12 @@ import {
 import {
   fetchBotSettings,
   fetchGmailPushBotAdminStatus,
+  fetchGmailPushBotHealth,
   processGmailPushBotQueueNow,
   runGmailPushBotTest,
   updateBotSettings,
   type GmailPushBotAdminStatus,
+  type GmailPushBotHealthStatus,
   type GmailPushBotLogEntry,
   type GmailPushBotSettings,
   type GmailPushBotSettingsDraft,
@@ -184,6 +186,7 @@ export function AdminGmailPushBotPanel({
   sessionToken,
 }: AdminGmailPushBotPanelProps) {
   const [status, setStatus] = useState<GmailPushBotAdminStatus | null>(null);
+  const [health, setHealth] = useState<GmailPushBotHealthStatus | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [processingQueue, setProcessingQueue] = useState<boolean>(false);
@@ -207,16 +210,26 @@ export function AdminGmailPushBotPanel({
       setLoadError(null);
 
       try {
-        const data = await fetchGmailPushBotAdminStatus(sessionToken);
-        setStatus(data);
-      } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar o status do Robô Gmail & Push.';
-        setLoadError(message);
-        if (mode === 'refresh') {
-          toast.error(message);
+        const [statusRes, healthRes] = await Promise.allSettled([
+          fetchGmailPushBotAdminStatus(sessionToken),
+          fetchGmailPushBotHealth(sessionToken),
+        ]);
+
+        if (statusRes.status === 'fulfilled') {
+          setStatus(statusRes.value);
+        } else {
+          const message =
+            statusRes.reason instanceof Error
+              ? statusRes.reason.message
+              : 'Não foi possível carregar o status do Robô Gmail e Push.';
+          setLoadError(message);
+          if (mode === 'refresh') {
+            toast.error(message);
+          }
+        }
+
+        if (healthRes.status === 'fulfilled') {
+          setHealth(healthRes.value);
         }
       } finally {
         setLoading(false);
@@ -337,7 +350,7 @@ export function AdminGmailPushBotPanel({
       >
         <div className="flex items-center gap-2 text-xs text-mq-muted">
           <Loader2 size={15} className="animate-spin text-mq-gold" aria-hidden="true" />
-          <span>Carregando status do Robô Gmail &amp; Push...</span>
+          <span>Carregando status do Robô Gmail e Push PWA...</span>
         </div>
       </div>
     );
@@ -355,11 +368,11 @@ export function AdminGmailPushBotPanel({
             <div className="flex items-center gap-2">
               <Bot size={16} className="shrink-0 text-mq-gold" aria-hidden="true" />
               <h2 className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
-                Robô Inteligente Gmail &amp; Push
+                Robô Gmail e Push PWA
               </h2>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-              100% gratuito para clientes cadastradas e equipe. WhatsApp e Instagram permanecem ativos apenas nos convites de Pré-Cadastro.
+              Automação 100% gratuita para clientes cadastradas e equipe. WhatsApp e Instagram permanecem exclusivos para convites de Pré-Cadastro.
             </p>
           </div>
 
@@ -376,7 +389,9 @@ export function AdminGmailPushBotPanel({
               ) : (
                 <Send size={13} aria-hidden="true" />
               )}
-              <span>{runningTest ? 'Testando...' : 'Testar Robô'}</span>
+              <span>
+                {runningTest ? 'Testando...' : 'Testar Envio (Gmail e Push)'}
+              </span>
             </button>
 
             <button
@@ -391,7 +406,9 @@ export function AdminGmailPushBotPanel({
               ) : (
                 <Play size={13} aria-hidden="true" />
               )}
-              <span>{processingQueue ? 'Processando...' : 'Processar Fila'}</span>
+              <span>
+                {processingQueue ? 'Processando...' : 'Processar Fila Agora'}
+              </span>
             </button>
 
             <button
@@ -399,7 +416,7 @@ export function AdminGmailPushBotPanel({
               data-testid="bot-refresh-btn"
               disabled={refreshing}
               onClick={() => void loadStatus('refresh')}
-              aria-label="Atualizar status do Robô Gmail e Push"
+              aria-label="Atualizar status do Robô Gmail e Push PWA"
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold/50 disabled:opacity-55"
             >
               <RefreshCw
@@ -498,7 +515,7 @@ export function AdminGmailPushBotPanel({
 
                 <SettingsToggle
                   id="bot-setting-enabled"
-                  label="Robô ativo"
+                  label="Ativar Robô de Automação Gmail e Push PWA"
                   description="Quando desligado, os envios automáticos de Gmail e Push ficam pausados."
                   checked={settingsDraft.bot_enabled}
                   onChange={(next) => patchSettings({ bot_enabled: next })}
@@ -723,7 +740,11 @@ export function AdminGmailPushBotPanel({
                     ) : (
                       <Save size={13} aria-hidden="true" />
                     )}
-                    <span>{savingSettings ? 'Salvando...' : 'Salvar configurações'}</span>
+                    <span>
+                      {savingSettings
+                        ? 'Salvando...'
+                        : 'Salvar Alterações do Robô'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -736,7 +757,7 @@ export function AdminGmailPushBotPanel({
       {view === 'overview' && status && (
         <>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            {/* Canal Gmail SMTP */}
+            {/* Canal Gmail SMTP com diagnóstico real via /api/bot/health */}
             <div
               data-testid="bot-channel-gmail"
               className="flex flex-col justify-between gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 lg:col-span-4"
@@ -749,29 +770,49 @@ export function AdminGmailPushBotPanel({
                   </span>
                 </div>
                 <span
+                  data-testid="bot-smtp-health-badge"
                   className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
-                    status.gmailSmtpConfigured
-                      ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-200'
-                      : 'border-amber-400/45 bg-amber-950/35 text-amber-200'
+                    health
+                      ? health.smtp.ok
+                        ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-200'
+                        : 'border-red-400/45 bg-red-950/40 text-red-200'
+                      : status.gmailSmtpConfigured
+                        ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-200'
+                        : 'border-amber-400/45 bg-amber-950/35 text-amber-200'
                   }`}
                 >
-                  {status.gmailSmtpConfigured ? (
+                  {(health ? health.smtp.ok : status.gmailSmtpConfigured) ? (
                     <CheckCircle2 size={11} aria-hidden="true" />
                   ) : (
                     <AlertTriangle size={11} aria-hidden="true" />
                   )}
-                  {status.gmailSmtpConfigured ? 'Conectado' : 'Pendente'}
+                  {health
+                    ? health.smtp.ok
+                      ? 'SMTP Verificado'
+                      : 'Falha SMTP'
+                    : status.gmailSmtpConfigured
+                      ? 'Conectado'
+                      : 'Pendente'}
                 </span>
               </div>
               <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2">
                 <p className="text-[10px] text-mq-muted">Remetente protegido</p>
                 <p className="mt-0.5 truncate font-mono text-xs text-mq-white">
-                  {status.gmailSenderMasked || 'Não configurado'}
+                  {health?.smtp.senderMasked || status.gmailSenderMasked || 'Não configurado'}
                 </p>
               </div>
-              <p className="text-[11px] text-mq-muted">
-                Dispara códigos, confirmações, recibos e mensagens com fallback automático quando o aparelho está sem Push.
-              </p>
+              {health?.smtp.error ? (
+                <p
+                  data-testid="bot-smtp-health-error"
+                  className="rounded-lg border border-red-400/40 bg-red-950/30 px-2.5 py-1.5 text-[11px] leading-snug text-red-200"
+                >
+                  {health.smtp.error}
+                </p>
+              ) : (
+                <p className="text-[11px] text-mq-muted">
+                  Conexão verificada em smtp.gmail.com:465. Envia códigos, confirmações, lembretes, recibos e avisos automaticamente.
+                </p>
+              )}
             </div>
 
             {/* Canal Web Push VAPID */}
@@ -787,18 +828,21 @@ export function AdminGmailPushBotPanel({
                   </span>
                 </div>
                 <span
+                  data-testid="bot-push-health-badge"
                   className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
-                    status.vapidConfigured
+                    (health ? health.push.ok : status.vapidConfigured)
                       ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-200'
                       : 'border-amber-400/45 bg-amber-950/35 text-amber-200'
                   }`}
                 >
-                  {status.vapidConfigured ? (
+                  {(health ? health.push.ok : status.vapidConfigured) ? (
                     <CheckCircle2 size={11} aria-hidden="true" />
                   ) : (
                     <AlertTriangle size={11} aria-hidden="true" />
                   )}
-                  {status.vapidConfigured ? 'Ativo' : 'Pendente'}
+                  {(health ? health.push.ok : status.vapidConfigured)
+                    ? 'Ativo'
+                    : 'Pendente'}
                 </span>
               </div>
 
@@ -822,7 +866,7 @@ export function AdminGmailPushBotPanel({
                 >
                   <div className="flex items-center gap-1 text-[10px] text-mq-muted">
                     <ShieldCheck size={11} className="text-mq-gold" aria-hidden="true" />
-                    <span>Equipe Admin</span>
+                    <span>Administradores</span>
                   </div>
                   <p className="mt-0.5 font-mono text-base font-bold text-mq-white tabular-nums">
                     {status.activeDevices.admins}
@@ -830,10 +874,16 @@ export function AdminGmailPushBotPanel({
                 </div>
               </div>
 
-              <p className="flex items-center gap-1.5 text-[11px] text-mq-muted">
-                <Smartphone size={12} className="shrink-0 text-mq-gold" aria-hidden="true" />
-                <span>Isolamento estrito por conta e perfil ativo no aparelho.</span>
-              </p>
+              {health?.push.error ? (
+                <p className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-2.5 py-1.5 text-[11px] leading-snug text-amber-200">
+                  {health.push.error}
+                </p>
+              ) : (
+                <p className="flex items-center gap-1.5 text-[11px] text-mq-muted">
+                  <Smartphone size={12} className="shrink-0 text-mq-gold" aria-hidden="true" />
+                  <span>Isolamento estrito por conta e perfil ativo no aparelho.</span>
+                </p>
+              )}
             </div>
 
             {/* Fila e métricas */}
@@ -843,7 +893,7 @@ export function AdminGmailPushBotPanel({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-mq-white">
-                  Fila &amp; Disparos
+                  Fila e Disparos
                 </span>
                 <span className="inline-flex items-center gap-1 font-mono text-[10px] text-mq-gold tabular-nums">
                   <Clock size={11} aria-hidden="true" />
@@ -898,7 +948,10 @@ export function AdminGmailPushBotPanel({
             {status.lastLogs.length === 0 ? (
               <div className="rounded-lg border border-mq-border bg-mq-black px-4 py-6 text-center text-xs text-mq-muted">
                 Nenhum disparo registrado ainda. Clique em{' '}
-                <strong className="text-mq-white">Testar Robô</strong> para validar Gmail e Push agora.
+                <strong className="text-mq-white">
+                  Testar Envio (Gmail e Push)
+                </strong>{' '}
+                para validar os canais agora.
               </div>
             ) : (
               <div className="flex flex-col gap-2">

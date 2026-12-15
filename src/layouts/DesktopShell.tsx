@@ -5,6 +5,7 @@ import { NotificationsButton } from '../components/navigation/NotificationsButto
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
+import { SECONDARY_STAGE_LABELS } from '../routes/slots';
 import type { AppNavId, NavSlot } from '../types/layout';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 import {
@@ -59,12 +60,12 @@ export function DesktopShell({
       data-user-role={user?.role ?? 'guest'}
       className="flex h-full w-full overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Sidebar fixa de 240px com identidade visual e ícones adaptados ao papel */}
+      {/* Sidebar fixa de 240px sem rolagem interna (100dvh) */}
       <aside
         aria-label="Barra lateral de navegação"
-        className="flex h-full w-[240px] shrink-0 flex-col border-r border-mq-border bg-mq-charcoal"
+        className="flex h-full w-[240px] shrink-0 flex-col justify-between overflow-hidden border-r border-mq-border bg-mq-charcoal"
       >
-        <div className="flex h-[68px] shrink-0 items-center border-b border-mq-border px-4">
+        <div className="flex h-[64px] shrink-0 items-center border-b border-mq-border px-4">
           <a
             href={slots[0]?.path ?? '#servicos'}
             onClick={(event) => {
@@ -86,12 +87,19 @@ export function DesktopShell({
         </div>
 
         <nav
-          className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-3"
+          data-testid="desktop-sidebar-nav"
+          className="flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden px-3 py-2.5"
           aria-label="Menu principal"
         >
           {slots.map((slot) => {
             const Icon = NAV_ICON_MAP[slot.icon];
-            const isActive = slot.id === activeSlotId;
+            const isSettingsAlias =
+              slot.id === 'perfil' &&
+              (activeSlotId === 'admin-equipe' ||
+                activeSlotId === 'admin-relatorios' ||
+                activeSlotId === 'admin-horarios' ||
+                activeSlotId === 'arquivos');
+            const isActive = slot.id === activeSlotId || isSettingsAlias;
             const badgeCount =
               slot.id === 'notificacoes'
                 ? unreadNotifications
@@ -106,15 +114,15 @@ export function DesktopShell({
                 data-testid={`sidebar-nav-${slot.id}`}
                 onClick={() => onSelectSlot(slot.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg border px-3 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                className={`flex h-9 w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 text-left text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
                   isActive
                     ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                     : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
                 }`}
               >
-                <span className="flex min-w-0 items-center gap-3">
+                <span className="flex min-w-0 items-center gap-2.5">
                   <Icon
-                    size={17}
+                    size={16}
                     strokeWidth={isActive ? 2.1 : 1.75}
                     aria-hidden="true"
                   />
@@ -137,7 +145,7 @@ export function DesktopShell({
           })}
         </nav>
 
-        <div className="shrink-0 space-y-2 border-t border-mq-border p-3.5">
+        <div className="shrink-0 space-y-2 border-t border-mq-border p-3">
           <PWAInstallButton />
 
           {user ? (
@@ -166,7 +174,9 @@ export function DesktopShell({
         <header className="flex h-[60px] shrink-0 items-center justify-between gap-6 border-b border-mq-border bg-mq-charcoal px-6">
           <div className="flex min-w-0 items-baseline gap-3">
             <span className="truncate font-display text-xl font-semibold text-mq-white whitespace-nowrap">
-              {activeSlot?.stageLabel ?? activeSlot?.label}
+              {SECONDARY_STAGE_LABELS[activeSlotId] ??
+                activeSlot?.stageLabel ??
+                activeSlot?.label}
             </span>
             {staff && (
               <span className="hidden text-xs font-medium text-mq-gold xl:inline">
@@ -188,11 +198,7 @@ export function DesktopShell({
               <button
                 type="button"
                 onClick={() => onSelectSlot('perfil')}
-                aria-label={
-                  staff
-                    ? 'Abrir conta administrativa'
-                    : 'Abrir conta de cliente'
-                }
+                aria-label="Abrir configurações"
                 className={`flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   activeSlotId === 'perfil'
                     ? 'border-mq-gold bg-mq-black text-mq-gold'

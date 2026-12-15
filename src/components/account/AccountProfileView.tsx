@@ -60,9 +60,11 @@ interface AccountProfileViewProps {
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
   readonly adminSessionToken?: string | null;
+  readonly embeddedSection?: 'profile' | 'privacy';
   readonly onSignOut: () => void;
   readonly onOpenReservations?: () => void;
   readonly onOpenTeamInvites?: () => void;
+  readonly onOpenBackup?: () => void;
 }
 
 type AccountSectionTab = 'profile' | 'notifications' | 'privacy';
@@ -93,15 +95,25 @@ export function AccountProfileView({
   terms,
   termsLoading,
   adminSessionToken = null,
+  embeddedSection,
   onSignOut,
   onOpenReservations,
   onOpenTeamInvites,
+  onOpenBackup,
 }: AccountProfileViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
   const [legalModalOpen, setLegalModalOpen] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
-  const [activeTab, setActiveTab] = useState<AccountSectionTab>('profile');
+  const [activeTab, setActiveTab] = useState<AccountSectionTab>(
+    embeddedSection ?? 'profile',
+  );
+
+  useEffect(() => {
+    if (embeddedSection) {
+      setActiveTab(embeddedSection);
+    }
+  }, [embeddedSection]);
 
   // Estado local espelhado para refletir edições de perfil imediatamente sem reload
   const [localFullName, setLocalFullName] = useState(user.fullName);
@@ -433,17 +445,24 @@ export function AccountProfileView({
     >
       <div
         className={`flex min-h-0 w-full max-w-full flex-1 flex-col items-center overflow-hidden ${
-          isDesktop ? 'px-6 py-5' : 'px-3 py-3'
+          embeddedSection
+            ? ''
+            : isDesktop
+              ? 'px-6 py-5'
+              : 'px-3 py-3'
         }`}
       >
         <div
           className={`flex min-h-0 w-full max-w-full flex-1 overflow-x-hidden ${
-            isDesktop
-              ? 'max-w-5xl flex-row gap-5'
-              : 'max-w-2xl flex-col gap-3'
+            embeddedSection
+              ? 'flex-col'
+              : isDesktop
+                ? 'max-w-5xl flex-row gap-5'
+                : 'max-w-2xl flex-col gap-3'
           }`}
         >
-          {/* Navegação de abas: barra lateral no desktop, grid simétrico (grid-cols-3) no mobile */}
+          {/* Navegação de abas (ocultada quando embutido na Central de Configurações) */}
+          {!embeddedSection && (
           <div
             role="tablist"
             aria-label="Seções da conta"
@@ -552,6 +571,7 @@ export function AccountProfileView({
               </button>
             )}
           </div>
+          )}
 
           {/* Área de rolagem isolada dentro de 100dvh */}
           <div className="mq-scroll-isolated min-h-0 min-w-0 w-full max-w-full flex-1 overflow-y-auto overflow-x-hidden pb-4">
@@ -1010,7 +1030,13 @@ export function AccountProfileView({
                         <button
                           type="button"
                           data-testid="admin-open-backup-btn"
-                          onClick={() => setActiveTab('privacy')}
+                          onClick={() => {
+                            if (onOpenBackup) {
+                              onOpenBackup();
+                            } else {
+                              setActiveTab('privacy');
+                            }
+                          }}
                           className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 px-2.5 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 sm:w-auto sm:px-3.5 sm:whitespace-nowrap"
                         >
                           <DatabaseBackup

@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Package,
   Scissors,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -84,6 +85,7 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   users: Users,
   user: User,
   shield: ShieldCheck,
+  settings: Settings,
 };
 
 export function MobileShell({
@@ -190,9 +192,7 @@ export function MobileShell({
             <button
               type="button"
               onClick={() => onSelectSlot('perfil')}
-              aria-label={
-                staff ? 'Abrir conta administrativa' : 'Abrir conta de cliente'
-              }
+              aria-label="Abrir configurações"
               className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                 activeSlotId === 'perfil'
                   ? 'border-mq-gold bg-mq-black text-mq-gold'
@@ -234,16 +234,16 @@ export function MobileShell({
           <aside
             id="mobile-sidebar-drawer"
             aria-label="Barra lateral de navegação"
-            className="flex h-dvh w-[272px] max-w-[82vw] flex-col overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
+            className="flex h-dvh w-[272px] max-w-[82vw] flex-col justify-between overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
           >
-            <div className="flex h-[68px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <BrandLogo size="md" />
+            <div className="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <BrandLogo size="sm" />
                 <div className="min-w-0">
-                  <p className="truncate font-display text-base font-semibold leading-tight text-mq-white">
+                  <p className="truncate font-display text-sm font-semibold leading-tight text-mq-white">
                     Mariane Quintiliano
                   </p>
-                  <p className="truncate text-[11px] font-medium tracking-wider text-mq-gold">
+                  <p className="truncate text-[10px] font-medium tracking-wider text-mq-gold">
                     {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
                   </p>
                 </div>
@@ -253,19 +253,26 @@ export function MobileShell({
                 type="button"
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Fechar barra lateral"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
               >
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
 
             <nav
+              data-testid="mobile-drawer-nav"
               aria-label="Menu principal"
-              className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-3"
+              className="flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden px-3 py-2"
             >
               {slots.map((slot) => {
                 const Icon = NAV_ICON_MAP[slot.icon];
-                const isActive = slot.id === activeSlotId;
+                const isSettingsAlias =
+                  slot.id === 'perfil' &&
+                  (activeSlotId === 'admin-equipe' ||
+                    activeSlotId === 'admin-relatorios' ||
+                    activeSlotId === 'admin-horarios' ||
+                    activeSlotId === 'arquivos');
+                const isActive = slot.id === activeSlotId || isSettingsAlias;
                 const badgeCount =
                   slot.id === 'notificacoes'
                     ? unreadNotifications
@@ -280,15 +287,15 @@ export function MobileShell({
                     data-testid={`mobile-drawer-nav-${slot.id}`}
                     onClick={() => handleSelectFromDrawer(slot.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-3 text-left text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                    className={`flex h-9 w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 text-left text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
                       isActive
                         ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                         : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-3">
+                    <span className="flex min-w-0 items-center gap-2.5">
                       <Icon
-                        size={17}
+                        size={16}
                         strokeWidth={isActive ? 2.1 : 1.75}
                         aria-hidden="true"
                       />
@@ -311,7 +318,7 @@ export function MobileShell({
               })}
             </nav>
 
-            <div className="shrink-0 space-y-2.5 border-t border-mq-border p-4">
+            <div className="shrink-0 space-y-2 border-t border-mq-border p-3">
               {user && (
                 <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2">
                   <p className="truncate text-xs font-semibold text-mq-white">
@@ -402,7 +409,7 @@ export function MobileShell({
                 aria-hidden="true"
               />
               <span className="text-[11px] font-medium leading-none tracking-tight">
-                {slot.label}
+                {slot.mobileLabel ?? slot.label}
               </span>
             </button>
           );

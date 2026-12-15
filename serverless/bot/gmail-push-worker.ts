@@ -9,6 +9,7 @@ import {
 import {
   isMailerConfigured,
   sendTransactionalEmail,
+  verifyMailerConnectionDetailed,
 } from '../../server/lib/mailer.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
@@ -152,16 +153,114 @@ export interface ProcessBotBatchResult {
   readonly pushSent: number;
 }
 
+interface BotAutomationRuntimeConfig {
+  readonly bot_enabled: boolean;
+  readonly sender_name: string | null;
+  readonly email_signature: string | null;
+  readonly send_access_codes: boolean;
+  readonly send_booking_confirmations: boolean;
+  readonly send_booking_reminders: boolean;
+  readonly send_late_suspension_alerts: boolean;
+  readonly send_deadline_cancellation_alerts: boolean;
+  readonly send_direct_message_alerts: boolean;
+  readonly send_payment_receipt_alerts: boolean;
+}
+
+const DEFAULT_BOT_RUNTIME_CONFIG: BotAutomationRuntimeConfig = {
+  bot_enabled: true,
+  sender_name: 'Mariane Quintiliano - Nail Designer',
+  email_signature:
+    'Mariane Quintiliano — Nail Designer · Atendimento com hora marcada.',
+  send_access_codes: true,
+  send_booking_confirmations: true,
+  send_booking_reminders: true,
+  send_late_suspension_alerts: true,
+  send_deadline_cancellation_alerts: true,
+  send_direct_message_alerts: true,
+  send_payment_receipt_alerts: true,
+};
+
+async function loadBotRuntimeConfig(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+): Promise<BotAutomationRuntimeConfig> {
+  try {
+    const { data } = await supabaseAdmin
+      .from('bot_automation_settings')
+      .select(
+        'bot_enabled, sender_name, email_signature, send_access_codes, send_booking_confirmations, send_booking_reminders, send_late_suspension_alerts, send_deadline_cancellation_alerts, send_direct_message_alerts, send_payment_receipt_alerts',
+      )
+      .limit(1)
+      .maybeSingle();
+
+    if (!data) return DEFAULT_BOT_RUNTIME_CONFIG;
+    return {
+      bot_enabled: data.bot_enabled !== false,
+      sender_name:
+        typeof data.sender_name === 'string' && data.sender_name.trim()
+          ? data.sender_name.trim()
+          : DEFAULT_BOT_RUNTIME_CONFIG.sender_name,
+      email_signature:
+        typeof data.email_signature === 'string' && data.email_signature.trim()
+          ? data.email_signature.trim()
+          : DEFAULT_BOT_RUNTIME_CONFIG.email_signature,
+      send_access_codes: data.send_access_codes !== false,
+      send_booking_confirmations: data.send_booking_confirmations !== false,
+      send_booking_reminders: data.send_booking_reminders !== false,
+      send_late_suspension_alerts: data.send_late_suspension_alerts !== false,
+      send_deadline_cancellation_alerts:
+        data.send_deadline_cancellation_alerts !== false,
+      send_direct_message_alerts: data.send_direct_message_alerts !== false,
+      send_payment_receipt_alerts: data.send_payment_receipt_alerts !== false,
+    };
+  } catch {
+    return DEFAULT_BOT_RUNTIME_CONFIG;
+  }
+}
+
+function isFlowEnabledInBotConfig(
+  flow: GmailPushBotFlow,
+  cfg: BotAutomationRuntimeConfig,
+  isManualTest: boolean,
+): boolean {
+  if (isManualTest) return true;
+  if (!cfg.bot_enabled) return false;
+  switch (flow) {
+    case 'first_login_code':
+    case 'admin_login_code':
+    case 'password_reset_code':
+      return cfg.send_access_codes;
+    case 'booking_confirmed':
+      return cfg.send_booking_confirmations;
+    case 'booking_reminder':
+    case 'appointment_reminder':
+      return cfg.send_booking_reminders;
+    case 'booking_suspended_late':
+      return cfg.send_late_suspension_alerts;
+    case 'booking_deadline_cancelled':
+    case 'booking_missed_deadline':
+      return cfg.send_deadline_cancellation_alerts;
+    case 'direct_message':
+      return cfg.send_direct_message_alerts;
+    case 'payment_receipt':
+      return cfg.send_payment_receipt_alerts;
+    default:
+      return true;
+  }
+}
+
 /**
  * Processa um lote de eventos pendentes da `gmail_push_bot_queue` via RPC
- * `claim_gmail_push_bot_batch`, despacha Gmail SMTP + Web Push isolado por
- * perfil e marca o desfecho via `mark_gmail_push_bot_result`.
+ * `claim_gmail_push_bot_batch`, respeita `bot_automation_settings`, despacha
+ * Gmail SMTP + Web Push isolado por perfil e marca o desfecho via
+ * `mark_gmail_push_bot_result`.
  */
 export async function processGmailPushBotBatch(
   supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
   limit = 10,
 ): Promise<ProcessBotBatchResult> {
   const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+  const botConfig = await loadBotRuntimeConfig(supabaseAdmin);
+
   const { data: claimedRows, error: claimError } = await supabaseAdmin.rpc(
     'claim_gmail_push_bot_batch',
     { p_limit: safeLimit },
@@ -188,10 +287,33 @@ export async function processGmailPushBotBatch(
 
     const payloadObj =
       rawRow.payload && typeof rawRow.payload === 'object' ? rawRow.payload : {};
+    const isManualTest = payloadObj.test === true;
     const highlightCode =
       typeof payloadObj.highlight_code === 'string'
         ? payloadObj.highlight_code
         : null;
+
+    if (!isFlowEnabledInBotConfig(rawRow.bot_flow, botConfig, isManualTest)) {
+      await writeBotLog(supabaseAdmin, {
+        queue_id: rawRow.id,
+        bot_flow: rawRow.bot_flow,
+        channel: 'bot_engine',
+        target_scope: rawRow.target_scope,
+        recipient_label: rawRow.recipient_name || rawRow.target_scope,
+        status: 'skipped',
+        detail: !botConfig.bot_enabled
+          ? 'Robô pausado nas configurações de automação.'
+          : `Fluxo "${rawRow.bot_flow}" desativado nas configurações do robô.`,
+      });
+      await supabaseAdmin.rpc('mark_gmail_push_bot_result', {
+        p_queue_id: rawRow.id,
+        p_status: 'sent',
+        p_gmail_sent: false,
+        p_push_sent_count: 0,
+        p_error: 'Fluxo desativado nas configurações do robô.',
+      });
+      continue;
+    }
 
     // 1. CANAL GMAIL SMTP
     const emailTargets: Array<{ email: string; name: string; label: string }> = [];
@@ -252,13 +374,19 @@ export async function processGmailPushBotBatch(
             actionUrl: rawRow.action_url,
             baseUrl,
             highlightCode,
+            signature: botConfig.email_signature,
           });
+
+        const textBody = botConfig.email_signature
+          ? `${rawRow.email_body_text}\n\n— ${botConfig.email_signature}`
+          : rawRow.email_body_text;
 
         const mailResult = await sendTransactionalEmail({
           to: target.email,
           subject: rawRow.subject,
           html,
-          text: rawRow.email_body_text,
+          text: textBody,
+          senderName: botConfig.sender_name,
         });
 
         if (mailResult.ok) {
@@ -728,10 +856,10 @@ export async function handleBotTest(
       p_recipient_user_id: adminId,
       p_recipient_email: adminEmail,
       p_recipient_name: adminName,
-      p_subject: 'Teste do Robô Gmail + Push — M&Q Designer',
+      p_subject: 'Teste do Robô Gmail e Push PWA — Mariane Quintiliano',
       p_email_body_text: `Disparo de teste realizado com sucesso em ${nowLabel} (horário de Manaus).\nOs canais gratuitos Gmail SMTP e Web Push PWA isolado por perfil estão operacionais.`,
       p_email_body_html: null,
-      p_push_title: 'Teste do Robô Gmail + Push',
+      p_push_title: 'Teste do Robô Gmail e Push PWA',
       p_push_body: `Canal administrativo validado em ${nowLabel} (Manaus).`,
       p_push_category: 'general',
       p_action_url: '/notificacoes',
@@ -755,6 +883,72 @@ export async function handleBotTest(
   });
 }
 
+export async function handleBotHealth(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  if (!supabaseAdmin) {
+    res.status(503).json({ ok: false, error: 'Banco de dados indisponível.' });
+    return;
+  }
+
+  const adminCheck = await requireAdminRole(req, ['owner', 'admin']);
+  if (!adminCheck.ok) {
+    const caller = await verifyPushCaller(req, supabaseAdmin);
+    if (!caller || !caller.isStaff) {
+      res.status(403).json({
+        ok: false,
+        error: 'Apenas administradoras podem consultar o diagnóstico do robô.',
+      });
+      return;
+    }
+  }
+
+  const smtp = await verifyMailerConnectionDetailed();
+  const vapidPublicOk = Boolean(
+    (process.env.VAPID_PUBLIC_KEY ?? process.env.VITE_VAPID_PUBLIC_KEY ?? '').trim(),
+  );
+  const vapidPrivateOk = Boolean((process.env.VAPID_PRIVATE_KEY ?? '').trim());
+  const vapidSubjectOk = Boolean((process.env.VAPID_SUBJECT ?? '').trim());
+  const vapidOk = isVapidConfigured();
+  const serviceRoleOk = Boolean(
+    (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim(),
+  );
+  const otpSecretOk = Boolean(
+    (process.env.WHATSAPP_OTP_ENCRYPTION_SECRET ?? '').trim(),
+  );
+  const appBaseUrlOk = Boolean(
+    (process.env.APP_BASE_URL ?? process.env.VERCEL_URL ?? '').trim(),
+  );
+
+  res.status(200).json({
+    ok: true,
+    checkedAt: new Date().toISOString(),
+    smtp,
+    push: {
+      ok: vapidOk,
+      vapidPublicConfigured: vapidPublicOk,
+      vapidPrivateConfigured: vapidPrivateOk,
+      vapidSubjectConfigured: vapidSubjectOk,
+      error: vapidOk
+        ? null
+        : 'Chaves VAPID incompletas na Vercel (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY e VAPID_SUBJECT).',
+    },
+    environment: {
+      supabaseServiceRoleConfigured: serviceRoleOk,
+      otpEncryptionSecretConfigured: otpSecretOk,
+      appBaseUrlConfigured: appBaseUrlOk,
+    },
+  });
+}
+
 export default async function botRouter(
   req: ApiRequest,
   res: ApiResponse,
@@ -764,6 +958,10 @@ export default async function botRouter(
   const rawUrl = req.url ?? '';
   const pathname = rawUrl.split('?')[0].replace(/\/+$/, '');
 
+  if (pathname.endsWith('/health')) {
+    await handleBotHealth(req, res);
+    return;
+  }
   if (pathname.endsWith('/enqueue')) {
     await handleBotEnqueue(req, res);
     return;
@@ -781,5 +979,5 @@ export default async function botRouter(
     return;
   }
 
-  res.status(404).json({ ok: false, error: 'Rota do robô Gmail + Push não encontrada.' });
+  res.status(404).json({ ok: false, error: 'Rota do robô Gmail e Push não encontrada.' });
 }
