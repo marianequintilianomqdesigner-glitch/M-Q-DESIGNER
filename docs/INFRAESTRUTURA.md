@@ -179,6 +179,7 @@ Privadas (apenas server-side — nunca prefixar com `VITE_`):
 | `GMAIL_SMTP_USER` | `marianequintilianomqdesigner@gmail.com` | Production, Preview |
 | `GMAIL_SMTP_APP_PASSWORD` | senha de app de 16 dígitos (item 2.1) | Production, Preview |
 | `APP_BASE_URL` | `https://m-q-designer.vercel.app` | Production, Preview |
+| `GMAIL_PUSH_BOT_CRON_SECRET` | segredo longo e aleatório; o mesmo vai no Vault do Supabase (`gmail_push_bot_cron_secret`) | Production, Preview |
 
 Observações:
 
@@ -208,6 +209,36 @@ Checklist de primeira publicação:
 - [ ] `GET /api/health` respondendo `200` em produção.
 
 > **Atenção ao custo zero:** o plano **Vercel Hobby** é destinado a projetos pessoais/não comerciais. Um site comercial de estúdio de unhas tecnicamente exige o plano Pro (US$ 20/mês). Enquanto o volume for baixo e o uso for de vitrine/agenda pessoal, o Hobby funciona; para uso comercial declarado, o plano pago é a opção correta. O Supabase Free pausa projetos sem atividade por 7 dias — um acesso semanal mantém o banco ativo.
+
+### 3.4 Gatilho gratuito da fila Gmail + Push (sem cron pago)
+
+O endpoint `POST /api/push/process-queue` drena a fila `gmail_push_bot_queue`.
+Para rodar sozinho no plano gratuito, o próprio Postgres do Supabase agenda uma chamada a cada minuto com `pg_cron` + `pg_net`.
+O `vercel.json` não tem cron e nada é pago.
+
+Migration: `supabase/migrations/20261215120000_gatilho_gratuito_fila_gmail_push_bot.sql`
+
+Como funciona:
+
+1. `cron.schedule('gmail-push-bot-process-queue', '* * * * *', ...)` chama `public.gatilho_gmail_push_bot_fila(10)` a cada minuto.
+2. A função só faz o POST quando existe evento `queued` com `next_attempt_at <= now()` e `attempts < max_attempts`. Fila vazia não gera tráfego.
+3. `pg_net` chama `{base_url}/api/push/process-queue` com o cabeçalho `x-gmail-push-bot-cron-secret`.
+4. A Serverless Function confere o segredo contra `GMAIL_PUSH_BOT_CRON_SECRET` e processa o lote. Sem segredo no ambiente, o caminho do gatilho fica desligado.
+
+Passos para ativar (uma vez):
+
+1. Rode a migration no SQL Editor do Supabase.
+2. Grave a URL e um segredo longo e aleatório no Vault (nunca versione o segredo):
+
+```sql
+select vault.create_secret('https://m-q-designer.vercel.app', 'gmail_push_bot_base_url');
+select vault.create_secret('COLE-AQUI-O-SEGREDO-LONGO-ALEATORIO', 'gmail_push_bot_cron_secret');
+```
+
+3. Cadastre o mesmo segredo na Vercel como `GMAIL_PUSH_BOT_CRON_SECRET` (Production e Preview) e faça Redeploy.
+4. Confira com `supabase/verificacao_gatilho_fila_gmail_push_bot.sql`: job ativo e `net._http_response` com `status_code = 200` quando houver fila.
+
+Para pausar o gatilho: `select cron.unschedule('gmail-push-bot-process-queue');` (ou `active = false` em `cron.alter_job`).
 
 ---
 

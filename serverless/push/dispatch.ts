@@ -30,9 +30,12 @@ export type PushCategory =
   | 'accounts'
   | 'verifications';
 
+export type PushTargetScope = 'admin_only' | 'client_user' | 'both';
+
 interface DispatchPushBody {
   event_type?: string;
   category?: string;
+  target_scope?: PushTargetScope;
   recipient_role?: 'admin' | 'client';
   recipient_user_id?: string | null;
   device_fingerprint?: string | null;
@@ -40,18 +43,17 @@ interface DispatchPushBody {
   title?: string;
   body?: string;
   url?: string;
+  admin_url?: string;
 }
 
-interface PushSubscriptionRow {
-  id: string;
+interface EligiblePushTargetRow {
+  subscription_id: string;
   user_id: string;
-  device_fingerprint: string;
+  audience_role: 'client' | 'admin';
   endpoint: string;
   p256dh: string;
   auth: string;
-  is_enabled: boolean;
   sound_enabled: boolean;
-  preferences: Record<string, unknown> | null;
 }
 
 const UUID_PATTERN =
@@ -89,7 +91,7 @@ function cleanEnv(raw: string | undefined): string {
   return raw.trim().replace(/^["']+|["']+$/g, '').trim();
 }
 
-function resolveVapidConfig(): {
+export function resolveVapidConfig(): {
   readonly subject: string;
   readonly publicKey: string;
   readonly privateKey: string;
@@ -117,15 +119,8 @@ function resolveVapidConfig(): {
   return { subject, publicKey, privateKey };
 }
 
-function isCategoryEnabledForDevice(
-  preferences: Record<string, unknown> | null,
-  category: PushCategory,
-): boolean {
-  if (category === 'general') return true;
-  if (!preferences || typeof preferences !== 'object') return true;
-  const val = preferences[category];
-  if (val === false || val === 'false') return false;
-  return true;
+export function isVapidConfigured(): boolean {
+  return resolveVapidConfig() !== null;
 }
 
 interface VerifiedCaller {
@@ -133,7 +128,7 @@ interface VerifiedCaller {
   readonly isStaff: boolean;
 }
 
-async function verifyCaller(
+export async function verifyPushCaller(
   req: ApiRequest,
   supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
 ): Promise<VerifiedCaller | null> {
@@ -173,13 +168,15 @@ async function verifyCaller(
 export interface DispatchPushInternalParams {
   readonly event_type: string;
   readonly category: PushCategory;
-  readonly recipient_role: 'admin' | 'client';
+  readonly target_scope?: PushTargetScope;
+  readonly recipient_role?: 'admin' | 'client';
   readonly recipient_user_id?: string | null;
   readonly device_fingerprint?: string | null;
   readonly notification_event_id?: string | null;
   readonly title: string;
   readonly body: string;
   readonly url?: string | null;
+  readonly admin_url?: string | null;
 }
 
 export interface DispatchPushInternalResult {
@@ -189,13 +186,56 @@ export interface DispatchPushInternalResult {
   readonly sent: number;
   readonly failed: number;
   readonly removed: number;
+  readonly sentAdmin?: number;
+  readonly sentClient?: number;
   readonly message?: string;
   readonly error?: string;
 }
 
+async function queryEligibleTargetsByScope(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  scope: 'admin_only' | 'client_user',
+  targetUserId: string | null,
+  category: PushCategory,
+  deviceFingerprint: string | null,
+): Promise<{ ok: true; rows: EligiblePushTargetRow[] } | { ok: false; error: string }> {
+  const { data, error } = await supabaseAdmin.rpc('get_eligible_push_targets', {
+    p_target_scope: scope,
+    p_target_user_id: scope === 'client_user' ? targetUserId : null,
+    p_category: deviceFingerprint ? 'general' : category,
+  });
+
+  if (error) {
+    return {
+      ok: false,
+      error: 'Não foi possível consultar os dispositivos elegíveis no servidor.',
+    };
+  }
+
+  let rows = (Array.isArray(data) ? data : []) as EligiblePushTargetRow[];
+
+  // Se um device_fingerprint específico foi solicitado (ex.: botão de teste neste aparelho),
+  // filtra exclusivamente entre os alvos já validados pela RPC de isolamento por perfil.
+  if (deviceFingerprint && rows.length > 0) {
+    const ids = rows.map((r) => r.subscription_id);
+    const { data: fpRows } = await supabaseAdmin
+      .from('push_subscriptions')
+      .select('id')
+      .in('id', ids)
+      .eq('device_fingerprint', deviceFingerprint);
+    const allowedIds = new Set(
+      (fpRows ?? []).map((r) => String((r as { id: string }).id)),
+    );
+    rows = rows.filter((r) => allowedIds.has(r.subscription_id));
+  }
+
+  return { ok: true, rows };
+}
+
 /**
- * Helper server-side reutilizável para disparo direto de Web Push VAPID
- * a partir de outras Serverless Functions (ex.: `/api/whatsapp-auth/request-code`).
+ * Helper server-side reutilizável para disparo isolado de Web Push VAPID.
+ * Utiliza exclusivamente a RPC `get_eligible_push_targets` no Supabase para
+ * garantir isolamento estrito entre contas e perfis (`client_user` vs `admin_only`).
  */
 export async function dispatchPushInternal(
   supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
@@ -205,23 +245,34 @@ export async function dispatchPushInternal(
   const category: PushCategory = ALLOWED_CATEGORIES.includes(params.category)
     ? params.category
     : 'general';
-  const recipientRole: 'admin' | 'client' =
-    params.recipient_role === 'admin' ? 'admin' : 'client';
+
+  const resolvedScope: PushTargetScope =
+    params.target_scope === 'admin_only' ||
+    params.target_scope === 'client_user' ||
+    params.target_scope === 'both'
+      ? params.target_scope
+      : params.recipient_role === 'admin'
+        ? 'admin_only'
+        : 'client_user';
+
   const rawRecipientUserId =
     typeof params.recipient_user_id === 'string' &&
     UUID_PATTERN.test(params.recipient_user_id.trim())
       ? params.recipient_user_id.trim()
       : null;
+
   const deviceFingerprint =
     typeof params.device_fingerprint === 'string' &&
     params.device_fingerprint.trim().length > 0
       ? params.device_fingerprint.trim().slice(0, 128)
       : null;
+
   const notificationEventId =
     typeof params.notification_event_id === 'string' &&
     UUID_PATTERN.test(params.notification_event_id.trim())
       ? params.notification_event_id.trim()
       : null;
+
   const title =
     params.title.trim().slice(0, 120) || 'Mariane Quintiliano — Nail Designer';
   const messageBody =
@@ -232,17 +283,17 @@ export async function dispatchPushInternal(
     typeof params.url === 'string' && params.url.trim().length > 0
       ? sanitizeActionUrl(params.url)
       : null;
+  const explicitAdminUrl =
+    typeof params.admin_url === 'string' && params.admin_url.trim().length > 0
+      ? sanitizeActionUrl(params.admin_url)
+      : null;
 
-  const defaultDetailUrl = notificationEventId
-    ? recipientRole === 'admin'
-      ? `/${getAdminPortalSlug()}/notificacoes/${notificationEventId}`
-      : `/notificacoes/${notificationEventId}`
-    : recipientRole === 'admin'
-      ? `/${getAdminPortalSlug()}/notificacoes`
-      : '/notificacoes';
-
-  const actionUrl =
-    explicitUrl && explicitUrl !== '/' ? explicitUrl : defaultDetailUrl;
+  const adminDefaultUrl = notificationEventId
+    ? `/${getAdminPortalSlug()}/notificacoes/${notificationEventId}`
+    : `/${getAdminPortalSlug()}/notificacoes`;
+  const clientDefaultUrl = notificationEventId
+    ? `/notificacoes/${notificationEventId}`
+    : '/notificacoes';
 
   const vapid = resolveVapidConfig();
   if (!vapid) {
@@ -253,6 +304,8 @@ export async function dispatchPushInternal(
       sent: 0,
       failed: 0,
       removed: 0,
+      sentAdmin: 0,
+      sentClient: 0,
       message:
         'Chaves VAPID não configuradas no servidor. Notificações em tempo real no app continuam ativas.',
     };
@@ -272,21 +325,61 @@ export async function dispatchPushInternal(
     };
   }
 
-  let targetUserIds: string[] = [];
-  if (rawRecipientUserId) {
-    targetUserIds = [rawRecipientUserId];
-  } else if (recipientRole === 'admin') {
-    const { data: staffRows } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .in('role', ['owner', 'admin'])
-      .eq('is_active', true);
-    targetUserIds = (staffRows ?? [])
-      .map((r) => (typeof r.id === 'string' ? r.id : ''))
-      .filter(Boolean);
+  const scopesToDispatch: readonly ('admin_only' | 'client_user')[] =
+    resolvedScope === 'both'
+      ? ['admin_only', 'client_user']
+      : [resolvedScope];
+
+  const targets: Array<{
+    row: EligiblePushTargetRow;
+    actionUrl: string;
+  }> = [];
+  const seenEndpoints = new Set<string>();
+
+  for (const scope of scopesToDispatch) {
+    if (scope === 'client_user' && !rawRecipientUserId) {
+      continue;
+    }
+
+    const resTargets = await queryEligibleTargetsByScope(
+      supabaseAdmin,
+      scope,
+      rawRecipientUserId,
+      category,
+      deviceFingerprint,
+    );
+
+    if (!resTargets.ok) {
+      return {
+        ok: false,
+        configured: true,
+        targeted: 0,
+        sent: 0,
+        failed: 0,
+        removed: 0,
+        error: resTargets.error,
+      };
+    }
+
+    const actionUrlForScope =
+      scope === 'admin_only'
+        ? explicitAdminUrl && explicitAdminUrl !== '/'
+          ? explicitAdminUrl
+          : explicitUrl && explicitUrl.startsWith(`/${getAdminPortalSlug()}`)
+            ? explicitUrl
+            : adminDefaultUrl
+        : explicitUrl && explicitUrl !== '/' && !explicitUrl.startsWith(`/${getAdminPortalSlug()}`)
+          ? explicitUrl
+          : clientDefaultUrl;
+
+    for (const row of resTargets.rows) {
+      if (seenEndpoints.has(row.endpoint)) continue;
+      seenEndpoints.add(row.endpoint);
+      targets.push({ row, actionUrl: actionUrlForScope });
+    }
   }
 
-  if (targetUserIds.length === 0) {
+  if (targets.length === 0) {
     return {
       ok: true,
       configured: true,
@@ -294,47 +387,19 @@ export async function dispatchPushInternal(
       sent: 0,
       failed: 0,
       removed: 0,
+      sentAdmin: 0,
+      sentClient: 0,
     };
   }
-
-  let subQuery = supabaseAdmin
-    .from('push_subscriptions')
-    .select(
-      'id, user_id, device_fingerprint, endpoint, p256dh, auth, is_enabled, sound_enabled, preferences',
-    )
-    .in('user_id', targetUserIds)
-    .eq('is_enabled', true);
-
-  if (deviceFingerprint) {
-    subQuery = subQuery.eq('device_fingerprint', deviceFingerprint);
-  }
-
-  const { data: subscriptions, error: subErr } = await subQuery;
-  if (subErr) {
-    return {
-      ok: false,
-      configured: true,
-      targeted: 0,
-      sent: 0,
-      failed: 0,
-      removed: 0,
-      error: 'Não foi possível consultar os dispositivos inscritos.',
-    };
-  }
-
-  const rows = (subscriptions ?? []) as PushSubscriptionRow[];
-  const eligible = rows.filter((sub) =>
-    deviceFingerprint
-      ? true
-      : isCategoryEnabledForDevice(sub.preferences, category),
-  );
 
   let sentCount = 0;
+  let sentAdmin = 0;
+  let sentClient = 0;
   let failedCount = 0;
   const staleIds: string[] = [];
 
   await Promise.allSettled(
-    eligible.map(async (sub) => {
+    targets.map(async ({ row, actionUrl }) => {
       const payload = JSON.stringify({
         title,
         body: messageBody,
@@ -343,25 +408,31 @@ export async function dispatchPushInternal(
         notification_id: notificationEventId,
         category,
         event_type: eventType,
-        sound_enabled: Boolean(sub.sound_enabled),
+        audience_role: row.audience_role,
+        sound_enabled: Boolean(row.sound_enabled),
         icon: '/mq-logo-192-v4.png',
         badge: '/mq-logo-192-v4.png',
-        tag: `mq-${category}-${Date.now()}`,
+        tag: `mq-${row.audience_role}-${category}-${Date.now()}`,
       });
 
       try {
         await webpush.sendNotification(
           {
-            endpoint: sub.endpoint,
+            endpoint: row.endpoint,
             keys: {
-              p256dh: sub.p256dh,
-              auth: sub.auth,
+              p256dh: row.p256dh,
+              auth: row.auth,
             },
           },
           payload,
           { TTL: 60 * 60 },
         );
         sentCount += 1;
+        if (row.audience_role === 'admin') {
+          sentAdmin += 1;
+        } else {
+          sentClient += 1;
+        }
       } catch (err) {
         failedCount += 1;
         const statusCode =
@@ -369,7 +440,7 @@ export async function dispatchPushInternal(
             ? Number((err as { statusCode?: unknown }).statusCode)
             : 0;
         if (statusCode === 404 || statusCode === 410) {
-          staleIds.push(sub.id);
+          staleIds.push(row.subscription_id);
         }
       }
     }),
@@ -392,20 +463,21 @@ export async function dispatchPushInternal(
   return {
     ok: true,
     configured: true,
-    targeted: eligible.length,
+    targeted: targets.length,
     sent: sentCount,
     failed: failedCount,
     removed: staleIds.length,
+    sentAdmin,
+    sentClient,
   };
 }
 
 /**
  * Serverless Function: POST /api/push/dispatch
  *
- * Envio 100% gratuito via Web Push VAPID (`web-push`):
- * - Exige usuário autenticado (Bearer Token Supabase Auth ou sessão admin válida).
- * - Filtra exclusivamente dispositivos com `is_enabled = true` e categoria habilitada.
- * - Remove automaticamente inscrições expiradas/revogadas (HTTP 404 ou 410).
+ * Envio 100% gratuito via Web Push VAPID (`web-push`) com isolamento estrito
+ * por pessoa e por perfil (`audience_role`: `'client'` vs `'admin'`) via RPC
+ * `get_eligible_push_targets`.
  */
 export default async function handler(
   req: ApiRequest,
@@ -433,7 +505,7 @@ export default async function handler(
     return;
   }
 
-  const caller = await verifyCaller(req, supabaseAdmin);
+  const caller = await verifyPushCaller(req, supabaseAdmin);
   if (!caller) {
     res.status(401).json({
       ok: false,
@@ -461,8 +533,14 @@ export default async function handler(
     ? (rawCategory as PushCategory)
     : 'general';
 
-  const recipientRole: 'admin' | 'client' =
-    body.recipient_role === 'admin' ? 'admin' : 'client';
+  const resolvedScope: PushTargetScope =
+    body.target_scope === 'admin_only' ||
+    body.target_scope === 'client_user' ||
+    body.target_scope === 'both'
+      ? body.target_scope
+      : body.recipient_role === 'admin'
+        ? 'admin_only'
+        : 'client_user';
 
   const rawRecipientUserId =
     typeof body.recipient_user_id === 'string' &&
@@ -470,10 +548,11 @@ export default async function handler(
       ? body.recipient_user_id.trim()
       : null;
 
-  // RBAC: cliente comum só pode disparar para equipe ('admin') ou para si mesmo (teste)
+  // RBAC estrito: cliente comum só pode enviar para 'admin_only', ou para si mesma ('client_user'/'both' com seu próprio userId)
   if (
     !caller.isStaff &&
-    recipientRole === 'client' &&
+    (resolvedScope === 'client_user' || resolvedScope === 'both') &&
+    rawRecipientUserId !== null &&
     rawRecipientUserId !== caller.userId
   ) {
     res.status(403).json({
@@ -483,14 +562,16 @@ export default async function handler(
     return;
   }
 
+  const effectiveRecipientUserId =
+    resolvedScope === 'admin_only'
+      ? null
+      : rawRecipientUserId ?? (caller.isStaff ? null : caller.userId);
+
   const result = await dispatchPushInternal(supabaseAdmin, {
     event_type: eventType,
     category,
-    recipient_role: recipientRole,
-    recipient_user_id:
-      recipientRole === 'client' && !rawRecipientUserId
-        ? caller.userId
-        : rawRecipientUserId,
+    target_scope: resolvedScope,
+    recipient_user_id: effectiveRecipientUserId,
     device_fingerprint: body.device_fingerprint ?? null,
     notification_event_id: body.notification_event_id ?? null,
     title:
@@ -502,6 +583,7 @@ export default async function handler(
         ? body.body
         : 'Você recebeu uma atualização na sua agenda.',
     url: typeof body.url === 'string' ? body.url : null,
+    admin_url: typeof body.admin_url === 'string' ? body.admin_url : null,
   });
 
   if (!result.ok) {

@@ -209,6 +209,8 @@ export interface Database {
           whatsapp_verified_at: string | null;
           first_login_completed_at: string | null;
           whatsapp_verified_phone: string | null;
+          ios_preferred_channel: 'gmail' | 'pwa_push' | null;
+          ios_channel_chosen_at: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -234,6 +236,8 @@ export interface Database {
           whatsapp_verified_at?: string | null;
           first_login_completed_at?: string | null;
           whatsapp_verified_phone?: string | null;
+          ios_preferred_channel?: 'gmail' | 'pwa_push' | null;
+          ios_channel_chosen_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -985,6 +989,7 @@ export interface Database {
           id: string;
           user_id: string;
           role: string;
+          audience_role: 'client' | 'admin';
           device_fingerprint: string;
           device_type: string;
           device_label: string;
@@ -1003,6 +1008,7 @@ export interface Database {
           id?: string;
           user_id: string;
           role?: string;
+          audience_role?: 'client' | 'admin';
           device_fingerprint: string;
           device_type: string;
           device_label: string;
@@ -1016,6 +1022,78 @@ export interface Database {
           last_seen_at?: string;
           created_at?: string;
           updated_at?: string;
+        }
+      >;
+      gmail_push_bot_queue: TableSchema<
+        {
+          id: string;
+          bot_flow: string;
+          target_scope: 'client_user' | 'admin_only' | 'both';
+          recipient_user_id: string | null;
+          recipient_email: string | null;
+          recipient_name: string | null;
+          subject: string;
+          email_body_text: string;
+          email_body_html: string | null;
+          push_title: string;
+          push_body: string;
+          push_category: string;
+          action_url: string | null;
+          payload: Json;
+          status: 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled';
+          attempts: number;
+          max_attempts: number;
+          next_attempt_at: string;
+          processed_at: string | null;
+          last_error: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          bot_flow: string;
+          target_scope?: 'client_user' | 'admin_only' | 'both';
+          recipient_user_id?: string | null;
+          recipient_email?: string | null;
+          recipient_name?: string | null;
+          subject: string;
+          email_body_text: string;
+          email_body_html?: string | null;
+          push_title: string;
+          push_body: string;
+          push_category?: string;
+          action_url?: string | null;
+          payload?: Json;
+          status?: 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled';
+          attempts?: number;
+          max_attempts?: number;
+          next_attempt_at?: string;
+          processed_at?: string | null;
+          last_error?: string | null;
+          created_at?: string;
+        }
+      >;
+      gmail_push_bot_logs: TableSchema<
+        {
+          id: string;
+          queue_id: string | null;
+          bot_flow: string;
+          channel: 'gmail' | 'push' | 'bot_engine';
+          target_scope: string;
+          recipient_label: string | null;
+          status: 'sent' | 'skipped' | 'failed';
+          detail: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          queue_id?: string | null;
+          bot_flow: string;
+          channel: 'gmail' | 'push' | 'bot_engine';
+          target_scope: string;
+          recipient_label?: string | null;
+          status: 'sent' | 'skipped' | 'failed';
+          detail?: string | null;
+          created_at?: string;
         }
       >;
       legal_documents: TableSchema<
@@ -1674,6 +1752,64 @@ export interface Database {
           p_dispatch_mode: string;
           p_expiry_minutes: number;
         };
+        Returns: Json;
+      };
+      get_eligible_push_targets: {
+        Args: {
+          p_target_scope: string;
+          p_target_user_id?: string | null;
+          p_category?: string;
+        };
+        Returns: {
+          subscription_id: string;
+          user_id: string;
+          audience_role: string;
+          endpoint: string;
+          p256dh: string;
+          auth: string;
+          sound_enabled: boolean;
+        }[];
+      };
+      set_my_ios_channel_preference: {
+        Args: {
+          p_channel: string;
+        };
+        Returns: Json;
+      };
+      enqueue_gmail_push_bot_event: {
+        Args: {
+          p_bot_flow: string;
+          p_target_scope?: string;
+          p_recipient_user_id?: string | null;
+          p_recipient_email?: string | null;
+          p_recipient_name?: string | null;
+          p_subject?: string | null;
+          p_email_body_text?: string | null;
+          p_email_body_html?: string | null;
+          p_push_title?: string | null;
+          p_push_body?: string | null;
+          p_push_category?: string;
+          p_action_url?: string | null;
+          p_payload?: Json;
+        };
+        Returns: Json;
+      };
+      claim_gmail_push_bot_batch: {
+        Args: {
+          p_limit?: number;
+        };
+        Returns: Record<string, unknown>[];
+      };
+      mark_gmail_push_bot_result: {
+        Args: {
+          p_queue_id: string;
+          p_status: string;
+          p_last_error?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_get_gmail_push_bot_status: {
+        Args: Record<PropertyKey, never>;
         Returns: Json;
       };
     };
