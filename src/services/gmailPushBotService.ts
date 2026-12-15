@@ -1,13 +1,18 @@
 import { getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
+import type { Json } from '../types/database';
 import type { PushNotificationCategory, PushTargetScope } from './pushService';
 
 export type GmailPushBotFlow =
   | 'first_login_code'
+  | 'admin_login_code'
   | 'password_reset_code'
   | 'booking_confirmed'
+  | 'booking_reminder'
   | 'booking_cancelled'
   | 'booking_rescheduled'
+  | 'booking_suspended_late'
+  | 'booking_deadline_cancelled'
   | 'booking_missed_deadline'
   | 'renewal_requested'
   | 'renewal_decided'
@@ -15,6 +20,32 @@ export type GmailPushBotFlow =
   | 'payment_receipt'
   | 'appointment_reminder'
   | 'account_moderation';
+
+export interface GmailPushBotSettingsDraft {
+  readonly bot_enabled: boolean;
+  readonly sender_name: string;
+  readonly email_signature: string;
+  readonly send_access_codes: boolean;
+  readonly send_booking_confirmations: boolean;
+  readonly send_booking_reminders: boolean;
+  readonly reminder_hours_before: number;
+  readonly send_late_suspension_alerts: boolean;
+  readonly send_deadline_cancellation_alerts: boolean;
+  readonly send_direct_message_alerts: boolean;
+  readonly send_payment_receipt_alerts: boolean;
+  readonly template_reminder_title: string;
+  readonly template_reminder_body: string;
+  readonly template_suspended_title: string;
+  readonly template_suspended_body: string;
+  readonly template_deadline_cancelled_title: string;
+  readonly template_deadline_cancelled_body: string;
+}
+
+export interface GmailPushBotSettings extends GmailPushBotSettingsDraft {
+  readonly id: string;
+  readonly updated_at: string;
+  readonly updated_by: string | null;
+}
 
 export interface TriggerGmailPushBotParams {
   readonly botFlow: GmailPushBotFlow;
@@ -168,6 +199,134 @@ export async function triggerGmailPushBotEvent(
       error: 'Não foi possível acionar o robô Gmail + Push.',
     };
   }
+}
+
+export const DEFAULT_BOT_SETTINGS_DRAFT: GmailPushBotSettingsDraft = {
+  bot_enabled: true,
+  sender_name: 'Mariane Quintiliano - Nail Designer',
+  email_signature: 'Atenciosamente, Equipe Mariane Quintiliano - Nail Designer',
+  send_access_codes: true,
+  send_booking_confirmations: true,
+  send_booking_reminders: true,
+  reminder_hours_before: 24,
+  send_late_suspension_alerts: true,
+  send_deadline_cancellation_alerts: true,
+  send_direct_message_alerts: true,
+  send_payment_receipt_alerts: true,
+  template_reminder_title: 'Lembrete do seu agendamento',
+  template_reminder_body:
+    'Ola, {nome_cliente}! Passando para lembrar do seu atendimento de {nome_servico} no dia {data} as {horario}.',
+  template_suspended_title: 'Agendamento suspenso por atraso',
+  template_suspended_body:
+    'Ola, {nome_cliente}! Seu agendamento de {nome_servico} ({data} as {horario}) foi suspenso por ultrapassar a tolerancia de atraso. Acesse o portal para fazer um novo agendamento.',
+  template_deadline_cancelled_title: 'Agendamento cancelado por prazo',
+  template_deadline_cancelled_body:
+    'Ola, {nome_cliente}! Seu agendamento de {nome_servico} passou do prazo permitido e foi cancelado conforme as regras do estudio. Acesse o portal para fazer um novo agendamento.',
+};
+
+const PREVIEW_BOT_SETTINGS: GmailPushBotSettings = {
+  ...DEFAULT_BOT_SETTINGS_DRAFT,
+  id: 'preview-bot-settings',
+  updated_at: new Date().toISOString(),
+  updated_by: null,
+};
+
+function readSettingsRecord(raw: unknown): Partial<GmailPushBotSettings> & {
+  ok?: boolean;
+  message?: string;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return {};
+  }
+  return raw as Partial<GmailPushBotSettings> & {
+    ok?: boolean;
+    message?: string;
+  };
+}
+
+/**
+ * Carrega as configuracoes do robo Gmail + Push via RPC `admin_get_bot_settings`.
+ */
+export async function fetchBotSettings(
+  sessionToken?: string | null,
+): Promise<GmailPushBotSettings> {
+  const client = getSupabaseClient();
+  if (import.meta.env.DEV && !client && !sessionToken) {
+    return { ...PREVIEW_BOT_SETTINGS, updated_at: new Date().toISOString() };
+  }
+  if (!client) {
+    throw new Error('Banco de dados indisponível.');
+  }
+
+  const { data, error } = await client.rpc('admin_get_bot_settings');
+  if (error) {
+    throw new Error(
+      error.message || 'Não foi possível carregar as configurações do robô.',
+    );
+  }
+  const parsed = readSettingsRecord(data);
+  if (parsed.ok === false) {
+    throw new Error(
+      parsed.message || 'Não foi possível carregar as configurações do robô.',
+    );
+  }
+  return {
+    ...DEFAULT_BOT_SETTINGS_DRAFT,
+    ...parsed,
+    id: parsed.id ?? 'bot-settings',
+    updated_at: parsed.updated_at ?? new Date().toISOString(),
+    updated_by: parsed.updated_by ?? null,
+  };
+}
+
+/**
+ * Salva as configuracoes do robo Gmail + Push via RPC `admin_update_bot_settings`.
+ */
+export async function updateBotSettings(
+  settings: GmailPushBotSettingsDraft,
+  sessionToken?: string | null,
+): Promise<GmailPushBotSettings> {
+  const payload: GmailPushBotSettingsDraft = {
+    ...settings,
+    reminder_hours_before: Math.min(
+      72,
+      Math.max(1, Math.round(Number(settings.reminder_hours_before) || 24)),
+    ),
+  };
+
+  const client = getSupabaseClient();
+  if (import.meta.env.DEV && !client && !sessionToken) {
+    return {
+      ...PREVIEW_BOT_SETTINGS,
+      ...payload,
+      updated_at: new Date().toISOString(),
+    };
+  }
+  if (!client) {
+    throw new Error('Banco de dados indisponível.');
+  }
+
+  const { data, error } = await client.rpc('admin_update_bot_settings', {
+    p_settings: payload as unknown as Json,
+  });
+  if (error) {
+    throw new Error(
+      error.message || 'Não foi possível salvar as configurações do robô.',
+    );
+  }
+  const parsed = readSettingsRecord(data);
+  if (parsed.ok === false) {
+    throw new Error(
+      parsed.message || 'Não foi possível salvar as configurações do robô.',
+    );
+  }
+  return {
+    ...payload,
+    ...parsed,
+    id: parsed.id ?? 'bot-settings',
+    updated_at: parsed.updated_at ?? new Date().toISOString(),
+    updated_by: parsed.updated_by ?? null,
+  };
 }
 
 const PREVIEW_BOT_STATUS: GmailPushBotAdminStatus = {

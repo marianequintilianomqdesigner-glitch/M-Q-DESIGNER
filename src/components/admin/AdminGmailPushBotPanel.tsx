@@ -9,17 +9,23 @@ import {
   Mail,
   Play,
   RefreshCw,
+  Save,
   Send,
+  Settings2,
   ShieldCheck,
   Smartphone,
   Users,
 } from 'lucide-react';
 import {
+  fetchBotSettings,
   fetchGmailPushBotAdminStatus,
   processGmailPushBotQueueNow,
   runGmailPushBotTest,
+  updateBotSettings,
   type GmailPushBotAdminStatus,
   type GmailPushBotLogEntry,
+  type GmailPushBotSettings,
+  type GmailPushBotSettingsDraft,
 } from '../../services/gmailPushBotService';
 import { toast } from '../../utils/toastBus';
 
@@ -29,10 +35,14 @@ interface AdminGmailPushBotPanelProps {
 
 const BOT_FLOW_LABELS: Record<string, string> = {
   first_login_code: 'Código 1º Acesso',
+  admin_login_code: 'Código de Acesso Admin',
   password_reset_code: 'Redefinição de Senha',
   booking_confirmed: 'Agendamento Confirmado',
+  booking_reminder: 'Lembrete de Agendamento',
   booking_cancelled: 'Cancelamento',
   booking_rescheduled: 'Reagendamento',
+  booking_suspended_late: 'Suspensão por Atraso',
+  booking_deadline_cancelled: 'Cancelamento por Prazo',
   booking_missed_deadline: 'Atraso / Lista de Espera',
   renewal_requested: 'Solicitação de Renovação',
   renewal_decided: 'Decisão de Renovação',
@@ -41,6 +51,68 @@ const BOT_FLOW_LABELS: Record<string, string> = {
   appointment_reminder: 'Lembrete de Horário',
   account_moderation: 'Aviso de Conta',
 };
+
+function toSettingsDraft(settings: GmailPushBotSettings): GmailPushBotSettingsDraft {
+  return {
+    bot_enabled: settings.bot_enabled,
+    sender_name: settings.sender_name,
+    email_signature: settings.email_signature,
+    send_access_codes: settings.send_access_codes,
+    send_booking_confirmations: settings.send_booking_confirmations,
+    send_booking_reminders: settings.send_booking_reminders,
+    reminder_hours_before: settings.reminder_hours_before,
+    send_late_suspension_alerts: settings.send_late_suspension_alerts,
+    send_deadline_cancellation_alerts: settings.send_deadline_cancellation_alerts,
+    send_direct_message_alerts: settings.send_direct_message_alerts,
+    send_payment_receipt_alerts: settings.send_payment_receipt_alerts,
+    template_reminder_title: settings.template_reminder_title,
+    template_reminder_body: settings.template_reminder_body,
+    template_suspended_title: settings.template_suspended_title,
+    template_suspended_body: settings.template_suspended_body,
+    template_deadline_cancelled_title: settings.template_deadline_cancelled_title,
+    template_deadline_cancelled_body: settings.template_deadline_cancelled_body,
+  };
+}
+
+interface SettingsToggleProps {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly checked: boolean;
+  readonly onChange: (next: boolean) => void;
+  readonly disabled: boolean;
+}
+
+function SettingsToggle({
+  id,
+  label,
+  description,
+  checked,
+  onChange,
+  disabled,
+}: SettingsToggleProps) {
+  return (
+    <label
+      htmlFor={id}
+      className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5"
+    >
+      <span className="min-w-0">
+        <span className="block text-xs font-semibold text-mq-white">{label}</span>
+        <span className="mt-0.5 block text-[11px] leading-relaxed text-mq-muted">
+          {description}
+        </span>
+      </span>
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5 h-4 w-4 shrink-0 accent-mq-gold"
+      />
+    </label>
+  );
+}
 
 const TARGET_SCOPE_LABELS: Record<string, string> = {
   client_user: 'Cliente',
@@ -117,6 +189,13 @@ export function AdminGmailPushBotPanel({
   const [processingQueue, setProcessingQueue] = useState<boolean>(false);
   const [runningTest, setRunningTest] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [view, setView] = useState<'overview' | 'settings'>('overview');
+  const [settingsDraft, setSettingsDraft] =
+    useState<GmailPushBotSettingsDraft | null>(null);
+  const [settingsUpdatedAt, setSettingsUpdatedAt] = useState<string | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState<boolean>(true);
+  const [savingSettings, setSavingSettings] = useState<boolean>(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const loadStatus = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
@@ -147,9 +226,64 @@ export function AdminGmailPushBotPanel({
     [sessionToken],
   );
 
+  const loadSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    setSettingsError(null);
+    try {
+      const data = await fetchBotSettings(sessionToken);
+      setSettingsDraft(toSettingsDraft(data));
+      setSettingsUpdatedAt(data.updated_at);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar as configurações do robô.';
+      setSettingsError(message);
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, [sessionToken]);
+
   useEffect(() => {
     void loadStatus('initial');
   }, [loadStatus]);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const patchSettings = (
+    patch: Partial<GmailPushBotSettingsDraft>,
+  ): void => {
+    setSettingsDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handleSaveSettings = async () => {
+    if (!settingsDraft || savingSettings) return;
+    const hours = Math.round(Number(settingsDraft.reminder_hours_before));
+    if (!Number.isFinite(hours) || hours < 1 || hours > 72) {
+      toast.error('O lembrete deve ficar entre 1 e 72 horas antes do atendimento.');
+      return;
+    }
+    setSavingSettings(true);
+    try {
+      const saved = await updateBotSettings(
+        { ...settingsDraft, reminder_hours_before: hours },
+        sessionToken,
+      );
+      setSettingsDraft(toSettingsDraft(saved));
+      setSettingsUpdatedAt(saved.updated_at);
+      toast.success('Configurações do robô salvas.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível salvar as configurações do robô.',
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   const handleProcessQueue = async () => {
     if (processingQueue) return;
@@ -289,8 +423,317 @@ export function AdminGmailPushBotPanel({
         )}
       </div>
 
+      {/* Sub-navegacao: visao geral e configuracoes do robo */}
+      <div
+        role="tablist"
+        aria-label="Seções do Robô Gmail e Push"
+        className="flex w-fit max-w-full items-center gap-1.5 rounded-xl border border-mq-border bg-mq-charcoal p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-testid="bot-tab-overview"
+          aria-selected={view === 'overview'}
+          onClick={() => setView('overview')}
+          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[11px] font-semibold transition-colors ${
+            view === 'overview'
+              ? 'bg-mq-gold text-mq-black'
+              : 'bg-mq-black text-mq-muted hover:text-mq-white'
+          }`}
+        >
+          <Bot size={13} aria-hidden="true" />
+          <span>Visão geral</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="bot-tab-settings"
+          aria-selected={view === 'settings'}
+          onClick={() => setView('settings')}
+          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[11px] font-semibold transition-colors ${
+            view === 'settings'
+              ? 'bg-mq-gold text-mq-black'
+              : 'bg-mq-black text-mq-muted hover:text-mq-white'
+          }`}
+        >
+          <Settings2 size={13} aria-hidden="true" />
+          <span>Configurações do Robô</span>
+        </button>
+      </div>
+
+      {/* Tela de configuracoes do robo */}
+      {view === 'settings' && (
+        <div
+          data-testid="bot-settings-screen"
+          className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 sm:p-4"
+        >
+          {settingsLoading && !settingsDraft ? (
+            <div className="flex items-center justify-center gap-2 py-6 text-xs text-mq-muted">
+              <Loader2 size={15} className="animate-spin text-mq-gold" aria-hidden="true" />
+              <span>Carregando configurações do robô...</span>
+            </div>
+          ) : settingsError && !settingsDraft ? (
+            <div
+              role="alert"
+              className="flex flex-col gap-2 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-2.5 text-[11px] text-red-200"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={14} className="shrink-0 text-red-300" aria-hidden="true" />
+                <span className="min-w-0 break-words">{settingsError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadSettings()}
+                className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold/50"
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                <span>Tentar novamente</span>
+              </button>
+            </div>
+          ) : settingsDraft ? (
+            <>
+              {/* Geral */}
+              <section className="flex flex-col gap-2.5">
+                <h3 className="text-xs font-semibold text-mq-gold">Geral</h3>
+
+                <SettingsToggle
+                  id="bot-setting-enabled"
+                  label="Robô ativo"
+                  description="Quando desligado, os envios automáticos de Gmail e Push ficam pausados."
+                  checked={settingsDraft.bot_enabled}
+                  onChange={(next) => patchSettings({ bot_enabled: next })}
+                  disabled={savingSettings}
+                />
+
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-[11px] text-mq-muted">
+                    <span className="font-semibold text-mq-white">Nome do remetente</span>
+                    <input
+                      type="text"
+                      value={settingsDraft.sender_name}
+                      disabled={savingSettings}
+                      onChange={(event) =>
+                        patchSettings({ sender_name: event.target.value })
+                      }
+                      className="h-9 rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white outline-none focus:border-mq-gold/60 disabled:opacity-55"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-[11px] text-mq-muted">
+                    <span className="font-semibold text-mq-white">
+                      Lembrete antes do atendimento (horas)
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={72}
+                      value={settingsDraft.reminder_hours_before}
+                      disabled={savingSettings}
+                      onChange={(event) =>
+                        patchSettings({
+                          reminder_hours_before: Number(event.target.value),
+                        })
+                      }
+                      className="h-9 rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white tabular-nums outline-none focus:border-mq-gold/60 disabled:opacity-55"
+                    />
+                    <span className="text-[10px]">Use um valor entre 1 e 72 horas.</span>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1 text-[11px] text-mq-muted">
+                  <span className="font-semibold text-mq-white">Assinatura do e-mail</span>
+                  <textarea
+                    rows={2}
+                    value={settingsDraft.email_signature}
+                    disabled={savingSettings}
+                    onChange={(event) =>
+                      patchSettings({ email_signature: event.target.value })
+                    }
+                    className="resize-y rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white outline-none focus:border-mq-gold/60 disabled:opacity-55"
+                  />
+                </label>
+              </section>
+
+              {/* Canais de envio */}
+              <section className="flex flex-col gap-2 border-t border-mq-border pt-3">
+                <h3 className="text-xs font-semibold text-mq-gold">Canais de envio</h3>
+                <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+                  <SettingsToggle
+                    id="bot-setting-access-codes"
+                    label="Códigos de acesso"
+                    description="Códigos de primeiro acesso, acesso administrativo e redefinição de senha."
+                    checked={settingsDraft.send_access_codes}
+                    onChange={(next) => patchSettings({ send_access_codes: next })}
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-booking-confirmations"
+                    label="Confirmações de agendamento"
+                    description="Avisos quando um horário for confirmado."
+                    checked={settingsDraft.send_booking_confirmations}
+                    onChange={(next) =>
+                      patchSettings({ send_booking_confirmations: next })
+                    }
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-booking-reminders"
+                    label="Lembretes de agendamento"
+                    description="Avisos antes do horário marcado."
+                    checked={settingsDraft.send_booking_reminders}
+                    onChange={(next) => patchSettings({ send_booking_reminders: next })}
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-late-suspensions"
+                    label="Suspensão por atraso"
+                    description="Avisos quando o agendamento for suspenso por atraso."
+                    checked={settingsDraft.send_late_suspension_alerts}
+                    onChange={(next) =>
+                      patchSettings({ send_late_suspension_alerts: next })
+                    }
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-deadline-cancelled"
+                    label="Cancelamento por prazo"
+                    description="Avisos quando o agendamento for cancelado por prazo."
+                    checked={settingsDraft.send_deadline_cancellation_alerts}
+                    onChange={(next) =>
+                      patchSettings({ send_deadline_cancellation_alerts: next })
+                    }
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-direct-messages"
+                    label="Mensagens diretas"
+                    description="Avisos de novas mensagens no chat."
+                    checked={settingsDraft.send_direct_message_alerts}
+                    onChange={(next) =>
+                      patchSettings({ send_direct_message_alerts: next })
+                    }
+                    disabled={savingSettings}
+                  />
+                  <SettingsToggle
+                    id="bot-setting-payment-receipts"
+                    label="Recibos de pagamento"
+                    description="Avisos quando um recibo oficial for emitido."
+                    checked={settingsDraft.send_payment_receipt_alerts}
+                    onChange={(next) =>
+                      patchSettings({ send_payment_receipt_alerts: next })
+                    }
+                    disabled={savingSettings}
+                  />
+                </div>
+              </section>
+
+              {/* Modelos de mensagem */}
+              <section className="flex flex-col gap-2.5 border-t border-mq-border pt-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-mq-gold">
+                    Modelos de mensagem
+                  </h3>
+                  <p className="mt-0.5 text-[10px] text-mq-muted">
+                    Use as variáveis {'{nome_cliente}'}, {'{nome_servico}'}, {'{data}'} e{' '}
+                    {'{horario}'} nos textos.
+                  </p>
+                </div>
+
+                {[
+                  {
+                    key: 'reminder',
+                    label: 'Lembrete de agendamento',
+                    titleField: 'template_reminder_title' as const,
+                    bodyField: 'template_reminder_body' as const,
+                  },
+                  {
+                    key: 'suspended',
+                    label: 'Suspensão por atraso',
+                    titleField: 'template_suspended_title' as const,
+                    bodyField: 'template_suspended_body' as const,
+                  },
+                  {
+                    key: 'deadline_cancelled',
+                    label: 'Cancelamento por prazo',
+                    titleField: 'template_deadline_cancelled_title' as const,
+                    bodyField: 'template_deadline_cancelled_body' as const,
+                  },
+                ].map((template) => (
+                  <div
+                    key={template.key}
+                    className="flex flex-col gap-2 rounded-lg border border-mq-border bg-mq-black p-3"
+                  >
+                    <p className="text-[11px] font-semibold text-mq-white">
+                      {template.label}
+                    </p>
+                    <input
+                      type="text"
+                      aria-label={`Título: ${template.label}`}
+                      value={settingsDraft[template.titleField]}
+                      disabled={savingSettings}
+                      onChange={(event) =>
+                        patchSettings({ [template.titleField]: event.target.value })
+                      }
+                      className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white outline-none focus:border-mq-gold/60 disabled:opacity-55"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label={`Texto: ${template.label}`}
+                      value={settingsDraft[template.bodyField]}
+                      disabled={savingSettings}
+                      onChange={(event) =>
+                        patchSettings({ [template.bodyField]: event.target.value })
+                      }
+                      className="resize-y rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white outline-none focus:border-mq-gold/60 disabled:opacity-55"
+                    />
+                  </div>
+                ))}
+              </section>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border pt-3">
+                <span className="text-[10px] text-mq-muted">
+                  {settingsUpdatedAt
+                    ? `Última atualização: ${formatManausDateTime(settingsUpdatedAt)}`
+                    : 'Configuração ainda não carregada.'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="bot-settings-reload-btn"
+                    disabled={settingsLoading || savingSettings}
+                    onClick={() => void loadSettings()}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold/50 disabled:opacity-55"
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={settingsLoading ? 'animate-spin text-mq-gold' : ''}
+                      aria-hidden="true"
+                    />
+                    <span>Recarregar</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="bot-settings-save-btn"
+                    disabled={savingSettings || settingsLoading}
+                    onClick={() => void handleSaveSettings()}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+                  >
+                    {savingSettings ? (
+                      <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Save size={13} aria-hidden="true" />
+                    )}
+                    <span>{savingSettings ? 'Salvando...' : 'Salvar configurações'}</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
       {/* Saúde dos canais + Isolamento de dispositivos */}
-      {status && (
+      {view === 'overview' && status && (
         <>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
             {/* Canal Gmail SMTP */}

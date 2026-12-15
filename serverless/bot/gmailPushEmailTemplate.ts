@@ -7,10 +7,14 @@ import {
 
 export type GmailPushBotFlow =
   | 'first_login_code'
+  | 'admin_login_code'
   | 'password_reset_code'
   | 'booking_confirmed'
+  | 'booking_reminder'
   | 'booking_cancelled'
   | 'booking_rescheduled'
+  | 'booking_suspended_late'
+  | 'booking_deadline_cancelled'
   | 'booking_missed_deadline'
   | 'renewal_requested'
   | 'renewal_decided'
@@ -21,10 +25,14 @@ export type GmailPushBotFlow =
 
 export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'first_login_code',
+  'admin_login_code',
   'password_reset_code',
   'booking_confirmed',
+  'booking_reminder',
   'booking_cancelled',
   'booking_rescheduled',
+  'booking_suspended_late',
+  'booking_deadline_cancelled',
   'booking_missed_deadline',
   'renewal_requested',
   'renewal_decided',
@@ -42,6 +50,10 @@ const FLOW_CATEGORY_META: Record<
     categoryLabel: 'SEGURANÇA · VERIFICAÇÃO DE ACESSO',
     ctaLabel: 'Abrir Portal da Cliente',
   },
+  admin_login_code: {
+    categoryLabel: 'SEGURANÇA · CÓDIGO DE ACESSO ADMINISTRATIVO',
+    ctaLabel: 'Acessar Painel Administrativo',
+  },
   password_reset_code: {
     categoryLabel: 'SEGURANÇA · REDEFINIÇÃO DE SENHA',
     ctaLabel: 'Acessar Recuperação',
@@ -50,6 +62,10 @@ const FLOW_CATEGORY_META: Record<
     categoryLabel: 'AGENDA · CONFIRMAÇÃO DE HORÁRIO',
     ctaLabel: 'Ver Meu Agendamento',
   },
+  booking_reminder: {
+    categoryLabel: 'AGENDA · LEMBRETE DE AGENDAMENTO',
+    ctaLabel: 'Ver Detalhes do Horário',
+  },
   booking_cancelled: {
     categoryLabel: 'AGENDA · CANCELAMENTO REGISTRADO',
     ctaLabel: 'Abrir Minha Agenda',
@@ -57,6 +73,14 @@ const FLOW_CATEGORY_META: Record<
   booking_rescheduled: {
     categoryLabel: 'AGENDA · HORÁRIO REAGENDADO',
     ctaLabel: 'Ver Novo Horário',
+  },
+  booking_suspended_late: {
+    categoryLabel: 'AGENDA · AGENDAMENTO SUSPENSO POR ATRASO',
+    ctaLabel: 'Fazer Novo Agendamento',
+  },
+  booking_deadline_cancelled: {
+    categoryLabel: 'AGENDA · AGENDAMENTO CANCELADO POR PRAZO',
+    ctaLabel: 'Fazer Novo Agendamento',
   },
   booking_missed_deadline: {
     categoryLabel: 'AGENDA · REMARCAÇÃO PRIORITÁRIA',
