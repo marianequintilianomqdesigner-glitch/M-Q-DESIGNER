@@ -235,106 +235,106 @@ export function MobileShell({
           <aside
             id="mobile-sidebar-drawer"
             aria-label="Barra lateral de navegação"
-            className="flex h-dvh w-[272px] max-w-[82vw] flex-col overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
+            className="flex h-dvh w-[84%] max-w-[332px] flex-col justify-between overflow-hidden border-r border-[#262626] bg-[#181818] shadow-2xl"
           >
-            <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-3.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <BrandLogo size="sm" />
-                <div className="min-w-0">
-                  <p className="truncate font-display text-sm font-semibold leading-tight text-mq-white">
-                    Mariane Quintiliano
-                  </p>
-                  <p className="truncate text-[10px] font-medium tracking-wider text-mq-gold">
-                    {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
-                  </p>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#262626] px-4 py-4">
+                <div className="flex min-w-0 items-center gap-3">
+                  <BrandLogo size="sm" />
+                  <div className="min-w-0 flex flex-col">
+                    <p className="truncate font-display text-[17px] font-semibold leading-tight tracking-[0.1px] text-[#F5F5F5]">
+                      Mariane Quintiliano
+                    </p>
+                    <p className="truncate text-[12px] font-medium leading-[16px] tracking-[0.2px] text-[#D4AF37]">
+                      {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
+                    </p>
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Fechar barra lateral"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[#303030] bg-[#2A2A2A] text-[#F5F5F5] transition-colors duration-150 ease-out hover:border-[#D4AF37] hover:text-[#D4AF37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
+                >
+                  <X size={19} aria-hidden="true" />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Fechar barra lateral"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
+              <nav
+                data-testid="mobile-drawer-nav"
+                aria-label="Menu principal"
+                className={`mq-scroll-isolated flex min-h-0 flex-1 flex-col px-4 ${
+                  slots.length > 8 ? 'gap-1.5 py-2.5' : 'gap-3 py-4'
+                }`}
               >
-                <X size={17} aria-hidden="true" />
-              </button>
-            </div>
-
-            <nav
-              data-testid="mobile-drawer-nav"
-              aria-label="Menu principal"
-              className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
-                slots.length > 8 ? 'gap-1.5 p-2.5' : 'gap-2 p-3'
-              }`}
-            >
-              {slots.map((slot) => {
-                const Icon = NAV_ICON_MAP[slot.icon];
-                const isSettingsAlias =
-                  slot.id === 'perfil' && activeSlotId === 'arquivos';
-                const isActive = slot.id === activeSlotId || isSettingsAlias;
-                const badgeCount =
-                  slot.id === 'notificacoes'
-                    ? unreadNotifications
-                    : slot.id === 'mensagens'
-                      ? unreadClientMessages
-                      : 0;
-                const showUnreadBadge = badgeCount > 0;
-                const isDenseMenu = slots.length > 8;
-                return (
-                  <button
-                    key={slot.id}
-                    type="button"
-                    data-testid={`mobile-drawer-nav-${slot.id}`}
-                    onClick={() => handleSelectFromDrawer(slot.id)}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`relative flex min-h-0 w-full flex-1 items-center justify-center rounded-xl border px-3 text-center font-medium leading-tight transition-all duration-150 whitespace-nowrap ${
-                      isDenseMenu ? 'text-[12.5px]' : 'text-[13.5px]'
-                    } ${
-                      isActive
-                        ? 'border-mq-gold/75 bg-mq-black text-mq-gold shadow-[inset_0_0_0_1px_rgba(212,175,85,0.2)]'
-                        : 'border-mq-border/75 bg-mq-black/45 text-mq-white/80 hover:border-mq-gold/45 hover:bg-mq-black/80 hover:text-mq-white'
-                    }`}
-                  >
-                    <span
-                      className={`flex min-w-0 items-center justify-center gap-2 ${
-                        showUnreadBadge ? 'px-5' : ''
+                {slots.map((slot) => {
+                  const Icon = NAV_ICON_MAP[slot.icon];
+                  const isSettingsAlias =
+                    slot.id === 'perfil' && activeSlotId === 'arquivos';
+                  const isActive = slot.id === activeSlotId || isSettingsAlias;
+                  const badgeCount =
+                    slot.id === 'notificacoes'
+                      ? unreadNotifications
+                      : slot.id === 'mensagens'
+                        ? unreadClientMessages
+                        : 0;
+                  const showUnreadBadge = badgeCount > 0;
+                  const isDenseMenu = slots.length > 8;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      data-testid={`mobile-drawer-nav-${slot.id}`}
+                      onClick={() => handleSelectFromDrawer(slot.id)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`flex w-full shrink-0 items-center justify-between gap-3 rounded-[12px] border px-4 text-left text-[14px] font-medium leading-[20px] tracking-[0.1px] transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] whitespace-nowrap ${
+                        isDenseMenu ? 'py-2' : 'py-3.5'
+                      } ${
+                        isActive
+                          ? 'border-[#D4AF37] bg-[#1E1B12] text-[#D4AF37]'
+                          : 'border-[#303030] bg-[#222222] text-[#F5F5F5] hover:bg-[#2A2A2A]'
                       }`}
                     >
-                      <Icon
-                        size={isDenseMenu ? 15 : 17}
-                        strokeWidth={isActive ? 2.15 : 1.75}
-                        className="shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{slot.label}</span>
-                    </span>
-                    {showUnreadBadge && (
-                      <span
-                        data-testid={
-                          slot.id === 'mensagens'
-                            ? 'mobile-drawer-messages-badge'
-                            : 'mobile-drawer-notifications-badge'
-                        }
-                        className="absolute top-1/2 right-2.5 inline-flex h-4 min-w-[18px] -translate-y-1/2 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
-                      >
-                        {badgeCount > 99 ? '99+' : badgeCount}
+                      <span className="flex min-w-0 items-center gap-3">
+                        <Icon
+                          size={19}
+                          strokeWidth={isActive ? 2.1 : 1.75}
+                          className={`shrink-0 ${
+                            isActive ? 'text-[#D4AF37]' : 'text-[#A8A298]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{slot.label}</span>
                       </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
+                      {showUnreadBadge && (
+                        <span
+                          data-testid={
+                            slot.id === 'mensagens'
+                              ? 'mobile-drawer-messages-badge'
+                              : 'mobile-drawer-notifications-badge'
+                          }
+                          className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-[#D4AF37] px-1.5 font-mono text-[11px] font-semibold text-[#1A1400] tabular-nums"
+                        >
+                          {badgeCount > 99 ? '99+' : badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
 
-            <div className="shrink-0 space-y-1.5 border-t border-mq-border p-2.5">
+            <footer className="flex shrink-0 flex-col gap-2 border-t border-[#262626] px-4 py-3">
               {user && (
-                <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-1.5">
-                  <p className="truncate text-xs font-semibold text-mq-white">
+                <article className="flex flex-col gap-0.5 rounded-[12px] border border-[#303030] bg-[#222222] px-4 py-2.5">
+                  <p className="truncate text-[14px] font-semibold leading-[20px] text-[#F5F5F5]">
                     {user.fullName}
                   </p>
-                  <p className="text-[10px] font-medium text-mq-gold">
+                  <p className="truncate text-[12px] font-medium leading-[16px] text-[#D4AF37]">
                     {staff ? `Administrador (${roleLabel})` : 'Cliente'}
                   </p>
-                </div>
+                </article>
               )}
 
               <PWAInstallButton />
@@ -346,22 +346,22 @@ export function MobileShell({
                     setDrawerOpen(false);
                     onSignOut();
                   }}
-                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                  className="inline-flex w-full items-center justify-center gap-3 rounded-[12px] border border-[#303030] bg-[#222222] px-4 py-2.5 text-[14px] font-semibold leading-[20px] text-[#F5F5F5] transition-colors duration-150 ease-out hover:border-[#D4AF37]/60 hover:bg-[#2A2A2A] hover:text-[#D4AF37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] whitespace-nowrap"
                 >
-                  <LogOut size={14} aria-hidden="true" />
+                  <LogOut size={18} aria-hidden="true" />
                   <span>Sair da conta</span>
                 </button>
               ) : (
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <button
                     type="button"
                     onClick={() => {
                       setDrawerOpen(false);
                       onOpenAuth('login');
                     }}
-                    className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-[12px] bg-[#D4AF37] px-4 py-2.5 text-[14px] font-semibold text-[#1A1400] transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
                   >
-                    <LogIn size={14} aria-hidden="true" />
+                    <LogIn size={16} aria-hidden="true" />
                     <span>Entrar</span>
                   </button>
                   <button
@@ -370,13 +370,13 @@ export function MobileShell({
                       setDrawerOpen(false);
                       onOpenAuth('signup');
                     }}
-                    className="flex h-9 w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                    className="inline-flex w-full items-center justify-center rounded-[12px] border border-[#D4AF37]/60 bg-[#222222] px-4 py-2.5 text-[14px] font-semibold text-[#D4AF37] transition-colors duration-150 hover:bg-[#1E1B12] whitespace-nowrap"
                   >
                     Criar conta
                   </button>
                 </div>
               )}
-            </div>
+            </footer>
           </aside>
         </div>
       )}

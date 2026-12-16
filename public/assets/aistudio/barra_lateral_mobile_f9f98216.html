@@ -1,0 +1,208 @@
+<!DOCTYPE html><html lang="pt-BR"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Barra Lateral — Mobile | Mariane Quintiliano</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#D4AF37',
+        'on-primary': '#1A1400',
+        'surface-dim': '#0E0E0E',
+        'surface': '#181818',
+        'on-surface': '#F5F5F5',
+        'surface-container': '#222222',
+        'on-surface-container': '#F5F5F5',
+        'surface-container-high': '#2A2A2A',
+        'surface-active': '#1E1B12',
+        'on-surface-active': '#D4AF37',
+        'on-surface-muted': '#A8A298',
+        'outline': '#303030',
+        'outline-variant': '#262626',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        '2xl': '24px',
+      },
+      fontFamily: {
+        'headline': ['"Playfair Display"', 'sans-serif'],
+        'title': ['"Poppins"', 'sans-serif'],
+        'body': ['"Poppins"', 'sans-serif'],
+        'label': ['"Poppins"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'headline-sm': ['18px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&amp;family=Poppins:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface-dim text-on-surface font-body antialiased">
+  <div class="min-h-[884px] flex bg-surface-dim" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <aside class="w-[84%] max-w-[332px] min-h-[884px] bg-surface border-r border-outline-variant flex flex-col justify-between" data-stitch-vh="min-h-[884px]===min-h-screen">
+      <div>
+        <header class="px-lg py-lg border-b border-outline-variant flex items-center justify-between gap-sm">
+          <div class="flex items-center gap-md min-w-0">
+            <div class="w-10 h-10 rounded-full bg-surface-dim border border-primary flex items-center justify-center shrink-0" aria-hidden="true">
+              <svg viewBox="0 0 44 44" class="w-9 h-9" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="22" cy="22" r="19" stroke="#D4AF37" stroke-width="0.9" stroke-opacity="0.75"></circle>
+                <circle cx="22" cy="22" r="16" stroke="#D4AF37" stroke-width="0.6" stroke-opacity="0.45"></circle>
+                <text x="22" y="26.5" text-anchor="middle" fill="#D4AF37" font-family="Playfair Display, serif" font-size="14" font-weight="700" letter-spacing="0.5">MQ</text>
+              </svg>
+            </div>
+            <div class="min-w-0 flex flex-col">
+              <h1 data-design-text-token="headline-sm" class="font-headline text-headline-sm text-on-surface leading-tight">Mariane Quintiliano</h1>
+              <p data-design-text-token="label-md" class="font-label text-label-md text-primary">Área do Cliente</p>
+            </div>
+          </div>
+
+          <!-- COMPONENT: button-icon -->
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Fechar menu" class="inline-flex items-center justify-center w-10 h-10 shrink-0 rounded bg-surface-container-high border border-outline text-on-surface transition-colors duration-state-change ease-state-change hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+          </button>
+        </header>
+
+        <nav aria-label="Menu do cliente" class="px-lg py-lg flex flex-col gap-md">
+          <!-- COMPONENT: card-interactive-active -->
+          <a href="#inicio" data-nav-item data-component-id="card-interactive-active" data-component-type="card" data-component-variant="interactive" aria-current="page" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-active border border-primary text-on-surface-active transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-active" aria-hidden="true">home</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Início</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#agendar" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">edit_calendar</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Agendar</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#meus-agendamentos" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">event_available</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Meus Agendamentos</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#meus-pagamentos" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">account_balance_wallet</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Meus Pagamentos</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#mensagens" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">chat_bubble</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Mensagens</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#notificacoes" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">notifications</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Notificações</span>
+          </a>
+
+          <!-- COMPONENT: card-interactive -->
+          <a href="#configuracoes" data-nav-item data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="flex items-center gap-md px-lg py-lg rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span data-nav-icon class="material-symbols-outlined text-[20px] text-on-surface-muted" aria-hidden="true">settings</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Configurações</span>
+          </a>
+        </nav>
+      </div>
+
+      <footer class="px-lg py-md border-t border-outline-variant flex flex-col gap-sm">
+        <!-- COMPONENT: card-outlined -->
+        <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="rounded-md bg-surface-container border border-outline px-lg py-md flex flex-col gap-xs">
+          <header class="flex flex-col gap-xs">
+            <h2 data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface-container">WESLEI ALVES SANTOS</h2>
+            <p data-design-text-token="label-md" class="font-label text-label-md text-primary">Cliente</p>
+          </header>
+        </article>
+
+        <!-- COMPONENT: button-with-icon -->
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="w-full inline-flex items-center justify-center gap-md px-lg py-md rounded-md bg-surface-container border border-outline text-on-surface-container transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">logout</span>
+          <span data-design-text-token="title-sm" class="font-title text-title-sm">Sair da conta</span>
+        </button>
+      </footer>
+    </aside>
+
+    <div class="flex-1 min-h-[884px] bg-surface-dim" aria-hidden="true" data-stitch-vh="min-h-[884px]===min-h-screen"></div>
+  </div>
+
+  <script>
+    (function () {
+      var items = document.querySelectorAll('[data-nav-item]');
+      items.forEach(function (item) {
+        item.addEventListener('click', function (e) {
+          e.preventDefault();
+          items.forEach(function (el) {
+            el.classList.remove('bg-surface-active', 'border-primary', 'text-on-surface-active');
+            el.classList.add('bg-surface-container', 'border-outline', 'text-on-surface-container', 'hover:bg-surface-container-high');
+            el.removeAttribute('aria-current');
+            var icon = el.querySelector('[data-nav-icon]');
+            if (icon) {
+              icon.classList.remove('text-on-surface-active');
+              icon.classList.add('text-on-surface-muted');
+            }
+          });
+          item.classList.remove('bg-surface-container', 'border-outline', 'text-on-surface-container', 'hover:bg-surface-container-high');
+          item.classList.add('bg-surface-active', 'border-primary', 'text-on-surface-active');
+          item.setAttribute('aria-current', 'page');
+          var activeIcon = item.querySelector('[data-nav-icon]');
+          if (activeIcon) {
+            activeIcon.classList.remove('text-on-surface-muted');
+            activeIcon.classList.add('text-on-surface-active');
+          }
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>
