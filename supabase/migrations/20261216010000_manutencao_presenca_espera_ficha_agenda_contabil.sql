@@ -1564,3 +1564,6 @@ revoke all on function public.enqueue_gmail_push_bot_event(text, text, uuid, tex
   from public, anon;
 grant execute on function public.enqueue_gmail_push_bot_event(text, text, uuid, text, text, text, text, text, text, text, text, text, jsonb)
   to authenticated, service_role;
+
+comment on function public.enqueue_gmail_push_bot_event(text, text, uuid, text, text, text, text, text, text, text, text, text, jsonb) is
+  'Coloca um evento na fila do robô Gmail + Push. Cliente comum só enfileira para si; staff e Service Role enfileiram para qualquer destino.';

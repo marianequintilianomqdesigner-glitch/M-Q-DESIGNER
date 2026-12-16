@@ -19,7 +19,10 @@ export type GmailPushBotFlow =
   | 'direct_message'
   | 'payment_receipt'
   | 'appointment_reminder'
-  | 'account_moderation';
+  | 'account_moderation'
+  | 'maintenance_reminder'
+  | 'attendance_confirmation_24h'
+  | 'waitlist_slot_opened';
 
 export interface GmailPushBotSettingsDraft {
   readonly bot_enabled: boolean;

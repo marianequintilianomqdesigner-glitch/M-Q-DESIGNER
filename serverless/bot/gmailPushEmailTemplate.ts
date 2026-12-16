@@ -21,7 +21,10 @@ export type GmailPushBotFlow =
   | 'direct_message'
   | 'payment_receipt'
   | 'appointment_reminder'
-  | 'account_moderation';
+  | 'account_moderation'
+  | 'maintenance_reminder'
+  | 'attendance_confirmation_24h'
+  | 'waitlist_slot_opened';
 
 export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'first_login_code',
@@ -40,6 +43,9 @@ export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'payment_receipt',
   'appointment_reminder',
   'account_moderation',
+  'maintenance_reminder',
+  'attendance_confirmation_24h',
+  'waitlist_slot_opened',
 ];
 
 const FLOW_CATEGORY_META: Record<
@@ -109,6 +115,18 @@ const FLOW_CATEGORY_META: Record<
   account_moderation: {
     categoryLabel: 'CONTA · AVISO ADMINISTRATIVO',
     ctaLabel: 'Acessar Minha Conta',
+  },
+  maintenance_reminder: {
+    categoryLabel: 'AGENDA · MANUTENÇÃO PROGRAMADA',
+    ctaLabel: 'Agendar Manutenção',
+  },
+  attendance_confirmation_24h: {
+    categoryLabel: 'AGENDA · CONFIRMAÇÃO DE PRESENÇA',
+    ctaLabel: 'Confirmar Presença',
+  },
+  waitlist_slot_opened: {
+    categoryLabel: 'AGENDA · VAGA LIBERADA',
+    ctaLabel: 'Garantir Meu Horário',
   },
 };
 

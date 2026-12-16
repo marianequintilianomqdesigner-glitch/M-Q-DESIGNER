@@ -52,6 +52,9 @@ const BOT_FLOW_LABELS: Record<string, string> = {
   payment_receipt: 'Recibo de Pagamento',
   appointment_reminder: 'Lembrete de Horário',
   account_moderation: 'Aviso de Conta',
+  maintenance_reminder: 'Manutenção Programada',
+  attendance_confirmation_24h: 'Confirmação de Presença 24h',
+  waitlist_slot_opened: 'Vaga Liberada na Lista de Espera',
 };
 
 function toSettingsDraft(settings: GmailPushBotSettings): GmailPushBotSettingsDraft {

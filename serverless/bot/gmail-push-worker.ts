@@ -234,6 +234,9 @@ function isFlowEnabledInBotConfig(
       return cfg.send_booking_confirmations;
     case 'booking_reminder':
     case 'appointment_reminder':
+    case 'maintenance_reminder':
+    case 'attendance_confirmation_24h':
+    case 'waitlist_slot_opened':
       return cfg.send_booking_reminders;
     case 'booking_suspended_late':
       return cfg.send_late_suspension_alerts;
