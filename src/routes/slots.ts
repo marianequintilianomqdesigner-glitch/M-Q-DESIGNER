@@ -117,11 +117,11 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
 ] as const;
 
 /**
- * Navegação executiva limpa e sem rolagem para Administradoras e Proprietária (9 itens exatos).
- * Equipe, Arquivos, Relatórios, Horários e Regras, Robô Gmail e Push PWA e Alertas ficam
- * unificados na Central de Configurações.
+ * Navegação executiva sem rolagem para Administradoras (11 itens) e Proprietária (12 itens).
+ * Ordem fixa: Dashboard, Agenda, Clientes, Vitrine e Serviços, Caixa, Estoque,
+ * Relatórios, Horários, [Equipe apenas owner], Mensagens, Notificações e Configurações por último.
  */
-export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
+const ADMIN_NAV_BASE_BEFORE_TEAM: readonly NavSlot[] = [
   {
     id: 'admin-dashboard',
     label: 'Dashboard',
@@ -180,6 +180,37 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Insumos do estúdio, alertas críticos e ajuste rápido de unidades.',
   },
   {
+    id: 'admin-relatorios',
+    label: 'Relatórios',
+    path: '#admin-relatorios',
+    icon: 'bar-chart',
+    showInMobileBottomBar: false,
+    stageLabel: 'Relatórios e Indicadores',
+    summary: 'Faturamento, serviços mais agendados, retenção e exportação em PDF.',
+  },
+  {
+    id: 'admin-horarios',
+    label: 'Horários',
+    path: '#admin-horarios',
+    icon: 'sliders',
+    showInMobileBottomBar: false,
+    stageLabel: 'Horários e Regras',
+    summary: 'Turnos, bloqueios, prazos e regras de funcionamento do estúdio.',
+  },
+] as const;
+
+const OWNER_TEAM_SLOT: NavSlot = {
+  id: 'admin-equipe',
+  label: 'Equipe',
+  path: '#admin-equipe',
+  icon: 'users',
+  showInMobileBottomBar: false,
+  stageLabel: 'Equipe e Convites',
+  summary: 'Convites administrativos, controle de acesso e permissões da equipe.',
+};
+
+const ADMIN_NAV_TAIL: readonly NavSlot[] = [
+  {
     id: 'mensagens',
     label: 'Mensagens',
     path: '#mensagens',
@@ -205,18 +236,27 @@ export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
     icon: 'settings',
     showInMobileBottomBar: false,
     stageLabel: 'Configurações',
-    summary: 'Conta, Robô Gmail e Push PWA, Equipe, Arquivos, Relatórios, Horários e Alertas.',
+    summary: 'Conta, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.',
   },
 ] as const;
 
-export const OWNER_NAV_SLOTS: readonly NavSlot[] = ADMIN_NAV_SLOTS;
+export const ADMIN_NAV_SLOTS: readonly NavSlot[] = [
+  ...ADMIN_NAV_BASE_BEFORE_TEAM,
+  ...ADMIN_NAV_TAIL,
+] as const;
+
+export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
+  ...ADMIN_NAV_BASE_BEFORE_TEAM,
+  OWNER_TEAM_SLOT,
+  ...ADMIN_NAV_TAIL,
+] as const;
 
 export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
   servicos: 'Vitrine de Serviços',
-  arquivos: 'Arquivos',
-  'admin-equipe': 'Configurações · Equipe',
-  'admin-relatorios': 'Configurações · Relatórios',
-  'admin-horarios': 'Configurações · Horários e Regras',
+  arquivos: 'Configurações · Arquivos',
+  'admin-equipe': 'Equipe e Convites',
+  'admin-relatorios': 'Relatórios e Indicadores',
+  'admin-horarios': 'Horários e Regras',
   'admin-fidelizacao': 'Fidelização e Promoções',
   'admin-avaliacoes': 'Avaliações Pós-Atendimento',
   'admin-metas': 'Metas Mensais',

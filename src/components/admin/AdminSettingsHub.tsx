@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
   Archive,
-  BarChart3,
   BellRing,
   Bot,
   DatabaseBackup,
   ShieldCheck,
-  SlidersHorizontal,
-  Users,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -16,17 +13,11 @@ import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
-import { AdminInvitesManager } from './AdminInvitesManager';
-import { AdminReportsView } from './AdminReportsView';
-import { AdminScheduleSettingsManager } from './AdminScheduleSettingsManager';
 
 export type AdminSettingsTabId =
   | 'conta'
   | 'robo'
-  | 'equipe'
   | 'arquivos'
-  | 'relatorios'
-  | 'horarios'
   | 'alertas'
   | 'backup';
 
@@ -38,6 +29,7 @@ interface AdminSettingsHubProps {
   readonly initialTab?: AdminSettingsTabId;
   readonly focusArchiveId?: string | null;
   readonly onConsumeFocusArchiveId?: () => void;
+  readonly onOpenTeam?: () => void;
   readonly onSignOut: () => void;
 }
 
@@ -46,6 +38,7 @@ interface SettingsTabOption {
   readonly label: string;
   readonly shortLabel: string;
   readonly icon: LucideIcon;
+  readonly ownerOnly?: boolean;
 }
 
 const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
@@ -56,21 +49,15 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     shortLabel: 'Robô',
     icon: Bot,
   },
-  { id: 'equipe', label: 'Equipe', shortLabel: 'Equipe', icon: Users },
   { id: 'arquivos', label: 'Arquivos', shortLabel: 'Arquivos', icon: Archive },
-  {
-    id: 'relatorios',
-    label: 'Relatórios',
-    shortLabel: 'Relatórios',
-    icon: BarChart3,
-  },
-  {
-    id: 'horarios',
-    label: 'Horários e Regras',
-    shortLabel: 'Horários',
-    icon: SlidersHorizontal,
-  },
   { id: 'alertas', label: 'Alertas', shortLabel: 'Alertas', icon: BellRing },
+  {
+    id: 'backup',
+    label: 'Backup',
+    shortLabel: 'Backup',
+    icon: DatabaseBackup,
+    ownerOnly: true,
+  },
 ];
 
 export function AdminSettingsHub({
@@ -81,51 +68,48 @@ export function AdminSettingsHub({
   initialTab = 'conta',
   focusArchiveId = null,
   onConsumeFocusArchiveId,
+  onOpenTeam,
   onSignOut,
 }: AdminSettingsHubProps) {
   const [activeTab, setActiveTab] = useState<AdminSettingsTabId>(initialTab);
   const isOwner = user.role === 'owner';
 
+  const visibleTabs = ADMIN_SETTINGS_TABS.filter(
+    (tab) => !tab.ownerOnly || isOwner,
+  );
+
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+    if (initialTab === 'backup' && !isOwner) {
+      setActiveTab('conta');
+    } else {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, isOwner]);
 
   return (
     <div
       data-testid="admin-settings-hub"
       className="flex h-full min-h-0 w-full max-w-full flex-1 flex-col gap-3 overflow-hidden bg-mq-black p-3 sm:p-4 lg:p-5"
     >
-      {/* Barra superior limpa com abas das 7 seções de Configurações */}
+      {/* Barra superior limpa com abas exclusivas de Configurações (Conta, Robô, Arquivos, Alertas, Backup) */}
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 sm:px-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
-              Central de Configurações
-            </h1>
-            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-              Conta, Robô Gmail e Push PWA, Equipe, Arquivos, Relatórios, Horários e Alertas.
-            </p>
-          </div>
-          {isOwner && activeTab !== 'backup' && (
-            <button
-              type="button"
-              data-testid="admin-settings-open-backup-btn"
-              onClick={() => setActiveTab('backup')}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap"
-            >
-              <DatabaseBackup size={13} aria-hidden="true" />
-              <span className="hidden sm:inline">Backup e LGPD</span>
-              <span className="sm:hidden">Backup</span>
-            </button>
-          )}
+        <div className="min-w-0">
+          <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
+            Central de Configurações
+          </h1>
+          <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+            {isOwner
+              ? 'Conta, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
+              : 'Conta, Robô Gmail e Push PWA, Arquivos e Alertas.'}
+          </p>
         </div>
 
         <div
           role="tablist"
           aria-label="Módulos de configurações administrativas"
-          className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          className="flex flex-wrap items-center gap-1.5"
         >
-          {ADMIN_SETTINGS_TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
             return (
@@ -136,7 +120,7 @@ export function AdminSettingsHub({
                 data-testid={`admin-settings-tab-${tab.id}`}
                 aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap sm:h-9 sm:px-3 ${
                   selected
                     ? 'border-mq-gold bg-mq-gold text-mq-black'
                     : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
@@ -161,14 +145,12 @@ export function AdminSettingsHub({
             adminSessionToken={adminSessionToken}
             embeddedSection="profile"
             onSignOut={onSignOut}
-            onOpenTeamInvites={
-              isOwner ? () => setActiveTab('equipe') : undefined
-            }
+            onOpenTeamInvites={isOwner ? onOpenTeam : undefined}
             onOpenBackup={isOwner ? () => setActiveTab('backup') : undefined}
           />
         )}
 
-        {activeTab === 'backup' && (
+        {activeTab === 'backup' && isOwner && (
           <AccountProfileView
             user={user}
             terms={terms}
@@ -183,35 +165,12 @@ export function AdminSettingsHub({
           <AdminGmailPushBotPanel sessionToken={adminSessionToken} />
         )}
 
-        {activeTab === 'equipe' && (
-          <AdminInvitesManager
-            admin={{
-              id: user.id,
-              role: isOwner ? 'owner' : 'admin',
-              fullName: user.fullName,
-              email: user.email,
-            }}
-            sessionToken={adminSessionToken}
-          />
-        )}
-
         {activeTab === 'arquivos' && (
           <ArchivesPage
             isStaff
             sessionToken={adminSessionToken}
             initialFocusArchiveId={focusArchiveId}
             onConsumeFocusArchiveId={onConsumeFocusArchiveId}
-          />
-        )}
-
-        {activeTab === 'relatorios' && (
-          <AdminReportsView sessionToken={adminSessionToken} />
-        )}
-
-        {activeTab === 'horarios' && (
-          <AdminScheduleSettingsManager
-            sessionToken={adminSessionToken}
-            hideBotTab
           />
         )}
 

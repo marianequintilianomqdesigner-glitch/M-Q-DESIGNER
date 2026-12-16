@@ -234,9 +234,9 @@ export function MobileShell({
           <aside
             id="mobile-sidebar-drawer"
             aria-label="Barra lateral de navegação"
-            className="flex h-dvh w-[272px] max-w-[82vw] flex-col justify-between overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
+            className="flex h-dvh w-[272px] max-w-[82vw] flex-col overflow-hidden border-r border-mq-border bg-mq-charcoal shadow-2xl"
           >
-            <div className="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-4">
+            <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-mq-border px-3.5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <BrandLogo size="sm" />
                 <div className="min-w-0">
@@ -253,25 +253,21 @@ export function MobileShell({
                 type="button"
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Fechar barra lateral"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-white"
               >
-                <X size={18} aria-hidden="true" />
+                <X size={17} aria-hidden="true" />
               </button>
             </div>
 
             <nav
               data-testid="mobile-drawer-nav"
               aria-label="Menu principal"
-              className="flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden px-3 py-2"
+              className="flex min-h-0 flex-1 flex-col justify-evenly overflow-hidden px-3 py-1"
             >
               {slots.map((slot) => {
                 const Icon = NAV_ICON_MAP[slot.icon];
                 const isSettingsAlias =
-                  slot.id === 'perfil' &&
-                  (activeSlotId === 'admin-equipe' ||
-                    activeSlotId === 'admin-relatorios' ||
-                    activeSlotId === 'admin-horarios' ||
-                    activeSlotId === 'arquivos');
+                  slot.id === 'perfil' && activeSlotId === 'arquivos';
                 const isActive = slot.id === activeSlotId || isSettingsAlias;
                 const badgeCount =
                   slot.id === 'notificacoes'
@@ -287,7 +283,7 @@ export function MobileShell({
                     data-testid={`mobile-drawer-nav-${slot.id}`}
                     onClick={() => handleSelectFromDrawer(slot.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex h-9 w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 text-left text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                    className={`flex w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-[13px] font-medium leading-tight transition-colors duration-150 whitespace-nowrap ${
                       isActive
                         ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                         : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
@@ -295,7 +291,7 @@ export function MobileShell({
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
                       <Icon
-                        size={16}
+                        size={15}
                         strokeWidth={isActive ? 2.1 : 1.75}
                         aria-hidden="true"
                       />
@@ -308,7 +304,7 @@ export function MobileShell({
                             ? 'mobile-drawer-messages-badge'
                             : 'mobile-drawer-notifications-badge'
                         }
-                        className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
+                        className="inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
                       >
                         {badgeCount > 99 ? '99+' : badgeCount}
                       </span>
@@ -318,13 +314,13 @@ export function MobileShell({
               })}
             </nav>
 
-            <div className="shrink-0 space-y-2 border-t border-mq-border p-3">
+            <div className="shrink-0 space-y-1.5 border-t border-mq-border p-2.5">
               {user && (
-                <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2">
+                <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-1.5">
                   <p className="truncate text-xs font-semibold text-mq-white">
                     {user.fullName}
                   </p>
-                  <p className="text-[11px] font-medium text-mq-gold">
+                  <p className="text-[10px] font-medium text-mq-gold">
                     {staff ? `Administrador (${roleLabel})` : 'Cliente'}
                   </p>
                 </div>
@@ -339,22 +335,22 @@ export function MobileShell({
                     setDrawerOpen(false);
                     onSignOut();
                   }}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
                 >
-                  <LogOut size={15} aria-hidden="true" />
+                  <LogOut size={14} aria-hidden="true" />
                   <span>Sair da conta</span>
                 </button>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setDrawerOpen(false);
                       onOpenAuth('login');
                     }}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
+                    className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap"
                   >
-                    <LogIn size={15} aria-hidden="true" />
+                    <LogIn size={14} aria-hidden="true" />
                     <span>Entrar</span>
                   </button>
                   <button
@@ -363,7 +359,7 @@ export function MobileShell({
                       setDrawerOpen(false);
                       onOpenAuth('signup');
                     }}
-                    className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                    className="flex h-9 w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
                   >
                     Criar conta
                   </button>

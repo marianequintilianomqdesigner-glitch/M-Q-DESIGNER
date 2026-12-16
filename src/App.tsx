@@ -70,6 +70,10 @@ import {
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
 import { unlinkCurrentDevicePushSubscription } from './services/pushService';
+import {
+  extractOtpFromSearch,
+  savePendingAccessCode,
+} from './utils/accessCodeOtp';
 import { syncPendingIosChannelPreference } from './utils/iosPwaDetection';
 import { toast } from './utils/toastBus';
 
@@ -153,6 +157,7 @@ function isClientModulePathname(): boolean {
     pathname === '/mensagens' ||
     pathname === '/privacidade' ||
     pathname === '/confirmar-whatsapp' ||
+    pathname === '/confirmar-acesso' ||
     pathname === '/agendar' ||
     pathname === '/meus-agendamentos' ||
     pathname === '/pagamentos' ||
@@ -178,6 +183,14 @@ function isPreRegistrationPathname(): boolean {
 
 function resolveInitialGuestAuthView(): 'login' | 'signup' | 'reset' | null {
   if (typeof window === 'undefined') return null;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (pathname === '/confirmar-acesso') {
+    const queryOtp = extractOtpFromSearch(window.location.search);
+    if (queryOtp?.code) {
+      savePendingAccessCode(queryOtp.code);
+    }
+    return 'login';
+  }
   const hash = window.location.hash.trim().toLowerCase();
   if (hash === '#entrar' || hash === '#login') return 'login';
   if (hash === '#cadastro' || hash === '#criar-conta') return 'signup';
@@ -729,11 +742,15 @@ export default function App() {
     };
   }, [userSummary]);
 
-  // Atualiza nome e telefone em tempo real quando a cliente edita o perfil na tela Conta
+  // Atualiza nome, CPF e telefone em tempo real quando Admin ou Cliente edita dados na tela Conta
   useEffect(() => {
     const handleProfileUpdated = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ fullName?: string; phone?: string }>
+        event as CustomEvent<{
+          fullName?: string;
+          cpf?: string;
+          phone?: string;
+        }>
       ).detail;
       if (!detail) return;
       setUserSummary((prev) => {
@@ -741,6 +758,7 @@ export default function App() {
         return {
           ...prev,
           fullName: detail.fullName?.trim() || prev.fullName,
+          cpf: typeof detail.cpf === 'string' ? detail.cpf : prev.cpf,
           phone:
             typeof detail.phone === 'string' ? detail.phone : prev.phone,
         };
@@ -1150,6 +1168,7 @@ export default function App() {
         userId={userSummary.id}
         userRole={userSummary.role}
         userName={userSummary.fullName}
+        userEmail={userSummary.email}
         onPhoneUpdated={(newPhone) =>
           setUserSummary((prev) =>
             prev ? { ...prev, phone: newPhone } : prev,

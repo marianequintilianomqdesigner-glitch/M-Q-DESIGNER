@@ -7,6 +7,7 @@ import {
   type ApiResponse,
 } from '../../server/lib/http.ts';
 import {
+  extractBearerToken,
   extractRequestIp,
   getAppBaseUrl,
   hashClientIp,
@@ -24,6 +25,8 @@ import { dispatchPushInternal, isVapidConfigured } from '../push/dispatch.ts';
 type ClientAccessPurpose = 'first_login' | 'password_reset';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const ACCESS_CODE_TTL_MS = 60 * 60 * 1000; // Exatamente 1 hora
+export const ACCESS_CODE_TTL_SECONDS = 3600;
 
 function resolveAccessCodeSecret(): string {
   const secret =
@@ -66,7 +69,7 @@ export default async function sendClientAccessCodeHandler(
   const clientIp = extractRequestIp(req.headers ?? {});
   const ipLimit = checkRateLimit({
     key: `client-access-code-ip:${clientIp}`,
-    maxRequests: 12,
+    maxRequests: 15,
     windowMs: 10 * 60 * 1000,
   });
   if (!ipLimit.allowed) {
@@ -83,30 +86,8 @@ export default async function sendClientAccessCodeHandler(
       purpose?: string;
     }>(req) ?? {};
 
-  const normalizedEmail = (body.email ?? '').trim().toLowerCase();
   const purpose: ClientAccessPurpose =
     body.purpose === 'password_reset' ? 'password_reset' : 'first_login';
-
-  if (!EMAIL_PATTERN.test(normalizedEmail)) {
-    res.status(400).json({
-      ok: false,
-      error: 'Informe um endereço de e-mail válido.',
-    });
-    return;
-  }
-
-  const emailLimit = checkRateLimit({
-    key: `client-access-code-email:${normalizedEmail}:${purpose}`,
-    maxRequests: 5,
-    windowMs: 10 * 60 * 1000,
-  });
-  if (!emailLimit.allowed) {
-    res.status(429).json({
-      ok: false,
-      error: `Aguarde ${emailLimit.retryAfterSeconds}s antes de solicitar um novo código.`,
-    });
-    return;
-  }
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
@@ -118,11 +99,54 @@ export default async function sendClientAccessCodeHandler(
   }
 
   try {
-    const { data: profile, error: profileError } = await supabaseAdmin
+    // 1. Tenta resolver o usuário diretamente pelo Bearer Token (mais rápido e seguro no 1º login)
+    const authHeader = req.headers?.authorization;
+    const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    const bearer = extractBearerToken(rawHeader);
+
+    let authUserId: string | null = null;
+    let resolvedEmail = (body.email ?? '').trim().toLowerCase();
+
+    if (bearer) {
+      const { data: userData, error: userErr } =
+        await supabaseAdmin.auth.getUser(bearer);
+      if (!userErr && userData?.user?.id) {
+        authUserId = userData.user.id;
+        if (!resolvedEmail && userData.user.email) {
+          resolvedEmail = userData.user.email.trim().toLowerCase();
+        }
+      }
+    }
+
+    if (!authUserId && !EMAIL_PATTERN.test(resolvedEmail)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe um endereço de e-mail válido.',
+      });
+      return;
+    }
+
+    const rateKey = authUserId ?? resolvedEmail;
+    const accountLimit = checkRateLimit({
+      key: `client-access-code-acct:${rateKey}:${purpose}`,
+      maxRequests: 6,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!accountLimit.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Aguarde ${accountLimit.retryAfterSeconds}s antes de solicitar um novo código.`,
+      });
+      return;
+    }
+
+    const profileQuery = supabaseAdmin
       .from('profiles')
-      .select('id, email, full_name, role, is_active')
-      .ilike('email', normalizedEmail)
-      .maybeSingle();
+      .select('id, email, full_name, role, is_active, access_code_verified');
+
+    const { data: profile, error: profileError } = authUserId
+      ? await profileQuery.eq('id', authUserId).maybeSingle()
+      : await profileQuery.ilike('email', resolvedEmail).maybeSingle();
 
     if (profileError) {
       res.status(500).json({
@@ -140,6 +164,29 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
+    const targetEmail = (profile.email ?? resolvedEmail).trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(targetEmail)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Sua conta não possui um e-mail válido cadastrado.',
+      });
+      return;
+    }
+
+    // Se já confirmada no 1º login, evita disparo desnecessário
+    if (purpose === 'first_login' && profile.access_code_verified === true) {
+      res.status(200).json({
+        ok: true,
+        alreadyVerified: true,
+        emailSent: false,
+        pushSent: 0,
+        expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+        maskedEmail: maskEmailAddress(targetEmail),
+        message: 'Seu acesso já está confirmado.',
+      });
+      return;
+    }
+
     // Carrega nome do remetente e assinatura do Robô Gmail e Push PWA
     let senderName: string | null = null;
     let emailSignature: string | null = null;
@@ -149,7 +196,11 @@ export default async function sendClientAccessCodeHandler(
         .select('sender_name, email_signature')
         .limit(1)
         .maybeSingle();
-      if (botCfg && typeof botCfg.sender_name === 'string' && botCfg.sender_name.trim()) {
+      if (
+        botCfg &&
+        typeof botCfg.sender_name === 'string' &&
+        botCfg.sender_name.trim()
+      ) {
         senderName = botCfg.sender_name.trim();
       }
       if (
@@ -165,7 +216,7 @@ export default async function sendClientAccessCodeHandler(
 
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = hashClientAccessCode(profile.id, purpose, code);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + ACCESS_CODE_TTL_MS).toISOString();
 
     // Expira códigos anteriores não verificados para este usuário e finalidade
     await supabaseAdmin
@@ -203,8 +254,13 @@ export default async function sendClientAccessCodeHandler(
         : `Seu código de acesso: ${code}`;
     const bodyText =
       purpose === 'password_reset'
-        ? `Recebemos uma solicitação para redefinir a senha da sua conta.\nUse o código de 6 dígitos abaixo dentro de 10 minutos. Se você não solicitou, ignore este e-mail com segurança.`
-        : `Use o código de 6 dígitos abaixo para confirmar seu acesso ao portal.\nEste código expira automaticamente em 10 minutos e é de uso exclusivo da sua conta.`;
+        ? 'Recebemos uma solicitação para redefinir a senha da sua conta.\nUse o código de 6 dígitos abaixo dentro de 1 hora. Se você não solicitou, ignore este e-mail com segurança.'
+        : 'Use o código de 6 dígitos abaixo ou clique no botão dourado para confirmar e entrar automaticamente no seu portal.\nEste código expira em exatamente 1 hora — se expirar, basta entrar novamente com seu e-mail e senha para receber um novo código.';
+
+    const actionPath =
+      purpose === 'first_login'
+        ? `/confirmar-acesso?code=${code}&auto=1`
+        : '/#esqueci-senha';
 
     const baseUrl = getAppBaseUrl(
       req.headers?.host,
@@ -216,46 +272,67 @@ export default async function sendClientAccessCodeHandler(
       recipientName: profile.full_name,
       subject,
       bodyText,
-      actionUrl: '/',
+      actionUrl: actionPath,
+      ctaLabel:
+        purpose === 'first_login'
+          ? 'Confirmar e Entrar Automaticamente'
+          : 'Redefinir Minha Senha',
       baseUrl,
       highlightCode: code,
       signature: emailSignature,
     });
 
-    const mailResult = await sendTransactionalEmail({
-      to: normalizedEmail,
-      subject,
-      html,
-      text: `${bodyText}\n\nCódigo: ${code}\nVálido por 10 minutos.`,
-      senderName,
-    });
+    // Dispara Push PWA (prioridade máxima, categoria access_codes) e Gmail SMTP em paralelo
+    const [mailResult, pushRes] = await Promise.all([
+      sendTransactionalEmail({
+        to: targetEmail,
+        subject,
+        html,
+        text: `${bodyText}\n\nCódigo: ${code}\nVálido por 1 hora.\nConfirmar automaticamente: ${baseUrl}${actionPath}`,
+        senderName,
+      }),
+      isVapidConfigured()
+        ? dispatchPushInternal(supabaseAdmin, {
+            event_type: botFlow,
+            category: 'access_codes',
+            target_scope: 'client_user',
+            recipient_user_id: profile.id,
+            title:
+              purpose === 'password_reset'
+                ? `Código de redefinição: ${code}`
+                : `Seu código de acesso: ${code}`,
+            body:
+              purpose === 'password_reset'
+                ? `Use o código ${code} para redefinir sua senha (válido por 1 hora).`
+                : 'Toque ou aguarde — estamos confirmando seu acesso automaticamente (válido por 1 hora).',
+            url: actionPath,
+            payload_type: 'access_code_otp',
+            otp_code: code,
+            target_user_id: profile.id,
+          })
+        : Promise.resolve({
+            ok: true,
+            configured: false,
+            targeted: 0,
+            sent: 0,
+            failed: 0,
+            removed: 0,
+          }),
+    ]);
 
-    let pushSent = 0;
-    if (isVapidConfigured()) {
-      const pushRes = await dispatchPushInternal(supabaseAdmin, {
-        event_type: botFlow,
-        category: 'verifications',
-        target_scope: 'client_user',
-        recipient_user_id: profile.id,
-        title:
-          purpose === 'password_reset'
-            ? 'Código de Redefinição de Senha'
-            : 'Seu Código de Acesso',
-        body: `Código de segurança: ${code} (válido por 10 minutos).`,
-        url: '/',
-      });
-      pushSent = pushRes.sent;
-    }
+    const pushSent = pushRes.sent ?? 0;
 
     await supabaseAdmin.from('gmail_push_bot_logs').insert({
       bot_flow: botFlow,
-      channel: mailResult.ok ? 'gmail' : 'bot_engine',
+      channel: mailResult.ok ? 'gmail' : pushSent > 0 ? 'push' : 'bot_engine',
       target_scope: 'client_user',
-      recipient_label: `${profile.full_name || 'Cliente'} (${maskEmailAddress(normalizedEmail)})`,
+      recipient_label: `${profile.full_name || 'Cliente'} (${maskEmailAddress(targetEmail)})`,
       status: mailResult.ok || pushSent > 0 ? 'sent' : 'failed',
       detail: mailResult.ok
-        ? `Código OTP enviado por Gmail SMTP${pushSent > 0 ? ` e ${pushSent} Push PWA` : ''}.`
-        : mailResult.error ?? 'Falha no envio do código por Gmail SMTP.',
+        ? `Código OTP (1h) enviado por Gmail SMTP${pushSent > 0 ? ` e ${pushSent} Push PWA` : ''}.`
+        : pushSent > 0
+          ? `Código OTP (1h) entregue via ${pushSent} Push PWA (Gmail indisponível: ${mailResult.error ?? 'sem SMTP'}).`
+          : mailResult.error ?? 'Falha no envio do código por Gmail SMTP e Push.',
     });
 
     const ipHash = hashClientIp(clientIp);
@@ -265,6 +342,7 @@ export default async function sendClientAccessCodeHandler(
       resource: 'client_access_codes',
       details: {
         purpose,
+        ttl_seconds: ACCESS_CODE_TTL_SECONDS,
         email_sent: mailResult.ok,
         push_sent: pushSent,
       },
@@ -276,7 +354,7 @@ export default async function sendClientAccessCodeHandler(
         ok: false,
         error:
           mailResult.error ??
-          'Não foi possível entregar o código de acesso via Gmail SMTP no momento.',
+          'Não foi possível entregar o código de acesso via Gmail ou Push no momento.',
       });
       return;
     }
@@ -285,10 +363,15 @@ export default async function sendClientAccessCodeHandler(
       ok: true,
       emailSent: mailResult.ok,
       pushSent,
-      expiresInSeconds: 600,
-      message: mailResult.ok
-        ? 'Código de 6 dígitos enviado para o seu e-mail cadastrado.'
-        : 'Código de 6 dígitos enviado por notificação Push no seu dispositivo.',
+      expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+      expiresAt,
+      maskedEmail: maskEmailAddress(targetEmail),
+      message:
+        mailResult.ok && pushSent > 0
+          ? 'Código de 6 dígitos enviado por Push neste aplicativo e para o seu Gmail (válido por 1 hora).'
+          : mailResult.ok
+            ? 'Código de 6 dígitos enviado para o seu Gmail (válido por 1 hora).'
+            : 'Código de 6 dígitos enviado por notificação Push no seu dispositivo (válido por 1 hora).',
     });
   } catch (err) {
     console.error('[auth/send-access-code] unexpected error:', err);

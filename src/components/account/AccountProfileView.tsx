@@ -41,9 +41,13 @@ import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
 import {
+  formatCpf,
   formatPhone,
+  isValidCpf,
+  isValidPhone,
   maskCpfDisplay,
   maskPhoneDisplay,
+  stripDigits,
 } from '../../utils/validators';
 import {
   FALLBACK_LGPD_TERMS,
@@ -117,16 +121,19 @@ export function AccountProfileView({
 
   // Estado local espelhado para refletir edições de perfil imediatamente sem reload
   const [localFullName, setLocalFullName] = useState(user.fullName);
+  const [localCpf, setLocalCpf] = useState(user.cpf ?? '');
   const [localPhone, setLocalPhone] = useState(user.phone ?? '');
 
   useEffect(() => {
     setLocalFullName(user.fullName);
+    setLocalCpf(user.cpf ?? '');
     setLocalPhone(user.phone ?? '');
-  }, [user.fullName, user.phone]);
+  }, [user.fullName, user.cpf, user.phone]);
 
-  // Modal Editar Perfil (Cliente)
+  // Modal Editar Dados Cadastrais (Administrador e Cliente)
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editNameInput, setEditNameInput] = useState('');
+  const [editCpfInput, setEditCpfInput] = useState('');
   const [editPhoneInput, setEditPhoneInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -176,6 +183,7 @@ export function AccountProfileView({
     user.role,
   );
   const displayInitials = getAccountInitials(displayName);
+  const effectiveCpf = localCpf || user.cpf || '';
   const effectivePhone = localPhone || user.phone || '';
 
   const openLegalDoc = (tab: LegalDocumentTab) => {
@@ -286,6 +294,7 @@ export function AccountProfileView({
 
   const openEditProfileModal = () => {
     setEditNameInput(displayName);
+    setEditCpfInput(effectiveCpf ? formatCpf(stripDigits(effectiveCpf)) : '');
     setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
     setEditProfileOpen(true);
   };
@@ -293,63 +302,113 @@ export function AccountProfileView({
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
     const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
-    const phoneDigits = editPhoneInput.replace(/\D/g, '');
+    const cpfDigits = stripDigits(editCpfInput);
+    const phoneDigits = stripDigits(editPhoneInput);
 
     if (cleanedName.length < 3 || cleanedName.includes('@')) {
       toast.error('Informe seu nome completo válido (sem e-mail).');
       return;
     }
-    if (phoneDigits.length > 0 && (phoneDigits.length < 10 || phoneDigits.length > 13)) {
+    if (cpfDigits.length > 0 && !isValidCpf(cpfDigits)) {
+      toast.error(
+        'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
+      );
+      return;
+    }
+    if (phoneDigits.length > 0 && !isValidPhone(phoneDigits)) {
       toast.error('Informe um telefone/WhatsApp válido com DDD.');
       return;
     }
 
+    const formattedCpf = cpfDigits ? formatCpf(cpfDigits) : '';
     const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
 
     setSavingProfile(true);
     try {
       const supabase = await bootstrapSupabaseClient();
-      if (supabase) {
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .update({
-            full_name: cleanedName,
-            phone: formattedPhone || undefined,
-          })
-          .eq('id', user.id);
+      let savedName = cleanedName;
+      let savedCpf = formattedCpf;
+      let savedPhone = formattedPhone;
 
-        if (profileError) {
+      if (supabase) {
+        const { data: rpcData, error: rpcError } = await supabase.rpc(
+          'update_my_account_identity',
+          {
+            p_cpf: formattedCpf || null,
+            p_phone: formattedPhone || null,
+            p_full_name: cleanedName,
+          },
+        );
+
+        if (rpcError) {
           toast.error(
-            profileError.message ||
-              'Não foi possível salvar os dados do perfil.',
+            rpcError.message ||
+              'Não foi possível salvar os dados cadastrais. Verifique se o CPF ou telefone já está em uso.',
           );
           return;
         }
 
-        await supabase.auth.updateUser({
-          data: {
-            full_name: cleanedName,
-            phone: formattedPhone || null,
-          },
-        });
+        const payload =
+          rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
+            ? (rpcData as {
+                ok?: boolean;
+                error?: string;
+                full_name?: string | null;
+                cpf?: string | null;
+                phone?: string | null;
+              })
+            : null;
+
+        if (payload?.ok === false) {
+          toast.error(
+            payload.error ||
+              'Não foi possível atualizar seus dados cadastrais.',
+          );
+          return;
+        }
+
+        if (typeof payload?.full_name === 'string' && payload.full_name.trim()) {
+          savedName = payload.full_name.trim();
+        }
+        if (typeof payload?.cpf === 'string') {
+          savedCpf = payload.cpf;
+        }
+        if (typeof payload?.phone === 'string') {
+          savedPhone = payload.phone;
+        }
+
+        await supabase.auth
+          .updateUser({
+            data: {
+              full_name: savedName,
+              cpf: savedCpf || null,
+              phone: savedPhone || null,
+            },
+          })
+          .catch(() => undefined);
       }
 
-      setLocalFullName(cleanedName);
-      setLocalPhone(formattedPhone);
+      setLocalFullName(savedName);
+      setLocalCpf(savedCpf);
+      setLocalPhone(savedPhone);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('mq:user-profile-updated', {
-            detail: { fullName: cleanedName, phone: formattedPhone },
+            detail: {
+              fullName: savedName,
+              cpf: savedCpf,
+              phone: savedPhone,
+            },
           }),
         );
       }
       setEditProfileOpen(false);
-      toast.success('Dados do perfil atualizados com sucesso.');
+      toast.success('Dados cadastrais atualizados com sucesso.');
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : 'Erro ao salvar as alterações do perfil.',
+          : 'Erro ao salvar as alterações dos dados cadastrais.',
       );
     } finally {
       setSavingProfile(false);
@@ -977,20 +1036,41 @@ export function AccountProfileView({
 
                   <div className="flex items-center justify-between gap-2 py-2.5 sm:gap-4">
                     <dt className="shrink-0 text-mq-muted">CPF</dt>
-                    <dd className="text-right font-mono text-xs text-mq-white tabular-nums">
-                      {user.cpf ? maskCpfDisplay(user.cpf) : 'Não informado'}
+                    <dd className="flex min-w-0 items-center justify-end gap-2 text-right font-mono text-xs text-mq-white tabular-nums">
+                      <span data-testid="account-cpf-value" className="truncate">
+                        {effectiveCpf
+                          ? maskCpfDisplay(effectiveCpf)
+                          : 'Não informado'}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="account-edit-cpf-inline-btn"
+                        aria-label="Editar CPF"
+                        onClick={openEditProfileModal}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-mq-gold/40 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold/15"
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
                     </dd>
                   </div>
 
                   <div className="flex items-center justify-between gap-2 py-2.5 sm:gap-4">
                     <dt className="shrink-0 text-mq-muted">Telefone</dt>
-                    <dd
-                      data-testid="account-phone-value"
-                      className="text-right font-mono text-xs text-mq-white tabular-nums"
-                    >
-                      {effectivePhone
-                        ? maskPhoneDisplay(effectivePhone)
-                        : 'Não informado'}
+                    <dd className="flex min-w-0 items-center justify-end gap-2 text-right font-mono text-xs text-mq-white tabular-nums">
+                      <span data-testid="account-phone-value" className="truncate">
+                        {effectivePhone
+                          ? maskPhoneDisplay(effectivePhone)
+                          : 'Não informado'}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="account-edit-phone-inline-btn"
+                        aria-label="Editar telefone"
+                        onClick={openEditProfileModal}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-mq-gold/40 bg-mq-black text-mq-gold transition-colors hover:bg-mq-gold/15"
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
                     </dd>
                   </div>
 
@@ -1013,17 +1093,31 @@ export function AccountProfileView({
                     data-testid="account-actions-bar"
                     className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
                   >
-                    {isOwner && onOpenTeamInvites && (
+                    <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2.5">
                       <button
                         type="button"
-                        data-testid="admin-manage-team-btn"
-                        onClick={onOpenTeamInvites}
-                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 sm:w-auto sm:whitespace-nowrap"
+                        data-testid="account-edit-profile-btn"
+                        onClick={openEditProfileModal}
+                        className={`inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 sm:w-auto sm:px-3.5 sm:whitespace-nowrap ${
+                          isOwner && onOpenTeamInvites ? '' : 'col-span-2 sm:col-span-1'
+                        }`}
                       >
-                        <Users size={15} className="shrink-0" aria-hidden="true" />
-                        <span>Gerenciar Equipe</span>
+                        <Pencil size={14} className="shrink-0" aria-hidden="true" />
+                        <span className="truncate">Editar Dados</span>
                       </button>
-                    )}
+
+                      {isOwner && onOpenTeamInvites && (
+                        <button
+                          type="button"
+                          data-testid="admin-manage-team-btn"
+                          onClick={onOpenTeamInvites}
+                          className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 sm:w-auto sm:px-4 sm:whitespace-nowrap"
+                        >
+                          <Users size={14} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">Equipe</span>
+                        </button>
+                      )}
+                    </div>
 
                     <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2.5">
                       {isOwner && (
@@ -1113,7 +1207,7 @@ export function AccountProfileView({
                           className="shrink-0"
                           aria-hidden="true"
                         />
-                        <span>Editar Perfil</span>
+                        <span>Editar Dados</span>
                       </button>
 
                       <button
@@ -1238,8 +1332,8 @@ export function AccountProfileView({
         </div>
       </div>
 
-      {/* Modal Compacto: Editar Perfil (Cliente) */}
-      {editProfileOpen && !isStaff && (
+      {/* Modal Compacto: Editar Dados Cadastrais (Administrador e Cliente) */}
+      {editProfileOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
           onClick={() => {
@@ -1263,7 +1357,7 @@ export function AccountProfileView({
                   id="edit-profile-modal-title"
                   className="mt-0.5 font-display text-base font-semibold text-mq-white"
                 >
-                  Editar Perfil
+                  Editar Dados da Conta
                 </h2>
               </div>
               <button
@@ -1303,26 +1397,50 @@ export function AccountProfileView({
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="edit-profile-phone"
-                  className="block text-[11px] font-medium text-mq-muted"
-                >
-                  Telefone / WhatsApp
-                </label>
-                <input
-                  id="edit-profile-phone"
-                  data-testid="edit-profile-phone-input"
-                  type="tel"
-                  inputMode="tel"
-                  maxLength={16}
-                  value={editPhoneInput}
-                  onChange={(e) =>
-                    setEditPhoneInput(formatPhone(e.target.value))
-                  }
-                  placeholder="(00) 00000-0000"
-                  className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="edit-profile-cpf"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    CPF
+                  </label>
+                  <input
+                    id="edit-profile-cpf"
+                    data-testid="edit-profile-cpf-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={14}
+                    value={editCpfInput}
+                    onChange={(e) =>
+                      setEditCpfInput(formatCpf(e.target.value))
+                    }
+                    placeholder="000.000.000-00"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-profile-phone"
+                    className="block text-[11px] font-medium text-mq-muted"
+                  >
+                    Telefone / WhatsApp
+                  </label>
+                  <input
+                    id="edit-profile-phone"
+                    data-testid="edit-profile-phone-input"
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={16}
+                    value={editPhoneInput}
+                    onChange={(e) =>
+                      setEditPhoneInput(formatPhone(e.target.value))
+                    }
+                    placeholder="(00) 00000-0000"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">

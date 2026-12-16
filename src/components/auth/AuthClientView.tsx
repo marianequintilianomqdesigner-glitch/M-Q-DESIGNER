@@ -2,11 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  BellRing,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   KeyRound,
-  MailCheck,
+  Loader2,
   Smartphone,
 } from 'lucide-react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
@@ -20,6 +22,10 @@ import {
   checkIdentityAccess,
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
+import {
+  enableBrowserPushOneTap,
+  silentlySyncDevicePushSubscription,
+} from '../../services/pushService';
 import {
   formatDuration,
   formatPriceBRL,
@@ -47,7 +53,7 @@ import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
 import type { ActiveTermsVersion } from './TermsModal';
 
-type ClientAuthMode = 'login' | 'signup' | 'verify' | 'reset';
+type ClientAuthMode = 'login' | 'signup' | 'signup_done' | 'reset';
 
 interface FeedbackBanner {
   readonly type: 'error' | 'success' | 'info';
@@ -66,67 +72,22 @@ interface AuthClientViewProps {
   readonly onAuthenticated: () => void;
 }
 
-async function persistDualLegalConsents(
-  accessToken: string | undefined,
-  userId: string | undefined,
-  termsVersionId: string | null,
-  lgpdDocumentId: string | null,
-  privacyDocumentId: string | null,
-): Promise<boolean> {
-  if (accessToken) {
-    try {
-      const response = await fetch('/api/client/record-consent', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({
-          termsVersionId,
-          lgpdDocumentId,
-          privacyDocumentId,
-          consentGiven: true,
-        }),
-      });
-      if (response.ok) {
-        return true;
-      }
-    } catch {
-      // Prossegue para inserção direta via RLS autenticada
-    }
-  }
+const POST_SIGNUP_GUIDANCE =
+  'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.';
 
-  if (supabase && userId) {
-    const rows = [
-      {
-        user_id: userId,
-        terms_version_id: termsVersionId,
-        document_type: 'lgpd_terms',
-        document_id: lgpdDocumentId,
-        consent_given: true,
-        ip_hash: null,
-      },
-      {
-        user_id: userId,
-        terms_version_id: termsVersionId,
-        document_type: 'privacy_policy',
-        document_id: privacyDocumentId,
-        consent_given: true,
-        ip_hash: null,
-      },
-    ];
-    const { error } = await supabase.from('consent_records').insert(rows);
-    if (!error) return true;
-    const { error: legacyErr } = await supabase.from('consent_records').insert({
-      user_id: userId,
-      terms_version_id: termsVersionId,
-      consent_given: true,
-      ip_hash: null,
-    });
-    return !legacyErr;
+function detectPushPromptAvailable(): {
+  readonly supported: boolean;
+  readonly permission: NotificationPermission | 'unsupported';
+} {
+  if (
+    typeof window === 'undefined' ||
+    typeof Notification === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return { supported: false, permission: 'unsupported' };
   }
-
-  return false;
+  return { supported: true, permission: Notification.permission };
 }
 
 export function AuthClientView({
@@ -152,6 +113,10 @@ export function AuthClientView({
   const [identityRestriction, setIdentityRestriction] =
     useState<IdentityAccessCheckResult | null>(initialRestriction);
 
+  // Estado discreto da ativação em 1 toque de Push PWA (sem salto de layout)
+  const [pushState, setPushState] = useState(() => detectPushPromptAvailable());
+  const [enablingPush, setEnablingPush] = useState(false);
+
   // Campos de Login
   const [loginEmail, setLoginEmail] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
@@ -167,12 +132,6 @@ export function AuthClientView({
   const [lgpdAccepted, setLgpdAccepted] = useState<boolean>(false);
   const [privacyAccepted, setPrivacyAccepted] = useState<boolean>(false);
   const [cpfTouched, setCpfTouched] = useState<boolean>(false);
-
-  // Confirmação de cadastro exclusivamente via Gmail
-  const [verifyEmail, setVerifyEmail] = useState<string>('');
-  const [otpCode, setOtpCode] = useState<string>('');
-  const [pendingConsentRecorded, setPendingConsentRecorded] =
-    useState<boolean>(false);
 
   // Recuperação de Senha exclusivamente via Gmail
   const [resetEmail, setResetEmail] = useState<string>('');
@@ -213,6 +172,25 @@ export function AuthClientView({
   const openLegalDoc = (tab: LegalDocumentTab) => {
     setLegalModalTab(tab);
     setLegalModalOpen(true);
+  };
+
+  const handleEnablePushOneTap = async () => {
+    if (enablingPush) return;
+    setEnablingPush(true);
+    try {
+      const result = await enableBrowserPushOneTap();
+      setPushState({
+        supported: result.permission !== 'unsupported',
+        permission: result.permission,
+      });
+      if (result.ok) {
+        toast.success(result.message);
+      } else {
+        toast.info(result.message);
+      }
+    } finally {
+      setEnablingPush(false);
+    }
   };
 
   const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -272,12 +250,10 @@ export function AuthClientView({
 
       if (error) {
         if (error.message.toLowerCase().includes('email not confirmed')) {
-          setVerifyEmail(normalizedEmail);
-          setMode('verify');
           setFeedback({
             type: 'info',
             message:
-              'Seu e-mail ainda não foi confirmado. Digite o código enviado ao seu Gmail ou toque em "Reenviar código".',
+              'Seu acesso ainda está aguardando confirmação inicial. Use "Esqueci minha senha" ou fale com o estúdio para reativar.',
           });
           return;
         }
@@ -286,6 +262,14 @@ export function AuthClientView({
           message: 'E-mail ou senha incorretos. Verifique seus dados.',
         });
         return;
+      }
+
+      // Vincula silenciosamente a inscrição Push deste dispositivo se já houver permissão concedida
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        await silentlySyncDevicePushSubscription().catch(() => false);
       }
 
       onAuthenticated();
@@ -370,11 +354,11 @@ export function AuthClientView({
     }
 
     if (!supabase) {
-      setFeedback({
-        type: 'info',
-        message:
-          'Dados validados com sucesso. Serviço de cadastro indisponível no momento.',
-      });
+      // Em prévia local sem Supabase, demonstra a tela limpa pós-cadastro
+      setLoginEmail(normalizedEmail);
+      setLoginPassword('');
+      setMode('signup_done');
+      toast.success('Cadastro concluído! Agora entre com seu e-mail e senha.');
       return;
     }
 
@@ -416,8 +400,6 @@ export function AuthClientView({
         ok?: boolean;
         error?: string;
         restriction?: IdentityAccessCheckResult;
-        consentRecorded?: boolean;
-        emailConfirmationSent?: boolean;
       };
 
       if (signupData.restriction && signupData.restriction.allowed === false) {
@@ -435,134 +417,10 @@ export function AuthClientView({
         return;
       }
 
-      setPendingConsentRecorded(Boolean(signupData.consentRecorded));
-      setVerifyEmail(normalizedEmail);
-      setOtpCode('');
       setLoginEmail(normalizedEmail);
       setLoginPassword('');
-      setMode('verify');
-      setFeedback({
-        type: 'success',
-        message:
-          signupData.emailConfirmationSent === false
-            ? 'Conta criada! Toque em "Reenviar código" para receber a confirmação no seu Gmail.'
-            : `Conta criada! Digite o código de confirmação enviado para ${normalizedEmail}.`,
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleVerifyOtpSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setFeedback(null);
-
-    const cleanCode = stripDigits(otpCode);
-    if (!isValidEmail(verifyEmail)) {
-      setFeedback({
-        type: 'error',
-        message: 'Informe o e-mail utilizado no cadastro.',
-      });
-      return;
-    }
-    if (cleanCode.length < 6 || cleanCode.length > 10) {
-      setFeedback({
-        type: 'error',
-        message: 'Digite o código numérico recebido no seu e-mail.',
-      });
-      return;
-    }
-    if (!supabase) {
-      setFeedback({
-        type: 'info',
-        message: 'Serviço de confirmação indisponível no momento.',
-      });
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email: verifyEmail.trim().toLowerCase(),
-        token: cleanCode,
-        type: 'signup',
-      });
-
-      if (error) {
-        setFeedback({
-          type: 'error',
-          message:
-            'Código inválido ou expirado. Confira seu e-mail ou solicite o reenvio.',
-        });
-        return;
-      }
-
-      if (
-        !pendingConsentRecorded &&
-        data.session?.access_token &&
-        data.user?.id
-      ) {
-        await persistDualLegalConsents(
-          data.session.access_token,
-          data.user.id,
-          terms.id,
-          legalBundle?.lgpdDocument.id ?? null,
-          legalBundle?.privacyDocument.id ?? null,
-        );
-        setPendingConsentRecorded(true);
-      }
-
-      onAuthenticated();
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleResendOtp = async () => {
-    setFeedback(null);
-    if (!supabase || !isValidEmail(verifyEmail)) {
-      setFeedback({
-        type: 'info',
-        message: 'Informe um e-mail válido para solicitar o reenvio.',
-      });
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const response = await fetch('/api/client/resend-confirmation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: verifyEmail.trim().toLowerCase() }),
-      });
-
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        message?: string;
-      };
-
-      if (!response.ok || !data.ok) {
-        setFeedback({
-          type: 'error',
-          message:
-            data.error ??
-            'Não foi possível reenviar agora. Aguarde alguns instantes e tente novamente.',
-        });
-        return;
-      }
-
-      setFeedback({
-        type: 'success',
-        message:
-          data.message ??
-          'Reenviamos o código de confirmação para o seu e-mail via Gmail.',
-      });
-    } catch {
-      setFeedback({
-        type: 'error',
-        message: 'Falha de conexão ao reenviar o código. Tente novamente.',
-      });
+      setMode('signup_done');
+      toast.success('Cadastro concluído! Faça login para confirmar seu 1º acesso.');
     } finally {
       setSubmitting(false);
     }
@@ -615,6 +473,9 @@ export function AuthClientView({
     }
   };
 
+  const showOneTapPushButton =
+    pushState.supported && pushState.permission === 'default';
+
   return (
     <div
       data-testid="client-auth-screen"
@@ -664,7 +525,7 @@ export function AuthClientView({
             <h1 className="mt-2 font-display text-lg leading-tight font-semibold text-mq-white sm:text-xl">
               {mode === 'login' && 'Acesse sua conta'}
               {mode === 'signup' && 'Criar conta'}
-              {mode === 'verify' && 'Confirmar acesso por e-mail'}
+              {mode === 'signup_done' && 'Cadastro concluído'}
               {mode === 'reset' && 'Recuperar senha'}
             </h1>
           </div>
@@ -773,15 +634,39 @@ export function AuthClientView({
             </div>
           )}
 
-          {/* TELA: LOGIN (GMAIL + SENHA) */}
+          {/* TELA: LOGIN LIMPO (APENAS E-MAIL, SENHA, ENTRAR E ESQUECI MINHA SENHA) */}
           {mode === 'login' && (
             <form
               onSubmit={(event) => {
                 void handleLoginSubmit(event);
               }}
               noValidate
+              data-testid="client-login-form"
               className="mt-3 space-y-2.5 sm:space-y-3"
             >
+              {showOneTapPushButton && (
+                <button
+                  type="button"
+                  data-testid="login-enable-push-btn"
+                  disabled={enablingPush}
+                  onClick={() => {
+                    void handleEnablePushOneTap();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 py-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
+                >
+                  {enablingPush ? (
+                    <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <BellRing size={13} className="shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">
+                    {enablingPush
+                      ? 'Ativando notificações...'
+                      : 'Ativar Notificações Push neste dispositivo'}
+                  </span>
+                </button>
+              )}
+
               <div>
                 <label
                   htmlFor="client-login-email"
@@ -841,12 +726,15 @@ export function AuthClientView({
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
               >
-                {submitting ? 'Entrando...' : 'Entrar'}
+                {submitting && (
+                  <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                )}
+                <span>{submitting ? 'Entrando...' : 'Entrar'}</span>
               </button>
 
-              <div className="flex items-center justify-between text-xs">
+              <div className="text-center text-xs">
                 <button
                   type="button"
                   data-testid="client-forgot-password-btn"
@@ -857,17 +745,6 @@ export function AuthClientView({
                   className="py-1 font-medium text-mq-muted hover:text-mq-gold"
                 >
                   Esqueci minha senha
-                </button>
-                <button
-                  type="button"
-                  data-testid="client-have-code-btn"
-                  onClick={() => {
-                    setVerifyEmail(loginEmail);
-                    switchMode('verify');
-                  }}
-                  className="py-1 font-medium text-mq-gold hover:underline"
-                >
-                  Confirmar código
                 </button>
               </div>
             </form>
@@ -1137,104 +1014,80 @@ export function AuthClientView({
                     type="submit"
                     data-testid="signup-submit-btn"
                     disabled={submitting || !lgpdAccepted || !privacyAccepted}
-                    className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:h-11"
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:h-11"
                   >
-                    {submitting ? 'Cadastrando...' : 'Criar conta'}
+                    {submitting && (
+                      <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                    )}
+                    <span>{submitting ? 'Cadastrando...' : 'Criar conta'}</span>
                   </button>
                 </div>
               )}
             </form>
           )}
 
-          {/* TELA: VERIFICAR CÓDIGO (EXCLUSIVAMENTE GMAIL) */}
-          {mode === 'verify' && (
-            <form
-              onSubmit={(event) => {
-                void handleVerifyOtpSubmit(event);
-              }}
-              noValidate
-              className="mt-3 space-y-2.5"
+          {/* TELA PÓS-CADASTRO: ORIENTAÇÃO CLARA DE 1º LOGIN + 1 TOQUE PUSH PWA */}
+          {mode === 'signup_done' && (
+            <div
+              data-testid="client-signup-done-card"
+              className="mt-3 space-y-3 text-center"
             >
-              <div className="flex items-start gap-2 rounded-lg border border-mq-border bg-mq-black p-2.5 text-[11px] leading-snug text-mq-muted">
-                <MailCheck
-                  size={15}
-                  className="mt-0.5 shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-                <span>
-                  Digite o código de confirmação enviado automaticamente para o
-                  seu Gmail.
-                </span>
+              <div className="rounded-lg border border-mq-gold/50 bg-mq-black p-3 text-left">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2
+                    size={16}
+                    className="mt-0.5 shrink-0 text-mq-gold"
+                    aria-hidden="true"
+                  />
+                  <p className="text-xs leading-relaxed text-mq-white/95">
+                    {POST_SIGNUP_GUIDANCE}
+                  </p>
+                </div>
+                <div className="mt-2 flex items-center gap-1.5 border-t border-mq-border/70 pt-2 text-[11px] font-medium text-mq-gold">
+                  <Clock size={12} className="shrink-0" aria-hidden="true" />
+                  <span>Código automático de 6 dígitos · Validade de 1 hora</span>
+                </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="client-verify-email"
-                  className="block text-xs font-medium text-mq-white"
+              {pushState.supported && pushState.permission !== 'granted' && (
+                <button
+                  type="button"
+                  data-testid="signup-done-enable-push-btn"
+                  disabled={enablingPush}
+                  onClick={() => {
+                    void handleEnablePushOneTap();
+                  }}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
                 >
-                  E-mail
-                </label>
-                <input
-                  id="client-verify-email"
-                  type="email"
-                  required
-                  value={verifyEmail}
-                  onChange={(event) => setVerifyEmail(event.target.value)}
-                  placeholder="voce@exemplo.com"
-                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
-                />
-              </div>
+                  {enablingPush ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <BellRing size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {enablingPush
+                      ? 'Ativando notificações...'
+                      : 'Ativar Notificações Push neste dispositivo'}
+                  </span>
+                </button>
+              )}
 
-              <div>
-                <label
-                  htmlFor="client-verify-code"
-                  className="block text-xs font-medium text-mq-white"
-                >
-                  Código de confirmação
-                </label>
-                <input
-                  id="client-verify-code"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={10}
-                  required
-                  value={otpCode}
-                  onChange={(event) =>
-                    setOtpCode(stripDigits(event.target.value).slice(0, 10))
-                  }
-                  placeholder="000000"
-                  className="mt-1 h-11 w-full rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-center font-mono text-lg font-semibold tracking-[0.4em] text-mq-gold tabular-nums focus:border-mq-gold focus:outline-none"
-                />
-              </div>
+              {pushState.permission === 'granted' && (
+                <p className="inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-400">
+                  <BellRing size={12} aria-hidden="true" />
+                  <span>Push ativado neste dispositivo — pronto para receber seu código!</span>
+                </p>
+              )}
 
               <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+                type="button"
+                data-testid="signup-done-go-login-btn"
+                onClick={() => switchMode('login')}
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity hover:opacity-90 sm:h-11"
               >
-                {submitting ? 'Confirmando...' : 'Confirmar código'}
+                Ir para o Login
               </button>
-
-              <div className="flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className="py-1 text-mq-muted hover:text-mq-white"
-                >
-                  Voltar ao login
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => {
-                    void handleResendOtp();
-                  }}
-                  className="py-1 font-medium text-mq-gold hover:underline"
-                >
-                  Reenviar código
-                </button>
-              </div>
-            </form>
+            </div>
           )}
 
           {/* TELA: RECUPERAR SENHA (EXCLUSIVAMENTE GMAIL — ZERO SCROLL) */}
@@ -1280,9 +1133,12 @@ export function AuthClientView({
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
               >
-                {submitting ? 'Enviando...' : 'Enviar link no Gmail'}
+                {submitting && (
+                  <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                )}
+                <span>{submitting ? 'Enviando...' : 'Enviar link no Gmail'}</span>
               </button>
 
               <div className="text-center">

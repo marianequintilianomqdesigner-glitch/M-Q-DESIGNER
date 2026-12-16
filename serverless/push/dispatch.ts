@@ -28,7 +28,8 @@ export type PushCategory =
   | 'reminders'
   | 'messages'
   | 'accounts'
-  | 'verifications';
+  | 'verifications'
+  | 'access_codes';
 
 export type PushTargetScope = 'admin_only' | 'client_user' | 'both';
 
@@ -71,6 +72,7 @@ const ALLOWED_CATEGORIES: readonly PushCategory[] = [
   'messages',
   'accounts',
   'verifications',
+  'access_codes',
 ];
 
 function sanitizeActionUrl(raw: unknown): string {
@@ -78,7 +80,7 @@ function sanitizeActionUrl(raw: unknown): string {
   const trimmed = raw.trim();
   if (!trimmed) return '/';
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    return trimmed.slice(0, 200);
+    return trimmed.slice(0, 240);
   }
   if (trimmed.startsWith('#')) {
     return `/${trimmed.slice(0, 120)}`;
@@ -91,19 +93,27 @@ function cleanEnv(raw: string | undefined): string {
   return raw.trim().replace(/^["']+|["']+$/g, '').trim();
 }
 
+export function cleanVapidKey(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/[\r\n\s]+/g, '');
+}
+
 export function resolveVapidConfig(): {
   readonly subject: string;
   readonly publicKey: string;
   readonly privateKey: string;
 } | null {
-  const publicKey = cleanEnv(
+  const publicKey = cleanVapidKey(
     process.env.VAPID_PUBLIC_KEY ??
       process.env.VITE_VAPID_PUBLIC_KEY ??
       process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ??
       process.env.PUBLIC_VAPID_KEY ??
       process.env.WEB_PUSH_PUBLIC_KEY,
   );
-  const privateKey = cleanEnv(
+  const privateKey = cleanVapidKey(
     process.env.VAPID_PRIVATE_KEY ?? process.env.WEB_PUSH_PRIVATE_KEY,
   );
   const rawSubject = cleanEnv(process.env.VAPID_SUBJECT);
@@ -177,6 +187,9 @@ export interface DispatchPushInternalParams {
   readonly body: string;
   readonly url?: string | null;
   readonly admin_url?: string | null;
+  readonly payload_type?: string | null;
+  readonly otp_code?: string | null;
+  readonly target_user_id?: string | null;
 }
 
 export interface DispatchPushInternalResult {
@@ -190,6 +203,7 @@ export interface DispatchPushInternalResult {
   readonly sentClient?: number;
   readonly message?: string;
   readonly error?: string;
+  readonly lastError?: string | null;
 }
 
 async function queryEligibleTargetsByScope(
@@ -230,6 +244,33 @@ async function queryEligibleTargetsByScope(
   }
 
   return { ok: true, rows };
+}
+
+function extractWebPushErrorDetail(err: unknown): {
+  readonly statusCode: number;
+  readonly detail: string;
+} {
+  if (!err || typeof err !== 'object') {
+    return { statusCode: 0, detail: 'Erro desconhecido no serviço de Push.' };
+  }
+  const obj = err as {
+    statusCode?: unknown;
+    body?: unknown;
+    message?: unknown;
+  };
+  const statusCode = Number(obj.statusCode ?? 0) || 0;
+  const rawBody = typeof obj.body === 'string' ? obj.body.trim() : '';
+  const rawMsg = typeof obj.message === 'string' ? obj.message.trim() : '';
+  const combined = [
+    statusCode > 0 ? `HTTP ${statusCode}` : '',
+    rawBody || rawMsg,
+  ]
+    .filter(Boolean)
+    .join(' — ');
+  return {
+    statusCode,
+    detail: (combined || 'Falha no envio Web Push VAPID.').slice(0, 320),
+  };
 }
 
 /**
@@ -313,7 +354,9 @@ export async function dispatchPushInternal(
 
   try {
     webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-  } catch {
+  } catch (err) {
+    const detail = extractWebPushErrorDetail(err).detail;
+    console.error('[push/dispatch] setVapidDetails failed:', detail);
     return {
       ok: false,
       configured: false,
@@ -321,7 +364,8 @@ export async function dispatchPushInternal(
       sent: 0,
       failed: 0,
       removed: 0,
-      error: 'Configuração VAPID inválida no servidor.',
+      error: `Configuração VAPID inválida no servidor: ${detail}`,
+      lastError: detail,
     };
   }
 
@@ -396,11 +440,17 @@ export async function dispatchPushInternal(
   let sentAdmin = 0;
   let sentClient = 0;
   let failedCount = 0;
+  let lastError: string | null = null;
+  const succeededIds: string[] = [];
+  const failedRecords: Array<{ id: string; detail: string }> = [];
   const staleIds: string[] = [];
 
   await Promise.allSettled(
     targets.map(async ({ row, actionUrl }) => {
       const payload = JSON.stringify({
+        type: params.payload_type ?? 'notification',
+        otpCode: params.otp_code ?? null,
+        targetUserId: params.target_user_id ?? row.user_id,
         title,
         body: messageBody,
         url: actionUrl,
@@ -411,8 +461,12 @@ export async function dispatchPushInternal(
         audience_role: row.audience_role,
         sound_enabled: Boolean(row.sound_enabled),
         icon: '/mq-logo-192-v4.png',
-        badge: '/mq-logo-192-v4.png',
-        tag: `mq-${row.audience_role}-${category}-${Date.now()}`,
+        badge: '/mq-favicon-64-v4.png',
+        tag:
+          params.payload_type === 'access_code_otp'
+            ? `mq-access-otp-${row.user_id}`
+            : `mq-${row.audience_role}-${category}-${Date.now()}`,
+        timestamp: Date.now(),
       });
 
       try {
@@ -425,9 +479,10 @@ export async function dispatchPushInternal(
             },
           },
           payload,
-          { TTL: 60 * 60 },
+          { TTL: 3600, urgency: 'high' },
         );
         sentCount += 1;
+        succeededIds.push(row.subscription_id);
         if (row.audience_role === 'admin') {
           sentAdmin += 1;
         } else {
@@ -435,16 +490,48 @@ export async function dispatchPushInternal(
         }
       } catch (err) {
         failedCount += 1;
-        const statusCode =
-          err && typeof err === 'object' && 'statusCode' in err
-            ? Number((err as { statusCode?: unknown }).statusCode)
-            : 0;
+        const { statusCode, detail } = extractWebPushErrorDetail(err);
+        lastError = detail;
+        console.error('[push/dispatch] delivery failed:', {
+          subscriptionId: row.subscription_id,
+          statusCode,
+          detail,
+        });
         if (statusCode === 404 || statusCode === 410) {
           staleIds.push(row.subscription_id);
+        } else {
+          failedRecords.push({ id: row.subscription_id, detail });
         }
       }
     }),
   );
+
+  const nowIso = new Date().toISOString();
+  if (succeededIds.length > 0) {
+    try {
+      await supabaseAdmin
+        .from('push_subscriptions')
+        .update({ last_push_success_at: nowIso, last_push_error: null })
+        .in('id', succeededIds);
+    } catch {
+      // Compatibilidade silenciosa caso colunas de diagnóstico ainda não existam
+    }
+  }
+
+  if (failedRecords.length > 0) {
+    await Promise.allSettled(
+      failedRecords.map(async (item) => {
+        try {
+          await supabaseAdmin
+            .from('push_subscriptions')
+            .update({ last_push_error: item.detail })
+            .eq('id', item.id);
+        } catch {
+          // Compatibilidade silenciosa
+        }
+      }),
+    );
+  }
 
   if (staleIds.length > 0) {
     await supabaseAdmin
@@ -456,7 +543,7 @@ export async function dispatchPushInternal(
   if (notificationEventId && sentCount > 0) {
     await supabaseAdmin
       .from('notification_events')
-      .update({ push_dispatched_at: new Date().toISOString() })
+      .update({ push_dispatched_at: nowIso })
       .eq('id', notificationEventId);
   }
 
@@ -469,6 +556,7 @@ export async function dispatchPushInternal(
     removed: staleIds.length,
     sentAdmin,
     sentClient,
+    lastError,
   };
 }
 

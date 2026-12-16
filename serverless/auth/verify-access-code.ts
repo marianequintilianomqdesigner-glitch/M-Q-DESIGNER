@@ -6,7 +6,11 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
-import { extractRequestIp, hashClientIp } from '../../server/lib/adminAuth.ts';
+import {
+  extractBearerToken,
+  extractRequestIp,
+  hashClientIp,
+} from '../../server/lib/adminAuth.ts';
 import { checkRateLimit } from '../../server/lib/rateLimit.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import { hashClientAccessCode } from './send-access-code.ts';
@@ -64,16 +68,10 @@ export default async function verifyClientAccessCodeHandler(
       newPassword?: string;
     }>(req) ?? {};
 
-  const normalizedEmail = (body.email ?? '').trim().toLowerCase();
   const normalizedCode = (body.code ?? '').replace(/\D/g, '').trim();
   const purpose: ClientAccessPurpose =
     body.purpose === 'password_reset' ? 'password_reset' : 'first_login';
   const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
-
-  if (!EMAIL_PATTERN.test(normalizedEmail)) {
-    res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
-    return;
-  }
 
   if (!CODE_PATTERN.test(normalizedCode)) {
     res.status(400).json({
@@ -83,7 +81,11 @@ export default async function verifyClientAccessCodeHandler(
     return;
   }
 
-  if (purpose === 'password_reset' && newPassword.trim().length > 0 && newPassword.length < 6) {
+  if (
+    purpose === 'password_reset' &&
+    newPassword.trim().length > 0 &&
+    newPassword.length < 6
+  ) {
     res.status(400).json({
       ok: false,
       error: 'A nova senha deve ter no mínimo 6 caracteres.',
@@ -101,16 +103,52 @@ export default async function verifyClientAccessCodeHandler(
   }
 
   try {
-    const { data: profile, error: profileError } = await supabaseAdmin
+    // 1. Resolve identidade via Bearer Token ou via e-mail informado
+    const authHeader = req.headers?.authorization;
+    const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    const bearer = extractBearerToken(rawHeader);
+
+    let authUserId: string | null = null;
+    let normalizedEmail = (body.email ?? '').trim().toLowerCase();
+
+    if (bearer) {
+      const { data: userData, error: userErr } =
+        await supabaseAdmin.auth.getUser(bearer);
+      if (!userErr && userData?.user?.id) {
+        authUserId = userData.user.id;
+        if (!normalizedEmail && userData.user.email) {
+          normalizedEmail = userData.user.email.trim().toLowerCase();
+        }
+      }
+    }
+
+    if (!authUserId && !EMAIL_PATTERN.test(normalizedEmail)) {
+      res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
+      return;
+    }
+
+    const profileQuery = supabaseAdmin
       .from('profiles')
-      .select('id, email, full_name, is_active')
-      .ilike('email', normalizedEmail)
-      .maybeSingle();
+      .select('id, email, full_name, is_active, access_code_verified');
+
+    const { data: profile, error: profileError } = authUserId
+      ? await profileQuery.eq('id', authUserId).maybeSingle()
+      : await profileQuery.ilike('email', normalizedEmail).maybeSingle();
 
     if (profileError || !profile || !profile.is_active) {
       res.status(400).json({
         ok: false,
         error: 'Código inválido ou expirado.',
+      });
+      return;
+    }
+
+    if (purpose === 'first_login' && profile.access_code_verified === true) {
+      res.status(200).json({
+        ok: true,
+        verified: true,
+        alreadyVerified: true,
+        message: 'Acesso já confirmado! Bem-vinda.',
       });
       return;
     }
@@ -128,7 +166,8 @@ export default async function verifyClientAccessCodeHandler(
     if (codeError || !codeRow) {
       res.status(400).json({
         ok: false,
-        error: 'Nenhum código ativo encontrado. Solicite um novo código.',
+        error:
+          'Nenhum código ativo encontrado. Solicite um novo código ou tente entrar novamente com seu login e senha.',
       });
       return;
     }
@@ -138,7 +177,9 @@ export default async function verifyClientAccessCodeHandler(
     if (!Number.isFinite(expiresMs) || expiresMs < nowMs) {
       res.status(400).json({
         ok: false,
-        error: 'Este código expirou. Solicite um novo código de 6 dígitos.',
+        expired: true,
+        error:
+          'Este código expirou após 1 hora. Tente entrar novamente com seu e-mail e senha para receber um novo código.',
       });
       return;
     }
@@ -148,7 +189,8 @@ export default async function verifyClientAccessCodeHandler(
     if (currentAttempts >= maxAttempts) {
       res.status(429).json({
         ok: false,
-        error: 'Limite de tentativas excedido para este código. Solicite um novo.',
+        error:
+          'Limite de tentativas excedido para este código. Solicite um novo código.',
       });
       return;
     }
@@ -179,6 +221,21 @@ export default async function verifyClientAccessCodeHandler(
       .from('client_access_codes')
       .update({ verified_at: verifiedAtIso })
       .eq('id', codeRow.id);
+
+    if (purpose === 'first_login') {
+      await supabaseAdmin
+        .from('profiles')
+        .update({
+          access_code_verified: true,
+          access_code_verified_at: verifiedAtIso,
+        })
+        .eq('id', profile.id);
+
+      // Garante e-mail confirmado no Supabase Auth para contas antigas
+      await supabaseAdmin.auth.admin
+        .updateUserById(profile.id, { email_confirm: true })
+        .catch(() => undefined);
+    }
 
     let passwordUpdated = false;
     if (purpose === 'password_reset' && newPassword.length >= 6) {
@@ -215,7 +272,7 @@ export default async function verifyClientAccessCodeHandler(
       passwordUpdated,
       message: passwordUpdated
         ? 'Senha redefinida com sucesso. Você já pode entrar com a nova senha.'
-        : 'Código confirmado com sucesso.',
+        : 'Código confirmado com sucesso! Bem-vinda!',
     });
   } catch (err) {
     console.error('[auth/verify-access-code] unexpected error:', err);

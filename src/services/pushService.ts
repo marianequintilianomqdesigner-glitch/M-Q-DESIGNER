@@ -1,6 +1,14 @@
 import { appEnv } from '../config/env';
 import { getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
+import { compareVapidKeys } from '../utils/accessCodeOtp';
+import {
+  DEFAULT_PUSH_PREFERENCES,
+  detectPushDeviceType,
+  getDefaultDeviceLabel,
+  getOrCreateDeviceFingerprint,
+  urlBase64ToUint8Array,
+} from '../utils/pushNotifications';
 
 export type PushNotificationCategory =
   | 'general'
@@ -13,7 +21,8 @@ export type PushNotificationCategory =
   | 'reminders'
   | 'messages'
   | 'accounts'
-  | 'verifications';
+  | 'verifications'
+  | 'access_codes';
 
 export type PushTargetScope = 'admin_only' | 'client_user' | 'both';
 
@@ -35,20 +44,44 @@ export interface DispatchPushResponse {
   readonly ok: boolean;
   readonly configured?: boolean;
   readonly sent?: number;
+  readonly failed?: number;
   readonly targeted?: number;
   readonly removed?: number;
   readonly sentAdmin?: number;
   readonly sentClient?: number;
   readonly message?: string;
   readonly error?: string;
+  readonly lastError?: string | null;
 }
 
 let cachedRuntimeVapidKey: string | null = null;
 
 function sanitizeVapidKey(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  const cleaned = raw
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/[\r\n\s]+/g, '');
   return cleaned.length > 0 ? cleaned : null;
+}
+
+function encodePushKey(key: ArrayBuffer | null): string {
+  if (!key) return '';
+  const bytes = new Uint8Array(key);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function isStandaloneMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    nav.standalone === true
+  );
 }
 
 export async function resolvePublicVapidKey(): Promise<string | null> {
@@ -80,6 +113,160 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
     return resolved;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Garante uma PushSubscription válida no navegador para a chave pública VAPID atual.
+ * Se houver uma assinatura antiga criada com outra chave VAPID, faz unsubscribe()
+ * e recria automaticamente para evitar falhas silenciosas de entrega.
+ */
+export async function ensureBrowserPushSubscription(
+  vapidPublicKey: string,
+): Promise<PushSubscription | null> {
+  if (
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return null;
+  }
+
+  const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+
+  if (subscription) {
+    const existingAppServerKey = subscription.options?.applicationServerKey;
+    if (existingAppServerKey && !compareVapidKeys(existingAppServerKey, expectedKey)) {
+      await subscription.unsubscribe().catch(() => undefined);
+      subscription = null;
+    }
+  }
+
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: expectedKey,
+    });
+  }
+
+  return subscription;
+}
+
+/**
+ * Sincroniza silenciosamente a inscrição Web Push deste dispositivo na conta logada
+ * sempre que `Notification.permission === 'granted'`, sem exibir prompts intrusivos.
+ */
+export async function silentlySyncDevicePushSubscription(): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    typeof Notification === 'undefined' ||
+    Notification.permission !== 'granted' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return false;
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  try {
+    const { data: sessionData } = await client.auth.getSession();
+    if (!sessionData.session) return false;
+
+    const vapidKey = await resolvePublicVapidKey();
+    if (!vapidKey) return false;
+
+    const subscription = await Promise.race<PushSubscription | null>([
+      ensureBrowserPushSubscription(vapidKey).catch(() => null),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
+    ]);
+    if (!subscription) return false;
+
+    const endpoint = subscription.endpoint;
+    const p256dh = encodePushKey(subscription.getKey('p256dh'));
+    const auth = encodePushKey(subscription.getKey('auth'));
+    if (!endpoint || !p256dh || !auth) return false;
+
+    const deviceFingerprint = getOrCreateDeviceFingerprint();
+    const deviceType = detectPushDeviceType(navigator.userAgent, isStandaloneMode());
+    const deviceLabel = getDefaultDeviceLabel(deviceType);
+
+    const { error } = await client.rpc('upsert_push_subscription', {
+      p_device_fingerprint: deviceFingerprint,
+      p_device_type: deviceType,
+      p_device_label: deviceLabel,
+      p_endpoint: endpoint,
+      p_p256dh: p256dh,
+      p_auth: auth,
+      p_preferences: { ...DEFAULT_PUSH_PREFERENCES },
+      p_sound_enabled: true,
+      p_user_agent: navigator.userAgent || null,
+    });
+
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ativação em 1 toque (antes ou depois do login) para deixar o aparelho pronto
+ * para receber o código de 6 dígitos via Push PWA imediatamente ao entrar.
+ */
+export async function enableBrowserPushOneTap(): Promise<{
+  readonly ok: boolean;
+  readonly permission: NotificationPermission | 'unsupported';
+  readonly message: string;
+}> {
+  if (
+    typeof window === 'undefined' ||
+    typeof Notification === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return {
+      ok: false,
+      permission: 'unsupported',
+      message:
+        'Este navegador não suporta Push PWA. Seu código chegará normalmente pelo Gmail.',
+    };
+  }
+
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      return {
+        ok: false,
+        permission,
+        message:
+          'Permissão de notificações não concedida. Seu código continuará chegando pelo Gmail.',
+      };
+    }
+
+    const vapidKey = await resolvePublicVapidKey();
+    if (vapidKey) {
+      await ensureBrowserPushSubscription(vapidKey).catch(() => null);
+    }
+
+    // Se já houver sessão ativa, já vincula no banco imediatamente
+    await silentlySyncDevicePushSubscription().catch(() => false);
+
+    return {
+      ok: true,
+      permission: 'granted',
+      message:
+        'Notificações Push ativadas! Seu código chegará direto neste aparelho ao entrar.',
+    };
+  } catch {
+    return {
+      ok: false,
+      permission: Notification.permission,
+      message:
+        'Não foi possível ativar Push agora. Seu código continuará chegando pelo Gmail.',
+    };
   }
 }
 
@@ -163,12 +350,14 @@ export async function dispatchPushNotification(
       ok: response.ok && Boolean(data.ok),
       configured: data.configured,
       sent: data.sent ?? 0,
+      failed: data.failed ?? 0,
       targeted: data.targeted ?? 0,
       removed: data.removed ?? 0,
       sentAdmin: data.sentAdmin ?? 0,
       sentClient: data.sentClient ?? 0,
       message: data.message,
       error: data.error,
+      lastError: data.lastError ?? null,
     };
   } catch {
     return {

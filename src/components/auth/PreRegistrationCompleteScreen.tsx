@@ -3,17 +3,21 @@ import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   ArrowLeft,
+  BellRing,
   CalendarClock,
   CheckCircle2,
   Eye,
   EyeOff,
   FileText,
   Instagram,
+  Loader2,
   Lock,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
 import { getSupabaseClient } from '../../lib/supabase';
+import { enableBrowserPushOneTap } from '../../services/pushService';
+import { toast } from '../../utils/toastBus';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
@@ -113,6 +117,13 @@ export function PreRegistrationCompleteScreen({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<string>('');
+  const [enablingPush, setEnablingPush] = useState<boolean>(false);
+  const [pushGranted, setPushGranted] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+      return false;
+    }
+    return Notification.permission === 'granted';
+  });
   const [migrationStats, setMigrationStats] = useState<{
     readonly appointments: number;
     readonly payments: number;
@@ -316,7 +327,7 @@ export function PreRegistrationCompleteScreen({
       const isLocalPreview = import.meta.env.DEV && !getSupabaseClient();
       if (isLocalPreview) {
         setCompletedMessage(
-          'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.',
+          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
         );
         setStatus('completed');
         return;
@@ -390,7 +401,7 @@ export function PreRegistrationCompleteScreen({
       });
       setCompletedMessage(
         data.message ??
-          'Cadastro concluído com sucesso! Confirme seu e-mail para acessar seus agendamentos.',
+          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
       );
       setStatus('completed');
     } catch {
@@ -483,12 +494,12 @@ export function PreRegistrationCompleteScreen({
         {status === 'completed' && (
           <div
             data-testid="pre-reg-completed"
-            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-gold/55 bg-mq-charcoal px-5 py-6 text-center shadow-2xl"
+            className="flex w-full max-w-md flex-col items-center rounded-xl border border-mq-gold/55 bg-mq-charcoal px-5 py-5 text-center shadow-2xl"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
               <CheckCircle2 size={22} aria-hidden="true" />
             </span>
-            <h1 className="mt-3 font-display text-xl font-semibold text-mq-white">
+            <h1 className="mt-2.5 font-display text-xl font-semibold text-mq-white">
               Cadastro Concluído
             </h1>
             <p className="mt-2 text-xs leading-relaxed text-mq-white/90 sm:text-sm">
@@ -520,10 +531,47 @@ export function PreRegistrationCompleteScreen({
                   )}
                 </div>
               )}
+
+            {!pushGranted &&
+              typeof window !== 'undefined' &&
+              'PushManager' in window &&
+              typeof Notification !== 'undefined' && (
+                <button
+                  type="button"
+                  data-testid="pre-reg-enable-push-btn"
+                  disabled={enablingPush}
+                  onClick={() => {
+                    setEnablingPush(true);
+                    void enableBrowserPushOneTap()
+                      .then((res) => {
+                        if (res.ok) {
+                          setPushGranted(true);
+                          toast.success(res.message);
+                        } else {
+                          toast.info(res.message);
+                        }
+                      })
+                      .finally(() => setEnablingPush(false));
+                  }}
+                  className="mt-3.5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
+                >
+                  {enablingPush ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <BellRing size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {enablingPush
+                      ? 'Ativando notificações...'
+                      : 'Ativar Notificações Push neste dispositivo'}
+                  </span>
+                </button>
+              )}
+
             <button
               type="button"
               onClick={() => onExitToHome('/#entrar')}
-              className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 sm:h-11"
+              className="mt-3 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 sm:h-11"
             >
               Ir para a tela de Login
             </button>

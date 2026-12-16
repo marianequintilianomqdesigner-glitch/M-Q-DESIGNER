@@ -1,11 +1,8 @@
 import {
   extractRequestIp,
-  getAppBaseUrl,
   hashClientIp,
   sha256Hex,
 } from '../../server/lib/adminAuth.ts';
-import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
-import { buildClientSignupConfirmEmailHtml } from '../../server/lib/emailTemplates.ts';
 import {
   applyApiSecurityHeaders,
   isSameOriginMutation,
@@ -13,10 +10,6 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
-import {
-  isMailerConfigured,
-  sendTransactionalEmail,
-} from '../../server/lib/mailer.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
   encodeClientPasswordForSupabase,
@@ -219,12 +212,12 @@ export default async function handler(
     return;
   }
 
-  // Cria conta definitiva no Supabase Auth exigindo confirmação de e-mail
+  // Cria conta definitiva no Supabase Auth pronta para o 1º login com código de 1 hora (Push + Gmail)
   const { data: createdAuth, error: createAuthError } =
     await supabaseAdmin.auth.admin.createUser({
       email,
       password: supabaseAuthPassword,
-      email_confirm: false,
+      email_confirm: true,
       user_metadata: {
         full_name: fullName,
         cpf: formattedCpf,
@@ -252,7 +245,7 @@ export default async function handler(
   const newUserId = createdAuth.user.id;
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
 
-  // Garante perfil definitivo criado com dados validados
+  // Garante perfil definitivo criado com access_code_verified = false para o 1º login inteligente
   const { error: profileErr } = await supabaseAdmin.from('profiles').upsert(
     {
       id: newUserId,
@@ -262,6 +255,8 @@ export default async function handler(
       phone: formattedPhone,
       email,
       is_active: true,
+      access_code_verified: false,
+      access_code_verified_at: null,
     },
     { onConflict: 'id' },
   );
@@ -435,46 +430,6 @@ export default async function handler(
     },
   ]);
 
-  // Dispara e-mail de confirmação via Gmail SMTP (prioritário) ou Supabase Auth SMTP fallback
-  const hostRaw = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-  const protoRaw = req.headers?.['x-forwarded-proto'];
-  const requestHost = Array.isArray(hostRaw) ? hostRaw[0] : hostRaw;
-  const requestProto = (Array.isArray(protoRaw) ? protoRaw[0] : protoRaw) || 'https';
-  const appBaseUrl = getAppBaseUrl(requestHost, requestProto);
-  const confirmRedirect = `${appBaseUrl}/auth/confirmar-email`;
-  let emailSent = false;
-
-  if (isMailerConfigured()) {
-    const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
-      type: 'signup',
-      email,
-      password: supabaseAuthPassword,
-      options: { redirectTo: confirmRedirect },
-    });
-
-    const hashedToken = linkData?.properties?.hashed_token;
-    const actionLink = hashedToken
-      ? `${confirmRedirect}?token_hash=${encodeURIComponent(hashedToken)}&type=signup`
-      : linkData?.properties?.action_link;
-
-    if (actionLink) {
-      const mailResult = await sendTransactionalEmail({
-        to: email,
-        subject: 'Confirme seu cadastro — Mariane Quintiliano',
-        html: buildClientSignupConfirmEmailHtml({
-          clientName: fullName,
-          confirmUrl: actionLink,
-        }),
-      });
-      emailSent = mailResult.ok;
-    }
-  }
-
-  if (!emailSent) {
-    const fallbackResult = await sendSignupConfirmationEmail(email, confirmRedirect);
-    emailSent = fallbackResult.ok;
-  }
-
   await supabaseAdmin.from('audit_logs').insert({
     user_id: newUserId,
     action: 'PRE_REGISTRATION_COMPLETED',
@@ -486,21 +441,21 @@ export default async function handler(
       migrated_payments: migratedPayments,
       migrated_receipts: migratedReceipts,
       pre_client_deleted: preClientDeleted,
-      email_sent: emailSent,
+      first_login_code_required: true,
     },
     ip_address: ipHash,
   });
 
   res.status(201).json({
     ok: true,
-    requiresEmailConfirmation: true,
-    emailSent,
+    requiresEmailConfirmation: false,
+    firstLoginCodeRequired: true,
+    emailSent: false,
     migratedAppointments,
     migratedPayments,
     migratedReceipts,
     preClientDeleted,
-    message: emailSent
-      ? 'Cadastro concluído com sucesso! Enviamos um e-mail de confirmação para sua caixa de entrada. Após confirmar, faça login para visualizar seus agendamentos.'
-      : 'Cadastro concluído! Caso não receba o e-mail de confirmação em alguns instantes, utilize a opção de reenviar na tela de login.',
+    message:
+      'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
   });
 }

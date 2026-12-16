@@ -48,7 +48,7 @@ const FLOW_CATEGORY_META: Record<
 > = {
   first_login_code: {
     categoryLabel: 'SEGURANÇA · VERIFICAÇÃO DE ACESSO',
-    ctaLabel: 'Abrir Portal da Cliente',
+    ctaLabel: 'Confirmar e Entrar Automaticamente',
   },
   admin_login_code: {
     categoryLabel: 'SEGURANÇA · CÓDIGO DE ACESSO ADMINISTRATIVO',
@@ -118,6 +118,7 @@ export interface BuildBotEmailInput {
   readonly subject: string;
   readonly bodyText: string;
   readonly actionUrl?: string | null;
+  readonly ctaLabel?: string | null;
   readonly baseUrl?: string;
   readonly highlightCode?: string | null;
   readonly signature?: string | null;
@@ -192,7 +193,7 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
   const resolvedAction = escapeHtml(
     resolveBotAbsoluteActionUrl(input.actionUrl, safeBase),
   );
-  const ctaLabel = escapeHtml(meta.ctaLabel);
+  const ctaLabel = escapeHtml(input.ctaLabel?.trim() || meta.ctaLabel);
   const footerSignature = escapeHtml(
     input.signature?.trim() ||
       'Mariane Quintiliano — Nail Designer · Dados protegidos conforme a LGPD.',

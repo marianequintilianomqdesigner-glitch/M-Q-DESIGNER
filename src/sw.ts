@@ -9,7 +9,8 @@ import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 declare let self: ServiceWorkerGlobalScope;
 
 const DEFAULT_NOTIFICATION_ICON = '/mq-logo-192-v4.png';
-const DEFAULT_NOTIFICATION_BADGE = '/mq-logo-192-v4.png';
+const DEFAULT_NOTIFICATION_BADGE = '/mq-favicon-64-v4.png';
+const MQ_OTP_BROADCAST_CHANNEL = 'mq-otp-channel';
 
 self.skipWaiting();
 clientsClaim();
@@ -76,6 +77,9 @@ registerRoute(
 );
 
 interface IncomingPushPayload {
+  readonly type?: string;
+  readonly otpCode?: string | null;
+  readonly targetUserId?: string | null;
   readonly title?: string;
   readonly body?: string;
   readonly url?: string;
@@ -85,6 +89,7 @@ interface IncomingPushPayload {
   readonly sound_enabled?: boolean;
   readonly icon?: string;
   readonly badge?: string;
+  readonly timestamp?: number;
 }
 
 function sanitizeSafeTargetUrl(raw: unknown): string {
@@ -105,68 +110,148 @@ function sanitizeSafeTargetUrl(raw: unknown): string {
   return '/';
 }
 
-// 5. Recebimento de Web Push (VAPID)
+// 5. Recebimento de Web Push (VAPID) — estilo WhatsApp/Facebook + auto-broadcast de OTP
 self.addEventListener('push', (event: PushEvent) => {
-  let payload: IncomingPushPayload = {};
-  if (event.data) {
-    try {
-      payload = event.data.json() as IncomingPushPayload;
-    } catch {
+  event.waitUntil(
+    (async () => {
       try {
-        payload = { body: event.data.text() };
+        let payload: IncomingPushPayload = {};
+        if (event.data) {
+          try {
+            payload = event.data.json() as IncomingPushPayload;
+          } catch {
+            try {
+              payload = { body: event.data.text() };
+            } catch {
+              payload = {};
+            }
+          }
+        }
+
+        const title =
+          typeof payload.title === 'string' && payload.title.trim()
+            ? payload.title.trim()
+            : 'Mariane Quintiliano — Nail Designer';
+
+        const body =
+          typeof payload.body === 'string' && payload.body.trim()
+            ? payload.body.trim()
+            : 'Você recebeu uma nova atualização no aplicativo.';
+
+        const targetUrl = sanitizeSafeTargetUrl(payload.action_url ?? payload.url);
+        const soundEnabled = payload.sound_enabled !== false;
+        const otpCode =
+          typeof payload.otpCode === 'string' && /^\d{6}$/.test(payload.otpCode.trim())
+            ? payload.otpCode.trim()
+            : null;
+        const targetUserId =
+          typeof payload.targetUserId === 'string' && payload.targetUserId.trim()
+            ? payload.targetUserId.trim()
+            : null;
+        const payloadType =
+          typeof payload.type === 'string' && payload.type.trim()
+            ? payload.type.trim()
+            : 'notification';
+
+        // Quando for código de acesso (1º login), transmite imediatamente para todas as abas abertas
+        // para auto-preencher e entrar automaticamente sem a cliente precisar digitar!
+        if (payloadType === 'access_code_otp' && otpCode) {
+          try {
+            if (typeof BroadcastChannel !== 'undefined') {
+              const channel = new BroadcastChannel(MQ_OTP_BROADCAST_CHANNEL);
+              channel.postMessage({
+                type: 'access_code_otp',
+                otpCode,
+                targetUserId,
+                url: targetUrl,
+              });
+              channel.close();
+            }
+          } catch {
+            // Segue com postMessage direto para os clients
+          }
+
+          try {
+            const windowClients = await self.clients.matchAll({
+              type: 'window',
+              includeUncontrolled: true,
+            });
+            for (const client of windowClients) {
+              client.postMessage({
+                type: 'access_code_otp',
+                otpCode,
+                targetUserId,
+                url: targetUrl,
+              });
+            }
+          } catch {
+            // Não impede a exibição da notificação nativa
+          }
+        }
+
+        const options: NotificationOptions & {
+          renotify?: boolean;
+          vibrate?: number[];
+          timestamp?: number;
+          actions?: Array<{ action: string; title: string }>;
+        } = {
+          body,
+          icon: payload.icon || DEFAULT_NOTIFICATION_ICON,
+          badge: payload.badge || DEFAULT_NOTIFICATION_BADGE,
+          tag: payload.tag || `mq-notif-${Date.now()}`,
+          renotify: true,
+          silent: !soundEnabled,
+          timestamp:
+            typeof payload.timestamp === 'number' && Number.isFinite(payload.timestamp)
+              ? payload.timestamp
+              : Date.now(),
+          actions: [
+            {
+              action: 'open',
+              title: payloadType === 'access_code_otp' ? 'Confirmar agora' : 'Abrir agora',
+            },
+          ],
+          data: {
+            url: targetUrl,
+            type: payloadType,
+            otpCode,
+            targetUserId,
+            notificationId: payload.notification_id ?? null,
+          },
+        };
+
+        if (soundEnabled) {
+          options.vibrate = [200, 100, 200];
+        }
+
+        await self.registration.showNotification(title, options);
       } catch {
-        payload = {};
+        // Garante que o Service Worker nunca falhe silenciosamente sem cumprir waitUntil
       }
-    }
-  }
-
-  const title =
-    typeof payload.title === 'string' && payload.title.trim()
-      ? payload.title.trim()
-      : 'Mariane Quintiliano — Nail Designer';
-
-  const body =
-    typeof payload.body === 'string' && payload.body.trim()
-      ? payload.body.trim()
-      : 'Você recebeu uma nova atualização no aplicativo.';
-
-  const targetUrl = sanitizeSafeTargetUrl(payload.action_url ?? payload.url);
-  const soundEnabled = payload.sound_enabled !== false;
-
-  const options: NotificationOptions & {
-    renotify?: boolean;
-    vibrate?: number[];
-  } = {
-    body,
-    icon: payload.icon || DEFAULT_NOTIFICATION_ICON,
-    badge: payload.badge || DEFAULT_NOTIFICATION_BADGE,
-    tag: payload.tag || `mq-notif-${Date.now()}`,
-    renotify: true,
-    silent: !soundEnabled,
-    data: {
-      url: targetUrl,
-      notificationId: payload.notification_id ?? null,
-    },
-  };
-
-  if (soundEnabled) {
-    options.vibrate = [140, 60, 140];
-  }
-
-  event.waitUntil(self.registration.showNotification(title, options));
+    })(),
+  );
 });
 
-// 6. Clique na notificação — abre exatamente a rota da conversa/notificação
+// 6. Clique na notificação — foca janela existente ou abre exatamente a rota de destino
 self.addEventListener('notificationclick', (event: NotificationEvent) => {
   event.notification.close();
 
   const data = (event.notification.data ?? {}) as {
     url?: string;
+    type?: string;
+    otpCode?: string | null;
+    targetUserId?: string | null;
     notificationId?: string | null;
   };
   const targetUrl = sanitizeSafeTargetUrl(data.url);
   const notificationId =
     typeof data.notificationId === 'string' ? data.notificationId : null;
+  const otpCode =
+    typeof data.otpCode === 'string' && /^\d{6}$/.test(data.otpCode)
+      ? data.otpCode
+      : null;
+  const targetUserId =
+    typeof data.targetUserId === 'string' ? data.targetUserId : null;
 
   event.waitUntil(
     self.clients
@@ -178,9 +263,19 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
             'focus' in client
           ) {
             await client.focus();
+            if (otpCode) {
+              client.postMessage({
+                type: 'access_code_otp',
+                otpCode,
+                targetUserId,
+                url: targetUrl,
+              });
+            }
             client.postMessage({
               type: 'MQ_OPEN_NOTIFICATION_URL',
               url: targetUrl,
+              otpCode,
+              targetUserId,
               notificationId,
             });
             return;

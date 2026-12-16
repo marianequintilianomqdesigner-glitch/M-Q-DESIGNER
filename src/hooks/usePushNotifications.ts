@@ -4,6 +4,7 @@ import { getSupabaseClient } from '../lib/supabase';
 import { getRealtimeNotificationsStatus } from '../services/notificationsService';
 import {
   dispatchPushNotification,
+  ensureBrowserPushSubscription,
   resolvePublicVapidKey,
 } from '../services/pushService';
 import { toast } from '../utils/toastBus';
@@ -15,7 +16,6 @@ import {
   getOrCreateDeviceFingerprint,
   getPushCategoryOptionsForRole,
   normalizePushPreferences,
-  urlBase64ToUint8Array,
   type PushCategoryOption,
   type PushDeviceType,
   type PushPreferencesMap,
@@ -430,13 +430,12 @@ export function usePushNotifications({
         return;
       }
 
-      const registration = await navigator.serviceWorker.ready;
-      let subscription = await registration.pushManager.getSubscription();
+      const subscription = await ensureBrowserPushSubscription(vapidPublicKey);
       if (!subscription) {
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-        });
+        setError(
+          'Não foi possível registrar a assinatura Push neste navegador.',
+        );
+        return;
       }
 
       const endpoint = subscription.endpoint;
@@ -753,15 +752,21 @@ export function usePushNotifications({
         return;
       }
 
-      const sentMsg =
-        result.sent && result.sent > 0
-          ? 'Notificação de teste enviada para este dispositivo.'
-          : 'Nenhum dispositivo ativo encontrado para este navegador. Tente reativar acima.';
-      setFeedback(sentMsg);
       if (result.sent && result.sent > 0) {
+        const sentMsg = `Notificação de teste enviada com sucesso para este dispositivo (${result.sent} entrega confirmada).`;
+        setFeedback(sentMsg);
         toast.success(sentMsg);
+      } else if (result.failed && result.failed > 0) {
+        const failMsg = result.lastError
+          ? `Falha na entrega Push: ${result.lastError}. Toque em "Reativar" para renovar a assinatura deste navegador.`
+          : 'O servidor Push recusou a entrega neste navegador. Desconecte e ative novamente acima.';
+        setError(failMsg);
+        toast.error(failMsg);
       } else {
-        toast.warning(sentMsg);
+        const warnMsg =
+          'Nenhum dispositivo ativo encontrado para este navegador. Toque em "Ativar notificações" acima e teste novamente.';
+        setFeedback(warnMsg);
+        toast.warning(warnMsg);
       }
     } finally {
       setBusy(false);

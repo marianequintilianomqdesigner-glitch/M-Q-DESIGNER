@@ -60,26 +60,26 @@ export function DesktopShell({
       data-user-role={user?.role ?? 'guest'}
       className="flex h-full w-full overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Sidebar fixa de 240px sem rolagem interna (100dvh) */}
+      {/* Sidebar fixa de 240px sem rolagem interna (100dvh) com distribuição harmoniosa */}
       <aside
         aria-label="Barra lateral de navegação"
-        className="flex h-full w-[240px] shrink-0 flex-col justify-between overflow-hidden border-r border-mq-border bg-mq-charcoal"
+        className="flex h-full w-[240px] shrink-0 flex-col overflow-hidden border-r border-mq-border bg-mq-charcoal"
       >
-        <div className="flex h-[64px] shrink-0 items-center border-b border-mq-border px-4">
+        <div className="flex h-[56px] shrink-0 items-center border-b border-mq-border px-4">
           <a
             href={slots[0]?.path ?? '#servicos'}
             onClick={(event) => {
               event.preventDefault();
               onSelectSlot(defaultSlotId);
             }}
-            className="flex min-w-0 items-center gap-3"
+            className="flex min-w-0 items-center gap-2.5"
           >
-            <BrandLogo size="md" />
+            <BrandLogo size="sm" />
             <span className="flex min-w-0 flex-col">
-              <span className="truncate font-display text-base font-semibold leading-tight tracking-wide text-mq-white">
+              <span className="truncate font-display text-[15px] font-semibold leading-tight tracking-wide text-mq-white">
                 Mariane Quintiliano
               </span>
-              <span className="truncate text-[11px] font-medium tracking-wider text-mq-gold">
+              <span className="truncate text-[10px] font-medium tracking-wider text-mq-gold">
                 {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
               </span>
             </span>
@@ -88,17 +88,13 @@ export function DesktopShell({
 
         <nav
           data-testid="desktop-sidebar-nav"
-          className="flex min-h-0 flex-1 flex-col justify-start gap-1 overflow-hidden px-3 py-2.5"
+          className="flex min-h-0 flex-1 flex-col justify-evenly overflow-hidden px-3 py-1"
           aria-label="Menu principal"
         >
           {slots.map((slot) => {
             const Icon = NAV_ICON_MAP[slot.icon];
             const isSettingsAlias =
-              slot.id === 'perfil' &&
-              (activeSlotId === 'admin-equipe' ||
-                activeSlotId === 'admin-relatorios' ||
-                activeSlotId === 'admin-horarios' ||
-                activeSlotId === 'arquivos');
+              slot.id === 'perfil' && activeSlotId === 'arquivos';
             const isActive = slot.id === activeSlotId || isSettingsAlias;
             const badgeCount =
               slot.id === 'notificacoes'
@@ -114,7 +110,7 @@ export function DesktopShell({
                 data-testid={`sidebar-nav-${slot.id}`}
                 onClick={() => onSelectSlot(slot.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex h-9 w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 text-left text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                className={`flex w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-[13px] font-medium leading-tight transition-colors duration-150 whitespace-nowrap ${
                   isActive
                     ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
                     : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
@@ -122,7 +118,7 @@ export function DesktopShell({
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <Icon
-                    size={16}
+                    size={15}
                     strokeWidth={isActive ? 2.1 : 1.75}
                     aria-hidden="true"
                   />
@@ -135,7 +131,7 @@ export function DesktopShell({
                         ? 'sidebar-messages-badge'
                         : 'sidebar-notifications-badge'
                     }
-                    className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
+                    className="inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
                   >
                     {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
@@ -145,23 +141,23 @@ export function DesktopShell({
           })}
         </nav>
 
-        <div className="shrink-0 space-y-2 border-t border-mq-border p-3">
+        <div className="shrink-0 space-y-1.5 border-t border-mq-border p-2.5">
           <PWAInstallButton />
 
           {user ? (
             <button
               type="button"
               onClick={onSignOut}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+              className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
             >
-              <LogOut size={15} aria-hidden="true" />
+              <LogOut size={14} aria-hidden="true" />
               <span>Sair da conta</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => onOpenAuth('signup')}
-              className="flex min-h-[42px] w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+              className="flex h-9 w-full items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
             >
               Criar conta
             </button>

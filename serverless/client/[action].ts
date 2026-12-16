@@ -513,8 +513,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     await supabaseAdmin.auth.admin.createUser({
       email,
       password: supabaseAuthPassword,
-      // A conta nasce PENDENTE: a cliente só entra depois de confirmar o e-mail.
-      email_confirm: false,
+      // A conta entra no fluxo de 1º login com código automático de 1 hora (Push + Gmail)
+      email_confirm: true,
       user_metadata: {
         full_name: fullName,
         cpf: normalizedCpf,
@@ -544,8 +544,7 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
 
   const userId = createdAuth.user.id;
 
-  // Garante a linha de perfil mesmo se o trigger handle_new_user não existir
-  // em algum ambiente (idempotente).
+  // Garante a linha de perfil com access_code_verified = false para ativar o 1º login inteligente
   await supabaseAdmin.from('profiles').upsert(
     {
       id: userId,
@@ -555,6 +554,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
       phone: normalizedPhone,
       email,
       is_active: true,
+      access_code_verified: false,
+      access_code_verified_at: null,
     },
     { onConflict: 'id' },
   );
@@ -626,22 +627,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     details: {
       terms_version_id: termsVersionId,
       consent_recorded: !consentError,
-      email_confirmed: false,
+      first_login_code_required: true,
     },
-    ip_address: extractRequestIp(req.headers ?? {}),
-  });
-
-  // Quem entrega a mensagem é o Supabase Auth (SMTP do projeto), e não o
-  // nodemailer: assim o cadastro funciona sem depender do SMTP da Vercel.
-  const confirmation = await sendSignupConfirmationEmail(email);
-
-  await supabaseAdmin.from('audit_logs').insert({
-    user_id: userId,
-    action: confirmation.ok
-      ? 'client_signup_confirmation_sent'
-      : 'client_signup_confirmation_failed',
-    resource: 'auth',
-    details: { email_confirmation_sent: confirmation.ok },
     ip_address: extractRequestIp(req.headers ?? {}),
   });
 
@@ -650,11 +637,10 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     userId,
     email,
     consentRecorded: !consentError,
-    emailConfirmationRequired: true,
-    emailConfirmationSent: confirmation.ok,
-    message: confirmation.ok
-      ? 'Cadastro criado. Confirme o e-mail para ativar o acesso.'
-      : 'Cadastro criado, mas o e-mail de confirmação não pôde ser enviado agora. Use a opção de reenvio em alguns instantes.',
+    emailConfirmationRequired: false,
+    firstLoginCodeRequired: true,
+    message:
+      'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
   });
 }
 

@@ -87,6 +87,7 @@ function resolvePushCategory(raw: string | undefined): PushCategory {
     'messages',
     'accounts',
     'verifications',
+    'access_codes',
   ];
   const candidate = (raw ?? 'general').trim().toLowerCase() as PushCategory;
   return valid.includes(candidate) ? candidate : 'general';
@@ -308,9 +309,7 @@ export async function processGmailPushBotBatch(
       await supabaseAdmin.rpc('mark_gmail_push_bot_result', {
         p_queue_id: rawRow.id,
         p_status: 'sent',
-        p_gmail_sent: false,
-        p_push_sent_count: 0,
-        p_error: 'Fluxo desativado nas configurações do robô.',
+        p_last_error: 'Fluxo desativado nas configurações do robô.',
       });
       continue;
     }
@@ -438,6 +437,15 @@ export async function processGmailPushBotBatch(
         title: rawRow.push_title,
         body: rawRow.push_body,
         url: rawRow.action_url,
+        payload_type:
+          typeof payloadObj.payload_type === 'string'
+            ? payloadObj.payload_type
+            : null,
+        otp_code:
+          typeof payloadObj.otp_code === 'string'
+            ? payloadObj.otp_code
+            : highlightCode,
+        target_user_id: rawRow.recipient_user_id,
       });
 
       eventPushSent = pushRes.sent;

@@ -303,6 +303,11 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   // Sessão administrativa autenticada (mantida estritamente em memória + cookie HttpOnly)
   const [adminUser, setAdminUser] = useState<AdminUserInfo | null>(null);
+  const [adminIdentity, setAdminIdentity] = useState<{
+    readonly fullName?: string;
+    readonly cpf?: string;
+    readonly phone?: string;
+  }>({});
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(
     initialSubroute !== 'aceitar-convite',
@@ -335,8 +340,57 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   });
 
   useEffect(() => {
-    if (!adminUser) return;
-    return subscribeNotificationsRealtime({
+    if (!adminUser) {
+      setAdminIdentity({});
+      return;
+    }
+
+    let cancelled = false;
+    const loadProfileIdentity = async () => {
+      const client = getSupabaseClient();
+      if (!client) return;
+      const { data } = await client
+        .from('profiles')
+        .select('full_name, cpf, phone')
+        .eq('id', adminUser.id)
+        .maybeSingle();
+      if (cancelled || !data) return;
+      const row = data as {
+        full_name?: string | null;
+        cpf?: string | null;
+        phone?: string | null;
+      };
+      setAdminIdentity({
+        fullName: row.full_name?.trim() || undefined,
+        cpf: row.cpf?.trim() || '',
+        phone: row.phone?.trim() || '',
+      });
+    };
+
+    void loadProfileIdentity();
+
+    const handleProfileUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          fullName?: string;
+          phone?: string;
+          cpf?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      setAdminIdentity((prev) => ({
+        fullName:
+          typeof detail.fullName === 'string' && detail.fullName.trim()
+            ? detail.fullName.trim()
+            : prev.fullName,
+        phone: typeof detail.phone === 'string' ? detail.phone : prev.phone,
+        cpf: typeof detail.cpf === 'string' ? detail.cpf : prev.cpf,
+      }));
+    };
+
+    window.addEventListener('mq:user-profile-updated', handleProfileUpdated);
+
+    const unsubscribeNotifications = subscribeNotificationsRealtime({
       userId: adminUser.id,
       isStaff: true,
       onIncomingToast: ({ title, body }) => {
@@ -345,6 +399,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         });
       },
     });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('mq:user-profile-updated', handleProfileUpdated);
+      unsubscribeNotifications();
+    };
   }, [adminUser]);
 
   // Redirecionamento limpo ao login administrativo quando qualquer escrita detectar sessão expirada
@@ -680,10 +740,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     const adminSummary: AuthenticatedUserSummary = {
       id: adminUser.id,
       role: adminUser.role,
-      fullName: adminUser.fullName,
+      fullName: adminIdentity.fullName || adminUser.fullName,
       email: adminUser.email,
-      cpf: '',
-      phone: '',
+      cpf: adminIdentity.cpf ?? '',
+      phone: adminIdentity.phone ?? '',
     };
 
     const handleSelectAdminSlot = (slotId: AppNavId) => {

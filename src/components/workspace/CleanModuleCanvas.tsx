@@ -66,6 +66,21 @@ const AdminServicesManager = lazy(() =>
     default: m.AdminServicesManager,
   })),
 );
+const AdminReportsView = lazy(() =>
+  import('../admin/AdminReportsView').then((m) => ({
+    default: m.AdminReportsView,
+  })),
+);
+const AdminScheduleSettingsManager = lazy(() =>
+  import('../admin/AdminScheduleSettingsManager').then((m) => ({
+    default: m.AdminScheduleSettingsManager,
+  })),
+);
+const AdminInvitesManager = lazy(() =>
+  import('../admin/AdminInvitesManager').then((m) => ({
+    default: m.AdminInvitesManager,
+  })),
+);
 const ClientAppointmentsView = lazy(() =>
   import('../client/ClientAppointmentsView').then((m) => ({
     default: m.ClientAppointmentsView,
@@ -259,6 +274,11 @@ export function CleanModuleCanvas({
           initialTab="arquivos"
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+          onOpenTeam={
+            user.role === 'owner'
+              ? () => onNavigateSlot('admin-equipe')
+              : undefined
+          }
           onSignOut={onSignOut}
         />
       );
@@ -318,16 +338,7 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-relatorios') {
-      return (
-        <AdminSettingsHub
-          user={user}
-          terms={terms}
-          termsLoading={termsLoading}
-          adminSessionToken={adminSessionToken}
-          initialTab="relatorios"
-          onSignOut={onSignOut}
-        />
-      );
+      return <AdminReportsView sessionToken={adminSessionToken} />;
     }
 
     if (activeSlotId === 'admin-estoque') {
@@ -357,26 +368,23 @@ export function CleanModuleCanvas({
 
     if (activeSlotId === 'admin-horarios') {
       return (
-        <AdminSettingsHub
-          user={user}
-          terms={terms}
-          termsLoading={termsLoading}
-          adminSessionToken={adminSessionToken}
-          initialTab="horarios"
-          onSignOut={onSignOut}
+        <AdminScheduleSettingsManager
+          sessionToken={adminSessionToken}
+          hideBotTab
         />
       );
     }
 
     if (activeSlotId === 'admin-equipe') {
       return (
-        <AdminSettingsHub
-          user={user}
-          terms={terms}
-          termsLoading={termsLoading}
-          adminSessionToken={adminSessionToken}
-          initialTab="equipe"
-          onSignOut={onSignOut}
+        <AdminInvitesManager
+          admin={{
+            id: user.id,
+            role: user.role === 'owner' ? 'owner' : 'admin',
+            fullName: user.fullName,
+            email: user.email,
+          }}
+          sessionToken={adminSessionToken}
         />
       );
     }
@@ -558,6 +566,11 @@ export function CleanModuleCanvas({
           initialTab="conta"
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+          onOpenTeam={
+            user.role === 'owner'
+              ? () => onNavigateSlot('admin-equipe')
+              : undefined
+          }
           onSignOut={onSignOut}
         />
       );
