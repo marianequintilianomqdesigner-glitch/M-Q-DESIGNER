@@ -1,2 +1,2 @@
-// Router fino: /api/client/<action>. O módulo real segue em serverless/client.
-export { default } from '../../serverless/client/[action].ts';
+// Router fino: /api/client/<action>.
+export { default } from '../../api/_modules/clients/router.ts';

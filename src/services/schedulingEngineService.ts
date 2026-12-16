@@ -273,7 +273,8 @@ export async function fetchAppointmentStatusHistory(appointmentId: string) {
     .from('appointment_status_history')
     .select('id, appointment_id, old_status, new_status, changed_by, reason, created_at')
     .eq('appointment_id', appointmentId)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true })
+    .limit(100);
 
   if (error) {
     throw new Error(error.message || 'Não foi possível carregar o histórico.');
@@ -333,7 +334,8 @@ export async function fetchBlockedTimes() {
   const { data, error } = await client
     .from('blocked_times')
     .select('id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by')
-    .order('start_date', { ascending: true });
+    .order('start_date', { ascending: true })
+    .limit(200);
 
   if (error) {
     throw new Error(error.message || 'Não foi possível carregar os bloqueios.');

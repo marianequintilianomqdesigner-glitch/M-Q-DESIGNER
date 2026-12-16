@@ -510,7 +510,8 @@ export async function listMyConversations(options: {
         .select('conversation_id, content, created_at')
         .in('conversation_id', convIds)
         .is(deletedCol, null)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(Math.max(80, convIds.length * 4));
 
       if (!visibleErr && Array.isArray(visibleRows)) {
         const latestVisible = new Map<

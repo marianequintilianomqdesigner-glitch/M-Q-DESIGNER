@@ -21,6 +21,7 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sun,
@@ -116,6 +117,14 @@ import {
   AdminAgendaGridView,
   type QuickBookSlotPayload,
 } from './AdminAgendaGridView';
+import {
+  CompleteAppointmentModal,
+  type CompleteAppointmentTarget,
+} from './CompleteAppointmentModal';
+import {
+  RevertCompletionModal,
+  type RevertCompletionTarget,
+} from './RevertCompletionModal';
 
 type AgendaViewMode = 'day' | 'grid_day' | 'grid_week' | 'shifts' | 'renewals';
 type ManualBookingClientTab = 'registered' | 'pre_registered';
@@ -246,6 +255,10 @@ export function AdminAppointmentsManager({
     useState<AppointmentRecord | null>(null);
   const [cancelTarget, setCancelTarget] =
     useState<AppointmentRecord | null>(null);
+  const [completeTarget, setCompleteTarget] =
+    useState<CompleteAppointmentTarget | null>(null);
+  const [revertTarget, setRevertTarget] =
+    useState<RevertCompletionTarget | null>(null);
 
   // Modal de reagendamento com atraso para solicitação de renovação
   const [rescheduleRenewalTarget, setRescheduleRenewalTarget] =
@@ -679,10 +692,41 @@ export function AdminAppointmentsManager({
     }
   };
 
+  const openCompleteModal = (item: AppointmentRecord) => {
+    setCompleteTarget({
+      id: item.id,
+      clientId: item.clientId,
+      preRegisteredClientId: item.preRegisteredClientId ?? null,
+      clientName: item.clientName ?? 'Cliente',
+      clientPhone: item.clientPhone ?? null,
+      clientContactChannel: item.clientContactChannel ?? null,
+      serviceName: item.serviceName,
+      scheduledDate: item.scheduledDate,
+      startTime: item.startTime,
+      price: item.price,
+      bookingCode: item.bookingCode ?? null,
+    });
+  };
+
+  const openRevertModal = (item: AppointmentRecord) => {
+    setRevertTarget({
+      id: item.id,
+      clientName: item.clientName ?? 'Cliente',
+      serviceName: item.serviceName,
+      scheduledDate: item.scheduledDate,
+      startTime: item.startTime,
+      actualCompletionDate: item.actualCompletionDate ?? null,
+    });
+  };
+
   const handleQuickStatus = async (
     item: AppointmentRecord,
     nextStatus: AppointmentStatus,
   ) => {
+    if (nextStatus === 'completed') {
+      openCompleteModal(item);
+      return;
+    }
     setBusyRowId(item.id);
     setFeedback(null);
     try {
@@ -694,12 +738,10 @@ export function AdminAppointmentsManager({
           row.id === item.id ? { ...row, ...updated } : row,
         ),
       );
+      setGridRefreshKey((prev) => prev + 1);
       setFeedback({
         type: 'success',
-        message:
-          nextStatus === 'completed'
-            ? `Atendimento de ${item.clientName ?? 'cliente'} concluído e movido para Relatórios e Arquivados.`
-            : `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
+        message: `Reserva de ${item.clientName ?? 'cliente'} marcada como ${APPOINTMENT_STATUS_LABELS[nextStatus].toLowerCase()}.`,
       });
     } catch (err) {
       setFeedback({
@@ -1772,6 +1814,17 @@ export function AdminAppointmentsManager({
                                   </p>
                                 ) : null;
                               })()}
+                                {item.status === 'completed' &&
+                                  item.completedEarly &&
+                                  item.actualCompletionDate && (
+                                    <span
+                                      data-testid={`agenda-early-completion-badge-${item.id}`}
+                                      className="inline-flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-950/40 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300"
+                                    >
+                                      Concluído em{' '}
+                                      {formatDateBR(item.actualCompletionDate)}
+                                    </span>
+                                  )}
                             </div>
                           </td>
 
@@ -1791,18 +1844,32 @@ export function AdminAppointmentsManager({
                                   <span>Confirmar</span>
                                 </button>
                               )}
-                              {item.status === 'confirmed' && (
+                              {(item.status === 'confirmed' ||
+                                item.status === 'in_progress' ||
+                                item.status === 'pending') && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => {
-                                    void handleQuickStatus(item, 'completed');
-                                  }}
+                                  data-testid={`agenda-complete-btn-${item.id}`}
+                                  onClick={() => openCompleteModal(item)}
                                   aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
                                   className="inline-flex h-7 items-center gap-1 rounded-md border border-mq-gold/50 bg-mq-black px-1.5 text-[10px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10"
                                 >
                                   <CheckCircle2 size={11} aria-hidden="true" />
                                   <span>Concluir</span>
+                                </button>
+                              )}
+                              {item.status === 'completed' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`agenda-revert-btn-${item.id}`}
+                                  onClick={() => openRevertModal(item)}
+                                  aria-label={`Reverter conclusão de ${item.clientName ?? 'cliente'}`}
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-400/50 bg-amber-950/35 px-2 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-950/65"
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  <span>Reverter Conclusão</span>
                                 </button>
                               )}
                                 {isActionableStatus(item.status) && (
@@ -2028,6 +2095,17 @@ export function AdminAppointmentsManager({
                                   </p>
                                 ) : null;
                               })()}
+                              {item.status === 'completed' &&
+                                item.completedEarly &&
+                                item.actualCompletionDate && (
+                                  <span
+                                    data-testid={`agenda-early-completion-badge-${item.id}`}
+                                    className="inline-flex items-center rounded border border-emerald-500/45 bg-emerald-950/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300"
+                                  >
+                                    Concluído em{' '}
+                                    {formatDateBR(item.actualCompletionDate)}
+                                  </span>
+                                )}
                             </div>
                           </div>
                           <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
@@ -2047,6 +2125,34 @@ export function AdminAppointmentsManager({
                             >
                               <Check size={12} aria-hidden="true" />
                               <span>Confirmar</span>
+                            </button>
+                          )}
+                          {(item.status === 'confirmed' ||
+                            item.status === 'in_progress' ||
+                            item.status === 'pending') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              data-testid={`agenda-complete-btn-${item.id}`}
+                              onClick={() => openCompleteModal(item)}
+                              aria-label={`Concluir atendimento de ${item.clientName ?? 'cliente'}`}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-black px-2 text-[11px] font-semibold text-mq-gold"
+                            >
+                              <CheckCircle2 size={12} aria-hidden="true" />
+                              <span>Concluir</span>
+                            </button>
+                          )}
+                          {item.status === 'completed' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              data-testid={`agenda-revert-btn-${item.id}`}
+                              onClick={() => openRevertModal(item)}
+                              aria-label={`Reverter conclusão de ${item.clientName ?? 'cliente'}`}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-950/35 px-2.5 text-[11px] font-semibold text-amber-200"
+                            >
+                              <RotateCcw size={12} aria-hidden="true" />
+                              <span>Reverter Conclusão</span>
                             </button>
                           )}
                           {isActionableStatus(item.status) && (
@@ -2581,15 +2687,20 @@ export function AdminAppointmentsManager({
                   <select
                     id="adm-apt-status"
                     value={form.status}
+                    disabled={editingAppointment?.status === 'completed'}
                     onChange={(event) =>
                       setForm((prev) => ({
                         ...prev,
                         status: event.target.value as AppointmentStatus,
                       }))
                     }
-                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none disabled:opacity-60"
                   >
-                    {APPOINTMENT_STATUS_ORDER.map((st) => (
+                    {APPOINTMENT_STATUS_ORDER.filter(
+                      (st) =>
+                        st !== 'completed' ||
+                        editingAppointment?.status === 'completed',
+                    ).map((st) => (
                       <option key={st} value={st}>
                         {APPOINTMENT_STATUS_LABELS[st]}
                       </option>
@@ -2814,26 +2925,66 @@ export function AdminAppointmentsManager({
               )}
             </div>
 
-            <footer className="flex shrink-0 items-center justify-end gap-2.5 border-t border-mq-border bg-mq-black px-5 py-3.5">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setModalOpen(false)}
-                className="inline-flex min-h-[42px] items-center rounded-lg border border-mq-border px-4 text-xs font-medium text-mq-muted hover:text-mq-white"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex min-h-[42px] items-center rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
-              >
-                {saving
-                  ? 'Salvando...'
-                  : editingAppointment
-                    ? 'Salvar alterações'
-                    : 'Criar agendamento'}
-              </button>
+            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-5 py-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {editingAppointment &&
+                  (editingAppointment.status === 'confirmed' ||
+                    editingAppointment.status === 'in_progress' ||
+                    editingAppointment.status === 'pending') && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      data-testid="edit-modal-open-complete-btn"
+                      onClick={() => {
+                        const current = editingAppointment;
+                        setModalOpen(false);
+                        openCompleteModal(current);
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                    >
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>Concluir Atendimento</span>
+                    </button>
+                  )}
+                {editingAppointment?.status === 'completed' && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    data-testid="edit-modal-open-revert-btn"
+                    onClick={() => {
+                      const current = editingAppointment;
+                      setModalOpen(false);
+                      openRevertModal(current);
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-950/40 px-3 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-950/70"
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>Reverter Conclusão</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="ml-auto flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setModalOpen(false)}
+                  className="inline-flex min-h-[42px] items-center rounded-lg border border-mq-border px-4 text-xs font-medium text-mq-muted hover:text-mq-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex min-h-[42px] items-center rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+                >
+                  {saving
+                    ? 'Salvando...'
+                    : editingAppointment
+                      ? 'Salvar alterações'
+                      : 'Criar agendamento'}
+                </button>
+              </div>
             </footer>
           </form>
         </div>
@@ -3045,21 +3196,65 @@ export function AdminAppointmentsManager({
         target={paymentModalTarget}
         sessionToken={sessionToken}
         onClose={() => setPaymentModalTarget(null)}
-        onRecorded={(payment) => {
-          const completedId =
-            payment.appointmentId ?? paymentModalTarget?.appointmentId ?? null;
-          if (completedId) {
-            setAppointments((prev) =>
-              prev.map((row) =>
-                row.id === completedId ? { ...row, status: 'completed' } : row,
-              ),
-            );
-          }
+        onRecorded={() => {
           setFeedback({
             type: 'success',
-            message:
-              'Pagamento registrado e recibo emitido! Atendimento concluído e movido automaticamente para Relatórios e Arquivados.',
+            message: 'Pagamento registrado e recibo emitido com sucesso.',
           });
+          setGridRefreshKey((prev) => prev + 1);
+          void loadData({ forceRefresh: true, silent: true });
+        }}
+      />
+
+      <CompleteAppointmentModal
+        open={Boolean(completeTarget)}
+        target={completeTarget}
+        sessionToken={sessionToken}
+        onClose={() => setCompleteTarget(null)}
+        onCompleted={(result) => {
+          setAppointments((prev) =>
+            prev.map((row) =>
+              row.id === result.appointmentId
+                ? {
+                    ...row,
+                    status: 'completed',
+                    actualCompletionDate: result.actualCompletionDate,
+                    completedEarly: result.completedEarly,
+                    completionPaymentMethod: result.completionPaymentMethod,
+                    paymentStatus: result.paymentStatus,
+                    paymentPendingAmount: result.amountPending,
+                  }
+                : row,
+            ),
+          );
+          setGridRefreshKey((prev) => prev + 1);
+          void loadData({ forceRefresh: true, silent: true });
+        }}
+      />
+
+      <RevertCompletionModal
+        open={Boolean(revertTarget)}
+        target={revertTarget}
+        sessionToken={sessionToken}
+        onClose={() => setRevertTarget(null)}
+        onReverted={(result) => {
+          setAppointments((prev) =>
+            prev.map((row) =>
+              row.id === result.appointmentId
+                ? {
+                    ...row,
+                    status: 'confirmed',
+                    actualCompletionDate: null,
+                    completedEarly: false,
+                    completionPaymentMethod: null,
+                    paymentStatus: 'unpaid',
+                    paymentDueDate: null,
+                    paymentPendingAmount: 0,
+                  }
+                : row,
+            ),
+          );
+          setGridRefreshKey((prev) => prev + 1);
           void loadData({ forceRefresh: true, silent: true });
         }}
       />

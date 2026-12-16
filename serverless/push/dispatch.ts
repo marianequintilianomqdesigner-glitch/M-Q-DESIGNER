@@ -11,7 +11,15 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
-import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import { getSupabaseAdmin } from '../../api/_utils/supabaseAdmin.ts';
+import {
+  cleanVapidKey,
+  isVapidConfigured,
+  resolveVapidConfig,
+} from '../../api/_utils/webPush.ts';
+import { reportBotChannelOutcome } from '../../api/_utils/botHealth.ts';
+
+export { cleanVapidKey, isVapidConfigured, resolveVapidConfig };
 
 const webpush =
   (webpushModule as unknown as { default?: typeof webpushModule }).default ??
@@ -88,51 +96,6 @@ function sanitizeActionUrl(raw: unknown): string {
   return '/';
 }
 
-function cleanEnv(raw: string | undefined): string {
-  if (!raw) return '';
-  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
-}
-
-export function cleanVapidKey(raw: string | undefined): string {
-  if (!raw) return '';
-  return raw
-    .trim()
-    .replace(/^["']+|["']+$/g, '')
-    .replace(/[\r\n\s]+/g, '');
-}
-
-export function resolveVapidConfig(): {
-  readonly subject: string;
-  readonly publicKey: string;
-  readonly privateKey: string;
-} | null {
-  const publicKey = cleanVapidKey(
-    process.env.VAPID_PUBLIC_KEY ??
-      process.env.VITE_VAPID_PUBLIC_KEY ??
-      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ??
-      process.env.PUBLIC_VAPID_KEY ??
-      process.env.WEB_PUSH_PUBLIC_KEY,
-  );
-  const privateKey = cleanVapidKey(
-    process.env.VAPID_PRIVATE_KEY ?? process.env.WEB_PUSH_PRIVATE_KEY,
-  );
-  const rawSubject = cleanEnv(process.env.VAPID_SUBJECT);
-  const subject =
-    rawSubject ||
-    (cleanEnv(process.env.GMAIL_SMTP_USER)
-      ? `mailto:${cleanEnv(process.env.GMAIL_SMTP_USER)}`
-      : 'mailto:contato@mqdesigner.com.br');
-
-  if (!publicKey || !privateKey) {
-    return null;
-  }
-  return { subject, publicKey, privateKey };
-}
-
-export function isVapidConfigured(): boolean {
-  return resolveVapidConfig() !== null;
-}
-
 interface VerifiedCaller {
   readonly userId: string;
   readonly isStaff: boolean;
@@ -190,6 +153,7 @@ export interface DispatchPushInternalParams {
   readonly payload_type?: string | null;
   readonly otp_code?: string | null;
   readonly target_user_id?: string | null;
+  readonly skipHealthReport?: boolean;
 }
 
 export interface DispatchPushInternalResult {
@@ -357,6 +321,13 @@ export async function dispatchPushInternal(
   } catch (err) {
     const detail = extractWebPushErrorDetail(err).detail;
     console.error('[push/dispatch] setVapidDetails failed:', detail);
+    if (!params.skipHealthReport) {
+      await reportBotChannelOutcome({
+        channel: 'push_pwa',
+        success: false,
+        errorMessage: `Configuração VAPID inválida: ${detail}`,
+      });
+    }
     return {
       ok: false,
       configured: false,
@@ -545,6 +516,24 @@ export async function dispatchPushInternal(
       .from('notification_events')
       .update({ push_dispatched_at: nowIso })
       .eq('id', notificationEventId);
+  }
+
+  // Reporta saúde do canal Web Push PWA para monitoramento da proprietária
+  // (ignora falhas exclusivas 404/410 de dispositivos antigos já limpos)
+  if (!params.skipHealthReport && targets.length > 0) {
+    if (sentCount > 0) {
+      await reportBotChannelOutcome({
+        channel: 'push_pwa',
+        success: true,
+      });
+    } else if (failedRecords.length > 0) {
+      await reportBotChannelOutcome({
+        channel: 'push_pwa',
+        success: false,
+        errorMessage:
+          lastError ?? 'Falha ao entregar notificação Web Push VAPID.',
+      });
+    }
   }
 
   return {

@@ -162,7 +162,10 @@ export function AdminSettingsHub({
         )}
 
         {activeTab === 'robo' && (
-          <AdminGmailPushBotPanel sessionToken={adminSessionToken} />
+          <AdminGmailPushBotPanel
+            sessionToken={adminSessionToken}
+            userRole={user.role}
+          />
         )}
 
         {activeTab === 'arquivos' && (

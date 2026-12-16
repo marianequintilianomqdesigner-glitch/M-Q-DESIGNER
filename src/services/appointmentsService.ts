@@ -195,6 +195,17 @@ interface RawAppointmentRow {
     | 'reschedule_requested'
     | null;
   readonly attendance_confirmed_at?: string | null;
+  readonly actual_completion_date?: string | null;
+  readonly completed_early?: boolean | null;
+  readonly early_completion_note?: string | null;
+  readonly completion_payment_method?:
+    | 'pix'
+    | 'cash'
+    | 'card'
+    | 'deferred'
+    | 'mixed'
+    | null;
+  readonly completed_at?: string | null;
   readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
 }
@@ -356,6 +367,11 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
         ? row.attendance_status
         : 'pending',
     attendanceConfirmedAt: row.attendance_confirmed_at ?? null,
+    actualCompletionDate: row.actual_completion_date ?? null,
+    completedEarly: Boolean(row.completed_early),
+    earlyCompletionNote: row.early_completion_note ?? null,
+    completionPaymentMethod: row.completion_payment_method ?? null,
+    completedAt: row.completed_at ?? null,
     renewalRequest: row.renewal_request
       ? mapRenewalRequest(row.renewal_request)
       : null,
@@ -2400,6 +2416,62 @@ export function markPreviewAppointmentCompleted(
   previewAppointmentsStore = previewAppointmentsStore.map((item) => {
     if (item.id !== appointmentId) return item;
     matched = { ...item, status: 'completed' };
+    return matched;
+  });
+  invalidateSchedulingCaches();
+  return matched;
+}
+
+export function applyPreviewStrictCompletion(input: {
+  readonly appointmentId: string;
+  readonly paymentMethod: 'pix' | 'cash' | 'card' | 'deferred' | 'mixed';
+  readonly actualCompletionDate: string;
+  readonly completedEarly: boolean;
+  readonly earlyCompletionNote: string | null;
+  readonly paymentStatus: string;
+  readonly paymentDueDate: string | null;
+  readonly paymentPendingAmount: number;
+}): AppointmentRecord | null {
+  let matched: AppointmentRecord | null = null;
+  const nowIso = new Date().toISOString();
+  previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+    if (item.id !== input.appointmentId) return item;
+    matched = {
+      ...item,
+      status: 'completed',
+      actualCompletionDate: input.actualCompletionDate,
+      completedEarly: input.completedEarly,
+      earlyCompletionNote: input.earlyCompletionNote,
+      completionPaymentMethod: input.paymentMethod,
+      completedAt: nowIso,
+      paymentStatus: input.paymentStatus,
+      paymentDueDate: input.paymentDueDate,
+      paymentPendingAmount: input.paymentPendingAmount,
+    };
+    return matched;
+  });
+  invalidateSchedulingCaches();
+  return matched;
+}
+
+export function revertPreviewStrictCompletion(
+  appointmentId: string,
+): AppointmentRecord | null {
+  let matched: AppointmentRecord | null = null;
+  previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+    if (item.id !== appointmentId) return item;
+    matched = {
+      ...item,
+      status: 'confirmed',
+      actualCompletionDate: null,
+      completedEarly: false,
+      earlyCompletionNote: null,
+      completionPaymentMethod: null,
+      completedAt: null,
+      paymentStatus: 'unpaid',
+      paymentDueDate: null,
+      paymentPendingAmount: 0,
+    };
     return matched;
   });
   invalidateSchedulingCaches();

@@ -1,8 +1,6 @@
 import adminActionHandler from '../../serverless/admin/[action].ts';
-import financeHandler from '../../serverless/admin/finance.ts';
-import servicesHandler from '../../serverless/admin/services.ts';
-import prepareSendHandler from '../../serverless/admin/whatsapp-verifications/prepare-send.ts';
-import manageHandler from '../../serverless/admin/whatsapp-verifications/manage.ts';
+import financeDomainRouter from '../../api/_modules/finance/router.ts';
+import appointmentsDomainRouter from '../../api/_modules/appointments/router.ts';
 import {
   applyApiSecurityHeaders,
   type ApiRequest,
@@ -11,15 +9,9 @@ import {
 
 type RouteHandler = (req: ApiRequest, res: ApiResponse) => Promise<void> | void;
 
-/**
- * Rotas com caminho próprio. As demais ações de um só segmento continuam
- * atendidas por serverless/admin/[action].ts, que resolve a ação pela URL.
- */
 const EXACT_ROUTES: Record<string, RouteHandler> = {
-  finance: financeHandler,
-  services: servicesHandler,
-  'whatsapp-verifications/prepare-send': prepareSendHandler,
-  'whatsapp-verifications/manage': manageHandler,
+  finance: financeDomainRouter,
+  services: appointmentsDomainRouter,
 };
 
 function resolveAdminPath(req: ApiRequest): string {
@@ -36,7 +28,7 @@ function resolveAdminPath(req: ApiRequest): string {
   return '';
 }
 
-/** 1 função para todo /api/admin/** (ações, financeiro, serviços e WhatsApp). */
+/** 1 função para todo /api/admin/** (ações, financeiro e agenda/serviços). */
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
@@ -49,7 +41,6 @@ export default async function handler(
     return;
   }
 
-  // Ação de um segmento: o roteador existente faz o resto.
   if (path && !path.includes('/')) {
     await adminActionHandler(req, res);
     return;

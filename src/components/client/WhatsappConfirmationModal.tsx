@@ -11,12 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { sendStudioDirectMessageToClient } from '../../services/clientMessagesService';
-import {
-  copyTextSafely,
-  type EnqueueBotReplyResult,
-} from '../../services/whatsappBotService';
 import type { StudioDirectPortalMessagePayload } from '../../utils/clientAccountClassification';
-import { toast } from '../../utils/toastBus';
 import {
   resolveInstagramDirectHref,
   type WhatsappMessageResult,
@@ -25,7 +20,6 @@ import {
 interface WhatsappConfirmationCardProps {
   readonly result: WhatsappMessageResult;
   readonly bookingCode?: string;
-  readonly botReceipt?: EnqueueBotReplyResult | null;
   readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
   readonly sessionToken?: string | null;
   readonly instagramTarget?: 'studio' | 'inbox';
@@ -44,7 +38,6 @@ interface WhatsappConfirmationCardProps {
 export function WhatsappConfirmationCard({
   result,
   bookingCode,
-  botReceipt = null,
   portalDelivery = null,
   sessionToken = null,
   instagramTarget = 'inbox',
@@ -242,38 +235,7 @@ export function WhatsappConfirmationCard({
           </button>
         )}
 
-        {!isInstagram && botReceipt && botReceipt.targetUrl ? (
-          <div className="space-y-1.5">
-            <a
-              href={botReceipt.targetUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="whatsapp-bot-receipt-btn"
-              onClick={() => {
-                void copyTextSafely(botReceipt.triggerMessage).then((ok) => {
-                  if (ok && botReceipt.linkStrategy === 'official_link_copy') {
-                    toast.info(
-                      'Mensagem curta copiada! Cole e envie no WhatsApp Business para receber seu comprovante automático.',
-                      { durationMs: 5000 },
-                    );
-                  }
-                });
-              }}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#25D366] px-4 text-center text-xs font-bold text-[#111111] transition-opacity hover:opacity-90"
-            >
-              <MessageCircle size={17} className="shrink-0" aria-hidden="true" />
-              <span>Confirmar e receber comprovante automático no WhatsApp</span>
-              <ExternalLink size={14} className="shrink-0" aria-hidden="true" />
-            </a>
-            {botReceipt.linkStrategy === 'official_link_copy' && (
-              <p className="text-center text-[10px] leading-snug text-mq-muted">
-                Ao abrir nosso WhatsApp Business, cole e envie a mensagem curta
-                (#{botReceipt.referenceCode}) para receber o comprovante
-                automático na hora.
-              </p>
-            )}
-          </div>
-        ) : result.url ? (
+        {result.url ? (
           <a
             href={result.url}
             target="_blank"
@@ -358,7 +320,6 @@ export function WhatsappConfirmationCard({
 interface WhatsappConfirmationModalProps {
   readonly result: WhatsappMessageResult;
   readonly bookingCode?: string;
-  readonly botReceipt?: EnqueueBotReplyResult | null;
   readonly portalDelivery?: StudioDirectPortalMessagePayload | null;
   readonly sessionToken?: string | null;
   readonly instagramTarget?: 'studio' | 'inbox';
@@ -368,7 +329,6 @@ interface WhatsappConfirmationModalProps {
 export function WhatsappConfirmationModal({
   result,
   bookingCode,
-  botReceipt = null,
   portalDelivery = null,
   sessionToken = null,
   instagramTarget = 'inbox',
@@ -397,7 +357,6 @@ export function WhatsappConfirmationModal({
         <WhatsappConfirmationCard
           result={result}
           bookingCode={bookingCode}
-          botReceipt={botReceipt}
           portalDelivery={portalDelivery}
           sessionToken={sessionToken}
           instagramTarget={instagramTarget}

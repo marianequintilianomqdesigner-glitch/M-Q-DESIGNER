@@ -113,7 +113,9 @@ async function fetchAppointmentsResilient(
   } = {},
 ) {
   const limit = options.limit ?? 500;
-  let q1 = supabaseAdmin.from('appointments').select('*');
+  const FINANCE_APT_COLS =
+    'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, actual_completion_date, completed_early, completion_payment_method, notes, created_at';
+  let q1 = supabaseAdmin.from('appointments').select(FINANCE_APT_COLS);
   if (options.clientId) q1 = q1.eq('client_id', options.clientId);
   if (options.dateIso) q1 = q1.eq('scheduled_date', options.dateIso);
   const res1 = await q1
@@ -127,21 +129,11 @@ async function fetchAppointmentsResilient(
     );
   }
 
-  let q2 = supabaseAdmin.from('appointments').select('*');
-  if (options.clientId) q2 = q2.eq('client_id', options.clientId);
-  if (options.dateIso) q2 = q2.eq('appointment_date', options.dateIso);
-  const res2 = await q2
-    .order('appointment_date', { ascending: false })
-    .order('start_time', { ascending: false })
-    .limit(limit);
-
-  if (!res2.error) {
-    return (res2.data ?? []).map((row) =>
-      normalizeAppointmentDbRow(row as Record<string, unknown>),
+  let q3 = supabaseAdmin
+    .from('appointments')
+    .select(
+      'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, notes, created_at',
     );
-  }
-
-  let q3 = supabaseAdmin.from('appointments').select('*');
   if (options.clientId) q3 = q3.eq('client_id', options.clientId);
   const res3 = await q3.limit(limit);
   return (res3.data ?? [])
@@ -521,7 +513,9 @@ async function handleAdminFinance(
         await Promise.all([
           supabaseAdmin
             .from('profiles')
-            .select('*')
+            .select(
+              'id, full_name, email, phone, cpf, role, is_active, account_status, blocked_until, blocked_clause_code, blocked_reason_note, created_at',
+            )
             .eq('role', 'client')
             .order('full_name', { ascending: true })
             .limit(500),
@@ -537,7 +531,9 @@ async function handleAdminFinance(
             .limit(1200),
           supabaseAdmin
             .from('pre_registered_clients')
-            .select('*')
+            .select(
+              'id, first_name, phone, contact_channel, status, claimed_user_id, claimed_at, created_at, updated_at',
+            )
             .is('claimed_user_id', null)
             .order('created_at', { ascending: false })
             .limit(200),

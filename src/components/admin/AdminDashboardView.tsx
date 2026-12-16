@@ -37,10 +37,13 @@ import {
   AdminPaymentModal,
   type PaymentModalTarget,
 } from './AdminPaymentModal';
+import { OwnerBotHealthBanner } from './OwnerBotHealthBanner';
 
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
+  readonly userRole?: string | null;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
+  readonly onOpenBotDiagnostics?: () => void;
 }
 
 function getStatusAccentClass(status: DashboardQueueItem['status']): string {
@@ -60,7 +63,9 @@ function getStatusAccentClass(status: DashboardQueueItem['status']): string {
 
 export function AdminDashboardView({
   sessionToken = null,
+  userRole = null,
   onNavigateSlot,
+  onOpenBotDiagnostics,
 }: AdminDashboardViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
@@ -265,6 +270,12 @@ export function AdminDashboardView({
           </button>
         </div>
       </header>
+
+      <OwnerBotHealthBanner
+        userRole={userRole}
+        showOpenDiagnosticsCta
+        onOpenBotDiagnostics={onOpenBotDiagnostics}
+      />
 
       {pdfNotice && (
         <div

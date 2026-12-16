@@ -1,4 +1,3 @@
-import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import type { BusinessSettingsData, WhatsappMode } from '../utils/scheduling';
 import {
   buildAdminCancelInstagram,
@@ -48,9 +47,8 @@ export interface WhatsappDispatchResult extends WhatsappMessageResult {
 }
 
 /**
- * Adaptador extensível para envio via WhatsApp Business.
- * - `wa_me_business` (gratuito): gera imediatamente `https://wa.me/{numero}?text=...` pronto para 1 toque.
- * - `cloud_api` (futuro): delega o disparo ao endpoint serverless `/api/whatsapp/dispatch`.
+ * Adaptador oficial para links diretos do WhatsApp Business (`wa.me`) e Instagram Direct
+ * (convites e lembretes de clientes pré-cadastradas).
  */
 export interface WhatsappAdapter {
   readonly mode: WhatsappMode;
@@ -71,47 +69,8 @@ const waMeBusinessAdapter: WhatsappAdapter = {
   },
 };
 
-const cloudApiAdapter: WhatsappAdapter = {
-  mode: 'cloud_api',
-  async dispatch(prepared, options) {
-    try {
-      const headers = await buildAuthenticatedHeaders(options?.authToken, true);
-      const response = await fetch('/api/whatsapp/dispatch', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-        body: JSON.stringify({
-          flow: prepared.flow,
-          targetPhone: prepared.phoneDigits,
-          message: prepared.message,
-        }),
-      });
-      if (response.ok) {
-        const data = (await response.json()) as {
-          url?: string | null;
-          dispatchedViaApi?: boolean;
-          mode?: WhatsappMode;
-        };
-        return {
-          ...prepared,
-          url: data.url ?? prepared.url,
-          mode: data.mode ?? 'cloud_api',
-          dispatchedViaApi: Boolean(data.dispatchedViaApi),
-        };
-      }
-    } catch {
-      // Fallback seguro para wa.me caso a Cloud API ainda não esteja ativa
-    }
-    return {
-      ...prepared,
-      mode: 'wa_me_business',
-      dispatchedViaApi: false,
-    };
-  },
-};
-
-export function resolveWhatsappAdapter(mode: WhatsappMode): WhatsappAdapter {
-  return mode === 'cloud_api' ? cloudApiAdapter : waMeBusinessAdapter;
+export function resolveWhatsappAdapter(_mode: WhatsappMode): WhatsappAdapter {
+  return waMeBusinessAdapter;
 }
 
 // Cache dinâmico em memória atualizado sempre que business_settings é carregado ou salvo pelo admin.

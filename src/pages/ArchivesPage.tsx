@@ -8,6 +8,7 @@ import {
   FileText,
   ReceiptText,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -16,6 +17,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  RevertCompletionModal,
+  type RevertCompletionTarget,
+} from '../components/admin/RevertCompletionModal';
 import { PaymentReceiptModal } from '../components/common/PaymentReceiptModal';
 import {
   EMPTY_ARCHIVE_LIST,
@@ -220,6 +225,8 @@ export function ArchivesPage({
 
   useAutoDismiss(error, () => setError(null), 6000);
   const [selectedItem, setSelectedItem] = useState<ArchiveItem | null>(null);
+  const [revertTarget, setRevertTarget] =
+    useState<RevertCompletionTarget | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<{
     readonly paymentId: string;
     readonly fallback: ReceiptFallbackInput;
@@ -1108,6 +1115,41 @@ export function ArchivesPage({
 
             {/* Rodapé do Modal */}
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3 sm:px-5">
+              {isStaff &&
+                selectedItem.category === 'appointment_completed' &&
+                selectedItem.sourceRecordId && (
+                  <button
+                    type="button"
+                    data-testid="archive-revert-completion-btn"
+                    onClick={() => {
+                      const payload = selectedItem.payload ?? {};
+                      const scheduledDate =
+                        readString(payload, 'scheduled_date', 'appointment_date') ??
+                        selectedItem.archivedAt.slice(0, 10);
+                      const startTime =
+                        readString(payload, 'start_time', 'appointment_time') ??
+                        '09:00';
+                      const actualCompletionDate = readString(
+                        payload,
+                        'actual_completion_date',
+                      );
+                      setRevertTarget({
+                        id: selectedItem.sourceRecordId as string,
+                        clientName: selectedItem.clientLabel || 'Cliente',
+                        serviceName:
+                          readString(payload, 'service_name') ||
+                          selectedItem.title,
+                        scheduledDate,
+                        startTime,
+                        actualCompletionDate,
+                      });
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-950/35 px-3.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-950/65"
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>Reverter Conclusão</span>
+                  </button>
+                )}
               {selectedReceiptCandidate && (
                 <button
                   type="button"
@@ -1138,6 +1180,18 @@ export function ArchivesPage({
         sessionToken={sessionToken}
         audience={isStaff ? 'admin' : 'client'}
         onClose={() => setReceiptTarget(null)}
+      />
+
+      {/* Modal de reversão de conclusão acidental */}
+      <RevertCompletionModal
+        open={Boolean(revertTarget)}
+        target={revertTarget}
+        sessionToken={sessionToken}
+        onClose={() => setRevertTarget(null)}
+        onReverted={() => {
+          setSelectedItem(null);
+          void fetchArchives();
+        }}
       />
     </section>
   );

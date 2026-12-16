@@ -163,7 +163,6 @@ function isClientModulePathname(): boolean {
     pathname === '/notificacoes' ||
     pathname === '/mensagens' ||
     pathname === '/privacidade' ||
-    pathname === '/confirmar-whatsapp' ||
     pathname === '/confirmar-acesso' ||
     pathname === '/agendar' ||
     pathname === '/meus-agendamentos' ||

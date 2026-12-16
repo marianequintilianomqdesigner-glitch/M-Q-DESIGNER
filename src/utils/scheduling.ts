@@ -130,6 +130,17 @@ export interface AppointmentRecord {
     | 'confirmed_by_client'
     | 'reschedule_requested';
   readonly attendanceConfirmedAt?: string | null;
+  readonly actualCompletionDate?: string | null;
+  readonly completedEarly?: boolean;
+  readonly earlyCompletionNote?: string | null;
+  readonly completionPaymentMethod?:
+    | 'pix'
+    | 'cash'
+    | 'card'
+    | 'deferred'
+    | 'mixed'
+    | null;
+  readonly completedAt?: string | null;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }

@@ -47,13 +47,33 @@ import {
 import { formatPriceBRL } from '../utils/catalog';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
-import {
-  formatPhoneDisplayBR,
-  getDispatchModeLabel,
-  getVerificationStatusLabel,
-  type WhatsappOtpDispatchMode,
-  type WhatsappVerificationStatus,
-} from '../utils/whatsappVerification';
+import { formatPhone } from '../utils/validators';
+
+function formatHistoricalVerificationStatus(status: string): string {
+  switch (status) {
+    case 'verified':
+      return 'Confirmado';
+    case 'expired':
+      return 'Expirado';
+    case 'blocked':
+      return 'Bloqueado';
+    case 'cancelled':
+      return 'Cancelado';
+    default:
+      return 'Pendente';
+  }
+}
+
+function formatHistoricalDispatchMode(mode: string | null): string {
+  switch (mode) {
+    case 'meta_cloud_api':
+      return 'API Oficial';
+    case 'selfhosted_webhook':
+      return 'Webhook';
+    default:
+      return 'Envio Assistido';
+  }
+}
 
 export interface NotificationDetailPageProps {
   readonly isStaff: boolean;
@@ -1164,12 +1184,12 @@ export function NotificationDetailPage({
                       <span>Verificação de WhatsApp — 1º Login</span>
                     </h2>
                     <span className="rounded-md border border-mq-gold/35 bg-mq-gold/10 px-2 py-0.5 text-[11px] font-semibold text-mq-gold">
-                      {getVerificationStatusLabel(
-                        (readStr(sources, 'status') ??
+                      {formatHistoricalVerificationStatus(
+                        readStr(sources, 'status') ??
                           (notification.eventType ===
                           'whatsapp_verification_completed'
                             ? 'verified'
-                            : 'pending')) as WhatsappVerificationStatus,
+                            : 'pending'),
                       )}
                     </span>
                   </div>
@@ -1182,16 +1202,18 @@ export function NotificationDetailPage({
                       }
                     />
                     <DetailTile
-                      label="WhatsApp cadastrado"
-                      value={formatPhoneDisplayBR(
-                        readStr(
-                          sources,
-                          'phone',
-                          'registered_phone',
-                          'client_phone',
-                          'whatsapp_verified_phone',
-                        ),
-                      )}
+                      label="Telefone cadastrado"
+                      value={
+                        formatPhone(
+                          readStr(
+                            sources,
+                            'phone',
+                            'registered_phone',
+                            'client_phone',
+                            'whatsapp_verified_phone',
+                          ) ?? '',
+                        ) || '—'
+                      }
                       mono
                       gold
                     />
@@ -1222,8 +1244,8 @@ export function NotificationDetailPage({
                     {readStr(sources, 'dispatch_mode') && (
                       <DetailTile
                         label="Modo de envio"
-                        value={getDispatchModeLabel(
-                          readStr(sources, 'dispatch_mode') as WhatsappOtpDispatchMode,
+                        value={formatHistoricalDispatchMode(
+                          readStr(sources, 'dispatch_mode'),
                         )}
                       />
                     )}

@@ -87,8 +87,6 @@ async function startServer() {
   app.all('/api/health', createLazyApiHandler(() => import('./api/health.ts')));
   app.all('/api/admin/*', createLazyApiHandler(() => import('./api/admin/[...path].ts')));
   app.all('/api/client/:action', createLazyApiHandler(() => import('./api/client/[...path].ts'), true));
-  app.all('/api/whatsapp-auth/*', createLazyApiHandler(() => import('./api/whatsapp-auth/[...path].ts')));
-  app.all('/api/whatsapp/*', createLazyApiHandler(() => import('./api/whatsapp/[...path].ts')));
   app.all('/api/pre-registration/*', createLazyApiHandler(() => import('./api/pre-registration/[...path].ts')));
   app.all('/api/push/*', createLazyApiHandler(() => import('./api/push/[...path].ts')));
   app.all('/api/bot/*', createLazyApiHandler(() => import('./api/bot/[...path].ts')));

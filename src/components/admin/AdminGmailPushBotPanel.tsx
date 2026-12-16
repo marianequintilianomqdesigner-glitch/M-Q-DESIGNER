@@ -30,9 +30,11 @@ import {
   type GmailPushBotSettingsDraft,
 } from '../../services/gmailPushBotService';
 import { toast } from '../../utils/toastBus';
+import { OwnerBotHealthBanner } from './OwnerBotHealthBanner';
 
 interface AdminGmailPushBotPanelProps {
   readonly sessionToken: string | null;
+  readonly userRole?: string | null;
 }
 
 const BOT_FLOW_LABELS: Record<string, string> = {
@@ -187,6 +189,7 @@ function getStatusBadge(status: GmailPushBotLogEntry['status']): {
 
 export function AdminGmailPushBotPanel({
   sessionToken,
+  userRole = null,
 }: AdminGmailPushBotPanelProps) {
   const [status, setStatus] = useState<GmailPushBotAdminStatus | null>(null);
   const [health, setHealth] = useState<GmailPushBotHealthStatus | null>(null);
@@ -364,6 +367,11 @@ export function AdminGmailPushBotPanel({
       data-testid="admin-gmail-push-bot-panel"
       className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden pr-0.5"
     >
+      <OwnerBotHealthBanner
+        userRole={userRole}
+        showOpenDiagnosticsCta={false}
+      />
+
       {/* Cabeçalho e ações imediatas */}
       <div className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 sm:p-4">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">

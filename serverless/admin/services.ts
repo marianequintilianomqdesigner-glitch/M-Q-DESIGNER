@@ -751,26 +751,23 @@ async function handleAdminServices(
     }
 
     if (resource === 'appointments') {
+      const APPOINTMENT_LIST_COLUMNS =
+        'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, appointment_date, period, start_time, end_time, status, payment_status, payment_due_date, attendance_status, actual_completion_date, completed_early, early_completion_note, completion_payment_method, notes, cancellation_reason, booking_origin, booking_code, rescheduled_from_id, suspended_at, replaced_by_appointment_id, created_at';
+
       const fetchAppointmentsResilient = async () => {
         const primary = await supabaseAdmin
           .from('appointments')
-          .select('*')
+          .select(APPOINTMENT_LIST_COLUMNS)
           .order('scheduled_date', { ascending: false })
           .order('start_time', { ascending: false })
           .limit(250);
         if (!primary.error) return primary;
 
-        const byAppointmentDate = await supabaseAdmin
-          .from('appointments')
-          .select('*')
-          .order('appointment_date', { ascending: false })
-          .order('start_time', { ascending: false })
-          .limit(250);
-        if (!byAppointmentDate.error) return byAppointmentDate;
-
         return supabaseAdmin
           .from('appointments')
-          .select('*')
+          .select(
+            'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, notes, cancellation_reason, suspended_at, created_at',
+          )
           .order('created_at', { ascending: false })
           .limit(250);
       };
@@ -793,12 +790,16 @@ async function handleAdminServices(
           .limit(300),
         supabaseAdmin
           .from('pre_registered_clients')
-          .select('*')
+          .select(
+            'id, first_name, phone, contact_channel, status, claimed_user_id, claimed_at, created_at, updated_at',
+          )
           .order('created_at', { ascending: false })
           .limit(200),
         supabaseAdmin
           .from('appointment_renewal_requests')
-          .select('*')
+          .select(
+            'id, appointment_id, client_id, justification, status, admin_note, decided_by, decided_at, created_at, updated_at',
+          )
           .order('created_at', { ascending: false })
           .limit(100),
         supabaseAdmin
@@ -3453,6 +3454,13 @@ async function handleAdminServices(
         const st = typeof body.status === 'string' ? body.status : '';
         if (!ALLOWED_ADMIN_STATUSES.includes(st as AppointmentStatus)) {
           res.status(400).json({ error: 'Status de agendamento inválido.' });
+          return;
+        }
+        if (st === 'completed' && current.status !== 'completed') {
+          res.status(400).json({
+            error:
+              'Para concluir um atendimento, utilize o botão Concluir e selecione a forma de pagamento.',
+          });
           return;
         }
         patch.status = st as AppointmentStatus;

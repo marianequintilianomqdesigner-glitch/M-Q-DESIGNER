@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { CalendarClock, Loader2, LogIn, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import type { NotificationsPageFilters } from '../../pages/NotificationsPage';
@@ -14,6 +14,7 @@ import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
+import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
 import { ClientDashboardView } from '../client/ClientDashboardView';
 
 const NotificationDetailPage = lazy(() =>
@@ -206,7 +207,15 @@ export function CleanModuleCanvas({
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
   const [notificationsFilters, setNotificationsFilters] =
     useState<NotificationsPageFilters>(INITIAL_NOTIFICATIONS_FILTERS);
+  const [pendingSettingsTab, setPendingSettingsTab] =
+    useState<AdminSettingsTabId | null>(null);
   const staff = user ? isStaffRole(user.role) : false;
+
+  useEffect(() => {
+    if (activeSlotId !== 'perfil' && pendingSettingsTab !== null) {
+      setPendingSettingsTab(null);
+    }
+  }, [activeSlotId, pendingSettingsTab]);
 
   const renderSlotContent = (): ReactNode => {
     // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
@@ -304,7 +313,12 @@ export function CleanModuleCanvas({
       return (
         <AdminDashboardView
           sessionToken={adminSessionToken}
+          userRole={user.role}
           onNavigateSlot={onNavigateSlot}
+          onOpenBotDiagnostics={() => {
+            setPendingSettingsTab('robo');
+            onNavigateSlot('perfil');
+          }}
         />
       );
     }
@@ -568,7 +582,7 @@ export function CleanModuleCanvas({
           terms={terms}
           termsLoading={termsLoading}
           adminSessionToken={adminSessionToken}
-          initialTab="conta"
+          initialTab={pendingSettingsTab ?? 'conta'}
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           onOpenTeam={

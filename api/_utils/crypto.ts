@@ -5,7 +5,6 @@ const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const CIPHER_VERSION = 'v1';
 
-// Chave efêmera exclusiva para desenvolvimento local caso nenhuma variável de ambiente esteja definida.
 let ephemeralDevSecret: string | null = null;
 
 function cleanSecret(raw: string | undefined): string {
@@ -14,17 +13,17 @@ function cleanSecret(raw: string | undefined): string {
 }
 
 /**
- * Resolve o segredo base usando exclusivamente variáveis de ambiente do servidor:
- * 1. process.env.WHATSAPP_OTP_ENCRYPTION_SECRET (preferencial)
- * 2. process.env.ADMIN_LOGIN_CODE_SECRET (fallback seguro caso a nova env ainda não exista)
- * 3. process.env.SUPABASE_SERVICE_ROLE_KEY (fallback secundário de servidor)
+ * Resolve o segredo base usando exclusivamente variáveis de ambiente do servidor.
  */
 function resolveRawEncryptionSecret(secretOverride?: string): string {
   const explicit = cleanSecret(secretOverride);
   if (explicit) return explicit;
 
-  const primary = cleanSecret(process.env.WHATSAPP_OTP_ENCRYPTION_SECRET);
+  const primary = cleanSecret(process.env.TOKEN_ENCRYPTION_SECRET);
   if (primary) return primary;
+
+  const legacy = cleanSecret(process.env.WHATSAPP_OTP_ENCRYPTION_SECRET);
+  if (legacy) return legacy;
 
   const fallback = cleanSecret(process.env.ADMIN_LOGIN_CODE_SECRET);
   if (fallback) return fallback;
@@ -34,7 +33,7 @@ function resolveRawEncryptionSecret(secretOverride?: string): string {
 
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
-      'WHATSAPP_OTP_ENCRYPTION_SECRET não configurada no ambiente de produção.',
+      'Segredo criptográfico de servidor não configurado no ambiente de produção.',
     );
   }
 
@@ -44,9 +43,6 @@ function resolveRawEncryptionSecret(secretOverride?: string): string {
   return ephemeralDevSecret;
 }
 
-/**
- * Deriva uma chave simétrica de exatamente 32 bytes (256 bits) via SHA-256.
- */
 function deriveAes256Key(secretOverride?: string): Buffer {
   const rawSecret = resolveRawEncryptionSecret(secretOverride);
   return crypto
@@ -55,29 +51,19 @@ function deriveAes256Key(secretOverride?: string): Buffer {
     .digest();
 }
 
-/**
- * Gera um código numérico criptograficamente seguro de exatamente 6 dígitos (100000 a 999999).
- */
 export function generateSixDigitCode(): string {
   return crypto.randomInt(100_000, 1_000_000).toString();
 }
 
-/**
- * Calcula o hash SHA-256 em hexadecimal (64 caracteres) do código OTP.
- */
 export function hashCode(code: string): string {
   const normalized = code.trim();
   return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
-/**
- * Cifra o código OTP com AES-256-GCM usando IV aleatório de 12 bytes.
- * Formato persistido: `v1:<iv_base64url>:<authTag_base64url>:<ciphertext_base64url>`.
- */
 export function encryptCode(code: string, secretOverride?: string): string {
   const normalized = code.trim();
   if (!normalized) {
-    throw new Error('Código vazio não pode ser cifrado.');
+    throw new Error('Conteúdo vazio não pode ser cifrado.');
   }
 
   const key = deriveAes256Key(secretOverride);
@@ -100,10 +86,6 @@ export function encryptCode(code: string, secretOverride?: string): string {
   ].join(':');
 }
 
-/**
- * Decifra um payload AES-256-GCM gerado por `encryptCode`.
- * Falha com erro se o payload estiver corrompido, adulterado ou cifrado com outro segredo.
- */
 export function decryptCode(
   ciphertext: string,
   secretOverride?: string,
@@ -126,7 +108,11 @@ export function decryptCode(
   const authTag = Buffer.from(tagB64, 'base64url');
   const encrypted = Buffer.from(dataB64, 'base64url');
 
-  if (iv.length !== IV_BYTES || authTag.length !== AUTH_TAG_BYTES || encrypted.length === 0) {
+  if (
+    iv.length !== IV_BYTES ||
+    authTag.length !== AUTH_TAG_BYTES ||
+    encrypted.length === 0
+  ) {
     throw new Error('Parâmetros criptográficos inválidos.');
   }
 
@@ -144,9 +130,6 @@ export function decryptCode(
   return decrypted.toString('utf8');
 }
 
-/**
- * Comparação em tempo constante entre dois hashes hexadecimais usando `crypto.timingSafeEqual`.
- */
 export function safeCompareHash(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') {
     return false;

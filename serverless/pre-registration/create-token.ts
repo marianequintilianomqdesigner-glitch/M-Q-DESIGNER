@@ -17,7 +17,7 @@ import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
   decryptCode,
   encryptCode,
-} from '../utils/whatsappOtpCrypto.ts';
+} from '../../api/_utils/crypto.ts';
 
 interface CreateTokenBody {
   preClientId?: string;

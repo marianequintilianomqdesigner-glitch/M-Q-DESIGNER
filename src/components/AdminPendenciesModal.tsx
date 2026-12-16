@@ -53,6 +53,10 @@ import {
   getManausDateParts,
 } from '../utils/scheduling';
 import { ContactChannelBadge } from './admin/PreRegistrationChannelControls';
+import {
+  CompleteAppointmentModal,
+  type CompleteAppointmentTarget,
+} from './admin/CompleteAppointmentModal';
 import { PaymentReceiptModal } from './common/PaymentReceiptModal';
 
 export interface AdminPendenciesModalProps {
@@ -154,6 +158,10 @@ export function AdminPendenciesModal({
   const [copiedDeferredMsg, setCopiedDeferredMsg] = useState<boolean>(false);
   const [portalSending, setPortalSending] = useState<boolean>(false);
   const [portalNotice, setPortalNotice] = useState<string | null>(null);
+  const [strictCompleteContext, setStrictCompleteContext] = useState<{
+    readonly pendencyId: string;
+    readonly target: CompleteAppointmentTarget;
+  } | null>(null);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
   useAutoDismiss(copiedDeferredMsg ? 'copied' : null, () => setCopiedDeferredMsg(false), 3000);
@@ -168,6 +176,7 @@ export function AdminPendenciesModal({
       setDeferredConfirmation(null);
       setPortalNotice(null);
       setReceiptTarget(null);
+      setStrictCompleteContext(null);
     }
   }, [open]);
 
@@ -179,10 +188,11 @@ export function AdminPendenciesModal({
     return baseList.filter((item) => !hiddenIds.includes(item.id));
   }, [summary, focusedPendencyId, hiddenIds]);
 
-  // Se focou um item específico vindo do Caixa, já abre expandido para resolver em 1 clique
+  // Se focou um item específico de pagamento vindo do Caixa, já abre expandido
   useEffect(() => {
     if (!open || !focusedPendencyId || visibleItems.length !== 1) return;
     const item = visibleItems[0];
+    if (item.pendencyType === 'service_closure') return;
     if (expanded?.pendencyId === item.id) return;
     setPaymentMode('pay_now');
     setPaymentMethod('pix');
@@ -192,14 +202,32 @@ export function AdminPendenciesModal({
     setNotesInput('');
     setExpanded({
       pendencyId: item.id,
-      kind:
-        item.pendencyType === 'service_closure'
-          ? 'complete_service'
-          : 'settle_payment',
+      kind: 'settle_payment',
     });
   }, [open, focusedPendencyId, visibleItems, expanded?.pendencyId, todayIso]);
 
   if (!open) return null;
+
+  if (strictCompleteContext) {
+    return (
+      <CompleteAppointmentModal
+        open={true}
+        target={strictCompleteContext.target}
+        sessionToken={sessionToken}
+        onClose={() => setStrictCompleteContext(null)}
+        onCompleted={() => {
+          const remaining = removeFromVisibleAndMaybeClose(
+            strictCompleteContext.pendencyId,
+          );
+          setStrictCompleteContext(null);
+          onResolved?.();
+          if (remaining === 0) {
+            onClose();
+          }
+        }}
+      />
+    );
+  }
 
   // Quando o recibo oficial está aberto, renderiza-o por cima
   if (receiptTarget) {
@@ -932,7 +960,25 @@ export function AdminPendenciesModal({
                             type="button"
                             disabled={isBusy}
                             data-testid={`pendency-complete-btn-${item.id}`}
-                            onClick={() => startExpand(item, 'complete_service')}
+                            onClick={() =>
+                              setStrictCompleteContext({
+                                pendencyId: item.id,
+                                target: {
+                                  id: item.appointmentId,
+                                  clientId: item.clientId,
+                                  preRegisteredClientId: item.preRegisteredClientId,
+                                  clientName: item.clientName,
+                                  clientPhone: item.clientPhone,
+                                  clientContactChannel: item.contactChannel,
+                                  serviceName: item.serviceName,
+                                  serviceCategory: item.serviceCategory,
+                                  scheduledDate: item.scheduledDate,
+                                  startTime: item.startTime,
+                                  price: item.totalPrice || item.amountPending,
+                                  bookingCode: item.bookingCode,
+                                },
+                              })
+                            }
                             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
                           >
                             <CheckCircle2 size={14} aria-hidden="true" />
