@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  FileSpreadsheet,
   FileText,
   Landmark,
   Loader2,
@@ -91,6 +92,7 @@ import {
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { ContactChannelBadge } from './PreRegistrationChannelControls';
+import { AdminMonthlyClosingPanel } from './AdminMonthlyClosingPanel';
 
 interface AdminCashFlowViewProps {
   readonly sessionToken?: string | null;
@@ -101,7 +103,8 @@ type ExpandedCashView =
   | 'payments'
   | 'manual'
   | 'pendencies'
-  | 'forecast';
+  | 'forecast'
+  | 'monthly_closing';
 
 type StatementScope = 'all' | 'day';
 
@@ -835,6 +838,13 @@ export function AdminCashFlowView({
             : 'Nenhum agendamento válido na agenda no momento',
           Icon: TrendingUp,
         };
+      case 'monthly_closing':
+        return {
+          title: 'Fechamento Mensal Contábil',
+          subtitle:
+            'Resumo executivo do mês, conciliação por forma de pagamento e exportação 1-clique em PDF e CSV',
+          Icon: FileSpreadsheet,
+        };
       default:
         return null;
     }
@@ -966,6 +976,16 @@ export function AdminCashFlowView({
             <ReceiptText size={14} aria-hidden="true" />
             <span className="hidden sm:inline">Lançar Pagamento</span>
             <span className="sm:hidden">Pagar</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="cash-open-monthly-closing-btn"
+            onClick={() => openExpandedSubView('monthly_closing')}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
+          >
+            <FileSpreadsheet size={14} aria-hidden="true" />
+            <span>Fechamento Mensal</span>
           </button>
 
           <button
@@ -1193,11 +1213,11 @@ export function AdminCashFlowView({
           </div>
         </section>
 
-        {/* 4. Sub-telas Expansíveis (Mobile & Desktop) */}
+        {/* 4. Sub-telas Expansíveis (Mobile e Desktop) */}
         <section
           aria-label="Subtelas do livro caixa"
           data-testid="cash-subscreens-grid"
-          className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 lg:gap-3"
+          className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5 lg:gap-2.5"
         >
           <button
             type="button"
@@ -1323,6 +1343,31 @@ export function AdminCashFlowView({
               </p>
             </div>
           </button>
+
+          <button
+            type="button"
+            data-testid="cash-tab-monthly-closing"
+            onClick={() => openExpandedSubView('monthly_closing')}
+            className="group flex flex-col justify-between gap-2 rounded-xl border border-mq-gold/55 bg-mq-black/85 p-3.5 text-left transition-colors hover:border-mq-gold hover:bg-mq-charcoal"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
+                <FileSpreadsheet size={15} aria-hidden="true" />
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-mq-gold transition-transform group-hover:translate-x-0.5">
+                <span>Abrir</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </span>
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-mq-white">
+                Fechamento Mensal
+              </p>
+              <p className="mt-0.5 text-[11px] text-mq-muted">
+                Relatório contábil com PDF e CSV em 1 clique
+              </p>
+            </div>
+          </button>
         </section>
 
         {/* 5. Extrato Geral interativo no Desktop (com filtros Todos / Recebidos / Entradas / Saídas) */}
@@ -1438,7 +1483,9 @@ export function AdminCashFlowView({
                   </button>
                 )}
 
-                {expandedView !== 'pendencies' && expandedView !== 'forecast' && (
+                {expandedView !== 'pendencies' &&
+                  expandedView !== 'forecast' &&
+                  expandedView !== 'monthly_closing' && (
                   <button
                     type="button"
                     onClick={() =>
@@ -1482,6 +1529,7 @@ export function AdminCashFlowView({
                           : 'Pendências e A Receber',
                     },
                     { id: 'forecast', label: 'Receita Prevista' },
+                    { id: 'monthly_closing', label: 'Fechamento Mensal' },
                   ] as const
                 ).map((item) => {
                   const active = expandedView === item.id;
@@ -1538,62 +1586,69 @@ export function AdminCashFlowView({
             )}
 
             {/* Barra de busca + filtro de período */}
-            <div className="flex shrink-0 flex-col gap-2 border-b border-mq-border/70 px-3 py-2 sm:flex-row sm:items-center sm:px-5 sm:py-2.5">
-              <div className="relative flex-1">
-                <Search
-                  size={14}
-                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
-                />
-                <input
-                  type="search"
-                  data-testid="cash-modal-search-input"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={
-                    expandedView === 'forecast'
-                      ? 'Filtrar por cliente, serviço, código ou data...'
-                      : 'Filtrar por cliente, categoria, forma ou descrição...'
-                  }
-                  className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
-                />
-              </div>
-
-              {expandedView === 'statement' && (
-                <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border border-mq-border bg-mq-black p-1">
-                  <button
-                    type="button"
-                    data-testid="cash-scope-all-btn"
-                    onClick={() => setStatementScope('all')}
-                    className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                      statementScope === 'all'
-                        ? 'bg-mq-gold text-mq-black'
-                        : 'text-mq-muted hover:text-mq-white'
-                    }`}
-                  >
-                    Todo o Histórico
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="cash-scope-day-btn"
-                    onClick={() => setStatementScope('day')}
-                    className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                      statementScope === 'day'
-                        ? 'bg-mq-gold text-mq-black'
-                        : 'text-mq-muted hover:text-mq-white'
-                    }`}
-                  >
-                    Dia ({formatDateBR(selectedDate)})
-                  </button>
+            {expandedView !== 'monthly_closing' && (
+              <div className="flex shrink-0 flex-col gap-2 border-b border-mq-border/70 px-3 py-2 sm:flex-row sm:items-center sm:px-5 sm:py-2.5">
+                <div className="relative flex-1">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+                  />
+                  <input
+                    type="search"
+                    data-testid="cash-modal-search-input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={
+                      expandedView === 'forecast'
+                        ? 'Filtrar por cliente, serviço, código ou data...'
+                        : 'Filtrar por cliente, categoria, forma ou descrição...'
+                    }
+                    className="h-9 w-full rounded-lg border border-mq-border bg-mq-black pr-3 pl-9 text-xs text-mq-white placeholder:text-mq-muted/65 focus:border-mq-gold focus:outline-none"
+                  />
                 </div>
-              )}
-            </div>
+
+                {expandedView === 'statement' && (
+                  <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border border-mq-border bg-mq-black p-1">
+                    <button
+                      type="button"
+                      data-testid="cash-scope-all-btn"
+                      onClick={() => setStatementScope('all')}
+                      className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        statementScope === 'all'
+                          ? 'bg-mq-gold text-mq-black'
+                          : 'text-mq-muted hover:text-mq-white'
+                      }`}
+                    >
+                      Todo o Histórico
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cash-scope-day-btn"
+                      onClick={() => setStatementScope('day')}
+                      className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        statementScope === 'day'
+                          ? 'bg-mq-gold text-mq-black'
+                          : 'text-mq-muted hover:text-mq-white'
+                      }`}
+                    >
+                      Dia ({formatDateBR(selectedDate)})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Conteúdo principal rolável da subtela */}
             <div
               data-testid="cash-expanded-subview-list"
               className="mq-scroll-isolated min-h-0 flex-1 space-y-2 p-3 sm:p-5"
             >
-              {expandedView === 'forecast' ? (
+              {expandedView === 'monthly_closing' ? (
+                <AdminMonthlyClosingPanel
+                  isDesktop={isDesktop}
+                  initialDateIso={selectedDate}
+                />
+              ) : expandedView === 'forecast' ? (
                 <>
                   <div className="mb-2 grid grid-cols-1 gap-2 rounded-xl border border-dashed border-mq-gold/55 bg-mq-black p-3.5 sm:grid-cols-3">
                     <div>

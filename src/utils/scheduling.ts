@@ -125,6 +125,11 @@ export interface AppointmentRecord {
   readonly paymentStatus?: string | null;
   readonly paymentDueDate?: string | null;
   readonly paymentPendingAmount?: number;
+  readonly attendanceStatus?:
+    | 'pending'
+    | 'confirmed_by_client'
+    | 'reschedule_requested';
+  readonly attendanceConfirmedAt?: string | null;
   readonly renewalRequest?: AppointmentRenewalRequestRecord | null;
   readonly createdAt?: string;
 }

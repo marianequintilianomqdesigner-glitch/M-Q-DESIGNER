@@ -94,6 +94,7 @@ async function startServer() {
   app.all('/api/bot/*', createLazyApiHandler(() => import('./api/bot/[...path].ts')));
   app.all('/api/account/*', createLazyApiHandler(() => import('./api/account/[...path].ts')));
   app.all('/api/auth/*', createLazyApiHandler(() => import('./api/auth/[...path].ts')));
+  app.all('/api/attendance/respond', createLazyApiHandler(() => import('./api/attendance/respond.ts')));
 
   // Qualquer rota /api/* inexistente retorna JSON 404 em vez do index.html
   app.use('/api', (_req, res) => {

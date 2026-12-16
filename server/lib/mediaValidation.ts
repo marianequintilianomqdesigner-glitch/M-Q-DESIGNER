@@ -100,6 +100,7 @@ export interface ValidatedServiceFields {
   readonly allowed_periods: ('morning' | 'afternoon' | 'night')[];
   readonly is_published: boolean;
   readonly is_featured: boolean;
+  readonly maintenance_interval_days: number | null;
 }
 
 const VALID_PERIODS = new Set(['morning', 'afternoon', 'night']);
@@ -203,6 +204,23 @@ export function validateServiceWritePayload(
   if (!partial || 'isFeatured' in raw) {
     fields.is_featured =
       typeof raw.isFeatured === 'boolean' ? raw.isFeatured : false;
+  }
+
+  if (!partial || 'maintenanceIntervalDays' in raw) {
+    const rawVal = raw.maintenanceIntervalDays;
+    if (rawVal === undefined || rawVal === null || rawVal === '') {
+      fields.maintenance_interval_days = null;
+    } else {
+      const days = Math.round(Number(rawVal));
+      if (!Number.isFinite(days) || days < 5 || days > 90) {
+        return {
+          ok: false,
+          error:
+            'O intervalo de manutenção deve estar entre 5 e 90 dias (ou ficar em branco).',
+        };
+      }
+      fields.maintenance_interval_days = days;
+    }
   }
 
   if (Object.keys(fields).length === 0) {

@@ -56,12 +56,22 @@ import {
   type BusinessSettingsData,
 } from '../../utils/scheduling';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import {
+  fetchClientWaitlistEntries,
+  leaveClientWaitlist,
+  respondClientAttendanceConfirmation,
+  triggerBotWorkerSilently,
+  WAITLIST_PERIOD_LABELS,
+  type WaitlistEntryRecord,
+} from '../../services/studioRetentionService';
 import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
 
 interface ClientAppointmentsViewProps {
   readonly clientName?: string;
   readonly refreshKey: number;
+  readonly focusConfirmAppointmentId?: string | null;
+  readonly onConsumeFocusConfirmAppointmentId?: () => void;
   readonly onNewBooking: () => void;
 }
 
@@ -109,6 +119,8 @@ function statusStyle(status: AppointmentStatus): string {
 export function ClientAppointmentsView({
   clientName = 'Cliente',
   refreshKey,
+  focusConfirmAppointmentId = null,
+  onConsumeFocusConfirmAppointmentId,
   onNewBooking,
 }: ClientAppointmentsViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
@@ -124,6 +136,13 @@ export function ClientAppointmentsView({
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [attendanceBusyId, setAttendanceBusyId] = useState<string | null>(null);
+  const [waitlistEntries, setWaitlistEntries] = useState<WaitlistEntryRecord[]>(
+    [],
+  );
+  const [leavingWaitlistId, setLeavingWaitlistId] = useState<string | null>(
+    null,
+  );
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success' | 'warning';
     readonly message: string;
@@ -189,7 +208,19 @@ export function ClientAppointmentsView({
     void fetchClientLoyaltyAndReviews()
       .then((res) => setReviews(res.reviews))
       .catch(() => undefined);
+    void fetchClientWaitlistEntries()
+      .then((entries) => setWaitlistEntries(entries))
+      .catch(() => undefined);
   }, [loadAppointments, refreshKey, initialCached]);
+
+  useEffect(() => {
+    if (!focusConfirmAppointmentId || appointments.length === 0) return;
+    const matched = appointments.find((a) => a.id === focusConfirmAppointmentId);
+    if (matched) {
+      setFilterTab('proximas');
+      onConsumeFocusConfirmAppointmentId?.();
+    }
+  }, [focusConfirmAppointmentId, appointments, onConsumeFocusConfirmAppointmentId]);
 
   // Verificação automática e gratuita de atrasos (montagem + 60s enquanto visível)
   useSyncOverdueAppointments({
@@ -346,6 +377,7 @@ export function ClientAppointmentsView({
       );
 
       if (result.outcome === 'cancelled_in_time') {
+        void triggerBotWorkerSilently();
         void triggerGmailPushBotEvent({
           botFlow: 'booking_cancelled',
           targetScope: 'both',
@@ -372,6 +404,7 @@ export function ClientAppointmentsView({
           message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo (notificação enviada via Gmail e Push).`,
         });
       } else {
+        void triggerBotWorkerSilently();
         // FLUXO 4: Banco registrou perda de prazo (missed_deadline) e libera entrada na Fila
         setFeedback({
           type: 'warning',
@@ -393,6 +426,65 @@ export function ClientAppointmentsView({
       });
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleAttendanceAction = async (
+    appointment: AppointmentRecord,
+    action: 'confirm' | 'request_reschedule',
+  ) => {
+    setAttendanceBusyId(appointment.id);
+    try {
+      const res = await respondClientAttendanceConfirmation(
+        appointment.id,
+        action,
+      );
+      setAppointments((prev) =>
+        prev.map((row) =>
+          row.id === appointment.id
+            ? {
+                ...row,
+                attendanceStatus: res.attendanceStatus,
+                attendanceConfirmedAt: res.attendanceConfirmedAt,
+              }
+            : row,
+        ),
+      );
+      if (action === 'confirm') {
+        toast.success(
+          `Presença confirmada para ${formatDateBR(appointment.scheduledDate)} às ${appointment.startTime}!`,
+        );
+      } else {
+        toast.info(
+          'Solicitação de reagendamento registrada. Escolha o novo horário abaixo.',
+        );
+        openSlotPicker({ kind: 'reschedule', appointment });
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registrar sua resposta de presença.',
+      );
+    } finally {
+      setAttendanceBusyId(null);
+    }
+  };
+
+  const handleLeaveWaitlist = async (entry: WaitlistEntryRecord) => {
+    setLeavingWaitlistId(entry.id);
+    try {
+      await leaveClientWaitlist(entry.id);
+      setWaitlistEntries((prev) => prev.filter((item) => item.id !== entry.id));
+      toast.success('Você saiu da lista de espera para esta data.');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível sair da lista de espera.',
+      );
+    } finally {
+      setLeavingWaitlistId(null);
     }
   };
 
@@ -418,6 +510,8 @@ export function ClientAppointmentsView({
             row.id === res.previousAppointment.id ? res.previousAppointment : row,
           ),
         ]);
+
+        void triggerBotWorkerSilently();
 
         void triggerGmailPushBotEvent({
           botFlow: 'booking_rescheduled',
@@ -708,6 +802,55 @@ export function ClientAppointmentsView({
       {/* Lista de agendamentos com rolagem interna isolada */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal/40">
         <div className="mq-scroll-isolated min-h-0 flex-1 p-3 lg:p-4">
+          {waitlistEntries.length > 0 && (
+            <section
+              data-testid="client-waitlist-section"
+              className="mb-3 rounded-xl border border-mq-gold/45 bg-mq-charcoal p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold tracking-wider text-mq-gold uppercase">
+                  Lista de Espera Inteligente ({waitlistEntries.length})
+                </p>
+                <span className="text-[11px] text-mq-muted">
+                  Aviso automático por Gmail e Push
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {waitlistEntries.map((entry) => (
+                  <div
+                    key={entry.id}
+                    data-testid={`client-waitlist-entry-${entry.id}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-mq-white">
+                        {entry.serviceName}
+                      </p>
+                      <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                        {formatDateBR(entry.desiredDate)} ·{' '}
+                        {WAITLIST_PERIOD_LABELS[entry.desiredPeriod]}
+                        {entry.status === 'notified' ? ' · Vaga avisada' : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={leavingWaitlistId === entry.id}
+                      data-testid={`leave-waitlist-btn-${entry.id}`}
+                      onClick={() => {
+                        void handleLeaveWaitlist(entry);
+                      }}
+                      className="inline-flex h-8 shrink-0 items-center rounded-lg border border-red-400/40 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-red-300 transition-colors hover:bg-red-950/40 disabled:opacity-50"
+                    >
+                      {leavingWaitlistId === entry.id
+                        ? 'Saindo...'
+                        : 'Sair da lista'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {loading ? (
             <div className="flex h-full min-h-[160px] items-center justify-center">
               <p className="text-center text-sm text-mq-muted">
@@ -783,11 +926,33 @@ export function ClientAppointmentsView({
                         )}
                       </div>
 
-                      <span
-                        className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyle(item.status)}`}
-                      >
-                        {APPOINTMENT_STATUS_LABELS[item.status]}
-                      </span>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <span
+                          className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyle(item.status)}`}
+                        >
+                          {APPOINTMENT_STATUS_LABELS[item.status]}
+                        </span>
+                        {isActive &&
+                          item.attendanceStatus === 'confirmed_by_client' && (
+                            <span
+                              data-testid={`attendance-confirmed-badge-${item.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/45 px-2 py-0.5 text-[10px] font-semibold text-emerald-300"
+                            >
+                              <CheckCircle2 size={11} aria-hidden="true" />
+                              <span>Presença Confirmada</span>
+                            </span>
+                          )}
+                        {isActive &&
+                          item.attendanceStatus === 'reschedule_requested' && (
+                            <span
+                              data-testid={`attendance-reschedule-badge-${item.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-950/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                            >
+                              <AlertTriangle size={11} aria-hidden="true" />
+                              <span>Reagendamento Solicitado</span>
+                            </span>
+                          )}
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs">
@@ -851,21 +1016,53 @@ export function ClientAppointmentsView({
                       )}
 
                       <div className="flex flex-wrap items-center justify-end gap-2">
+                        {item.attendanceStatus !== 'confirmed_by_client' && (
+                          <button
+                            type="button"
+                            disabled={
+                              isBusy || attendanceBusyId === item.id
+                            }
+                            data-testid={`confirm-attendance-btn-${item.id}`}
+                            onClick={() => {
+                              void handleAttendanceAction(item, 'confirm');
+                            }}
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-900/55 disabled:opacity-45"
+                          >
+                            <CheckCircle2 size={14} aria-hidden="true" />
+                            <span>
+                              {attendanceBusyId === item.id
+                                ? 'Confirmando...'
+                                : 'Confirmar presença'}
+                            </span>
+                          </button>
+                        )}
+
                         {cancelCheck.allowed && (
                           <button
                             type="button"
-                            disabled={isBusy}
-                            data-testid={`reschedule-btn-${item.id}`}
-                            onClick={() =>
-                              openSlotPicker({
-                                kind: 'reschedule',
-                                appointment: item,
-                              })
+                            disabled={
+                              isBusy || attendanceBusyId === item.id
                             }
+                            data-testid={`reschedule-btn-${item.id}`}
+                            onClick={() => {
+                              if (
+                                item.attendanceStatus !== 'reschedule_requested'
+                              ) {
+                                void handleAttendanceAction(
+                                  item,
+                                  'request_reschedule',
+                                );
+                              } else {
+                                openSlotPicker({
+                                  kind: 'reschedule',
+                                  appointment: item,
+                                });
+                              }
+                            }}
                             className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
                           >
                             <CalendarClock size={14} aria-hidden="true" />
-                            <span>Reagendar</span>
+                            <span>Preciso reagendar</span>
                           </button>
                         )}
 

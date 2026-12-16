@@ -47,11 +47,21 @@ import {
   type BusinessSettingsData,
 } from '../../utils/scheduling';
 import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
+import {
+  joinClientWaitlist,
+  WAITLIST_PERIOD_LABELS,
+} from '../../services/studioRetentionService';
+import type {
+  BookingDeepLinkParams,
+  WaitlistPeriod,
+} from '../../utils/retentionAndClosing';
 import { toast } from '../../utils/toastBus';
 
 interface ClientBookingViewProps {
   readonly clientName?: string;
   readonly selectedBookingIntent: PendingBookingIntent | null;
+  readonly bookingDeepLink?: BookingDeepLinkParams | null;
+  readonly onConsumeBookingDeepLink?: () => void;
   readonly onClearBookingIntent: () => void;
   readonly onBookingConfirmed: () => void;
   readonly onOpenServices: () => void;
@@ -72,6 +82,8 @@ const PERIOD_OPTIONS: readonly {
 export function ClientBookingView({
   clientName = 'Cliente',
   selectedBookingIntent,
+  bookingDeepLink = null,
+  onConsumeBookingDeepLink,
   onClearBookingIntent,
   onBookingConfirmed,
   onOpenServices,
@@ -90,14 +102,23 @@ export function ClientBookingView({
     () => initialPublished.length === 0,
   );
   const [selectedServiceId, setSelectedServiceId] = useState<string>(
-    () => selectedBookingIntent?.serviceId ?? initialPublished[0]?.id ?? '',
+    () =>
+      bookingDeepLink?.serviceId ??
+      selectedBookingIntent?.serviceId ??
+      initialPublished[0]?.id ??
+      '',
   );
-  const [step, setStep] = useState<BookingStep>(1);
+  const [bookingOriginBanner, setBookingOriginBanner] = useState<
+    'manutencao' | 'lista_espera' | null
+  >(() => bookingDeepLink?.origin ?? null);
+  const [step, setStep] = useState<BookingStep>(() =>
+    bookingDeepLink?.serviceId && bookingDeepLink?.date ? 2 : 1,
+  );
   const [dateWeekIndex, setDateWeekIndex] = useState<0 | 1>(0);
 
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
   const [selectedDate, setSelectedDate] = useState<string>(
-    () => upcomingDates[0]?.iso ?? getLocalIsoDate(),
+    () => bookingDeepLink?.date ?? upcomingDates[0]?.iso ?? getLocalIsoDate(),
   );
   const [settings, setSettings] = useState<BusinessSettingsData>(
     DEFAULT_BUSINESS_SETTINGS,
@@ -108,6 +129,12 @@ export function ClientBookingView({
   const [selectedSlot, setSelectedSlot] = useState<AvailableTimeSlot | null>(null);
   const [notes, setNotes] = useState<string>('');
   const [acceptedRules, setAcceptedRules] = useState<boolean>(false);
+
+  const [waitlistPeriod, setWaitlistPeriod] = useState<WaitlistPeriod>('any');
+  const [joiningWaitlist, setJoiningWaitlist] = useState<boolean>(false);
+  const [joinedWaitlistDate, setJoinedWaitlistDate] = useState<string | null>(
+    null,
+  );
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -125,7 +152,22 @@ export function ClientBookingView({
         if (!active) return;
         const published = res.services.filter((svc) => svc.isPublished);
         setServices(published);
-        if (selectedBookingIntent?.serviceId) {
+        if (bookingDeepLink?.serviceId) {
+          const matched = published.find(
+            (s) => s.id === bookingDeepLink.serviceId,
+          );
+          if (matched) {
+            setSelectedServiceId(matched.id);
+          }
+          if (bookingDeepLink.date) {
+            setSelectedDate(bookingDeepLink.date);
+            setStep(2);
+          }
+          if (bookingDeepLink.origin) {
+            setBookingOriginBanner(bookingDeepLink.origin);
+          }
+          onConsumeBookingDeepLink?.();
+        } else if (selectedBookingIntent?.serviceId) {
           setSelectedServiceId(selectedBookingIntent.serviceId);
         } else if (published.length > 0) {
           setSelectedServiceId((prev) => prev || published[0].id);
@@ -143,7 +185,12 @@ export function ClientBookingView({
     return () => {
       active = false;
     };
-  }, [selectedBookingIntent?.serviceId, initialPublished.length]);
+  }, [
+    selectedBookingIntent?.serviceId,
+    bookingDeepLink,
+    onConsumeBookingDeepLink,
+    initialPublished.length,
+  ]);
 
   const activeService = useMemo(
     () => services.find((svc) => svc.id === selectedServiceId) ?? null,
@@ -322,6 +369,33 @@ export function ClientBookingView({
     setStep(1);
   };
 
+  const handleJoinWaitlist = async () => {
+    if (!activeService || joiningWaitlist) return;
+    setJoiningWaitlist(true);
+    setErrorMessage(null);
+    try {
+      await joinClientWaitlist({
+        serviceId: activeService.id,
+        serviceName: activeService.name,
+        desiredDate: selectedDate,
+        desiredPeriod: waitlistPeriod,
+      });
+      setJoinedWaitlistDate(selectedDate);
+      toast.success(
+        `Você entrou na Lista de Espera para ${formatDateBR(selectedDate)}! Avisaremos por Gmail e Push assim que abrir uma vaga.`,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível entrar na lista de espera agora.';
+      toast.error(msg);
+      setErrorMessage(msg);
+    } finally {
+      setJoiningWaitlist(false);
+    }
+  };
+
   const renderPeriodIcon = (period: ServicePeriod) => {
     if (period === 'morning') return <Sun size={14} aria-hidden="true" />;
     if (period === 'afternoon') return <Sunset size={14} aria-hidden="true" />;
@@ -485,6 +559,27 @@ export function ClientBookingView({
           })}
         </ol>
       </div>
+
+      {bookingOriginBanner === 'manutencao' && (
+        <div
+          data-testid="booking-maintenance-banner"
+          className="mb-3 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-gold/50 bg-mq-gold/10 px-3.5 py-2 text-xs text-mq-white"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Sparkles size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
+            <span className="truncate">
+              Lembrete de manutenção: seu procedimento foi pré-selecionado para retorno rápido.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBookingOriginBanner(null)}
+            className="shrink-0 text-[11px] font-semibold text-mq-gold hover:underline"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -749,6 +844,92 @@ export function ClientBookingView({
                 <p className="text-center text-xs text-mq-muted">
                   Consultando horários livres para {formatDateBR(selectedDate)}...
                 </p>
+              </div>
+            ) : slots.length === 0 ? (
+              <div
+                data-testid="booking-smart-waitlist-card"
+                className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-xl border border-mq-gold/45 bg-mq-black/80 px-4 py-5 text-center"
+              >
+                <div className="flex items-center gap-1.5 text-mq-gold">
+                  <BellRing size={16} aria-hidden="true" />
+                  <span className="text-[11px] font-bold tracking-wider uppercase">
+                    Dia lotado
+                  </span>
+                </div>
+                <h3 className="mt-1 font-display text-base font-semibold text-mq-white">
+                  Entre na Lista de Espera Inteligente
+                </h3>
+                <p className="mt-1 max-w-md text-[11px] leading-relaxed text-mq-muted">
+                  Todos os horários de {formatDateBR(selectedDate)} estão ocupados.
+                  Se houver algum cancelamento, avisaremos você automaticamente por
+                  Gmail e notificação Push.
+                </p>
+
+                {joinedWaitlistDate === selectedDate ? (
+                  <div
+                    data-testid="waitlist-joined-confirmation"
+                    className="mt-3 flex flex-col items-center gap-2 rounded-lg border border-emerald-500/45 bg-emerald-950/35 px-4 py-2.5 text-xs text-emerald-200"
+                  >
+                    <p className="flex items-center gap-1.5 font-semibold">
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>Você está na lista de espera para {formatDateBR(selectedDate)}</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenReservations}
+                      className="text-[11px] font-semibold text-mq-gold underline hover:opacity-85"
+                    >
+                      Acompanhar em Meus Agendamentos
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex w-full max-w-md flex-col items-center gap-2.5">
+                    <div
+                      role="radiogroup"
+                      aria-label="Turno desejado na lista de espera"
+                      className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-4"
+                    >
+                      {(
+                        ['any', 'morning', 'afternoon', 'night'] as const
+                      ).map((p) => {
+                        const active = waitlistPeriod === p;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setWaitlistPeriod(p)}
+                            className={`h-8 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              active
+                                ? 'border-mq-gold bg-mq-gold text-mq-black'
+                                : 'border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                            }`}
+                          >
+                            {WAITLIST_PERIOD_LABELS[p]}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={joiningWaitlist}
+                      data-testid="join-waitlist-btn"
+                      onClick={() => {
+                        void handleJoinWaitlist();
+                      }}
+                      className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+                    >
+                      <BellRing size={14} aria-hidden="true" />
+                      <span>
+                        {joiningWaitlist
+                          ? 'Registrando...'
+                          : 'Entrar na Lista de Espera'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : visibleSlots.length === 0 ? (
               <div className="flex h-full min-h-[120px] flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-6 text-center">

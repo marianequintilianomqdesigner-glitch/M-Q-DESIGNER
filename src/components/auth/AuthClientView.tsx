@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  BellRing,
   CheckCircle2,
   Clock,
   Eye,
@@ -22,10 +21,8 @@ import {
   checkIdentityAccess,
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
-import {
-  enableBrowserPushOneTap,
-  silentlySyncDevicePushSubscription,
-} from '../../services/pushService';
+import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { silentlySyncDevicePushSubscription } from '../../services/pushService';
 import {
   formatDuration,
   formatPriceBRL,
@@ -51,6 +48,7 @@ import {
 } from '../legal/LegalDocumentsModal';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
+import { PushPermissionGateCard } from './PushPermissionGateCard';
 import type { ActiveTermsVersion } from './TermsModal';
 
 type ClientAuthMode = 'login' | 'signup' | 'signup_done' | 'reset';
@@ -75,21 +73,6 @@ interface AuthClientViewProps {
 const POST_SIGNUP_GUIDANCE =
   'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.';
 
-function detectPushPromptAvailable(): {
-  readonly supported: boolean;
-  readonly permission: NotificationPermission | 'unsupported';
-} {
-  if (
-    typeof window === 'undefined' ||
-    typeof Notification === 'undefined' ||
-    !('serviceWorker' in navigator) ||
-    !('PushManager' in window)
-  ) {
-    return { supported: false, permission: 'unsupported' };
-  }
-  return { supported: true, permission: Notification.permission };
-}
-
 export function AuthClientView({
   initialMode = 'login',
   isMobile: _isMobile,
@@ -101,7 +84,8 @@ export function AuthClientView({
   onBack,
   onAuthenticated,
 }: AuthClientViewProps) {
-  const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: true });
+  const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: false });
+  const pushGate = useMandatoryPushGate();
 
   const [mode, setMode] = useState<ClientAuthMode>(initialMode);
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
@@ -112,10 +96,6 @@ export function AuthClientView({
   );
   const [identityRestriction, setIdentityRestriction] =
     useState<IdentityAccessCheckResult | null>(initialRestriction);
-
-  // Estado discreto da ativação em 1 toque de Push PWA (sem salto de layout)
-  const [pushState, setPushState] = useState(() => detectPushPromptAvailable());
-  const [enablingPush, setEnablingPush] = useState(false);
 
   // Campos de Login
   const [loginEmail, setLoginEmail] = useState<string>('');
@@ -174,28 +154,13 @@ export function AuthClientView({
     setLegalModalOpen(true);
   };
 
-  const handleEnablePushOneTap = async () => {
-    if (enablingPush) return;
-    setEnablingPush(true);
-    try {
-      const result = await enableBrowserPushOneTap();
-      setPushState({
-        supported: result.permission !== 'unsupported',
-        permission: result.permission,
-      });
-      if (result.ok) {
-        toast.success(result.message);
-      } else {
-        toast.info(result.message);
-      }
-    } finally {
-      setEnablingPush(false);
-    }
-  };
-
   const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFeedback(null);
+
+    if (!pushGate.guardAction()) {
+      return;
+    }
 
     const normalizedEmail = loginEmail.trim().toLowerCase();
     if (!isValidEmail(normalizedEmail)) {
@@ -307,6 +272,9 @@ export function AuthClientView({
 
   const handleNextSignupStep = () => {
     setFeedback(null);
+    if (!pushGate.guardAction()) {
+      return;
+    }
     if (validatePersonalStep()) {
       setMobileSignupStep(2);
     }
@@ -315,6 +283,10 @@ export function AuthClientView({
   const handleSignupSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFeedback(null);
+
+    if (!pushGate.guardAction()) {
+      return;
+    }
 
     if (mobileSignupStep === 1) {
       handleNextSignupStep();
@@ -473,9 +445,6 @@ export function AuthClientView({
     }
   };
 
-  const showOneTapPushButton =
-    pushState.supported && pushState.permission === 'default';
-
   return (
     <div
       data-testid="client-auth-screen"
@@ -557,38 +526,51 @@ export function AuthClientView({
 
           {/* Alternador Entrar / Criar Conta */}
           {(mode === 'login' || mode === 'signup') && (
-            <div
-              role="tablist"
-              aria-label="Alternar entre entrar e criar conta"
-              className="mt-3 grid grid-cols-2 rounded-lg border border-mq-border bg-mq-black p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'login'}
-                onClick={() => switchMode('login')}
-                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
-                  mode === 'login'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
+            <>
+              <div
+                role="tablist"
+                aria-label="Alternar entre entrar e criar conta"
+                className="mt-2.5 grid grid-cols-2 rounded-lg border border-mq-border bg-mq-black p-1"
               >
-                Entrar
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'signup'}
-                onClick={() => switchMode('signup')}
-                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
-                  mode === 'signup'
-                    ? 'bg-mq-gold text-mq-black'
-                    : 'text-mq-muted hover:text-mq-white'
-                }`}
-              >
-                Criar conta
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'login'}
+                  onClick={() => switchMode('login')}
+                  className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
+                    mode === 'login'
+                      ? 'bg-mq-gold text-mq-black'
+                      : 'text-mq-muted hover:text-mq-white'
+                  }`}
+                >
+                  Entrar
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'signup'}
+                  onClick={() => switchMode('signup')}
+                  className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap sm:min-h-[36px] ${
+                    mode === 'signup'
+                      ? 'bg-mq-gold text-mq-black'
+                      : 'text-mq-muted hover:text-mq-white'
+                  }`}
+                >
+                  Criar conta
+                </button>
+              </div>
+
+              <div className="mt-2.5">
+                <PushPermissionGateCard
+                  gate={pushGate}
+                  contextLabel={
+                    mode === 'login'
+                      ? 'obrigatório para liberar o acesso'
+                      : 'obrigatório para concluir o cadastro'
+                  }
+                />
+              </div>
+            </>
           )}
 
           {/* Aviso de restrição inteligente */}
@@ -642,30 +624,8 @@ export function AuthClientView({
               }}
               noValidate
               data-testid="client-login-form"
-              className="mt-3 space-y-2.5 sm:space-y-3"
+              className="mt-2.5 space-y-2 sm:space-y-2.5"
             >
-              {showOneTapPushButton && (
-                <button
-                  type="button"
-                  data-testid="login-enable-push-btn"
-                  disabled={enablingPush}
-                  onClick={() => {
-                    void handleEnablePushOneTap();
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-black px-3 py-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
-                >
-                  {enablingPush ? (
-                    <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <BellRing size={13} className="shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="truncate">
-                    {enablingPush
-                      ? 'Ativando notificações...'
-                      : 'Ativar Notificações Push neste dispositivo'}
-                  </span>
-                </button>
-              )}
 
               <div>
                 <label
@@ -1049,35 +1009,10 @@ export function AuthClientView({
                 </div>
               </div>
 
-              {pushState.supported && pushState.permission !== 'granted' && (
-                <button
-                  type="button"
-                  data-testid="signup-done-enable-push-btn"
-                  disabled={enablingPush}
-                  onClick={() => {
-                    void handleEnablePushOneTap();
-                  }}
-                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
-                >
-                  {enablingPush ? (
-                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <BellRing size={14} aria-hidden="true" />
-                  )}
-                  <span>
-                    {enablingPush
-                      ? 'Ativando notificações...'
-                      : 'Ativar Notificações Push neste dispositivo'}
-                  </span>
-                </button>
-              )}
-
-              {pushState.permission === 'granted' && (
-                <p className="inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-400">
-                  <BellRing size={12} aria-hidden="true" />
-                  <span>Push ativado neste dispositivo — pronto para receber seu código!</span>
-                </p>
-              )}
+              <PushPermissionGateCard
+                gate={pushGate}
+                contextLabel="obrigatório para receber seu código"
+              />
 
               <button
                 type="button"

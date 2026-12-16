@@ -60,6 +60,7 @@ export function ServiceFormModal({
   const [priceText, setPriceText] = useState<string>('');
   const [durationText, setDurationText] = useState<string>('60');
   const [bufferText, setBufferText] = useState<string>('15');
+  const [maintenanceDaysText, setMaintenanceDaysText] = useState<string>('');
   const [allowedPeriods, setAllowedPeriods] = useState<ServicePeriod[]>([
     'morning',
     'afternoon',
@@ -86,6 +87,11 @@ export function ServiceFormModal({
       setPriceText(String(editingService.price).replace('.', ','));
       setDurationText(String(editingService.durationMinutes));
       setBufferText(String(editingService.bufferMinutes));
+      setMaintenanceDaysText(
+        editingService.maintenanceIntervalDays
+          ? String(editingService.maintenanceIntervalDays)
+          : '',
+      );
       setAllowedPeriods([...editingService.allowedPeriods]);
       setIsPublished(editingService.isPublished);
       setIsFeatured(editingService.isFeatured);
@@ -97,6 +103,7 @@ export function ServiceFormModal({
       setPriceText('');
       setDurationText('60');
       setBufferText('15');
+      setMaintenanceDaysText('');
       setAllowedPeriods(['morning', 'afternoon', 'night']);
       setIsPublished(true);
       setIsFeatured(false);
@@ -151,6 +158,11 @@ export function ServiceFormModal({
     const parsedPrice = parseLocalizedNumber(priceText);
     const parsedDuration = Math.round(parseLocalizedNumber(durationText));
     const parsedBuffer = Math.round(parseLocalizedNumber(bufferText));
+    const trimmedMaintenance = maintenanceDaysText.trim();
+    const parsedMaintenance =
+      trimmedMaintenance.length > 0
+        ? Math.round(parseLocalizedNumber(trimmedMaintenance))
+        : null;
 
     const draft: ServiceDraftInput = {
       name: name.trim(),
@@ -162,6 +174,7 @@ export function ServiceFormModal({
       allowedPeriods,
       isPublished,
       isFeatured,
+      maintenanceIntervalDays: parsedMaintenance,
     };
 
     const check = validateServiceDraft(draft);
@@ -370,6 +383,30 @@ export function ServiceFormModal({
                       className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-svc-maintenance-days"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Intervalo de manutenção (dias)
+                  </label>
+                  <input
+                    id="admin-svc-maintenance-days"
+                    type="text"
+                    inputMode="numeric"
+                    value={maintenanceDaysText}
+                    onChange={(event) =>
+                      setMaintenanceDaysText(sanitizeIntegerInput(event.target.value))
+                    }
+                    placeholder="Ex.: 21 (opcional, de 5 a 90 dias)"
+                    data-testid="admin-svc-maintenance-days"
+                    className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-black px-3.5 font-mono text-sm text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-mq-muted">
+                    Deixe vazio para não disparar lembrete automático de retorno via Gmail e Push.
+                  </p>
                 </div>
 
                 <div>

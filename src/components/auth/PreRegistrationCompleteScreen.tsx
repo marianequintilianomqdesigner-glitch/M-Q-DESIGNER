@@ -3,21 +3,18 @@ import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
   ArrowLeft,
-  BellRing,
   CalendarClock,
   CheckCircle2,
   Eye,
   EyeOff,
   FileText,
   Instagram,
-  Loader2,
   Lock,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { getSupabaseClient } from '../../lib/supabase';
-import { enableBrowserPushOneTap } from '../../services/pushService';
-import { toast } from '../../utils/toastBus';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
@@ -40,6 +37,7 @@ import {
   type LegalDocumentTab,
 } from '../legal/LegalDocumentsModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
+import { PushPermissionGateCard } from './PushPermissionGateCard';
 import {
   FALLBACK_LGPD_TERMS,
   type ActiveTermsVersion,
@@ -113,17 +111,11 @@ export function PreRegistrationCompleteScreen({
   const [identityRestriction, setIdentityRestriction] =
     useState<IdentityAccessCheckResult | null>(null);
 
+  const pushGate = useMandatoryPushGate();
   const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<string>('');
-  const [enablingPush, setEnablingPush] = useState<boolean>(false);
-  const [pushGranted, setPushGranted] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-      return false;
-    }
-    return Notification.permission === 'granted';
-  });
   const [migrationStats, setMigrationStats] = useState<{
     readonly appointments: number;
     readonly payments: number;
@@ -249,6 +241,9 @@ export function PreRegistrationCompleteScreen({
 
   const handleAdvanceToStepTwo = () => {
     setErrorMsg(null);
+    if (!pushGate.guardAction()) {
+      return;
+    }
     const cleanName = fullName.trim();
     const cpfDigits = stripDigits(cpf);
     const phoneDigits = stripDigits(phone);
@@ -271,6 +266,9 @@ export function PreRegistrationCompleteScreen({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!pushGate.guardAction()) {
+      return;
+    }
     if (step === 1) {
       handleAdvanceToStepTwo();
       return;
@@ -532,41 +530,12 @@ export function PreRegistrationCompleteScreen({
                 </div>
               )}
 
-            {!pushGranted &&
-              typeof window !== 'undefined' &&
-              'PushManager' in window &&
-              typeof Notification !== 'undefined' && (
-                <button
-                  type="button"
-                  data-testid="pre-reg-enable-push-btn"
-                  disabled={enablingPush}
-                  onClick={() => {
-                    setEnablingPush(true);
-                    void enableBrowserPushOneTap()
-                      .then((res) => {
-                        if (res.ok) {
-                          setPushGranted(true);
-                          toast.success(res.message);
-                        } else {
-                          toast.info(res.message);
-                        }
-                      })
-                      .finally(() => setEnablingPush(false));
-                  }}
-                  className="mt-3.5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
-                >
-                  {enablingPush ? (
-                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <BellRing size={14} aria-hidden="true" />
-                  )}
-                  <span>
-                    {enablingPush
-                      ? 'Ativando notificações...'
-                      : 'Ativar Notificações Push neste dispositivo'}
-                  </span>
-                </button>
-              )}
+            <div className="mt-3 w-full text-left">
+              <PushPermissionGateCard
+                gate={pushGate}
+                contextLabel="obrigatório para receber seu código"
+              />
+            </div>
 
             <button
               type="button"
@@ -641,7 +610,12 @@ export function PreRegistrationCompleteScreen({
               noValidate
               className="flex flex-col overflow-hidden"
             >
-              <div className="space-y-2.5 px-4 py-3 sm:space-y-3 sm:px-5 sm:py-4">
+              <div className="space-y-2 px-4 py-2.5 sm:space-y-2.5 sm:px-5 sm:py-3.5">
+                <PushPermissionGateCard
+                  gate={pushGate}
+                  contextLabel="obrigatório para concluir o cadastro"
+                />
+
                 {identityRestriction && !identityRestriction.allowed && (
                   <IdentityRestrictionCard
                     restriction={identityRestriction}

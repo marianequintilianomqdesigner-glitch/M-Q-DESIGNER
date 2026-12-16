@@ -28,6 +28,7 @@ export const PREVIEW_SERVICES: readonly CatalogServiceItem[] = [
     allowedPeriods: ['morning', 'afternoon', 'night'],
     isPublished: true,
     isFeatured: true,
+    maintenanceIntervalDays: 21,
     media: [
       {
         id: 'med-man-1',
@@ -59,6 +60,7 @@ export const PREVIEW_SERVICES: readonly CatalogServiceItem[] = [
     allowedPeriods: ['morning', 'afternoon', 'night'],
     isPublished: true,
     isFeatured: false,
+    maintenanceIntervalDays: 15,
     media: [
       {
         id: 'med-man-3',

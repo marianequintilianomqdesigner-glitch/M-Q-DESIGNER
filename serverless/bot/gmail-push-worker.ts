@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   applyApiSecurityHeaders,
   isSameOriginMutation,
@@ -365,6 +366,37 @@ export async function processGmailPushBotBatch(
         detail: 'Nenhum destinatário com e-mail válido encontrado para o escopo.',
       });
     } else {
+      // Para confirmação de presença 24h, gera token seguro único e salva o hash SHA-256
+      let primaryActionUrl = rawRow.action_url;
+      let primaryCtaLabel: string | null = null;
+      let secondaryActionUrl: string | null = null;
+      let secondaryCtaLabel: string | null = null;
+
+      if (
+        rawRow.bot_flow === 'attendance_confirmation_24h' &&
+        typeof payloadObj.appointment_id === 'string' &&
+        UUID_PATTERN.test(payloadObj.appointment_id.trim())
+      ) {
+        const aptId = payloadObj.appointment_id.trim();
+        const rawToken = crypto.randomBytes(32).toString('base64url');
+        const tokenHash = crypto
+          .createHash('sha256')
+          .update(rawToken, 'utf8')
+          .digest('hex');
+
+        const { error: tokenSaveErr } = await supabaseAdmin
+          .from('appointments')
+          .update({ attendance_token_hash: tokenHash })
+          .eq('id', aptId);
+
+        if (!tokenSaveErr) {
+          primaryActionUrl = `/api/attendance/respond?id=${encodeURIComponent(aptId)}&action=confirm&token=${encodeURIComponent(rawToken)}`;
+          primaryCtaLabel = 'Confirmar presença';
+          secondaryActionUrl = `/api/attendance/respond?id=${encodeURIComponent(aptId)}&action=request_reschedule&token=${encodeURIComponent(rawToken)}`;
+          secondaryCtaLabel = 'Preciso reagendar';
+        }
+      }
+
       for (const target of emailTargets) {
         const html =
           rawRow.email_body_html?.trim() ||
@@ -373,7 +405,10 @@ export async function processGmailPushBotBatch(
             recipientName: target.name,
             subject: rawRow.subject,
             bodyText: rawRow.email_body_text,
-            actionUrl: rawRow.action_url,
+            actionUrl: primaryActionUrl,
+            ctaLabel: primaryCtaLabel,
+            secondaryActionUrl,
+            secondaryCtaLabel,
             baseUrl,
             highlightCode,
             signature: botConfig.email_signature,

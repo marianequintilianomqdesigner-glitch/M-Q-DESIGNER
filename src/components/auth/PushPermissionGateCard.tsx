@@ -1,0 +1,178 @@
+import {
+  BellOff,
+  BellRing,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Smartphone,
+} from 'lucide-react';
+import type { MandatoryPushGateState } from '../../hooks/useMandatoryPushGate';
+import { saveIosChannelPreference } from '../../utils/iosPwaDetection';
+import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
+
+interface PushPermissionGateCardProps {
+  readonly gate: MandatoryPushGateState;
+  readonly contextLabel?: string;
+}
+
+export function PushPermissionGateCard({
+  gate,
+  contextLabel = 'obrigatório para liberar o acesso',
+}: PushPermissionGateCardProps) {
+  const pulseClasses = gate.pulseHighlight
+    ? 'animate-pulse ring-2 ring-[#D4AF55]/75 border-[#D4AF55] bg-[#D4AF55]/10'
+    : '';
+
+  if (gate.status === 'ready') {
+    return (
+      <div
+        data-testid="push-gate-card"
+        data-push-status="ready"
+        className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/25 px-3 py-1.5 text-[11px] text-emerald-300"
+      >
+        <span className="flex min-w-0 items-center gap-1.5 font-medium">
+          <CheckCircle2 size={13} className="shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            Notificações Push ativas neste dispositivo
+          </span>
+        </span>
+        <span className="shrink-0 text-[10px] font-semibold tracking-wide text-emerald-400 uppercase">
+          Liberado
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div
+        data-testid="push-gate-card"
+        data-push-status={gate.status}
+        data-pulse-active={gate.pulseHighlight ? 'true' : 'false'}
+        className={`rounded-lg border border-[#D4AF55]/45 bg-[#1C1C1C] px-3 py-2 transition-all duration-200 ${pulseClasses}`}
+      >
+        {gate.status === 'ios_safari_required' ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-2">
+              <Smartphone
+                size={15}
+                className="mt-0.5 shrink-0 text-[#D4AF55]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-[11px] font-semibold text-[#F7F7F5]">
+                  iPhone: adicione à Tela de Início
+                </p>
+                <p className="text-[10px] leading-snug text-[#B8B8B2]">
+                  No Safari iOS, instale o app para ativar o Push obrigatório.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="push-gate-ios-guide-btn"
+              onClick={() => gate.setIosGuideOpen(true)}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-[#D4AF55] px-2.5 text-[11px] font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90 whitespace-nowrap"
+            >
+              <span>Ver guia</span>
+            </button>
+          </div>
+        ) : gate.status === 'denied' ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-2">
+              <BellOff
+                size={15}
+                className="mt-0.5 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-amber-200">
+                  Notificações bloqueadas no navegador
+                </p>
+                <p className="text-[10px] leading-snug text-[#B8B8B2]">
+                  Toque no cadeado ou ajustes do navegador, permita Notificações e clique em verificar.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="push-gate-recheck-btn"
+              onClick={() => {
+                void gate.refreshStatus();
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-[#D4AF55]/60 bg-[#2A2A2A] px-2.5 text-[11px] font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55]/15 whitespace-nowrap"
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>Verificar</span>
+            </button>
+          </div>
+        ) : gate.status === 'unsupported' ? (
+          <div className="flex items-start gap-2">
+            <BellOff
+              size={15}
+              className="mt-0.5 shrink-0 text-amber-400"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-amber-200">
+                Navegador sem suporte a Push PWA
+              </p>
+              <p className="text-[10px] leading-snug text-[#B8B8B2]">
+                Abra o sistema no Google Chrome, Edge ou Safari instalado como aplicativo para liberar o acesso.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-2">
+              <BellRing
+                size={15}
+                className="mt-0.5 shrink-0 text-[#D4AF55]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-[11px] font-semibold text-[#F7F7F5]">
+                  Ative as Notificações Push
+                </p>
+                <p className="truncate text-[10px] text-[#B8B8B2]">
+                  Passo {contextLabel}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="push-gate-activate-btn"
+              disabled={gate.isRequesting || gate.isChecking}
+              onClick={() => {
+                void gate.activatePush();
+              }}
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#D4AF55] px-2.5 text-[11px] font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+            >
+              {gate.isRequesting || gate.isChecking ? (
+                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <BellRing size={12} aria-hidden="true" />
+              )}
+              <span>
+                {gate.isRequesting
+                  ? 'Ativando...'
+                  : gate.isChecking
+                    ? 'Verificando...'
+                    : 'Ativar Notificações'}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <IosPwaChoiceModal
+        open={gate.iosGuideOpen}
+        initialStep="guide"
+        onClose={() => gate.setIosGuideOpen(false)}
+        onChooseChannel={async (channel) => {
+          await saveIosChannelPreference(channel);
+        }}
+      />
+    </>
+  );
+}

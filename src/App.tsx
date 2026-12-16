@@ -75,6 +75,12 @@ import {
   savePendingAccessCode,
 } from './utils/accessCodeOtp';
 import { syncPendingIosChannelPreference } from './utils/iosPwaDetection';
+import {
+  parseAttendanceConfirmQuery,
+  parseBookingDeepLink,
+  type BookingDeepLinkParams,
+} from './utils/retentionAndClosing';
+import { syncAdminRetentionAutomationsOnce } from './services/studioRetentionService';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -326,8 +332,30 @@ export default function App() {
     if (isMessagesPathname(window.location.pathname)) {
       return 'mensagens';
     }
+    const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (cleanPath === '/agendar') {
+      return 'agendar';
+    }
+    if (cleanPath === '/meus-agendamentos') {
+      return 'reservas';
+    }
     return resolveSlotForRole(window.location.hash, initialRole);
   });
+
+  const [bookingDeepLink, setBookingDeepLink] =
+    useState<BookingDeepLinkParams | null>(() => {
+      if (typeof window === 'undefined') return null;
+      const parsed = parseBookingDeepLink(window.location.search);
+      return parsed.serviceId || parsed.date || parsed.origin ? parsed : null;
+    });
+
+  const [focusConfirmAppointmentId, setFocusConfirmAppointmentId] = useState<
+    string | null
+  >(() =>
+    typeof window === 'undefined'
+      ? null
+      : parseAttendanceConfirmQuery(window.location.search),
+  );
 
   const [activeNotificationId, setActiveNotificationId] = useState<string | null>(
     () =>
@@ -382,6 +410,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isStaffSessionActive) return;
+    void syncAdminRetentionAutomationsOnce(null);
     const handleExpired = () => {
       if (initialPreviewUser) return;
       setUserSummary(null);
@@ -1144,6 +1173,12 @@ export default function App() {
         terms={terms}
         termsLoading={termsLoading}
         selectedBookingIntent={pendingBookingIntent}
+        bookingDeepLink={bookingDeepLink}
+        focusConfirmAppointmentId={focusConfirmAppointmentId}
+        onConsumeBookingDeepLink={() => setBookingDeepLink(null)}
+        onConsumeFocusConfirmAppointmentId={() =>
+          setFocusConfirmAppointmentId(null)
+        }
         onBookService={handleBookService}
         onNavigateSlot={handleSelectSlot}
         onOpenNotificationDetail={handleOpenNotificationDetail}

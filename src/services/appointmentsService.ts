@@ -47,6 +47,7 @@ import {
 import { syncLiveWhatsappConfig } from './whatsappService';
 import { dispatchPushNotification } from './pushService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
+import { getPreviewAttendanceOverride } from './studioRetentionService';
 
 const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
 const CACHE_ADMIN_SETTINGS = 'settings:admin';
@@ -188,6 +189,12 @@ interface RawAppointmentRow {
   readonly payment_status?: string | null;
   readonly payment_due_date?: string | null;
   readonly payment_pending_amount?: number | string | null;
+  readonly attendance_status?:
+    | 'pending'
+    | 'confirmed_by_client'
+    | 'reschedule_requested'
+    | null;
+  readonly attendance_confirmed_at?: string | null;
   readonly renewal_request?: RawRenewalRequestRow | null;
   readonly created_at?: string | null;
 }
@@ -343,6 +350,12 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     paymentStatus: row.payment_status ?? null,
     paymentDueDate: row.payment_due_date ?? null,
     paymentPendingAmount: Number(row.payment_pending_amount ?? 0) || 0,
+    attendanceStatus:
+      row.attendance_status === 'confirmed_by_client' ||
+      row.attendance_status === 'reschedule_requested'
+        ? row.attendance_status
+        : 'pending',
+    attendanceConfirmedAt: row.attendance_confirmed_at ?? null,
     renewalRequest: row.renewal_request
       ? mapRenewalRequest(row.renewal_request)
       : null,
@@ -620,7 +633,25 @@ let previewRenewalRequestsStore: AppointmentRenewalRequestRecord[] = [
     bookingCode: 'MQ-261208-SUSP001',
   },
 ];
-let previewBlocksStore: BlockedTimeRecord[] = [];
+let previewBlocksStore: BlockedTimeRecord[] = (() => {
+  const base = getLocalIsoDate();
+  const [y, m, d] = base.split('-').map(Number);
+  const fullDayDt = new Date(Date.UTC(y, m - 1, d + 4, 12, 0, 0));
+  const fullDayIso = `${fullDayDt.getUTCFullYear()}-${String(fullDayDt.getUTCMonth() + 1).padStart(2, '0')}-${String(fullDayDt.getUTCDate()).padStart(2, '0')}`;
+  return [
+    {
+      id: 'preview-blk-fullday',
+      blockType: 'full_day',
+      startDate: fullDayIso,
+      endDate: fullDayIso,
+      periodName: null,
+      startTime: null,
+      endTime: null,
+      reason: 'Agenda completa (lista de espera aberta)',
+      createdBy: 'preview-owner-id',
+    },
+  ];
+})();
 let previewNotificationsStore: NotificationEventRecord[] = [
   {
     id: 'preview-notif-1',
@@ -836,10 +867,18 @@ export async function fetchClientAppointments(
     return {
       appointments: previewAppointmentsStore
         .filter((item) => item.clientId === 'preview-client-1')
-        .map((item) => ({
-          ...item,
-          renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
-        })),
+        .map((item) => {
+          const override = getPreviewAttendanceOverride(item.id);
+          return {
+            ...item,
+            attendanceStatus:
+              override?.status ?? item.attendanceStatus ?? 'pending',
+            attendanceConfirmedAt:
+              override?.confirmedAt ?? item.attendanceConfirmedAt ?? null,
+            renewalRequest:
+              renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+          };
+        }),
       settings: { ...previewSettingsStore },
     };
   }

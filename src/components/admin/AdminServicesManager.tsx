@@ -489,6 +489,9 @@ export function AdminServicesManager({
                               <p className="mt-0.5 text-[11px] text-mq-muted">
                                 {service.categoryName} · {service.media.length}{' '}
                                 {service.media.length === 1 ? 'mídia' : 'mídias'}
+                                {service.maintenanceIntervalDays
+                                  ? ` · Manutenção: ${service.maintenanceIntervalDays}d`
+                                  : ''}
                               </p>
                             </div>
                           </div>
@@ -608,6 +611,9 @@ export function AdminServicesManager({
                       <div className="min-w-0">
                         <p className="truncate text-[11px] font-medium text-mq-gold">
                           {service.categoryName} · {formatDuration(service.durationMinutes)} (+{service.bufferMinutes}m)
+                          {service.maintenanceIntervalDays
+                            ? ` · Retorno ${service.maintenanceIntervalDays}d`
+                            : ''}
                         </p>
                         <h3 className="truncate text-sm font-semibold text-mq-white">
                           {service.name}

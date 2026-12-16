@@ -10,6 +10,7 @@ import {
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from '../../hooks/useAdminPendencies';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -30,9 +31,14 @@ import {
 } from '../../utils/archivesNotifications';
 import { isValidEmail, stripDigits } from '../../utils/validators';
 import { subscribeNotificationsRealtime } from '../../services/notificationsService';
-import { unlinkCurrentDevicePushSubscription } from '../../services/pushService';
+import {
+  silentlySyncDevicePushSubscription,
+  unlinkCurrentDevicePushSubscription,
+} from '../../services/pushService';
+import { syncAdminRetentionAutomationsOnce } from '../../services/studioRetentionService';
 import { toast } from '../../utils/toastBus';
 import { AdminPendenciesModal } from '../AdminPendenciesModal';
+import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
 import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
@@ -197,6 +203,7 @@ function formatCountdown(totalSeconds: number): string {
 
 export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   const deviceShell = useAdaptiveDeviceShell();
+  const pushGate = useMandatoryPushGate();
   const [subroute, setSubroute] =
     useState<AdminPortalSubroute>(initialSubroute);
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() =>
@@ -344,6 +351,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       setAdminIdentity({});
       return;
     }
+
+    void syncAdminRetentionAutomationsOnce(sessionToken);
 
     let cancelled = false;
     const loadProfileIdentity = async () => {
@@ -514,6 +523,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     event.preventDefault();
     setFeedback(null);
 
+    if (!pushGate.guardAction()) {
+      return;
+    }
+
     const normalizedEmail = email.trim().toLowerCase();
     if (!isValidEmail(normalizedEmail) || password.length < 6) {
       setFeedback({
@@ -552,6 +565,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           await sbClient.auth
             .signInWithPassword({ email: normalizedEmail, password })
             .catch(() => undefined);
+          await silentlySyncDevicePushSubscription().catch(() => false);
         }
         setSessionToken(data.sessionToken ?? null);
         setAdminUser(data.admin);
@@ -662,6 +676,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         await sbClient.auth
           .signInWithPassword({ email: normalizedAdminEmail, password })
           .catch(() => undefined);
+        await silentlySyncDevicePushSubscription().catch(() => false);
       }
 
       setSessionToken(data.sessionToken ?? null);
@@ -955,7 +970,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                 </div>
               )}
 
-              {/* ETAPA 1: E-MAIL E SENHA APENAS */}
+              {/* ETAPA 1: E-MAIL E SENHA + TRAVA PUSH PWA OBRIGATÓRIA */}
               {authStep === 'credentials' && (
                 <form
                   onSubmit={(event) => {
@@ -964,6 +979,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                   noValidate
                   className="space-y-2.5 sm:space-y-3"
                 >
+                  <PushPermissionGateCard
+                    gate={pushGate}
+                    contextLabel="obrigatório para o painel administrativo"
+                  />
                   <div>
                     <label
                       htmlFor="admin-email"

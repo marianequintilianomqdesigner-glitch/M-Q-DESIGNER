@@ -137,6 +137,8 @@ export interface BuildBotEmailInput {
   readonly bodyText: string;
   readonly actionUrl?: string | null;
   readonly ctaLabel?: string | null;
+  readonly secondaryActionUrl?: string | null;
+  readonly secondaryCtaLabel?: string | null;
   readonly baseUrl?: string;
   readonly highlightCode?: string | null;
   readonly signature?: string | null;
@@ -212,6 +214,12 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
     resolveBotAbsoluteActionUrl(input.actionUrl, safeBase),
   );
   const ctaLabel = escapeHtml(input.ctaLabel?.trim() || meta.ctaLabel);
+  const secondaryAction = input.secondaryActionUrl?.trim()
+    ? escapeHtml(resolveBotAbsoluteActionUrl(input.secondaryActionUrl, safeBase))
+    : null;
+  const secondaryCtaLabel = escapeHtml(
+    input.secondaryCtaLabel?.trim() || 'Preciso reagendar',
+  );
   const footerSignature = escapeHtml(
     input.signature?.trim() ||
       'Mariane Quintiliano — Nail Designer · Dados protegidos conforme a LGPD.',
@@ -249,7 +257,12 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 16px 0;">
                 <tr>
                   <td align="center">
-                    <a href="${resolvedAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#D4AF55;color:#1C1C1C;font-size:14px;font-weight:700;letter-spacing:0.3px;text-decoration:none;padding:13px 26px;border-radius:8px;border:1px solid #F2D27A;">${ctaLabel}</a>
+                    <a href="${resolvedAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#D4AF55;color:#1C1C1C;font-size:14px;font-weight:700;letter-spacing:0.3px;text-decoration:none;padding:13px 26px;border-radius:8px;border:1px solid #F2D27A;margin:4px;">${ctaLabel}</a>
+                    ${
+                      secondaryAction
+                        ? `<a href="${secondaryAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#1C1C1C;color:#F7F7F5;font-size:13px;font-weight:600;letter-spacing:0.2px;text-decoration:none;padding:13px 22px;border-radius:8px;border:1px solid #D4AF55;margin:4px;">${secondaryCtaLabel}</a>`
+                        : ''
+                    }
                   </td>
                 </tr>
               </table>

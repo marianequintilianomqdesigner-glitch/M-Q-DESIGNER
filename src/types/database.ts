@@ -486,6 +486,7 @@ export interface Database {
           allowed_periods: string[] | null;
           is_published: boolean | null;
           is_featured: boolean | null;
+          maintenance_interval_days: number | null;
           created_at: string | null;
           updated_at: string | null;
         },
@@ -500,6 +501,7 @@ export interface Database {
           allowed_periods?: string[] | null;
           is_published?: boolean | null;
           is_featured?: boolean | null;
+          maintenance_interval_days?: number | null;
           created_at?: string | null;
           updated_at?: string | null;
         }
@@ -547,6 +549,10 @@ export interface Database {
           replaced_by_appointment_id: string | null;
           payment_status?: AppointmentPaymentStatus | null;
           payment_due_date?: string | null;
+          attendance_status?: 'pending' | 'confirmed_by_client' | 'reschedule_requested' | null;
+          attendance_confirmed_at?: string | null;
+          attendance_token_hash?: string | null;
+          reminder_24h_sent_at?: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -574,6 +580,10 @@ export interface Database {
           replaced_by_appointment_id?: string | null;
           payment_status?: AppointmentPaymentStatus | null;
           payment_due_date?: string | null;
+          attendance_status?: 'pending' | 'confirmed_by_client' | 'reschedule_requested' | null;
+          attendance_confirmed_at?: string | null;
+          attendance_token_hash?: string | null;
+          reminder_24h_sent_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -1314,6 +1324,90 @@ export interface Database {
           created_at?: string;
         }
       >;
+      maintenance_reminders: TableSchema<
+        {
+          id: string;
+          appointment_id: string | null;
+          client_id: string;
+          service_id: string | null;
+          service_name: string;
+          completed_date: string;
+          interval_days: number;
+          due_date: string;
+          remind_on_date: string;
+          status: 'scheduled' | 'notified' | 'booked' | 'dismissed';
+          notified_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          appointment_id?: string | null;
+          client_id: string;
+          service_id?: string | null;
+          service_name: string;
+          completed_date: string;
+          interval_days: number;
+          due_date: string;
+          remind_on_date: string;
+          status?: 'scheduled' | 'notified' | 'booked' | 'dismissed';
+          notified_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      waitlist_entries: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          service_id: string | null;
+          desired_date: string;
+          desired_period: 'any' | 'morning' | 'afternoon' | 'night';
+          status: 'waiting' | 'notified' | 'booked' | 'expired' | 'cancelled';
+          notified_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          service_id?: string | null;
+          desired_date: string;
+          desired_period?: 'any' | 'morning' | 'afternoon' | 'night';
+          status?: 'waiting' | 'notified' | 'booked' | 'expired' | 'cancelled';
+          notified_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      client_technical_sheets: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          preferred_shape: string | null;
+          preferred_gel_brand: string | null;
+          preferred_gel_shade: string | null;
+          nail_plate_type: string | null;
+          allergies_sensitivities: string | null;
+          last_service_notes: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          preferred_shape?: string | null;
+          preferred_gel_brand?: string | null;
+          preferred_gel_shade?: string | null;
+          nail_plate_type?: string | null;
+          allergies_sensitivities?: string | null;
+          last_service_notes?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {
@@ -1918,6 +2012,56 @@ export interface Database {
           p_flow: string;
         };
         Returns: string | null;
+      };
+      sync_and_enqueue_maintenance_reminders: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      sync_and_enqueue_24h_reminders: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      client_respond_attendance_confirmation: {
+        Args: {
+          p_appointment_id: string;
+          p_action: string;
+        };
+        Returns: Json;
+      };
+      join_waitlist: {
+        Args: {
+          p_service_id: string | null;
+          p_desired_date: string;
+          p_desired_period?: string;
+        };
+        Returns: Json;
+      };
+      leave_waitlist: {
+        Args: {
+          p_waitlist_id: string;
+        };
+        Returns: boolean;
+      };
+      admin_upsert_client_technical_sheet: {
+        Args: {
+          p_client_id: string;
+          p_data: Json;
+        };
+        Returns: Json;
+      };
+      admin_get_agenda_grid: {
+        Args: {
+          p_start_date: string;
+          p_end_date: string;
+        };
+        Returns: Json;
+      };
+      admin_get_monthly_closing: {
+        Args: {
+          p_year: number;
+          p_month: number;
+        };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

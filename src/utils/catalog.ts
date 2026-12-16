@@ -29,6 +29,7 @@ export interface CatalogServiceItem {
   readonly allowedPeriods: readonly ServicePeriod[];
   readonly isPublished: boolean;
   readonly isFeatured: boolean;
+  readonly maintenanceIntervalDays?: number | null;
   readonly media: readonly ServiceMediaItem[];
 }
 
@@ -52,6 +53,7 @@ export interface ServiceDraftInput {
   readonly allowedPeriods: readonly ServicePeriod[];
   readonly isPublished: boolean;
   readonly isFeatured: boolean;
+  readonly maintenanceIntervalDays?: number | null;
 }
 
 export const ALL_SERVICE_PERIODS: readonly ServicePeriod[] = [
@@ -236,6 +238,19 @@ export function validateServiceDraft(input: ServiceDraftInput): {
       valid: false,
       error: 'Selecione ao menos um período autorizado (Manhã, Tarde ou Noite).',
     };
+  }
+  if (
+    input.maintenanceIntervalDays !== undefined &&
+    input.maintenanceIntervalDays !== null
+  ) {
+    const days = Number(input.maintenanceIntervalDays);
+    if (!Number.isInteger(days) || days < 5 || days > 90) {
+      return {
+        valid: false,
+        error:
+          'O intervalo de manutenção deve ficar entre 5 e 90 dias (ou ficar vazio para desativar).',
+      };
+    }
   }
   return { valid: true };
 }

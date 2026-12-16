@@ -80,6 +80,11 @@ export interface SafeAppointmentApiRow {
   readonly payment_status: string | null;
   readonly payment_due_date: string | null;
   readonly payment_pending_amount: number;
+  readonly attendance_status:
+    | 'pending'
+    | 'confirmed_by_client'
+    | 'reschedule_requested';
+  readonly attendance_confirmed_at: string | null;
   readonly created_at: string | null;
 }
 
@@ -128,6 +133,17 @@ export function normalizeAppointmentDbRow(raw: AnyRow): SafeAppointmentApiRow {
       0,
       readNumber(raw, ['payment_pending_amount', 'amount_pending'], 0),
     ),
+    attendance_status: (() => {
+      const rawAtt = readString(raw, ['attendance_status']);
+      if (
+        rawAtt === 'confirmed_by_client' ||
+        rawAtt === 'reschedule_requested'
+      ) {
+        return rawAtt;
+      }
+      return 'pending';
+    })(),
+    attendance_confirmed_at: readString(raw, ['attendance_confirmed_at']),
     created_at: readString(raw, ['created_at']),
   };
 }

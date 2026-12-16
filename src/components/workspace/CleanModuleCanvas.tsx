@@ -7,6 +7,7 @@ import type {
   CatalogServiceItem,
   PendingBookingIntent,
 } from '../../utils/catalog';
+import type { BookingDeepLinkParams } from '../../utils/retentionAndClosing';
 import { isStaffRole } from '../../utils/scheduling';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
@@ -164,6 +165,10 @@ interface CleanModuleCanvasProps {
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
   readonly selectedBookingIntent: PendingBookingIntent | null;
+  readonly bookingDeepLink?: BookingDeepLinkParams | null;
+  readonly focusConfirmAppointmentId?: string | null;
+  readonly onConsumeBookingDeepLink?: () => void;
+  readonly onConsumeFocusConfirmAppointmentId?: () => void;
   readonly onBookService: (service: CatalogServiceItem) => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onOpenNotificationDetail?: (notificationId: string) => void;
@@ -191,6 +196,10 @@ export function CleanModuleCanvas({
   terms,
   termsLoading,
   selectedBookingIntent,
+  bookingDeepLink = null,
+  focusConfirmAppointmentId = null,
+  onConsumeBookingDeepLink,
+  onConsumeFocusConfirmAppointmentId,
   onBookService,
   onNavigateSlot,
   onOpenNotificationDetail,
@@ -478,6 +487,8 @@ export function CleanModuleCanvas({
       <ClientBookingView
         clientName={user?.fullName}
         selectedBookingIntent={selectedBookingIntent}
+        bookingDeepLink={bookingDeepLink}
+        onConsumeBookingDeepLink={onConsumeBookingDeepLink}
         onClearBookingIntent={onClearBookingIntent}
         onBookingConfirmed={() =>
           setAppointmentsRefreshKey((prev) => prev + 1)
@@ -494,6 +505,8 @@ export function CleanModuleCanvas({
       <ClientAppointmentsView
         clientName={user?.fullName}
         refreshKey={appointmentsRefreshKey}
+        focusConfirmAppointmentId={focusConfirmAppointmentId}
+        onConsumeFocusConfirmAppointmentId={onConsumeFocusConfirmAppointmentId}
         onNewBooking={() => onNavigateSlot('agendar')}
       />
     );

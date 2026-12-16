@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ClipboardList,
   FileText,
   Loader2,
   Lock,
@@ -13,6 +15,7 @@ import {
   PinOff,
   ReceiptText,
   RefreshCw,
+  Save,
   Search,
   Send,
   ShieldAlert,
@@ -52,6 +55,13 @@ import {
   blockClientAccount,
   unblockClientAccount,
 } from '../../services/moderationService';
+import {
+  fetchClientTechnicalSheet,
+  TECHNICAL_SHAPE_PRESETS,
+  upsertClientTechnicalSheet,
+  type ClientTechnicalSheet,
+  type ClientTechnicalSheetDraft,
+} from '../../services/studioRetentionService';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
   buildTelHref,
@@ -90,7 +100,22 @@ interface AdminCrmViewProps {
   }) => void;
 }
 
-type DossierTab = 'dados' | 'historico' | 'anotacoes' | 'contato' | 'seguranca';
+type DossierTab =
+  | 'dados'
+  | 'ficha_tecnica'
+  | 'historico'
+  | 'anotacoes'
+  | 'contato'
+  | 'seguranca';
+
+const EMPTY_TECHNICAL_DRAFT: ClientTechnicalSheetDraft = {
+  preferredShape: '',
+  preferredGelBrand: '',
+  preferredGelShade: '',
+  nailPlateType: '',
+  allergiesSensitivities: '',
+  lastServiceNotes: '',
+};
 
 function formatManausReleaseDate(days: number): string {
   const safeDays = Math.max(1, Math.min(365, Math.floor(days || 1)));
@@ -162,6 +187,15 @@ export function AdminCrmView({
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Ficha Técnica CRM (restrita ao Admin)
+  const [technicalSheet, setTechnicalSheet] =
+    useState<ClientTechnicalSheet | null>(null);
+  const [technicalDraft, setTechnicalDraft] = useState<ClientTechnicalSheetDraft>(
+    EMPTY_TECHNICAL_DRAFT,
+  );
+  const [savingTechnicalSheet, setSavingTechnicalSheet] =
+    useState<boolean>(false);
 
   useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
   useAutoDismiss(detailError, () => setDetailError(null), 6000);
@@ -271,9 +305,25 @@ export function AdminCrmView({
     }
     setDetailError(null);
     setDetailLoading(true);
+    setTechnicalSheet(null);
+    setTechnicalDraft(EMPTY_TECHNICAL_DRAFT);
     try {
-      const data = await fetchAdminClientDetail(client.id, sessionToken);
+      const [data, sheet] = await Promise.all([
+        fetchAdminClientDetail(client.id, sessionToken),
+        fetchClientTechnicalSheet(client.id).catch(() => null),
+      ]);
       setDetail(data);
+      if (sheet) {
+        setTechnicalSheet(sheet);
+        setTechnicalDraft({
+          preferredShape: sheet.preferredShape,
+          preferredGelBrand: sheet.preferredGelBrand,
+          preferredGelShade: sheet.preferredGelShade,
+          nailPlateType: sheet.nailPlateType,
+          allergiesSensitivities: sheet.allergiesSensitivities,
+          lastServiceNotes: sheet.lastServiceNotes,
+        });
+      }
     } catch (err) {
       setDetailError(
         translateSupabaseError(
@@ -283,6 +333,38 @@ export function AdminCrmView({
       );
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleSaveTechnicalSheet = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedClient || savingTechnicalSheet) return;
+    setSavingTechnicalSheet(true);
+    setDetailError(null);
+    try {
+      const saved = await upsertClientTechnicalSheet(
+        selectedClient.id,
+        technicalDraft,
+      );
+      setTechnicalSheet(saved);
+      setTechnicalDraft({
+        preferredShape: saved.preferredShape,
+        preferredGelBrand: saved.preferredGelBrand,
+        preferredGelShade: saved.preferredGelShade,
+        nailPlateType: saved.nailPlateType,
+        allergiesSensitivities: saved.allergiesSensitivities,
+        lastServiceNotes: saved.lastServiceNotes,
+      });
+      toast.success('Ficha técnica salva com sucesso.');
+    } catch (err) {
+      const msg = translateSupabaseError(
+        err,
+        'Não foi possível salvar a ficha técnica da cliente.',
+      );
+      setDetailError(msg);
+      toast.error(msg);
+    } finally {
+      setSavingTechnicalSheet(false);
     }
   };
 
@@ -973,14 +1055,40 @@ export function AdminCrmView({
               </div>
             </header>
 
-            {/* 5 Abas fixas da Ficha */}
+            {/* Alerta permanente de alergia/sensibilidade quando registrado na Ficha Técnica */}
+            {(technicalDraft.allergiesSensitivities.trim() ||
+              technicalSheet?.allergiesSensitivities.trim()) && (
+              <div
+                data-testid="crm-drawer-allergy-alert"
+                role="alert"
+                className="flex shrink-0 items-start gap-2 border-b border-amber-400/50 bg-amber-950/50 px-4 py-2 text-xs text-amber-100"
+              >
+                <AlertTriangle
+                  size={15}
+                  className="mt-0.5 shrink-0 text-amber-300"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <span className="font-semibold text-amber-200">
+                    Alerta de Alergia / Sensibilidade:{' '}
+                  </span>
+                  <span>
+                    {technicalDraft.allergiesSensitivities.trim() ||
+                      technicalSheet?.allergiesSensitivities.trim()}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 6 Abas fixas da Ficha */}
             <nav
               aria-label="Abas da ficha da cliente"
-              className="grid shrink-0 grid-cols-5 gap-1 border-b border-mq-border bg-mq-black/70 p-1.5"
+              className="grid shrink-0 grid-cols-3 gap-1 border-b border-mq-border bg-mq-black/70 p-1.5 sm:grid-cols-6"
             >
               {(
                 [
                   { id: 'dados', label: 'Dados' },
+                  { id: 'ficha_tecnica', label: 'Ficha Técnica' },
                   { id: 'historico', label: 'Histórico' },
                   { id: 'anotacoes', label: 'Anotações' },
                   { id: 'contato', label: 'Contato' },
@@ -992,7 +1100,7 @@ export function AdminCrmView({
                   type="button"
                   data-testid={`crm-tab-${tab.id}`}
                   onClick={() => setDossierTab(tab.id)}
-                  className={`min-h-[38px] rounded-md px-1 text-[11px] font-semibold transition-colors sm:text-xs ${
+                  className={`min-h-[36px] rounded-md px-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:text-xs ${
                     dossierTab === tab.id
                       ? tab.id === 'seguranca'
                         ? 'bg-red-500/90 text-white'
@@ -1092,6 +1200,241 @@ export function AdminCrmView({
                     </div>
                   </div>
                 </div>
+              ) : dossierTab === 'ficha_tecnica' ? (
+                /* ABA 2: FICHA TÉCNICA PROFISSIONAL (RESTRITA À EQUIPE) */
+                <form
+                  data-testid="crm-technical-sheet-panel"
+                  onSubmit={(e) => {
+                    void handleSaveTechnicalSheet(e);
+                  }}
+                  className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 pr-0.5"
+                >
+                  <div className="flex items-start justify-between gap-2 rounded-xl border border-mq-gold/40 bg-mq-black px-3.5 py-2.5">
+                    <div className="flex items-start gap-2">
+                      <ClipboardList
+                        size={16}
+                        className="mt-0.5 shrink-0 text-mq-gold"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <h3 className="text-xs font-semibold text-mq-white">
+                          Ficha Técnica de Atendimento
+                        </h3>
+                        <p className="text-[11px] text-mq-muted">
+                          Registro exclusivo da equipe técnica. Alergias preenchidas exibem alerta automático na Agenda.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Formato preferido com atalhos rápidos + campo livre */}
+                  <div className="space-y-1.5 rounded-xl border border-mq-border bg-mq-black p-3">
+                    <label
+                      htmlFor="crm-tech-shape"
+                      className="block text-[11px] font-semibold text-mq-white"
+                    >
+                      Formato preferido
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {TECHNICAL_SHAPE_PRESETS.map((preset) => {
+                        const selected =
+                          technicalDraft.preferredShape.trim().toLowerCase() ===
+                          preset.toLowerCase();
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              setTechnicalDraft((prev) => ({
+                                ...prev,
+                                preferredShape: preset,
+                              }))
+                            }
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              selected
+                                ? 'border-mq-gold bg-mq-gold text-mq-black'
+                                : 'border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      id="crm-tech-shape"
+                      data-testid="crm-tech-shape-input"
+                      type="text"
+                      maxLength={80}
+                      value={technicalDraft.preferredShape}
+                      onChange={(e) =>
+                        setTechnicalDraft((prev) => ({
+                          ...prev,
+                          preferredShape: e.target.value,
+                        }))
+                      }
+                      placeholder="Ex.: Amendoada curta, Quadrada natural..."
+                      className="h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Marca de gel + Tonalidade preferida */}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="rounded-xl border border-mq-border bg-mq-black p-3">
+                      <label
+                        htmlFor="crm-tech-gel-brand"
+                        className="block text-[11px] font-semibold text-mq-white"
+                      >
+                        Marca de gel
+                      </label>
+                      <input
+                        id="crm-tech-gel-brand"
+                        data-testid="crm-tech-gel-brand-input"
+                        type="text"
+                        maxLength={120}
+                        value={technicalDraft.preferredGelBrand}
+                        onChange={(e) =>
+                          setTechnicalDraft((prev) => ({
+                            ...prev,
+                            preferredGelBrand: e.target.value,
+                          }))
+                        }
+                        placeholder="Ex.: Volia Classic Cover, Cuccio..."
+                        className="mt-1.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-mq-border bg-mq-black p-3">
+                      <label
+                        htmlFor="crm-tech-gel-shade"
+                        className="block text-[11px] font-semibold text-mq-white"
+                      >
+                        Tonalidade / Cor preferida
+                      </label>
+                      <input
+                        id="crm-tech-gel-shade"
+                        data-testid="crm-tech-gel-shade-input"
+                        type="text"
+                        maxLength={120}
+                        value={technicalDraft.preferredGelShade}
+                        onChange={(e) =>
+                          setTechnicalDraft((prev) => ({
+                            ...prev,
+                            preferredGelShade: e.target.value,
+                          }))
+                        }
+                        placeholder="Ex.: Nude Perolado, Natural Pink..."
+                        className="mt-1.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Tipo de lâmina ungueal */}
+                  <div className="rounded-xl border border-mq-border bg-mq-black p-3">
+                    <label
+                      htmlFor="crm-tech-nail-plate"
+                      className="block text-[11px] font-semibold text-mq-white"
+                    >
+                      Tipo de lâmina ungueal
+                    </label>
+                    <input
+                      id="crm-tech-nail-plate"
+                      data-testid="crm-tech-nail-plate-input"
+                      type="text"
+                      maxLength={160}
+                      value={technicalDraft.nailPlateType}
+                      onChange={(e) =>
+                        setTechnicalDraft((prev) => ({
+                          ...prev,
+                          nailPlateType: e.target.value,
+                        }))
+                      }
+                      placeholder="Ex.: Lâmina fina e flexível, oleosa, seca ou normal..."
+                      className="mt-1.5 h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Sensibilidades ou alergias */}
+                  <div className="rounded-xl border border-amber-400/45 bg-amber-950/20 p-3">
+                    <label
+                      htmlFor="crm-tech-allergies"
+                      className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-200"
+                    >
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <span>Sensibilidades ou alergias</span>
+                    </label>
+                    <textarea
+                      id="crm-tech-allergies"
+                      data-testid="crm-tech-allergies-input"
+                      rows={2}
+                      maxLength={500}
+                      value={technicalDraft.allergiesSensitivities}
+                      onChange={(e) =>
+                        setTechnicalDraft((prev) => ({
+                          ...prev,
+                          allergiesSensitivities: e.target.value,
+                        }))
+                      }
+                      placeholder="Informe alergias a primer ácido, acetona, componentes de gel ou sensibilidade a cabine..."
+                      className="mt-1.5 w-full resize-none rounded-lg border border-amber-400/40 bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-amber-300 focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Observações técnicas do último atendimento */}
+                  <div className="rounded-xl border border-mq-border bg-mq-black p-3">
+                    <label
+                      htmlFor="crm-tech-notes"
+                      className="block text-[11px] font-semibold text-mq-white"
+                    >
+                      Observações técnicas do último atendimento
+                    </label>
+                    <textarea
+                      id="crm-tech-notes"
+                      data-testid="crm-tech-notes-input"
+                      rows={3}
+                      maxLength={1000}
+                      value={technicalDraft.lastServiceNotes}
+                      onChange={(e) =>
+                        setTechnicalDraft((prev) => ({
+                          ...prev,
+                          lastServiceNotes: e.target.value,
+                        }))
+                      }
+                      placeholder="Curvatura, tempo de cabine, preparação da cutícula, aderência e recomendações para o retorno..."
+                      className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border/70 pt-2.5">
+                    <span className="text-[11px] text-mq-muted">
+                      {technicalSheet?.updatedAt
+                        ? `Última atualização: ${formatIsoManaus(technicalSheet.updatedAt)}`
+                        : 'Ficha técnica ainda não registrada.'}
+                    </span>
+
+                    <button
+                      type="submit"
+                      data-testid="crm-save-technical-sheet-btn"
+                      disabled={savingTechnicalSheet}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {savingTechnicalSheet ? (
+                        <Loader2
+                          size={14}
+                          className="animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Save size={14} aria-hidden="true" />
+                      )}
+                      <span>
+                        {savingTechnicalSheet
+                          ? 'Salvando ficha...'
+                          : 'Salvar Ficha Técnica'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
               ) : dossierTab === 'historico' ? (
                 /* ABA 2: HISTÓRICO CRONOLÓGICO DE AGENDAMENTOS E RECIBOS PAGOS */
                 <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">

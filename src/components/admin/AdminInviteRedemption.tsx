@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { getSupabaseClient } from '../../lib/supabase';
 import {
   AlertCircle,
   CheckCircle2,
@@ -15,6 +17,7 @@ import {
   isValidPhone,
   validatePasswordStrength,
 } from '../../utils/validators';
+import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { BrandLogo } from '../brand/BrandLogo';
 
 interface VerifiedInviteData {
@@ -48,6 +51,7 @@ export function AdminInviteRedemption({
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
+  const pushGate = useMandatoryPushGate();
   const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activated, setActivated] = useState<boolean>(false);
@@ -64,6 +68,24 @@ export function AdminInviteRedemption({
           'Nenhum token de convite foi localizado na URL. Solicite um link válido à proprietária.',
         );
         setVerifying(false);
+        return;
+      }
+
+      if (
+        import.meta.env.DEV &&
+        !getSupabaseClient() &&
+        token === 'preview-admin-invite'
+      ) {
+        if (active) {
+          setInvite({
+            fullName: 'Beatriz Oliveira',
+            email: 'beatriz.admin@mqdesigner.com',
+            maskedCpf: '***.456.789-**',
+            maskedPhone: '(69) 9****-4321',
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          });
+          setVerifying(false);
+        }
         return;
       }
 
@@ -113,6 +135,9 @@ export function AdminInviteRedemption({
 
   const handleAdvanceStep = () => {
     setErrorMessage(null);
+    if (!pushGate.guardAction()) {
+      return;
+    }
     if (!isValidCpf(cpf)) {
       setErrorMessage('Informe seu CPF completo e válido para confirmação.');
       return;
@@ -126,6 +151,9 @@ export function AdminInviteRedemption({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!pushGate.guardAction()) {
+      return;
+    }
     if (step === 1) {
       handleAdvanceStep();
       return;
@@ -255,8 +283,13 @@ export function AdminInviteRedemption({
                 void handleSubmit(event);
               }}
               noValidate
-              className="space-y-2.5 sm:space-y-3"
+              className="space-y-2 sm:space-y-2.5"
             >
+              <PushPermissionGateCard
+                gate={pushGate}
+                contextLabel="obrigatório para ativar a conta"
+              />
+
               <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span className="text-mq-gold">
                   {step === 1

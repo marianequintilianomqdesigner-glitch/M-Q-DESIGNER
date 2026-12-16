@@ -72,6 +72,7 @@ interface RawServiceRow {
   readonly allowed_periods: string[] | null;
   readonly is_published: boolean | null;
   readonly is_featured: boolean | null;
+  readonly maintenance_interval_days?: number | null;
 }
 
 interface RawMediaRow {
@@ -141,6 +142,11 @@ function hydrateCatalog(
       allowedPeriods: normalizeAllowedPeriods(svc.allowed_periods),
       isPublished: svc.is_published !== false,
       isFeatured: Boolean(svc.is_featured),
+      maintenanceIntervalDays:
+        typeof svc.maintenance_interval_days === 'number' &&
+        Number.isFinite(svc.maintenance_interval_days)
+          ? Math.round(svc.maintenance_interval_days)
+          : null,
       media: mediaByService.get(svc.id) ?? [],
     };
   });
@@ -179,7 +185,7 @@ export async function fetchPublicCatalog(
           client
             .from('services')
             .select(
-              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured',
+              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, maintenance_interval_days',
             )
             .eq('is_published', true)
             .order('is_featured', { ascending: false })
@@ -309,6 +315,7 @@ export async function createAdminService(
         allowedPeriods: [...draft.allowedPeriods],
         isPublished: draft.isPublished,
         isFeatured: draft.isFeatured,
+        maintenanceIntervalDays: draft.maintenanceIntervalDays ?? null,
         media: [],
       },
       ...previewAdminServicesStore,
@@ -324,6 +331,7 @@ export async function createAdminService(
       allowed_periods: [...draft.allowedPeriods],
       is_published: draft.isPublished,
       is_featured: draft.isFeatured,
+      maintenance_interval_days: draft.maintenanceIntervalDays ?? null,
     };
   }
 
@@ -399,6 +407,7 @@ export async function updateAdminService(
       allowed_periods: [...svc.allowedPeriods],
       is_published: svc.isPublished,
       is_featured: svc.isFeatured,
+      maintenance_interval_days: svc.maintenanceIntervalDays ?? null,
     };
   }
 

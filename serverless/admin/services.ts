@@ -956,7 +956,7 @@ async function handleAdminServices(
       supabaseAdmin
         .from('services')
         .select(
-          'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, created_at, updated_at',
+          'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, maintenance_interval_days, created_at, updated_at',
         )
         .order('is_featured', { ascending: false })
         .order('created_at', { ascending: false })
@@ -2906,9 +2906,11 @@ async function handleAdminServices(
         ],
         is_published: validated.fields.is_published ?? true,
         is_featured: validated.fields.is_featured ?? false,
+        maintenance_interval_days:
+          validated.fields.maintenance_interval_days ?? null,
       })
       .select(
-        'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, created_at, updated_at',
+        'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, maintenance_interval_days, created_at, updated_at',
       )
       .single();
 
@@ -3669,7 +3671,7 @@ async function handleAdminServices(
       .update(validated.fields)
       .eq('id', serviceId)
       .select(
-        'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, created_at, updated_at',
+        'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, maintenance_interval_days, created_at, updated_at',
       )
       .maybeSingle();
 

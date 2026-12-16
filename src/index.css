@@ -138,5 +138,33 @@
     height: auto;
     object-fit: contain;
   }
+
+  body.mq-printing-closing #root {
+    display: block !important;
+  }
+
+  body.mq-printing-closing * {
+    visibility: hidden;
+  }
+
+  body.mq-printing-closing .mq-print-closing-root,
+  body.mq-printing-closing .mq-print-closing-root * {
+    visibility: visible !important;
+    color: #111111 !important;
+    background: #ffffff !important;
+    border-color: #d4d4d4 !important;
+    box-shadow: none !important;
+  }
+
+  body.mq-printing-closing .mq-print-closing-root {
+    position: absolute;
+    inset: 0;
+    padding: 8mm;
+  }
+
+  body.mq-printing-closing .mq-print-only {
+    display: block !important;
+  }
 }
+
 
