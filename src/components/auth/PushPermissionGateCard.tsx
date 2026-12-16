@@ -24,20 +24,28 @@ export function PushPermissionGateCard({
     : '';
 
   if (gate.status === 'ready') {
+    if (!gate.showActivatedNotice) {
+      return null;
+    }
     return (
       <div
         data-testid="push-gate-card"
         data-push-status="ready"
-        className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/25 px-3 py-1.5 text-[11px] text-emerald-300"
+        data-fading={gate.activatedNoticeFading ? 'true' : 'false'}
+        className={`flex items-center justify-between gap-2 overflow-hidden rounded-lg border border-emerald-500/45 bg-emerald-950/30 text-[11px] text-emerald-300 transition-all duration-500 ease-out ${
+          gate.activatedNoticeFading
+            ? 'max-h-0 -translate-y-1 border-transparent px-3 py-0 opacity-0'
+            : 'max-h-14 translate-y-0 px-3 py-2 opacity-100'
+        }`}
       >
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
           <CheckCircle2 size={13} className="shrink-0" aria-hidden="true" />
           <span className="truncate">
-            Notificações Push ativas neste dispositivo
+            Notificações Push ativadas neste dispositivo
           </span>
         </span>
         <span className="shrink-0 text-[10px] font-semibold tracking-wide text-emerald-400 uppercase">
-          Liberado
+          Ativado
         </span>
       </div>
     );

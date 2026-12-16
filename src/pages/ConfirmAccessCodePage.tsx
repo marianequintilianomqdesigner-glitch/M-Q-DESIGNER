@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
-  BellRing,
   CheckCircle2,
   Clock,
   Loader2,
@@ -10,9 +9,10 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import { PushPermissionGateCard } from '../components/auth/PushPermissionGateCard';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { useMandatoryPushGate } from '../hooks/useMandatoryPushGate';
 import { getSupabaseClient } from '../lib/supabase';
-import { enableBrowserPushOneTap } from '../services/pushService';
 import {
   clearPendingAccessCode,
   extractOtpFromBroadcastPayload,
@@ -53,6 +53,7 @@ export function ConfirmAccessCodePage({
   onVerified,
   onSignOut,
 }: ConfirmAccessCodePageProps) {
+  const pushGate = useMandatoryPushGate();
   const [code, setCode] = useState<string>('');
   const [verifying, setVerifying] = useState<boolean>(false);
   const [resending, setResending] = useState<boolean>(false);
@@ -61,13 +62,6 @@ export function ConfirmAccessCodePage({
   const [delivery, setDelivery] = useState<AccessCodeDeliveryMeta | null>(
     initialDelivery,
   );
-  const [enablingPush, setEnablingPush] = useState<boolean>(false);
-  const [pushGranted, setPushGranted] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-      return false;
-    }
-    return Notification.permission === 'granted';
-  });
 
   const verifyingRef = useRef<boolean>(false);
   const verifiedRef = useRef<boolean>(false);
@@ -95,6 +89,9 @@ export function ConfirmAccessCodePage({
   const verifyCodeNow = useCallback(
     async (rawCode: string, source: 'auto' | 'manual') => {
       if (verifyingRef.current || verifiedRef.current) return;
+      if (!previewMode && !pushGate.guardAction()) {
+        return;
+      }
       const cleanCode = normalizeSixDigitOtp(rawCode);
       if (!cleanCode) {
         if (source === 'manual') {
@@ -110,7 +107,7 @@ export function ConfirmAccessCodePage({
 
       try {
         if (previewMode) {
-          await new Promise((resolve) => window.setTimeout(resolve, 260));
+          await new Promise((resolve) => window.setTimeout(resolve, 180));
           verifiedRef.current = true;
           clearPendingAccessCode();
           toast.success(
@@ -179,7 +176,7 @@ export function ConfirmAccessCodePage({
         setVerifying(false);
       }
     },
-    [onVerified, previewMode, userEmail],
+    [onVerified, previewMode, pushGate, userEmail],
   );
 
   // 1. Auto-detecção via URL (?code=123456&auto=1) ou sessionStorage capturado antes do login
@@ -345,29 +342,7 @@ export function ConfirmAccessCodePage({
     }
   };
 
-  const handleEnablePushHere = async () => {
-    if (enablingPush) return;
-    setEnablingPush(true);
-    try {
-      const res = await enableBrowserPushOneTap();
-      if (res.ok) {
-        setPushGranted(true);
-        toast.success(res.message);
-      } else {
-        toast.info(res.message);
-      }
-    } finally {
-      setEnablingPush(false);
-    }
-  };
-
   const firstName = userName.trim().split(/\s+/)[0] || 'Cliente';
-  const showEnablePush =
-    !pushGranted &&
-    typeof window !== 'undefined' &&
-    'PushManager' in window &&
-    typeof Notification !== 'undefined' &&
-    Notification.permission === 'default';
 
   return (
     <div
@@ -505,23 +480,13 @@ export function ConfirmAccessCodePage({
             </button>
           </form>
 
-          {showEnablePush && (
-            <button
-              type="button"
-              data-testid="confirm-access-enable-push-btn"
-              disabled={enablingPush}
-              onClick={() => {
-                void handleEnablePushHere();
-              }}
-              className="mt-2.5 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-60"
-            >
-              {enablingPush ? (
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <BellRing size={13} aria-hidden="true" />
-              )}
-              <span>Ativar Notificações Push neste dispositivo</span>
-            </button>
+          {!previewMode && (
+            <div className="mt-2.5">
+              <PushPermissionGateCard
+                gate={pushGate}
+                contextLabel="obrigatório antes de confirmar o código"
+              />
+            </div>
           )}
 
           <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border/70 pt-2.5 text-xs">

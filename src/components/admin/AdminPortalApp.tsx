@@ -565,7 +565,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           await sbClient.auth
             .signInWithPassword({ email: normalizedEmail, password })
             .catch(() => undefined);
-          await silentlySyncDevicePushSubscription().catch(() => false);
+          void silentlySyncDevicePushSubscription().catch(() => false);
         }
         setSessionToken(data.sessionToken ?? null);
         setAdminUser(data.admin);
@@ -676,7 +676,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         await sbClient.auth
           .signInWithPassword({ email: normalizedAdminEmail, password })
           .catch(() => undefined);
-        await silentlySyncDevicePushSubscription().catch(() => false);
+        void silentlySyncDevicePushSubscription().catch(() => false);
       }
 
       setSessionToken(data.sessionToken ?? null);

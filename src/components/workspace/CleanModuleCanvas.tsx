@@ -13,6 +13,8 @@ import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
+import { AdminDashboardView } from '../admin/AdminDashboardView';
+import { ClientDashboardView } from '../client/ClientDashboardView';
 
 const NotificationDetailPage = lazy(() =>
   import('../../pages/NotificationDetailPage').then((m) => ({
@@ -36,11 +38,6 @@ const AdminCashFlowView = lazy(() =>
 );
 const AdminCrmView = lazy(() =>
   import('../admin/AdminCrmView').then((m) => ({ default: m.AdminCrmView })),
-);
-const AdminDashboardView = lazy(() =>
-  import('../admin/AdminDashboardView').then((m) => ({
-    default: m.AdminDashboardView,
-  })),
 );
 const AdminInventoryView = lazy(() =>
   import('../admin/AdminInventoryView').then((m) => ({
@@ -90,11 +87,6 @@ const ClientAppointmentsView = lazy(() =>
 const ClientBookingView = lazy(() =>
   import('../client/ClientBookingView').then((m) => ({
     default: m.ClientBookingView,
-  })),
-);
-const ClientDashboardView = lazy(() =>
-  import('../client/ClientDashboardView').then((m) => ({
-    default: m.ClientDashboardView,
   })),
 );
 const AdminSettingsHub = lazy(() =>

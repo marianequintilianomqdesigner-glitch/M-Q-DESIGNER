@@ -45,6 +45,7 @@ export interface AuthenticatedUserSummary {
   readonly email: string;
   readonly cpf: string;
   readonly phone: string;
+  readonly accessCodeVerified?: boolean;
 }
 
 /** Alias mantido para compatibilidade com importações existentes. */
@@ -262,7 +263,9 @@ export function MobileShell({
             <nav
               data-testid="mobile-drawer-nav"
               aria-label="Menu principal"
-              className="flex min-h-0 flex-1 flex-col justify-evenly overflow-hidden px-3 py-1"
+              className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+                slots.length > 8 ? 'gap-1.5 p-2.5' : 'gap-2 p-3'
+              }`}
             >
               {slots.map((slot) => {
                 const Icon = NAV_ICON_MAP[slot.icon];
@@ -276,6 +279,7 @@ export function MobileShell({
                       ? unreadClientMessages
                       : 0;
                 const showUnreadBadge = badgeCount > 0;
+                const isDenseMenu = slots.length > 8;
                 return (
                   <button
                     key={slot.id}
@@ -283,16 +287,23 @@ export function MobileShell({
                     data-testid={`mobile-drawer-nav-${slot.id}`}
                     onClick={() => handleSelectFromDrawer(slot.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-[13px] font-medium leading-tight transition-colors duration-150 whitespace-nowrap ${
+                    className={`relative flex min-h-0 w-full flex-1 items-center justify-center rounded-xl border px-3 text-center font-medium leading-tight transition-all duration-150 whitespace-nowrap ${
+                      isDenseMenu ? 'text-[12.5px]' : 'text-[13.5px]'
+                    } ${
                       isActive
-                        ? 'border-mq-gold/50 bg-mq-black text-mq-gold'
-                        : 'border-transparent text-mq-muted hover:bg-mq-black/50 hover:text-mq-white'
+                        ? 'border-mq-gold/75 bg-mq-black text-mq-gold shadow-[inset_0_0_0_1px_rgba(212,175,85,0.2)]'
+                        : 'border-mq-border/75 bg-mq-black/45 text-mq-white/80 hover:border-mq-gold/45 hover:bg-mq-black/80 hover:text-mq-white'
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex min-w-0 items-center justify-center gap-2 ${
+                        showUnreadBadge ? 'px-5' : ''
+                      }`}
+                    >
                       <Icon
-                        size={15}
-                        strokeWidth={isActive ? 2.1 : 1.75}
+                        size={isDenseMenu ? 15 : 17}
+                        strokeWidth={isActive ? 2.15 : 1.75}
+                        className="shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">{slot.label}</span>
@@ -304,7 +315,7 @@ export function MobileShell({
                             ? 'mobile-drawer-messages-badge'
                             : 'mobile-drawer-notifications-badge'
                         }
-                        className="inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
+                        className="absolute top-1/2 right-2.5 inline-flex h-4 min-w-[18px] -translate-y-1/2 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[10px] font-bold text-mq-black tabular-nums"
                       >
                         {badgeCount > 99 ? '99+' : badgeCount}
                       </span>

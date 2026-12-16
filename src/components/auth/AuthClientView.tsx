@@ -184,6 +184,7 @@ export function AuthClientView({
 
     setSubmitting(true);
     setIdentityRestriction(null);
+    let loginSucceeded = false;
     try {
       const accessCheck = await checkIdentityAccess({
         mode: 'login',
@@ -229,17 +230,29 @@ export function AuthClientView({
         return;
       }
 
-      // Vincula silenciosamente a inscrição Push deste dispositivo se já houver permissão concedida
+      // Vincula a inscrição Push deste dispositivo em segundo plano sem atrasar a entrada
       if (
         typeof Notification !== 'undefined' &&
         Notification.permission === 'granted'
       ) {
-        await silentlySyncDevicePushSubscription().catch(() => false);
+        void silentlySyncDevicePushSubscription().catch(() => false);
       }
 
+      loginSucceeded = true;
       onAuthenticated();
+      // Mantém o estado inline "Entrando..." até o App concluir a hidratação atômica do perfil
+      window.setTimeout(() => {
+        setSubmitting(false);
+      }, 4500);
+    } catch {
+      setFeedback({
+        type: 'error',
+        message: 'Falha de conexão ao autenticar. Tente novamente.',
+      });
     } finally {
-      setSubmitting(false);
+      if (!loginSucceeded) {
+        setSubmitting(false);
+      }
     }
   };
 

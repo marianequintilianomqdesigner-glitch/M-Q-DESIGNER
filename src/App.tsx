@@ -3,11 +3,12 @@ import {
   lazy,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Clock, FileText, LogIn, ShieldCheck } from 'lucide-react';
+import { Clock, FileText, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
@@ -317,6 +318,7 @@ export default function App() {
   );
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
+  const lastHydratedSessionKeyRef = useRef<string | null>(null);
 
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
     const initialRole = initialPreviewUser?.role ?? 'client';
@@ -581,9 +583,16 @@ export default function App() {
       if (!active) return;
       try {
         if (!currentSession?.user) {
+          lastHydratedSessionKeyRef.current = null;
           setUserSummary(null);
           return;
         }
+
+        const sessionKey = `${currentSession.user.id}:${currentSession.access_token.slice(-16)}`;
+        if (lastHydratedSessionKeyRef.current === sessionKey) {
+          return;
+        }
+        lastHydratedSessionKeyRef.current = sessionKey;
 
         const meta = currentSession.user.user_metadata ?? {};
         const appMeta = currentSession.user.app_metadata ?? {};
@@ -602,12 +611,13 @@ export default function App() {
           email: currentSession.user.email ?? '',
           cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
           phone: typeof meta.phone === 'string' ? meta.phone : '',
+          accessCodeVerified: fallbackRole !== 'client' ? true : undefined,
         };
 
         const { data: profile } = await client
           .from('profiles')
           .select(
-            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel',
+            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified',
           )
           .eq('id', currentSession.user.id)
           .maybeSingle();
@@ -615,6 +625,7 @@ export default function App() {
         if (!active) return;
 
         if (profile && profile.is_active === false) {
+          lastHydratedSessionKeyRef.current = null;
           await client.auth.signOut();
           if (!active) return;
           setUserSummary(null);
@@ -644,6 +655,7 @@ export default function App() {
             accountStatus === 'blocked_indefinite' ||
             isStillTempBlocked
           ) {
+            lastHydratedSessionKeyRef.current = null;
             await client.auth.signOut();
             if (!active) return;
             setUserSummary(null);
@@ -663,10 +675,18 @@ export default function App() {
           }
         }
 
+        const resolvedRole = profile ? parseUserRole(profile.role) : fallback.role;
+        const dbAccessVerified = profile
+          ? (profile as { access_code_verified?: boolean | null })
+              .access_code_verified === true
+          : resolvedRole !== 'client'
+            ? true
+            : undefined;
+
         const hydrated: AuthenticatedUserSummary = profile
           ? {
               id: profile.id,
-              role: parseUserRole(profile.role),
+              role: resolvedRole,
               fullName:
                 typeof profile.full_name === 'string' &&
                 profile.full_name.trim()
@@ -681,6 +701,8 @@ export default function App() {
                 typeof profile.phone === 'string'
                   ? profile.phone
                   : fallback.phone,
+              accessCodeVerified:
+                resolvedRole !== 'client' ? true : dbAccessVerified,
             }
           : fallback;
 
@@ -933,17 +955,23 @@ export default function App() {
     );
   }
 
+  const brandedTransitionView = (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-mq-white">
+      <BrandLogo size="md" />
+      <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
+        <Loader2 size={14} className="animate-spin text-mq-gold" aria-hidden="true" />
+        <span>Carregando...</span>
+      </div>
+    </div>
+  );
+
   if (portalStatus.state === 'checking') {
-    return <div className="h-full w-full overflow-hidden bg-mq-black" />;
+    return brandedTransitionView;
   }
 
   if (portalStatus.state === 'admin') {
     return (
-      <Suspense
-        fallback={
-          <div className="h-full w-full overflow-hidden bg-mq-black" />
-        }
-      >
+      <Suspense fallback={brandedTransitionView}>
         <AdminPortalApp initialSubroute={portalStatus.subroute} />
       </Suspense>
     );
@@ -1072,7 +1100,7 @@ export default function App() {
   let content: ReactNode;
 
   if (authLoading) {
-    content = <div className="h-full w-full overflow-hidden bg-mq-black" />;
+    content = brandedTransitionView;
   } else if (!userSummary) {
     // MODO CONVIDADO (DESLOGADO)
     if (guestAuthView) {
@@ -1088,7 +1116,6 @@ export default function App() {
           onBack={handleBackToShowcase}
           onAuthenticated={() => {
             setSessionRestriction(null);
-            setGuestAuthView(null);
           }}
         />
       );
@@ -1225,6 +1252,12 @@ export default function App() {
         userRole={userSummary.role}
         userName={userSummary.fullName}
         userEmail={userSummary.email}
+        initialAccessCodeVerified={userSummary.accessCodeVerified}
+        onAccessCodeVerified={() =>
+          setUserSummary((prev) =>
+            prev ? { ...prev, accessCodeVerified: true } : prev,
+          )
+        }
         onPhoneUpdated={(newPhone) =>
           setUserSummary((prev) =>
             prev ? { ...prev, phone: newPhone } : prev,
