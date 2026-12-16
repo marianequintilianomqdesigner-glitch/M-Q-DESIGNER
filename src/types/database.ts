@@ -1360,57 +1360,45 @@ export interface Database {
       maintenance_reminders: TableSchema<
         {
           id: string;
-          appointment_id: string | null;
+          appointment_id: string;
           client_id: string;
-          service_id: string | null;
-          service_name: string;
-          completed_date: string;
-          interval_days: number;
+          service_id: string;
           due_date: string;
-          remind_on_date: string;
-          status: 'scheduled' | 'notified' | 'booked' | 'dismissed';
-          notified_at: string | null;
+          status: MaintenanceReminderStatus;
+          sent_at: string | null;
           created_at: string;
-          updated_at: string;
         },
         {
           id?: string;
-          appointment_id?: string | null;
+          appointment_id: string;
           client_id: string;
-          service_id?: string | null;
-          service_name: string;
-          completed_date: string;
-          interval_days: number;
+          service_id: string;
           due_date: string;
-          remind_on_date: string;
-          status?: 'scheduled' | 'notified' | 'booked' | 'dismissed';
-          notified_at?: string | null;
+          status?: MaintenanceReminderStatus;
+          sent_at?: string | null;
           created_at?: string;
-          updated_at?: string;
         }
       >;
       waitlist_entries: TableSchema<
         {
           id: string;
           client_id: string;
-          service_id: string | null;
+          service_id: string;
           desired_date: string;
-          desired_period: 'any' | 'morning' | 'afternoon' | 'night';
-          status: 'waiting' | 'notified' | 'booked' | 'expired' | 'cancelled';
+          desired_period: WaitlistPeriod;
+          status: WaitlistStatus;
           notified_at: string | null;
           created_at: string;
-          updated_at: string;
         },
         {
           id?: string;
           client_id: string;
-          service_id?: string | null;
+          service_id: string;
           desired_date: string;
-          desired_period?: 'any' | 'morning' | 'afternoon' | 'night';
-          status?: 'waiting' | 'notified' | 'booked' | 'expired' | 'cancelled';
+          desired_period?: WaitlistPeriod;
+          status?: WaitlistStatus;
           notified_at?: string | null;
           created_at?: string;
-          updated_at?: string;
         }
       >;
       client_technical_sheets: TableSchema<
@@ -1424,7 +1412,6 @@ export interface Database {
           allergies_sensitivities: string | null;
           last_service_notes: string | null;
           updated_by: string | null;
-          created_at: string;
           updated_at: string;
         },
         {
@@ -1437,7 +1424,6 @@ export interface Database {
           allergies_sensitivities?: string | null;
           last_service_notes?: string | null;
           updated_by?: string | null;
-          created_at?: string;
           updated_at?: string;
         }
       >;
