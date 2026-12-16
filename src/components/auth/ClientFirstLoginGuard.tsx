@@ -87,23 +87,21 @@ export function ClientFirstLoginGuard({
     }
 
     let cancelled = false;
+    const checkingSafetyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setGateState((prev) => (prev === 'checking' ? 'verified' : prev));
+      }
+    }, 4500);
 
     const runVerificationCheck = async () => {
       try {
-        // 1. Vincula silenciosamente a inscrição Push do dispositivo ANTES de disparar o código de 1º login
-        if (
-          typeof Notification !== 'undefined' &&
-          Notification.permission === 'granted'
-        ) {
-          await silentlySyncDevicePushSubscription().catch(() => false);
-        }
-
-        // 2. Consulta ultra-rápida via RPC oficial do banco
+        // 1. Consulta ultra-rápida via RPC oficial do banco (sem bloquear esperando Service Worker)
         const { data, error } = await activeClient.rpc(
           'get_my_access_verification_status',
         );
 
         if (cancelled) return;
+        window.clearTimeout(checkingSafetyTimer);
 
         // Se a RPC ainda não estiver disponível em algum ambiente legado, não trava o app
         if (error || !data || typeof data !== 'object') {
@@ -122,7 +120,22 @@ export function ClientFirstLoginGuard({
           status.access_code_verified === true
         ) {
           setGateState('verified');
+          // Sincroniza Push silenciosamente em segundo plano sem atrasar a abertura do app
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            void silentlySyncDevicePushSubscription().catch(() => false);
+          }
           return;
+        }
+
+        // Vincula silenciosamente a inscrição Push do dispositivo ANTES de disparar o código de 1º login
+        if (
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          await silentlySyncDevicePushSubscription().catch(() => false);
         }
 
         // 3. Primeiro login ainda pendente -> abre /confirmar-acesso
@@ -227,6 +240,7 @@ export function ClientFirstLoginGuard({
     void runVerificationCheck();
     return () => {
       cancelled = true;
+      window.clearTimeout(checkingSafetyTimer);
     };
   }, [isStaff, userId, userEmail]);
 

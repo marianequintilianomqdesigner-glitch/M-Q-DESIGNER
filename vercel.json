@@ -1,11 +1,17 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api(?:/|$)).*)",
+      "source": "/((?!api(?:/|$)|assets(?:/|$)|.*\\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff|woff2|json|webmanifest|map)$).*)",
       "destination": "/index.html"
     }
   ],
   "headers": [
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
     {
       "source": "/(index\\.html|manifest\\.webmanifest|version\\.json|sw\\.js|sw-push\\.js|registerSW\\.js)",
       "headers": [

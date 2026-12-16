@@ -86,8 +86,20 @@ export function BrandEntrySplash({
 
     rafId = window.requestAnimationFrame(tick);
 
+    // Garantia absoluta contra congelamento caso o Android suspenda requestAnimationFrame em segundo plano
+    const hardFallbackTimer = window.setTimeout(() => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      setProgress(100);
+      setExiting(true);
+      finishTimer = window.setTimeout(() => {
+        onCompleteRef.current();
+      }, exitFadeMs);
+    }, 5500);
+
     return () => {
       window.cancelAnimationFrame(rafId);
+      window.clearTimeout(hardFallbackTimer);
       if (holdTimer) {
         window.clearTimeout(holdTimer);
       }

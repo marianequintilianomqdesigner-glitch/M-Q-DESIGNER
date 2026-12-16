@@ -414,6 +414,15 @@ export default function App() {
     }
 
     let active = true;
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = window.setTimeout(() => {
+      controller?.abort();
+      if (active) {
+        setPortalStatus({ state: 'public' });
+      }
+    }, 4000);
+
     const checkPortalRoute = async () => {
       try {
         const pathname = window.location.pathname;
@@ -422,6 +431,7 @@ export default function App() {
           {
             method: 'GET',
             headers: { Accept: 'application/json' },
+            signal: controller?.signal,
           },
         );
         if (!active) return;
@@ -438,12 +448,16 @@ export default function App() {
         if (active) {
           setPortalStatus({ state: 'public' });
         }
+      } finally {
+        window.clearTimeout(timeoutId);
       }
     };
 
     void checkPortalRoute();
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
+      controller?.abort();
     };
   }, []);
 
@@ -452,15 +466,22 @@ export default function App() {
   useEffect(() => {
     if (authCallback || supabaseBootReady) return;
     let active = true;
+    const bootGuard = window.setTimeout(() => {
+      if (active) {
+        setSupabaseBootReady(true);
+      }
+    }, 4500);
     void bootstrapSupabaseClient()
       .catch(() => null)
       .finally(() => {
+        window.clearTimeout(bootGuard);
         if (active) {
           setSupabaseBootReady(true);
         }
       });
     return () => {
       active = false;
+      window.clearTimeout(bootGuard);
     };
   }, [authCallback, supabaseBootReady]);
 

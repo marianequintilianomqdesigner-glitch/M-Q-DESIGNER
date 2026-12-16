@@ -56,6 +56,23 @@ if (typeof window !== 'undefined') {
 
 const container = document.getElementById('root');
 if (container) {
+  const win = window as Window & { __MQ_APP_MOUNTED__?: boolean };
+  win.__MQ_APP_MOUNTED__ = true;
+  try {
+    window.sessionStorage.removeItem('mq_boot_recover_v1');
+    const currentUrl = new URL(window.location.href);
+    if (currentUrl.searchParams.has('__mq_boot')) {
+      currentUrl.searchParams.delete('__mq_boot');
+      window.history.replaceState(
+        null,
+        '',
+        `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`,
+      );
+    }
+  } catch {
+    // Ignora restrições de storage/history
+  }
+
   createRoot(container).render(
     <AppErrorBoundary>
       <ToastProvider>

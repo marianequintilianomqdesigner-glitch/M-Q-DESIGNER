@@ -16,12 +16,31 @@ self.skipWaiting();
 clientsClaim();
 cleanupOutdatedCaches();
 
-// Precache gerado automaticamente pelo vite-plugin-pwa (injectManifest)
+// Remove caches legados de HTML que possam apontar para bundles JS de deploys antigos
+self.addEventListener('activate', (event: ExtendableEvent) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const names = await caches.keys();
+        await Promise.all(
+          names
+            .filter((name) => name === 'mq-pages-cache')
+            .map((name) => caches.delete(name)),
+        );
+      } catch {
+        // Ignora falhas de limpeza de cache legado
+      }
+      await self.clients.claim();
+    })(),
+  );
+});
+
+// Precache apenas de ativos estáticos seguros (ícones/imagens/fontes) — NUNCA index.html/chunks JS antigos
 precacheAndRoute(self.__WB_MANIFEST);
 
-// 1. version.json sempre da rede para detecção imediata de novas versões
+// 1. Rotas de API e version.json sempre direto na rede (nunca cacheadas)
 registerRoute(
-  ({ url }) => url.pathname === '/version.json',
+  ({ url }) => url.pathname.startsWith('/api/') || url.pathname === '/version.json',
   new NetworkOnly(),
 );
 
@@ -31,15 +50,22 @@ registerRoute(
   new NetworkFirst({
     cacheName: 'mq-manifest-cache',
     networkTimeoutSeconds: 3,
+    fetchOptions: { cache: 'no-store' },
   }),
 );
 
-// 3. Navegações de página (HTML) priorizando rede com fallback offline
+// 3. Navegações de página (HTML) sempre priorizando rede sem cache HTTP intermediário
 registerRoute(
   ({ request }) => request.mode === 'navigate',
   new NetworkFirst({
-    cacheName: 'mq-pages-cache',
-    networkTimeoutSeconds: 4,
+    cacheName: 'mq-pages-v2',
+    networkTimeoutSeconds: 3,
+    fetchOptions: { cache: 'no-store' },
+    plugins: [
+      new CacheableResponsePlugin({
+        statuses: [200],
+      }),
+    ],
   }),
 );
 
