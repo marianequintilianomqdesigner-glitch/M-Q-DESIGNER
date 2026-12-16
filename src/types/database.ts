@@ -46,6 +46,25 @@ export type AppointmentBookingOrigin =
   | 'admin_for_preregistered'
   | 'renewal_rescheduled';
 export type PaymentMethod = 'cash' | 'pix' | 'card';
+export type CompletionPaymentMethod = 'pix' | 'cash' | 'card' | 'deferred' | 'mixed';
+export type BotHealthChannel = 'gmail_smtp' | 'push_pwa' | 'bot_queue';
+export type AttendanceStatus =
+  | 'pending'
+  | 'confirmed_by_client'
+  | 'reschedule_requested';
+export type MaintenanceReminderStatus =
+  | 'scheduled'
+  | 'queued'
+  | 'sent'
+  | 'booked'
+  | 'cancelled';
+export type WaitlistPeriod = 'any' | 'morning' | 'afternoon' | 'night';
+export type WaitlistStatus =
+  | 'waiting'
+  | 'notified'
+  | 'booked'
+  | 'expired'
+  | 'cancelled';
 export type PaymentType = 'full' | 'partial' | 'deposit' | 'deferred';
 export type PaymentStatus = 'paid' | 'pending' | 'refunded';
 export type AppointmentPaymentStatus =
@@ -553,6 +572,11 @@ export interface Database {
           attendance_confirmed_at?: string | null;
           attendance_token_hash?: string | null;
           reminder_24h_sent_at?: string | null;
+          actual_completion_date: string | null;
+          completed_early: boolean;
+          early_completion_note: string | null;
+          completion_payment_method: CompletionPaymentMethod | null;
+          completed_at: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -584,6 +608,11 @@ export interface Database {
           attendance_confirmed_at?: string | null;
           attendance_token_hash?: string | null;
           reminder_24h_sent_at?: string | null;
+          actual_completion_date?: string | null;
+          completed_early?: boolean;
+          early_completion_note?: string | null;
+          completion_payment_method?: CompletionPaymentMethod | null;
+          completed_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -854,7 +883,7 @@ export interface Database {
           appointment_id: string | null;
           client_id: string | null;
           pre_client_id?: string | null;
-          method: PaymentMethod | null;
+          method: CompletionPaymentMethod | null;
           payment_type: PaymentType;
           status: PaymentStatus;
           amount_paid: number;
@@ -868,7 +897,7 @@ export interface Database {
           appointment_id?: string | null;
           client_id?: string | null;
           pre_client_id?: string | null;
-          method?: PaymentMethod | null;
+          method?: CompletionPaymentMethod | null;
           payment_type: PaymentType;
           status?: PaymentStatus;
           amount_paid: number;
@@ -929,6 +958,8 @@ export interface Database {
           amount: number;
           transaction_date: string;
           created_by: string | null;
+          payment_id: string | null;
+          appointment_id: string | null;
           created_at: string;
         },
         {
@@ -939,6 +970,8 @@ export interface Database {
           amount: number;
           transaction_date?: string;
           created_by?: string | null;
+          payment_id?: string | null;
+          appointment_id?: string | null;
           created_at?: string;
         }
       >;
@@ -1405,6 +1438,30 @@ export interface Database {
           last_service_notes?: string | null;
           updated_by?: string | null;
           created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      bot_health_state: TableSchema<
+        {
+          channel: BotHealthChannel;
+          consecutive_failures: number;
+          alert_threshold: number;
+          last_success_at: string | null;
+          last_failure_at: string | null;
+          last_error_message: string | null;
+          alert_active: boolean;
+          last_owner_alert_at: string | null;
+          updated_at: string;
+        },
+        {
+          channel: BotHealthChannel;
+          consecutive_failures?: number;
+          alert_threshold?: number;
+          last_success_at?: string | null;
+          last_failure_at?: string | null;
+          last_error_message?: string | null;
+          alert_active?: boolean;
+          last_owner_alert_at?: string | null;
           updated_at?: string;
         }
       >;
@@ -2042,6 +2099,13 @@ export interface Database {
         };
         Returns: boolean;
       };
+      notify_waitlist_on_slot_release: {
+        Args: {
+          p_date: string;
+          p_period?: string | null;
+        };
+        Returns: number;
+      };
       admin_upsert_client_technical_sheet: {
         Args: {
           p_client_id: string;
@@ -2061,6 +2125,37 @@ export interface Database {
           p_year: number;
           p_month: number;
         };
+        Returns: Json;
+      };
+      admin_complete_appointment_strict: {
+        Args: {
+          p_appointment_id: string;
+          p_payment_method: string;
+          p_amount_paid?: number | null;
+          p_actual_completion_date?: string | null;
+          p_confirm_early_completion?: boolean;
+          p_payment_due_date?: string | null;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_revert_accidental_completion: {
+        Args: {
+          p_appointment_id: string;
+          p_reason?: string;
+        };
+        Returns: Json;
+      };
+      record_bot_channel_outcome: {
+        Args: {
+          p_channel: string;
+          p_success: boolean;
+          p_error_message?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_get_bot_health_alerts: {
+        Args: Record<PropertyKey, never>;
         Returns: Json;
       };
     };
