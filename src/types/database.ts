@@ -211,6 +211,8 @@ export interface Database {
           whatsapp_verified_phone: string | null;
           ios_preferred_channel: 'gmail' | 'pwa_push' | null;
           ios_channel_chosen_at: string | null;
+          access_code_verified: boolean;
+          access_code_verified_at: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -238,6 +240,8 @@ export interface Database {
           whatsapp_verified_phone?: string | null;
           ios_preferred_channel?: 'gmail' | 'pwa_push' | null;
           ios_channel_chosen_at?: string | null;
+          access_code_verified?: boolean;
+          access_code_verified_at?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -1001,6 +1005,8 @@ export interface Database {
           preferences: Json;
           user_agent: string | null;
           last_seen_at: string;
+          last_push_success_at: string | null;
+          last_push_error: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -1020,6 +1026,8 @@ export interface Database {
           preferences?: Json;
           user_agent?: string | null;
           last_seen_at?: string;
+          last_push_success_at?: string | null;
+          last_push_error?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -1578,6 +1586,18 @@ export interface Database {
           p_endpoint: string;
         };
         Returns: boolean;
+      };
+      get_my_access_verification_status: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      update_my_account_identity: {
+        Args: {
+          p_cpf?: string | null;
+          p_phone?: string | null;
+          p_full_name?: string | null;
+        };
+        Returns: Json;
       };
       list_system_archives: {
         Args: {
