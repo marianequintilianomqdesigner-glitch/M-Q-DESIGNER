@@ -55,15 +55,6 @@ export function useAdminPendencies({
   const dismissedAlertSignatureRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const showSnoozedRef = useRef<boolean>(false);
-  // Nome único por instância: vários componentes (App, AdminPortalApp e
-  // AdminCashFlowView) usam este hook ao mesmo tempo. Reutilizar o mesmo
-  // tópico faz o Supabase devolver o canal já inscrito e lançar erro ao
-  // registrar novos callbacks `postgres_changes` após `subscribe()`.
-  const channelNameRef = useRef<string>('');
-  if (!channelNameRef.current) {
-    adminPendenciesChannelSeq += 1;
-    channelNameRef.current = `mq-admin-pendencies-realtime-${adminPendenciesChannelSeq}`;
-  }
 
   useAutoDismiss(snoozeToast, () => setSnoozeToast(null), 5000);
   useAutoDismiss(error, () => setError(null), 6000);
@@ -150,33 +141,52 @@ export function useAdminPendencies({
       }, 450);
     };
 
-    const channel = client
-      .channel(channelNameRef.current)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'admin_pendencies' },
-        scheduleRefresh,
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'appointments' },
-        scheduleRefresh,
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'appointment_renewal_requests' },
-        scheduleRefresh,
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'payments' },
-        scheduleRefresh,
-      )
-      .subscribe();
+    // Novo tópico único a cada execução do effect evita colisão mesmo se a
+    // remoção assíncrona do canal anterior (`removeChannel`) ainda estiver em curso.
+    adminPendenciesChannelSeq += 1;
+    const channelTopic = `mq-admin-pendencies-realtime-${adminPendenciesChannelSeq}`;
+    let channel: ReturnType<typeof client.channel> | null = null;
+    try {
+      channel = client
+        .channel(channelTopic)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'admin_pendencies' },
+          scheduleRefresh,
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'appointments' },
+          scheduleRefresh,
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'appointment_renewal_requests' },
+          scheduleRefresh,
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'payments' },
+          scheduleRefresh,
+        )
+        .subscribe();
+    } catch (realtimeErr) {
+      console.warn(
+        '[useAdminPendencies] Falha não bloqueante ao assinar canal Realtime:',
+        realtimeErr,
+      );
+      channel = null;
+    }
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
-      void client.removeChannel(channel);
+      if (channel) {
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // ignora erro de limpeza de canal
+        }
+      }
     };
   }, [enabled, refresh]);
 

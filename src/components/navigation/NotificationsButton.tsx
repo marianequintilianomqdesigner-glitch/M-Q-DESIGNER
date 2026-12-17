@@ -213,57 +213,74 @@ export function NotificationsButton({
     let cleanupChannel: (() => void) | null = null;
 
     const subscribeRealtime = async () => {
-      const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
-      if (!active || !client) return;
+      try {
+        const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+        if (!active || !client) return;
 
-      const channel = client
-        .channel(`mq-notification-events-${user?.id ?? 'user'}`)
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'notification_events',
-          },
-          (payload) => {
-            const raw = payload.new as Record<string, unknown> | null;
-            if (!raw || typeof raw.id !== 'string') return;
+        const topic = `mq-notification-events-${user?.id ?? 'user'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const channel = client
+          .channel(topic)
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'notification_events',
+            },
+            (payload) => {
+              const raw = payload.new as Record<string, unknown> | null;
+              if (!raw || typeof raw.id !== 'string') return;
 
-            const incoming = mapRawNotificationEvent(raw);
+              const incoming = mapRawNotificationEvent(raw);
 
-            if (!staff) {
-              if (incoming.recipientRole !== 'client') return;
-              const targetUserId =
-                typeof raw.recipient_user_id === 'string'
-                  ? raw.recipient_user_id
-                  : typeof incoming.metadata?.client_id === 'string'
-                    ? incoming.metadata.client_id
-                    : null;
-              if (targetUserId && user?.id && targetUserId !== user.id) {
-                return;
+              if (!staff) {
+                if (incoming.recipientRole !== 'client') return;
+                const targetUserId =
+                  typeof raw.recipient_user_id === 'string'
+                    ? raw.recipient_user_id
+                    : typeof incoming.metadata?.client_id === 'string'
+                      ? incoming.metadata.client_id
+                      : null;
+                if (targetUserId && user?.id && targetUserId !== user.id) {
+                  return;
+                }
               }
-            }
 
-            setPanelClearedNotice(false);
-            setNotifications((prev) => {
-              if (prev.some((item) => item.id === incoming.id)) {
-                return prev;
+              setPanelClearedNotice(false);
+              setNotifications((prev) => {
+                if (prev.some((item) => item.id === incoming.id)) {
+                  return prev;
+                }
+                return [incoming, ...prev].slice(0, 20);
+              });
+              setTotalUnread((prev) => prev + (incoming.isRead ? 0 : 1));
+              emitNotificationsSync();
+
+              if (soundEnabledRef.current) {
+                playSubtleChime();
               }
-              return [incoming, ...prev].slice(0, 20);
-            });
-            setTotalUnread((prev) => prev + (incoming.isRead ? 0 : 1));
-            emitNotificationsSync();
+            },
+          )
+          .subscribe();
 
-            if (soundEnabledRef.current) {
-              playSubtleChime();
-            }
-          },
-        )
-        .subscribe();
+        if (!active) {
+          void client.removeChannel(channel);
+          return;
+        }
 
-      cleanupChannel = () => {
-        void client.removeChannel(channel);
-      };
+        cleanupChannel = () => {
+          try {
+            void client.removeChannel(channel);
+          } catch {
+            // ignora falha de limpeza
+          }
+        };
+      } catch (realtimeErr) {
+        console.warn(
+          '[NotificationsButton] Falha não bloqueante no Realtime:',
+          realtimeErr,
+        );
+      }
     };
 
     void subscribeRealtime();

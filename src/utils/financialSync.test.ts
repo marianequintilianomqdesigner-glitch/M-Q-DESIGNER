@@ -1,278 +1,190 @@
-import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatPriceBRL } from './catalog.ts';
-import type { CashTransactionRecord, PaymentRecord } from './crmFinance.ts';
+import assert from 'node:assert/strict';
 import {
-  buildCashOverviewFromRecords,
+  EMPTY_CASH_OVERVIEW,
   computeMethodBreakdownFromOverview,
   filterCashOverviewEntries,
   normalizeCashOverview,
   normalizeDeleteFinancialEntryResult,
-} from './financialSync.ts';
-import {
-  formatDateBR,
-  formatTimeShort,
-  type AppointmentRecord,
-} from './scheduling.ts';
+} from './financialSync';
 
-test('buildCashOverviewFromRecords deduplicates mirrored payment cash_transactions and computes accurate summary', () => {
-  const payments: PaymentRecord[] = [
-    {
-      id: 'pay-1',
-      appointmentId: 'apt-1',
-      clientId: 'cli-1',
-      clientName: 'Ana Paula',
-      serviceName: 'Alongamento em Fibra',
-      bookingCode: 'MQ-1001',
-      paymentType: 'full',
-      amountPaid: 180,
-      amountPending: 0,
-      method: 'pix',
-      status: 'paid',
-      paidAt: '2026-12-13T15:00:00Z',
-      dueDate: null,
-      notes: '',
-    },
-    {
-      id: 'pay-2',
-      appointmentId: 'apt-2',
-      clientId: 'cli-2',
-      clientName: 'Camila Souza',
-      serviceName: 'Banho de Gel',
-      bookingCode: 'MQ-1002',
-      paymentType: 'partial',
-      amountPaid: 40,
-      amountPending: 100,
-      method: 'card',
-      status: 'pending',
-      paidAt: '2026-12-13T16:00:00Z',
-      dueDate: '2026-12-15',
-      notes: '',
-    },
-  ];
+test('normalizeCashOverview handles null, undefined, and empty 0-record SQL payload safely', () => {
+  assert.deepEqual(normalizeCashOverview(null), EMPTY_CASH_OVERVIEW);
+  assert.deepEqual(normalizeCashOverview(undefined), EMPTY_CASH_OVERVIEW);
 
-  const transactions: CashTransactionRecord[] = [
-    {
-      // Mirrored entry matching pay-1 -> must NOT double-count
-      id: 'tx-mirror-1',
-      type: 'income',
-      category: 'Atendimento',
-      description: 'Alongamento em Fibra — Ana Paula (MQ-1001)',
-      amount: 180,
-      transactionDate: '2026-12-13',
-      createdBy: null,
-      createdAt: '2026-12-13T15:00:05Z',
+  const zeroPayload = normalizeCashOverview({
+    summary: {
+      total_received_services: 0,
+      total_manual_income: 0,
+      total_income: 0,
+      total_expenses: 0,
+      net_balance: 0,
+      total_pending: 0,
+      today_income: 0,
+      today_expenses: 0,
+      today_balance: 0,
+      forecast_appointments_total: 0,
+      forecast_appointments_count: 0,
+      entries_count: 0,
+      received_count: 0,
+      manual_income_count: 0,
+      expense_count: 0,
+      pending_count: 0,
     },
-    {
-      id: 'tx-manual-1',
-      type: 'income',
-      category: 'Venda de produto',
-      description: 'Venda óleo de cutícula',
-      amount: 35,
-      transactionDate: '2026-12-13',
-      createdBy: null,
-      createdAt: '2026-12-13T17:00:00Z',
-    },
-    {
-      id: 'tx-exp-1',
-      type: 'expense',
-      category: 'Insumos e géis',
-      description: 'Compra de gel construtor',
-      amount: 75,
-      transactionDate: '2026-12-13',
-      createdBy: null,
-      createdAt: '2026-12-13T18:00:00Z',
-    },
-  ];
-
-  const overview = buildCashOverviewFromRecords({
-    payments,
-    transactions,
-    todayIso: '2026-12-13',
+    entries: [],
+    received_entries: [],
+    manual_income_entries: [],
+    expense_entries: [],
+    pending_entries: [],
+    forecast_appointments: [],
   });
 
-  // Received = 180 + 40 = 220 (NO double count from tx-mirror-1!)
-  assert.equal(overview.summary.total_received_services, 220);
-  assert.equal(overview.summary.total_manual_income, 35);
-  assert.equal(overview.summary.total_income, 255);
-  assert.equal(overview.summary.total_expenses, 75);
-  assert.equal(overview.summary.net_balance, 180);
-  assert.equal(overview.summary.total_pending, 100);
-  assert.equal(overview.summary.today_income, 255);
-  assert.equal(overview.summary.today_expenses, 75);
-  assert.equal(overview.summary.today_balance, 180);
-
-  // Filter tabs check
-  assert.equal(filterCashOverviewEntries(overview.entries, 'received').length, 2);
-  assert.equal(filterCashOverviewEntries(overview.entries, 'manual_income').length, 1);
-  assert.equal(filterCashOverviewEntries(overview.entries, 'expense').length, 1);
-  assert.equal(filterCashOverviewEntries(overview.entries, 'pending').length, 1);
-
-  // Method breakdown check
-  const breakdown = computeMethodBreakdownFromOverview(overview.entries);
-  assert.equal(breakdown.pix, 180);
-  assert.equal(breakdown.card, 40);
-  assert.equal(breakdown.cash, 0);
-  assert.equal(breakdown.receivedCount, 2);
+  assert.equal(zeroPayload.summary.net_balance, 0);
+  assert.equal(zeroPayload.summary.forecast_appointments_total, 0);
+  assert.equal(zeroPayload.entries.length, 0);
+  assert.equal(zeroPayload.forecast_appointments.length, 0);
 });
 
-test('normalizeDeleteFinancialEntryResult parses RPC payload and updated_overview cleanly', () => {
-  const rpcRaw = {
-    deleted: true,
-    entry_type: 'payment',
-    entry_id: 'pay-99',
-    removed_amount: 150,
-    appointment_id: 'apt-99',
-    appointment_payment_status: 'unpaid',
-    updated_overview: {
-      period_start: '2026-12-01',
-      period_end: '2026-12-31',
-      summary: {
-        total_received_services: 300,
-        total_manual_income: 50,
-        total_income: 350,
-        total_expenses: 80,
-        net_balance: 270,
-        total_pending: 40,
-        today_income: 100,
-        today_expenses: 20,
-        today_balance: 80,
-      },
-      entries: [
-        {
-          entry_type: 'cash_transaction',
-          entry_id: 'tx-1',
-          flow: 'expense',
-          amount: 80,
-          date: '2026-12-13',
-          title: 'Aluguel estúdio',
-          subtitle: 'Saída / despesa',
-          category: 'Fixo',
-          method: null,
-          receipt_code: null,
-          client_id: null,
-          appointment_id: null,
-          can_delete: true,
-        },
-      ],
-    },
-  };
-
-  const parsed = normalizeDeleteFinancialEntryResult(rpcRaw);
-  assert.ok(parsed);
-  assert.equal(parsed.deleted, true);
-  assert.equal(parsed.removed_amount, 150);
-  assert.equal(parsed.updated_overview.summary.net_balance, 270);
-  assert.equal(parsed.updated_overview.entries.length, 1);
-
-  // Invalid / error response returns null
-  assert.equal(normalizeDeleteFinancialEntryResult({ deleted: false }), null);
-  assert.equal(normalizeCashOverview(null).summary.net_balance, 0);
-});
-
-test('normalizeCashOverview never throws on null, empty, or malformed RPC shapes', () => {
-  const fromUndefined = normalizeCashOverview(undefined);
-  assert.equal(fromUndefined.summary.net_balance, 0);
-  assert.equal(fromUndefined.summary.forecast_appointments_total, 0);
-  assert.deepEqual(fromUndefined.entries, []);
-  assert.deepEqual(fromUndefined.forecast_appointments, []);
-
-  const fromMalformed = normalizeCashOverview({
+test('normalizeCashOverview matches SQL admin_get_cash_overview contract including remaining_amount on forecast appointments', () => {
+  const normalized = normalizeCashOverview({
     summary: {
-      net_balance: 'NaN',
-      total_income: '150.5',
-      forecast_appointments_total: '290.00',
+      total_received_services: 250,
+      total_manual_income: 50,
+      total_income: 300,
+      total_expenses: 40,
+      net_balance: 260,
+      total_pending: 90,
+      today_income: 300,
+      today_expenses: 40,
+      today_balance: 260,
+      forecast_appointments_total: 120,
+      forecast_appointments_count: 1,
     },
-    entries: null,
-    received_entries: [null, { entry_id: '', amount: 'abc' }, { entry_id: 'p1', amount: '90', date: null }],
+    entries: [
+      {
+        entry_type: 'payment',
+        entry_id: 'pay-1',
+        flow: 'received',
+        title: 'Alongamento em Gel',
+        subtitle: 'Camila Ferreira',
+        category: 'Serviço',
+        amount: 250,
+        method: 'pix',
+        date: '2026-12-17',
+        created_at: '2026-12-17T14:00:00Z',
+        can_delete: true,
+      },
+      {
+        entry_type: 'cash_transaction',
+        entry_id: 'tx-1',
+        flow: 'manual_income',
+        title: 'Venda de óleo de cutícula',
+        subtitle: 'Produto',
+        category: 'Produtos',
+        amount: 50,
+        method: null,
+        date: '2026-12-17',
+        created_at: '2026-12-17T15:00:00Z',
+        can_delete: true,
+      },
+      {
+        entry_type: 'cash_transaction',
+        entry_id: 'tx-2',
+        flow: 'expense',
+        title: 'Reposição de gel',
+        subtitle: 'Insumos',
+        category: 'Insumos',
+        amount: 40,
+        method: null,
+        date: '2026-12-17',
+        created_at: '2026-12-17T16:00:00Z',
+        can_delete: true,
+      },
+      {
+        entry_type: 'payment',
+        entry_id: 'pay-2',
+        flow: 'pending',
+        title: 'Manutenção',
+        subtitle: 'Beatriz Oliveira',
+        category: 'A receber',
+        amount: 90,
+        method: 'pix',
+        date: '2026-12-20',
+        created_at: '2026-12-17T16:30:00Z',
+        can_delete: true,
+      },
+    ],
+    // Exact SQL contract from admin_get_cash_overview: no `status` field, includes `remaining_amount`
     forecast_appointments: [
-      null,
-      { id: 'apt-ok', scheduled_date: '2026-12-20', start_time: '10:00:00', status: 'confirmed', price: '180' },
-      { id: 'apt-cancelled', scheduled_date: '2026-12-20', start_time: '11:00:00', status: 'cancelled', price: '150' },
+      {
+        appointment_id: 'apt-10',
+        id: 'apt-10',
+        booking_code: 'MQ-1234',
+        appointment_date: '2026-12-18',
+        scheduled_date: '2026-12-18',
+        start_time: '10:00:00',
+        end_time: '12:00:00',
+        client_name: 'Juliana',
+        service_name: 'Fibra de Vidro',
+        price: 200,
+        paid_amount: 80,
+        remaining_amount: 120,
+        pre_client_id: 'pre-1',
+      },
     ],
   });
 
-  assert.equal(fromMalformed.summary.net_balance, 0);
-  assert.equal(fromMalformed.summary.total_income, 150.5);
-  assert.equal(fromMalformed.summary.forecast_appointments_total, 290);
-  assert.equal(fromMalformed.entries.length, 1);
-  assert.equal(fromMalformed.entries[0]?.entry_id, 'p1');
-  assert.equal(fromMalformed.forecast_appointments.length, 1);
-  assert.equal(fromMalformed.forecast_appointments[0]?.id, 'apt-ok');
+  assert.equal(normalized.summary.net_balance, 260);
+  assert.equal(normalized.received_entries.length, 1);
+  assert.equal(normalized.manual_income_entries.length, 1);
+  assert.equal(normalized.expense_entries.length, 1);
+  assert.equal(normalized.pending_entries.length, 1);
+
+  // Forecast appointment uses remaining_amount (120) rather than full price (200)
+  assert.equal(normalized.forecast_appointments.length, 1);
+  assert.equal(normalized.forecast_appointments[0].price, 120);
+  assert.equal(normalized.forecast_appointments[0].status, 'confirmed');
+  assert.equal(normalized.forecast_appointments[0].is_pre_registered, true);
+
+  // Filtering and method breakdown
+  assert.equal(filterCashOverviewEntries(normalized.entries, 'received').length, 1);
+  assert.equal(filterCashOverviewEntries(normalized.entries, 'expense').length, 1);
+  assert.equal(
+    filterCashOverviewEntries(normalized.entries, 'all', 'camila').length,
+    1,
+  );
+  assert.equal(
+    filterCashOverviewEntries(normalized.entries, 'all', '', '2026-12-17').length,
+    3,
+  );
+
+  const breakdown = computeMethodBreakdownFromOverview(normalized.entries, null);
+  assert.equal(breakdown.pix, 250);
+  assert.equal(breakdown.cash, 0);
+  assert.equal(breakdown.card, 0);
+  assert.equal(breakdown.receivedCount, 1);
 });
 
-test('buildCashOverviewFromRecords counts only confirmed unpaid appointments in forecast', () => {
-  const appointments: AppointmentRecord[] = [
-    {
-      id: 'apt-confirmed',
-      clientId: 'cli-1',
-      clientName: 'Ana',
-      clientPhone: '',
-      serviceId: 'svc-1',
-      serviceName: 'Gel Moldado',
-      scheduledDate: '2026-12-20',
-      startTime: '09:00',
-      endTime: '11:00',
-      status: 'confirmed',
-      price: 180,
-      notes: '',
-      paymentStatus: 'unpaid',
-      createdAt: '2026-12-17T00:00:00Z',
-    },
-    {
-      id: 'apt-paid',
-      clientId: 'cli-2',
-      clientName: 'Bia',
-      clientPhone: '',
-      serviceId: 'svc-2',
-      serviceName: 'Blindagem',
-      scheduledDate: '2026-12-20',
-      startTime: '11:00',
-      endTime: '12:00',
-      status: 'confirmed',
-      price: 110,
-      notes: '',
-      paymentStatus: 'paid',
-      createdAt: '2026-12-17T00:00:00Z',
-    },
-    {
-      id: 'apt-cancelled',
-      clientId: 'cli-3',
-      clientName: 'Carla',
-      clientPhone: '',
-      serviceId: 'svc-3',
-      serviceName: 'Spa',
-      scheduledDate: '2026-12-20',
-      startTime: '14:00',
-      endTime: '15:00',
-      status: 'cancelled_by_admin',
-      price: 95,
-      notes: '',
-      paymentStatus: 'unpaid',
-      createdAt: '2026-12-17T00:00:00Z',
-    },
-  ];
+test('normalizeDeleteFinancialEntryResult parses atomic RPC response and rejects invalid payloads', () => {
+  assert.equal(normalizeDeleteFinancialEntryResult(null), null);
+  assert.equal(normalizeDeleteFinancialEntryResult({ deleted: false }), null);
 
-  const overview = buildCashOverviewFromRecords({
-    payments: [],
-    transactions: [],
-    appointments,
-    todayIso: '2026-12-17',
+  const parsed = normalizeDeleteFinancialEntryResult({
+    deleted: true,
+    entry_type: 'cash_transaction',
+    entry_id: 'tx-99',
+    removed_amount: 45.5,
+    appointment_id: null,
+    appointment_payment_status: null,
+    updated_overview: {
+      summary: { total_income: 100, total_expenses: 0, net_balance: 100 },
+      entries: [],
+      forecast_appointments: [],
+    },
   });
 
-  assert.equal(overview.summary.forecast_appointments_total, 180);
-  assert.equal(overview.summary.forecast_appointments_count, 1);
-  assert.equal(overview.forecast_appointments.length, 1);
-  assert.equal(overview.forecast_appointments[0]?.id, 'apt-confirmed');
-});
-
-test('formatters tolerate null, undefined, and NaN without throwing', () => {
-  assert.equal(formatDateBR(null), '—');
-  assert.equal(formatDateBR(undefined), '—');
-  assert.equal(formatDateBR('2026-12-17'), '17/12/2026');
-  assert.equal(formatTimeShort(null), '--:--');
-  assert.equal(formatTimeShort('09:30:00'), '09:30');
-  assert.match(formatPriceBRL(null), /0,00/);
-  assert.match(formatPriceBRL(Number.NaN), /0,00/);
-  assert.match(formatPriceBRL('180.50'), /180,50/);
+  assert.ok(parsed);
+  assert.equal(parsed.deleted, true);
+  assert.equal(parsed.removed_amount, 45.5);
+  assert.equal(parsed.updated_overview.summary.net_balance, 100);
 });

@@ -1,6 +1,4 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { clearSmartDataCache } from '../../store/smartDataCache';
-import { invalidateQueryCache } from '../../utils/queryCache';
 import { BrandLogo } from '../brand/BrandLogo';
 
 interface AppErrorBoundaryProps {
@@ -12,8 +10,9 @@ interface AppErrorBoundaryState {
 }
 
 /**
- * Barreira global de erro para impedir tela branca em qualquer falha inesperada
- * de renderização no Desktop ou Mobile.
+ * Barreira global de último recurso para impedir tela branca em qualquer falha
+ * inesperada de renderização no Desktop ou Mobile, registrando os detalhes reais
+ * no console para diagnóstico.
  */
 export class AppErrorBoundary extends Component<
   AppErrorBoundaryProps,
@@ -39,28 +38,14 @@ export class AppErrorBoundary extends Component<
     });
   }
 
+  private readonly handleRetry = () => {
+    this.setState({ hasError: false });
+  };
+
   private readonly handleReload = () => {
     if (typeof window !== 'undefined') {
       window.location.reload();
     }
-  };
-
-  private readonly handleClearCacheAndRetry = () => {
-    try {
-      clearSmartDataCache({ includePublic: true });
-    } catch {
-      // ignora erro de armazenamento local
-    }
-    try {
-      invalidateQueryCache();
-    } catch {
-      // ignora erro de cache em memória
-    }
-    this.setState({ hasError: false }, () => {
-      if (typeof window !== 'undefined') {
-        window.location.reload();
-      }
-    });
   };
 
   public override render(): ReactNode {
@@ -76,27 +61,28 @@ export class AppErrorBoundary extends Component<
       >
         <BrandLogo size="lg" />
         <h1 className="mt-6 font-display text-2xl font-semibold text-[#F7F7F5]">
-          Não foi possível carregar esta tela
+          Não foi possível exibir esta tela
         </h1>
         <p className="mt-2 max-w-sm text-sm leading-relaxed text-[#A3A3A0]">
-          Ocorreu uma instabilidade momentânea ao abrir esta visualização. Tente
-          limpar o cache local ou atualizar a página para continuar.
+          Ocorreu um imprevisto momentâneo ao carregar esta visualização. Tente
+          abrir novamente ou atualizar a página.
         </p>
         <div className="mt-6 flex flex-col items-center gap-2.5 sm:flex-row">
           <button
             type="button"
-            data-testid="error-boundary-clear-cache-btn"
-            onClick={this.handleClearCacheAndRetry}
+            data-testid="error-boundary-retry-btn"
+            onClick={this.handleRetry}
             className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#D4AF55] px-5 text-sm font-semibold text-[#1C1C1C] transition-opacity duration-150 hover:opacity-90"
           >
-            Limpar cache e tentar novamente
+            Tentar novamente
           </button>
           <button
             type="button"
+            data-testid="error-boundary-reload-btn"
             onClick={this.handleReload}
             className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#3A3A3A] bg-[#2A2A2A] px-5 text-sm font-semibold text-[#F7F7F5] transition-colors duration-150 hover:border-[#D4AF55]"
           >
-            Recarregar aplicação
+            Recarregar página
           </button>
         </div>
       </div>

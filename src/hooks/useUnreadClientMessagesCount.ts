@@ -67,9 +67,12 @@ export function useUnreadClientMessagesCount(
     const unsubNotifs = subscribeNotificationsSync(scheduleRefresh);
 
     const client = getSupabaseClient();
-    const channel = client
-      ? client
-          .channel(`mq-unread-dm-${userId}`)
+    let channel: ReturnType<NonNullable<typeof client>['channel']> | null = null;
+    if (client) {
+      try {
+        const topic = `mq-unread-dm-${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        channel = client
+          .channel(topic)
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'direct_messages' },
@@ -80,8 +83,15 @@ export function useUnreadClientMessagesCount(
             { event: '*', schema: 'public', table: 'direct_conversations' },
             scheduleRefresh,
           )
-          .subscribe()
-      : null;
+          .subscribe();
+      } catch (realtimeErr) {
+        console.warn(
+          '[useUnreadClientMessagesCount] Falha não bloqueante no Realtime:',
+          realtimeErr,
+        );
+        channel = null;
+      }
+    }
 
     const interval = window.setInterval(() => {
       void refresh();
@@ -93,7 +103,11 @@ export function useUnreadClientMessagesCount(
       unsubNotifs();
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (client && channel) {
-        void client.removeChannel(channel);
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // ignora falha de limpeza
+        }
       }
       window.clearInterval(interval);
     };

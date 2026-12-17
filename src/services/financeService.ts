@@ -1,3 +1,4 @@
+import { apiFetch } from '../lib/apiFetch';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { notifyAdminSessionExpired } from '../lib/safeSupabaseCall';
 import {
@@ -944,7 +945,7 @@ export async function fetchAdminDashboard(
     CACHE_DASHBOARD,
     async () => {
       const headers = await buildAdminHeaders(sessionToken);
-      const response = await fetch('/api/admin/finance?resource=dashboard', {
+      const response = await apiFetch('/api/admin/finance?resource=dashboard', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -1001,7 +1002,7 @@ export async function fetchAdminCrm(
     CACHE_CRM,
     async () => {
       const headers = await buildAdminHeaders(sessionToken);
-      const response = await fetch('/api/admin/finance?resource=crm', {
+      const response = await apiFetch('/api/admin/finance?resource=crm', {
         method: 'GET',
         credentials: 'same-origin',
         headers,
@@ -1059,7 +1060,7 @@ export async function fetchAdminClientDetail(
   }
 
   const headers = await buildAdminHeaders(sessionToken);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/admin/finance?resource=client-detail&clientId=${encodeURIComponent(clientId)}`,
     {
       method: 'GET',
@@ -1118,7 +1119,7 @@ export async function createAdminClientNote(
   }
 
   const headers = await buildAdminHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -1161,7 +1162,7 @@ export async function toggleAdminClientNotePin(
   }
 
   const headers = await buildAdminHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'PATCH',
     credentials: 'same-origin',
     headers,
@@ -1200,7 +1201,7 @@ export async function deleteAdminClientNote(
   }
 
   const headers = await buildAdminHeaders(sessionToken);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/admin/finance?noteId=${encodeURIComponent(noteId)}`,
     {
       method: 'DELETE',
@@ -1235,7 +1236,7 @@ export async function fetchAdminCashFlow(
     `${CACHE_CASH_PREFIX}${dateIso}`,
     async () => {
       const headers = await buildAdminHeaders(sessionToken);
-      const response = await fetch(
+      const response = await apiFetch(
         `/api/admin/finance?resource=cash&date=${encodeURIComponent(dateIso)}`,
         {
           method: 'GET',
@@ -1366,7 +1367,7 @@ export async function createAdminPayment(
   }
 
   const headers = await buildAdminHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -1452,7 +1453,7 @@ export async function deleteAdminPayment(
   }
 
   const headers = await buildAdminHeaders(sessionToken);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/admin/finance?paymentId=${encodeURIComponent(paymentId)}`,
     {
       method: 'DELETE',
@@ -1503,7 +1504,7 @@ export async function createAdminCashTransaction(
   }
 
   const headers = await buildAdminHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -1547,7 +1548,7 @@ export async function deleteAdminCashTransaction(
   }
 
   const headers = await buildAdminHeaders(sessionToken);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/admin/finance?transactionId=${encodeURIComponent(transactionId)}`,
     {
       method: 'DELETE',
@@ -1727,7 +1728,7 @@ export async function fetchClientPaymentsOverview(options?: {
     async () => {
       const token = await getClientBearerToken();
       if (!token) return { receipts: [], pendingPayments: [] };
-      const response = await fetch('/api/client/payments', {
+      const response = await apiFetch('/api/client/payments', {
         method: 'GET',
         headers: {
           Accept: 'application/json',

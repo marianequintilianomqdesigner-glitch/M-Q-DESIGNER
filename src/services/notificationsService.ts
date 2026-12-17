@@ -998,56 +998,67 @@ export function subscribeNotificationsRealtime(params: {
     }, 300);
   };
 
-  const channel = client
-    .channel(`mq-notif-realtime-${params.userId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'notification_events',
-      },
-      (payload) => {
-        const row = (payload.new ?? {}) as Record<string, unknown>;
-        const targetRole = String(row.target_role ?? '').toLowerCase();
-        const recipientUserId = row.recipient_user_id
-          ? String(row.recipient_user_id)
-          : null;
+  const topic = `mq-notif-realtime-${params.userId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let channel: ReturnType<typeof client.channel> | null = null;
+  try {
+    channel = client
+      .channel(topic)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notification_events',
+        },
+        (payload) => {
+          const row = (payload.new ?? {}) as Record<string, unknown>;
+          const targetRole = String(row.target_role ?? '').toLowerCase();
+          const recipientUserId = row.recipient_user_id
+            ? String(row.recipient_user_id)
+            : null;
 
-        const isRelevant = params.isStaff
-          ? targetRole === 'admin' ||
-            targetRole === 'all' ||
-            recipientUserId === params.userId
-          : recipientUserId === params.userId || targetRole === 'all';
+          const isRelevant = params.isStaff
+            ? targetRole === 'admin' ||
+              targetRole === 'all' ||
+              recipientUserId === params.userId
+            : recipientUserId === params.userId || targetRole === 'all';
 
-        if (!isRelevant) return;
-        scheduleSync();
-        const title =
-          typeof row.title === 'string' && row.title.trim()
-            ? row.title.trim()
-            : 'Nova notificação';
-        const body =
-          typeof row.body === 'string' && row.body.trim()
-            ? row.body.trim()
-            : '';
-        params.onIncomingToast?.({ title, body });
-      },
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'notification_user_states',
-        filter: `user_id=eq.${params.userId}`,
-      },
-      () => {
-        scheduleSync();
-      },
-    )
-    .subscribe((status) => {
-      realtimeNotificationsConnected = status === 'SUBSCRIBED';
-    });
+          if (!isRelevant) return;
+          scheduleSync();
+          const title =
+            typeof row.title === 'string' && row.title.trim()
+              ? row.title.trim()
+              : 'Nova notificação';
+          const body =
+            typeof row.body === 'string' && row.body.trim()
+              ? row.body.trim()
+              : '';
+          params.onIncomingToast?.({ title, body });
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notification_user_states',
+          filter: `user_id=eq.${params.userId}`,
+        },
+        () => {
+          scheduleSync();
+        },
+      )
+      .subscribe((status) => {
+        realtimeNotificationsConnected = status === 'SUBSCRIBED';
+      });
+  } catch (realtimeErr) {
+    console.warn(
+      '[notificationsService] Falha não bloqueante ao assinar canal Realtime:',
+      realtimeErr,
+    );
+    realtimeNotificationsConnected = false;
+    channel = null;
+  }
 
   return () => {
     if (debounceTimer !== null && typeof window !== 'undefined') {
@@ -1055,7 +1066,13 @@ export function subscribeNotificationsRealtime(params: {
       debounceTimer = null;
     }
     realtimeNotificationsConnected = false;
-    void client.removeChannel(channel);
+    if (channel) {
+      try {
+        void client.removeChannel(channel);
+      } catch {
+        // ignora falha de limpeza
+      }
+    }
   };
 }
 

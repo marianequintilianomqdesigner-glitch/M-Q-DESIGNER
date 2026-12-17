@@ -231,14 +231,18 @@ export function normalizeCashForecastAppointment(
         ? obj.service_name.trim()
         : 'Atendimento',
     price: toFiniteMoney(
-      obj.price ?? obj.price_snapshot ?? obj.amount ?? obj.expected_amount,
+      obj.remaining_amount ??
+        obj.price ??
+        obj.price_snapshot ??
+        obj.amount ??
+        obj.expected_amount,
     ),
     booking_code:
       typeof obj.booking_code === 'string' && obj.booking_code.trim()
         ? obj.booking_code.trim()
         : null,
     is_pre_registered: Boolean(
-      obj.is_pre_registered ?? obj.pre_registered_client_id,
+      obj.is_pre_registered ?? obj.pre_registered_client_id ?? obj.pre_client_id,
     ),
   };
 }
@@ -327,15 +331,17 @@ export function normalizeCashOverview(raw: unknown): CashOverviewPayload {
   );
   const forecastTotalRaw =
     rawSummary.forecast_appointments_total ??
-    rawSummary.expected_from_appointments;
+    rawSummary.expected_from_appointments ??
+    obj.forecast_appointments_total;
   const forecastTotal =
     forecastTotalRaw !== undefined && forecastTotalRaw !== null
       ? toFiniteMoney(forecastTotalRaw)
       : computedForecastSum;
+  const forecastCountRaw =
+    rawSummary.forecast_appointments_count ?? obj.forecast_appointments_count;
   const forecastCount =
-    rawSummary.forecast_appointments_count !== undefined &&
-    rawSummary.forecast_appointments_count !== null
-      ? toFiniteInt(rawSummary.forecast_appointments_count)
+    forecastCountRaw !== undefined && forecastCountRaw !== null
+      ? toFiniteInt(forecastCountRaw)
       : forecastAppointments.length;
 
   return {

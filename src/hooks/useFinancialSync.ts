@@ -15,24 +15,42 @@ import {
   type CashOverviewPayload,
   type DeleteFinancialEntrySuccess,
 } from '../utils/financialSync';
+import {
+  getSmartCacheEntry,
+  setSmartCache,
+} from '../store/smartDataCache';
 import { getLocalIsoDate } from '../utils/scheduling';
 
 type FinancialRefreshListener = (payload?: CashOverviewPayload | null) => void;
 
+const CASH_OVERVIEW_SMART_KEY = 'admin:cash:overview';
+const CASH_OVERVIEW_REALTIME_TABLES = [
+  'payments',
+  'cash_transactions',
+  'appointments',
+] as const;
+
 const listeners = new Set<FinancialRefreshListener>();
-let latestOverviewSnapshot: CashOverviewPayload | null = null;
 let sharedVersion = 0;
 
 // Canal Supabase Realtime compartilhado (ref-counted) com debounce de 250ms
 let activeRealtimeSubscribers = 0;
+let financialRealtimeChannelSeq = 0;
 let realtimeCleanup: (() => void) | null = null;
 let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function storeCashOverviewInSmartCache(overview: CashOverviewPayload): void {
+  setSmartCache<CashOverviewPayload>(CASH_OVERVIEW_SMART_KEY, overview, {
+    realtimeTables: CASH_OVERVIEW_REALTIME_TABLES,
+    scope: 'user',
+  });
+}
 
 function notifyAllListeners(overview?: CashOverviewPayload | null): void {
   sharedVersion += 1;
   const safeOverview = overview ? normalizeCashOverview(overview) : null;
   if (safeOverview) {
-    latestOverviewSnapshot = safeOverview;
+    storeCashOverviewInSmartCache(safeOverview);
   }
   for (const listener of listeners) {
     try {
@@ -54,7 +72,7 @@ export function triggerFinancialRefresh(
     ? normalizeCashOverview(updatedOverview)
     : null;
   if (safeOverview) {
-    latestOverviewSnapshot = safeOverview;
+    storeCashOverviewInSmartCache(safeOverview);
   }
   invalidateFinanceCaches();
   notifyAllListeners(safeOverview);
@@ -70,9 +88,8 @@ export function subscribeFinancialRefresh(
 }
 
 export function peekLatestCashOverview(): CashOverviewPayload | null {
-  return latestOverviewSnapshot
-    ? normalizeCashOverview(latestOverviewSnapshot)
-    : null;
+  const cached = getSmartCacheEntry<CashOverviewPayload>(CASH_OVERVIEW_SMART_KEY);
+  return cached?.data ? normalizeCashOverview(cached.data) : null;
 }
 
 function scheduleRealtimeRefresh(): void {
@@ -91,37 +108,55 @@ function acquireFinancialRealtimeChannel(): () => void {
   if (activeRealtimeSubscribers === 1) {
     let cancelled = false;
     void (async () => {
-      const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
-      if (cancelled || !client) return;
+      try {
+        const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+        if (cancelled || !client) return;
 
-      const channel = client
-        .channel('mq-financial-sync-realtime')
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'payments' },
-          () => {
-            scheduleRealtimeRefresh();
-          },
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'cash_transactions' },
-          () => {
-            scheduleRealtimeRefresh();
-          },
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'appointments' },
-          () => {
-            scheduleRealtimeRefresh();
-          },
-        )
-        .subscribe();
+        financialRealtimeChannelSeq += 1;
+        const channelTopic = `mq-financial-sync-realtime-${financialRealtimeChannelSeq}`;
+        const channel = client
+          .channel(channelTopic)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'payments' },
+            () => {
+              scheduleRealtimeRefresh();
+            },
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'cash_transactions' },
+            () => {
+              scheduleRealtimeRefresh();
+            },
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'appointments' },
+            () => {
+              scheduleRealtimeRefresh();
+            },
+          )
+          .subscribe();
 
-      realtimeCleanup = () => {
-        void client.removeChannel(channel);
-      };
+        if (cancelled) {
+          void client.removeChannel(channel);
+          return;
+        }
+
+        realtimeCleanup = () => {
+          try {
+            void client.removeChannel(channel);
+          } catch {
+            // ignora falha de limpeza
+          }
+        };
+      } catch (realtimeErr) {
+        console.warn(
+          '[useFinancialSync] Falha não bloqueante ao assinar canal Realtime:',
+          realtimeErr,
+        );
+      }
     })();
 
     return () => {
@@ -175,7 +210,7 @@ export async function fetchCashOverviewRpc(options?: {
         endDate,
       }),
     );
-    latestOverviewSnapshot = overview;
+    storeCashOverviewInSmartCache(overview);
     return overview;
   }
 
@@ -204,7 +239,7 @@ export async function fetchCashOverviewRpc(options?: {
   }
 
   const normalized = normalizeCashOverview(data);
-  latestOverviewSnapshot = normalized;
+  storeCashOverviewInSmartCache(normalized);
   return normalized;
 }
 
@@ -304,7 +339,7 @@ export function useFinancialSync(options?: {
 
   const [version, setVersion] = useState<number>(sharedVersion);
   const [latestOverview, setLatestOverview] =
-    useState<CashOverviewPayload | null>(() => latestOverviewSnapshot);
+    useState<CashOverviewPayload | null>(() => peekLatestCashOverview());
 
   useEffect(() => {
     if (!enabled) return;

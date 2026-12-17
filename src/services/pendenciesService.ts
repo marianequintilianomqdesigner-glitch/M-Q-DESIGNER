@@ -1,3 +1,4 @@
+import { apiFetch } from '../lib/apiFetch';
 import {
   normalizeSupabasePayload,
   notifyAdminSessionExpired,
@@ -528,7 +529,7 @@ export async function syncAndGetAdminPendencies(
 
   // 2. Fallback autenticado via endpoint /api/admin/finance?resource=pendencies
   const headers = await buildAuthenticatedHeaders(sessionToken, false);
-  const response = await fetch('/api/admin/finance?resource=pendencies', {
+  const response = await apiFetch('/api/admin/finance?resource=pendencies', {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -835,7 +836,7 @@ export async function snoozeAdminPendency(
   }
 
   const headers = await buildAuthenticatedHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -1196,7 +1197,7 @@ export async function resolveServicePendency(
   }
 
   const headers = await buildAuthenticatedHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -1516,7 +1517,7 @@ export async function settleDeferredPayment(
   }
 
   const headers = await buildAuthenticatedHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/finance', {
+  const response = await apiFetch('/api/admin/finance', {
     method: 'POST',
     credentials: 'same-origin',
     headers,

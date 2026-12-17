@@ -527,39 +527,47 @@ export function AdminCashFlowView({
       overrideScope ??
       (expandedView === 'statement' && statementScope === 'day' ? 'day' : 'all');
 
-    const spec = buildCashFlowLedgerPdfSpec({
-      selectedDate,
-      dailySummary: {
-        ...dailyCalc,
-        totalIncome: summary.today_income,
-        totalExpense: summary.today_expenses,
-        balance: summary.today_balance,
-        pendingTotal: pendTotal,
-      },
-      overallSummary: {
-        ...overallCalc,
-        paymentsIncome: summary.total_received_services,
-        manualIncome: summary.total_manual_income,
-        totalIncome: summary.total_income,
-        totalExpense: summary.total_expenses,
-        balance: summary.net_balance,
-        pendingTotal: pendTotal,
-      },
-      forecastSummary,
-      paymentBreakdown:
-        scope === 'all'
-          ? {
-              pix: methodBreakdown.pix,
-              cash: methodBreakdown.cash,
-              card: methodBreakdown.card,
-            }
-          : computePaymentMethodBreakdown(paymentsList, selectedDate),
-      payments: paymentsList,
-      transactions: transactionsList,
-      scope,
-    });
-    const result = downloadStudioPdf(spec);
-    toast.success(`Livro Caixa emitido em PDF (${result.filename}).`);
+    try {
+      const spec = buildCashFlowLedgerPdfSpec({
+        selectedDate,
+        dailySummary: {
+          ...dailyCalc,
+          totalIncome: summary.today_income,
+          totalExpense: summary.today_expenses,
+          balance: summary.today_balance,
+          pendingTotal: pendTotal,
+        },
+        overallSummary: {
+          ...overallCalc,
+          paymentsIncome: summary.total_received_services,
+          manualIncome: summary.total_manual_income,
+          totalIncome: summary.total_income,
+          totalExpense: summary.total_expenses,
+          balance: summary.net_balance,
+          pendingTotal: pendTotal,
+        },
+        forecastSummary,
+        paymentBreakdown:
+          scope === 'all'
+            ? {
+                pix: methodBreakdown.pix,
+                cash: methodBreakdown.cash,
+                card: methodBreakdown.card,
+              }
+            : computePaymentMethodBreakdown(paymentsList, selectedDate),
+        payments: paymentsList,
+        transactions: transactionsList,
+        scope,
+      });
+      const result = downloadStudioPdf(spec);
+      toast.success(`Livro Caixa emitido em PDF (${result.filename}).`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível emitir o Livro Caixa em PDF.',
+      );
+    }
   };
 
   const openExpandedSubView = (
@@ -674,8 +682,10 @@ export function AdminCashFlowView({
 
   const openReceiptFromEntry = (entry: CashOverviewEntry) => {
     if (entry.entry_type !== 'payment') return;
-    const rawPay = auxPayload?.payments.find((p) => p.id === entry.entry_id);
-    const linkedApt = auxPayload?.appointments.find(
+    const rawPay = (auxPayload?.payments ?? []).find(
+      (p) => p.id === entry.entry_id,
+    );
+    const linkedApt = (auxPayload?.appointments ?? []).find(
       (a) => a.id === (entry.appointment_id ?? rawPay?.appointmentId),
     );
     setReceiptTarget({

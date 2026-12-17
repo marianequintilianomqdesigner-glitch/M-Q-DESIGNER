@@ -274,9 +274,12 @@ export function AdminMessagesCenter({
 
     const unsubLocal = subscribeDirectMessagesUpdated(scheduleRefresh);
     const client = getSupabaseClient();
-    const channel = client
-      ? client
-          .channel('mq-admin-direct-messages')
+    let channel: ReturnType<NonNullable<typeof client>['channel']> | null = null;
+    if (client) {
+      try {
+        const topic = `mq-admin-direct-messages-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        channel = client
+          .channel(topic)
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'direct_messages' },
@@ -287,14 +290,25 @@ export function AdminMessagesCenter({
             { event: '*', schema: 'public', table: 'direct_conversations' },
             scheduleRefresh,
           )
-          .subscribe()
-      : null;
+          .subscribe();
+      } catch (realtimeErr) {
+        console.warn(
+          '[AdminMessagesCenter] Falha não bloqueante no Realtime:',
+          realtimeErr,
+        );
+        channel = null;
+      }
+    }
 
     return () => {
       unsubLocal();
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (client && channel) {
-        void client.removeChannel(channel);
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // ignora falha de limpeza
+        }
       }
     };
   }, [loadConversations, loadThread, activeConversationId]);

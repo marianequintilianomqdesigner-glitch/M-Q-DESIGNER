@@ -30,6 +30,8 @@ const REALTIME_DEBOUNCE_MS = 280;
 
 export const MQ_REALTIME_DOMAIN_EVENT = 'mq:realtime-domain-changed';
 
+let smartSyncChannelSeq = 0;
+
 export interface UseSmartRealtimeSyncOptions {
   readonly userId: string | null;
   readonly enabled?: boolean;
@@ -133,18 +135,30 @@ export function useSmartRealtimeSync({
 
     void fetchVersionsSnapshot(false);
 
-    // Canal único Realtime para todas as tabelas ativas
-    let channel = client.channel(`mq-smart-sync-${userId.slice(0, 12)}`);
-    for (const table of REALTIME_MONITORED_TABLES) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table },
-        () => {
-          scheduleTableInvalidation(table);
-        },
+    // Canal único Realtime para todas as tabelas ativas (tópico monotônico evita colisão)
+    smartSyncChannelSeq += 1;
+    const channelTopic = `mq-smart-sync-${userId.slice(0, 12)}-${smartSyncChannelSeq}`;
+    let channel: ReturnType<typeof client.channel> | null = null;
+    try {
+      let ch = client.channel(channelTopic);
+      for (const table of REALTIME_MONITORED_TABLES) {
+        ch = ch.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table },
+          () => {
+            scheduleTableInvalidation(table);
+          },
+        );
+      }
+      ch.subscribe();
+      channel = ch;
+    } catch (realtimeErr) {
+      console.warn(
+        '[useSmartRealtimeSync] Falha não bloqueante ao assinar canal Realtime:',
+        realtimeErr,
       );
+      channel = null;
     }
-    channel.subscribe();
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -173,7 +187,13 @@ export function useSmartRealtimeSync({
         debounceTimerRef.current = null;
       }
       pendingTablesRef.current.clear();
-      void client.removeChannel(channel);
+      if (channel) {
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // ignora falha de limpeza
+        }
+      }
     };
   }, [enabled, userId]);
 }
