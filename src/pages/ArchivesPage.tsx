@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  SmartScreenGate,
+  TableListSkeleton,
+} from '../components/ui/ScreenSkeleton';
+import {
+  getSmartCacheEntry,
+  setSmartCache,
+} from '../store/smartDataCache';
 import { useAutoDismiss } from '../hooks/useAutoDismiss';
 import {
   Archive,
@@ -219,8 +227,13 @@ export function ArchivesPage({
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
 
-  const [result, setResult] = useState<ArchiveListResult>(EMPTY_ARCHIVE_LIST);
-  const [loading, setLoading] = useState<boolean>(true);
+  const archivesCacheKey = `archives:${isStaff ? 'admin' : 'client'}:${category}:${periodPreset}:${debouncedSearch}`;
+  const cachedArchives = getSmartCacheEntry<ArchiveListResult>(archivesCacheKey);
+  const [result, setResult] = useState<ArchiveListResult>(
+    () => cachedArchives?.data ?? EMPTY_ARCHIVE_LIST,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !cachedArchives);
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(cachedArchives));
   const [error, setError] = useState<string | null>(null);
 
   useAutoDismiss(error, () => setError(null), 6000);
@@ -266,8 +279,8 @@ export function ArchivesPage({
     downloadStudioPdf(spec);
   };
 
-  const fetchArchives = useCallback(async () => {
-    setLoading(true);
+  const fetchArchives = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const data = await loadArchives(
@@ -280,7 +293,11 @@ export function ArchivesPage({
           limit: 100,
         },
       );
+      hasLoadedOnceRef.current = true;
       setResult(data);
+      setSmartCache(archivesCacheKey, data, {
+        realtimeTables: ['appointments', 'payments'],
+      });
     } catch (err) {
       setError(
         err instanceof Error
@@ -291,6 +308,7 @@ export function ArchivesPage({
       setLoading(false);
     }
   }, [
+    archivesCacheKey,
     category,
     dateRange.dateFrom,
     dateRange.dateTo,
@@ -300,8 +318,18 @@ export function ArchivesPage({
   ]);
 
   useEffect(() => {
-    void fetchArchives();
-  }, [fetchArchives]);
+    const cached = getSmartCacheEntry<ArchiveListResult>(archivesCacheKey);
+    if (cached) {
+      hasLoadedOnceRef.current = true;
+      setResult(cached.data);
+      setLoading(false);
+      if (cached.stale) {
+        void fetchArchives(true);
+      }
+      return;
+    }
+    void fetchArchives(false);
+  }, [archivesCacheKey, fetchArchives]);
 
   // Se veio de uma notificação apontando para um arquivo específico, abre o detalhe
   useEffect(() => {
@@ -425,6 +453,21 @@ export function ArchivesPage({
       'anonymized_label',
     ]);
   }, [selectedItem]);
+
+  if (loading && !hasLoadedOnceRef.current) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<TableListSkeleton rows={6} />}
+        error={error}
+        onRetry={() => {
+          void fetchArchives(false);
+        }}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <section

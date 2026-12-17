@@ -84,15 +84,19 @@ export default async function sendClientAccessCodeHandler(
     readJsonBody<{
       email?: string;
       purpose?: string;
+      deviceFingerprint?: string;
       device_fingerprint?: string;
     }>(req) ?? {};
 
   const purpose: ClientAccessPurpose =
     body.purpose === 'password_reset' ? 'password_reset' : 'first_login';
-  const deviceFingerprint =
-    typeof body.device_fingerprint === 'string'
-      ? body.device_fingerprint.trim().slice(0, 128)
-      : '';
+  const rawDeviceFingerprint =
+    typeof body.deviceFingerprint === 'string' && body.deviceFingerprint.trim()
+      ? body.deviceFingerprint
+      : typeof body.device_fingerprint === 'string'
+        ? body.device_fingerprint
+        : '';
+  const deviceFingerprint = rawDeviceFingerprint.trim().slice(0, 128);
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
@@ -193,15 +197,15 @@ export default async function sendClientAccessCodeHandler(
     }
 
     // Trava de servidor: o código de 1º login só é emitido quando este aparelho
-    // já tem inscrição Push ativa gravada em push_subscriptions.
+    // já tem inscrição Push ativa gravada em push_subscriptions (HTTP 412 caso contrário).
     if (purpose === 'first_login') {
       if (!deviceFingerprint) {
-        res.status(403).json({
+        res.status(412).json({
           ok: false,
-          code: 'device_fingerprint_required',
+          code: 'PUSH_NOT_ENABLED_ON_DEVICE',
           devicePushReady: false,
           error:
-            'Este aparelho ainda não concluiu a validação de Push. Ative as notificações e tente novamente.',
+            'Ative as notificações do Robô Push PWA neste dispositivo antes de seguir para a confirmação do código.',
         });
         return;
       }
@@ -228,12 +232,12 @@ export default async function sendClientAccessCodeHandler(
       }
 
       if (pushReadyData !== true) {
-        res.status(403).json({
+        res.status(412).json({
           ok: false,
-          code: 'device_push_not_ready',
+          code: 'PUSH_NOT_ENABLED_ON_DEVICE',
           devicePushReady: false,
           error:
-            'Ative as notificações Push neste aparelho antes de solicitar o código de acesso.',
+            'Ative as notificações do Robô Push PWA neste dispositivo antes de seguir para a confirmação do código.',
         });
         return;
       }

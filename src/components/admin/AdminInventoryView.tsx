@@ -38,6 +38,15 @@ import {
   sanitizeDecimalInput,
   sanitizeIntegerInput,
 } from '../../utils/numericInput';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { TableListSkeleton } from '../ui/ScreenSkeleton';
+
+const INVENTORY_CACHE_KEY = 'admin:inventory';
+interface CachedInventoryState {
+  readonly items: InventoryItemRecord[];
+  readonly movements: InventoryMovementRecord[];
+  readonly isLocalFallback: boolean;
+}
 
 interface AdminInventoryViewProps {
   readonly sessionToken?: string | null;
@@ -66,10 +75,20 @@ export function AdminInventoryView({
 }: AdminInventoryViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
-  const [items, setItems] = useState<InventoryItemRecord[]>([]);
-  const [movements, setMovements] = useState<InventoryMovementRecord[]>([]);
-  const [isLocalFallback, setIsLocalFallback] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialCached = useMemo(
+    () => getSmartCacheEntry<CachedInventoryState>(INVENTORY_CACHE_KEY),
+    [],
+  );
+  const [items, setItems] = useState<InventoryItemRecord[]>(
+    () => initialCached?.data.items ?? [],
+  );
+  const [movements, setMovements] = useState<InventoryMovementRecord[]>(
+    () => initialCached?.data.movements ?? [],
+  );
+  const [isLocalFallback, setIsLocalFallback] = useState<boolean>(
+    () => initialCached?.data.isLocalFallback ?? false,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeTab, setActiveTab] = useState<InventoryTab>('all');
   const [search, setSearch] = useState<string>('');
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
@@ -95,13 +114,18 @@ export function AdminInventoryView({
   useAutoDismiss(feedback, () => setFeedback(null));
   useAutoDismiss(modalError, () => setModalError(null), 6000);
 
-  const loadInventory = useCallback(async () => {
-    setLoading(true);
+  const loadInventory = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetchInventory(sessionToken);
       setItems(res.items);
       setMovements(res.movements);
       setIsLocalFallback(res.isLocalFallback);
+      setSmartCache<CachedInventoryState>(INVENTORY_CACHE_KEY, {
+        items: res.items,
+        movements: res.movements,
+        isLocalFallback: res.isLocalFallback,
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -116,7 +140,12 @@ export function AdminInventoryView({
   }, [sessionToken]);
 
   useEffect(() => {
-    void loadInventory();
+    const cached = getSmartCacheEntry<CachedInventoryState>(INVENTORY_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setLoading(false);
+      return;
+    }
+    void loadInventory(Boolean(cached));
   }, [loadInventory]);
 
   const summary = useMemo(() => computeInventorySummary(items), [items]);
@@ -261,6 +290,10 @@ export function AdminInventoryView({
       setBusyItemId(null);
     }
   };
+
+  if (loading && items.length === 0 && movements.length === 0) {
+    return <TableListSkeleton rows={6} />;
+  }
 
   return (
     <div

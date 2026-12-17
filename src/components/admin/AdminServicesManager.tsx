@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CatalogServicesSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
 import {
   AlertCircle,
   CheckCircle2,
@@ -96,9 +102,30 @@ export function AdminServicesManager({
     [sessionToken],
   );
 
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCached));
+
   useEffect(() => {
-    void loadCatalog({ silent: Boolean(initialCached) });
-  }, [loadCatalog, initialCached]);
+    if (!hasLoadedOnceRef.current || !isCachedValueFresh('catalog:admin')) {
+      void loadCatalog({ silent: hasLoadedOnceRef.current }).then(() => {
+        hasLoadedOnceRef.current = true;
+      });
+    }
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) => k.startsWith('admin:services') || k.startsWith('catalog:'),
+        )
+      ) {
+        void loadCatalog({ forceRefresh: true, silent: true });
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
+  }, [loadCatalog]);
 
   const filteredServices = useMemo(
     () => filterAdminServices(services, activeCategorySlug, searchQuery),
@@ -261,6 +288,17 @@ export function AdminServicesManager({
       setBusyRowId(null);
     }
   };
+
+  if (loading && !hasLoadedOnceRef.current && services.length === 0) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<CatalogServicesSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

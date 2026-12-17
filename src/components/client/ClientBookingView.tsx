@@ -56,6 +56,7 @@ import type {
   WaitlistPeriod,
 } from '../../utils/retentionAndClosing';
 import { toast } from '../../utils/toastBus';
+import { AgendaSkeleton } from '../ui/ScreenSkeleton';
 
 interface ClientBookingViewProps {
   readonly clientName?: string;
@@ -488,6 +489,10 @@ export function ClientBookingView({
         </div>
       </div>
     );
+  }
+
+  if (catalogLoading && services.length === 0) {
+    return <AgendaSkeleton />;
   }
 
   return (

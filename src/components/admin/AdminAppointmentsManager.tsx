@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AgendaSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   AlertCircle,
@@ -378,9 +384,34 @@ export function AdminAppointmentsManager({
     };
   }, [appointments]);
 
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCache));
+  const prevTodayIsoRef = useRef<string | null>(null);
+
   useEffect(() => {
-    void loadData({ silent: Boolean(initialCache) });
-  }, [loadData, initialCache]);
+    if (!hasLoadedOnceRef.current || !isCachedValueFresh('appointments:admin')) {
+      void loadData({ silent: hasLoadedOnceRef.current }).then(() => {
+        hasLoadedOnceRef.current = true;
+      });
+    }
+  }, [loadData]);
+
+  useEffect(() => {
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) => k.startsWith('admin:agenda') || k.startsWith('appointments:'),
+        )
+      ) {
+        void loadData({ forceRefresh: true, silent: true });
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
+  }, [loadData]);
 
   // Sincronização gratuita automática de atrasos após carregamento inicial
   useSyncOverdueAppointments({
@@ -406,7 +437,14 @@ export function AdminAppointmentsManager({
   const clock = useStudioClock();
 
   useEffect(() => {
-    void loadData({ forceRefresh: true, silent: true });
+    if (prevTodayIsoRef.current === null) {
+      prevTodayIsoRef.current = clock.todayIso;
+      return;
+    }
+    if (prevTodayIsoRef.current !== clock.todayIso) {
+      prevTodayIsoRef.current = clock.todayIso;
+      void loadData({ forceRefresh: true, silent: true });
+    }
   }, [clock.todayIso, loadData]);
 
   const stats = useMemo(() => {
@@ -1123,6 +1161,14 @@ export function AdminAppointmentsManager({
       setReminderBusyId(null);
     }
   };
+
+  if (loading && !hasLoadedOnceRef.current && appointments.length === 0) {
+    return (
+      <SmartScreenGate isInitialLoading={true} skeleton={<AgendaSkeleton />}>
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

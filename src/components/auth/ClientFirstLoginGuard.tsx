@@ -94,6 +94,9 @@ export function ClientFirstLoginGuard({
   const [resolvedEmail, setResolvedEmail] = useState<string>(userEmail);
   const [recheckNonce, setRecheckNonce] = useState<number>(0);
 
+  const [syncingPushForCode, setSyncingPushForCode] = useState<boolean>(false);
+  const [pushStepNotice, setPushStepNotice] = useState<string | null>(null);
+
   const autoDispatchedForUserRef = useRef<string | null>(null);
   const verifiedForUserRef = useRef<string | null>(
     initialAccessCodeVerified === true ? userId : null,
@@ -113,18 +116,6 @@ export function ClientFirstLoginGuard({
           ? extractOtpFromSearch(window.location.search)
           : null;
       const pendingCode = peekPendingAccessCode();
-
-      if (
-        typeof window !== 'undefined' &&
-        !window.location.pathname.startsWith('/confirmar-acesso')
-      ) {
-        window.history.replaceState(null, '', '/confirmar-acesso');
-      }
-
-      // Evita gerar novo código se já existe um código vindo do link do Gmail/Push
-      if (existingUrlCode?.code || pendingCode) {
-        return;
-      }
 
       if (autoDispatchedForUserRef.current === userId) {
         return;
@@ -148,10 +139,11 @@ export function ClientFirstLoginGuard({
         if (isCancelled()) return;
         if (!pushCheck.ok || !pushCheck.pushRegistered) {
           autoDispatchedForUserRef.current = null;
-          setDispatchError(
+          setPushStepNotice(
             pushCheck.error ??
-              'Ative as notificações Push neste aparelho para liberar o envio do código de acesso.',
+              'Ative as notificações do Robô Push PWA e Gmail neste dispositivo antes de seguir para a confirmação do código.',
           );
+          setGateState('needs_push');
           return;
         }
 
@@ -181,11 +173,28 @@ export function ClientFirstLoginGuard({
           setGateState('verified');
           return;
         }
-        if (statusPayload.can_proceed_to_code_confirmation !== true) {
+        if (
+          statusPayload.can_proceed_to_code_confirmation !== true ||
+          statusPayload.device_push_registered !== true
+        ) {
           autoDispatchedForUserRef.current = null;
-          setDispatchError(
-            'Ative as notificações Push neste aparelho para liberar o envio do código de acesso.',
+          setPushStepNotice(
+            'Ative as notificações do Robô Push PWA e Gmail neste dispositivo antes de seguir para a confirmação do código.',
           );
+          setGateState('needs_push');
+          return;
+        }
+
+        // Só navega para /confirmar-acesso DEPOIS de o banco confirmar Push registrado neste aparelho
+        if (
+          typeof window !== 'undefined' &&
+          !window.location.pathname.startsWith('/confirmar-acesso')
+        ) {
+          window.history.replaceState(null, '', '/confirmar-acesso');
+        }
+
+        // Evita gerar novo código se já existe um código vindo do link do Gmail/Push
+        if (existingUrlCode?.code || pendingCode) {
           return;
         }
 
@@ -206,6 +215,7 @@ export function ClientFirstLoginGuard({
           body: JSON.stringify({
             email: targetEmail || userEmail,
             purpose: 'first_login',
+            deviceFingerprint,
             device_fingerprint: deviceFingerprint,
           }),
         });
@@ -227,6 +237,19 @@ export function ClientFirstLoginGuard({
           verifiedForUserRef.current = userId;
           onAccessCodeVerified?.();
           setGateState('verified');
+          return;
+        }
+
+        if (
+          res.status === 412 ||
+          payload.code === 'PUSH_NOT_ENABLED_ON_DEVICE'
+        ) {
+          autoDispatchedForUserRef.current = null;
+          setPushStepNotice(
+            payload.error ??
+              'Ative as notificações do Robô Push PWA neste dispositivo antes de seguir para a confirmação do código.',
+          );
+          setGateState('needs_push');
           return;
         }
 
@@ -258,6 +281,41 @@ export function ClientFirstLoginGuard({
     [onAccessCodeVerified, userEmail, userId],
   );
 
+  // Quando a cliente ativa o Push na tela 'needs_push', sincroniza no banco e revalida automaticamente
+  const handleConfirmPushAndProceed = useCallback(async () => {
+    if (syncingPushForCode) return;
+    setSyncingPushForCode(true);
+    setPushStepNotice(null);
+    try {
+      if (!pushGate.isReady) {
+        const activated = await pushGate.activatePush();
+        if (!activated) {
+          setPushStepNotice(
+            'Permissão de notificações ainda pendente neste dispositivo. Conclua a ativação para receber seu código.',
+          );
+          return;
+        }
+      }
+
+      const synced = await silentlySyncDevicePushSubscription().catch(() => false);
+      const fingerprint = getOrCreateDeviceFingerprint();
+      const check = await verifyDevicePushReady(fingerprint);
+
+      if (!synced && (!check.ok || !check.pushRegistered)) {
+        setPushStepNotice(
+          check.error ??
+            'Não foi possível confirmar o registro do Push deste dispositivo no servidor. Toque novamente para tentar.',
+        );
+        return;
+      }
+
+      autoDispatchedForUserRef.current = null;
+      setRecheckNonce((n) => n + 1);
+    } finally {
+      setSyncingPushForCode(false);
+    }
+  }, [pushGate, syncingPushForCode]);
+
   useEffect(() => {
     if (isStaff) {
       setGateState('verified');
@@ -287,17 +345,6 @@ export function ClientFirstLoginGuard({
 
     let cancelled = false;
 
-    // Caso o perfil já tenha confirmado que o 1º acesso está pendente (`false`),
-    // abre a tela de código imediatamente em 0ms sem fazer RPC redundante nem tela preta!
-    if (initialAccessCodeVerified === false && recheckNonce === 0) {
-      setGateState('needs_code');
-      void dispatchFirstLoginCodeOnce(userEmail, () => cancelled);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    // Fallback seguro (quando `initialAccessCodeVerified` veio indefinido ou usuário clicou em tentar novamente)
     setGateState('checking');
     const checkingTimeout = window.setTimeout(() => {
       if (!cancelled) {
@@ -306,10 +353,22 @@ export function ClientFirstLoginGuard({
           prev === 'checking' ? 'verification_error' : prev,
         );
       }
-    }, 6000);
+    }, 7500);
 
     const runVerificationCheck = async () => {
       try {
+        // Se o navegador já tem permissão granted, garante o registro em push_subscriptions ANTES de consultar a RPC
+        if (
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          await Promise.race([
+            silentlySyncDevicePushSubscription().catch(() => false),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+          ]);
+        }
+        if (cancelled) return;
+
         const deviceFingerprint = getOrCreateDeviceFingerprint();
         const { data, error } = await activeClient.rpc(
           'get_my_access_verification_status',
@@ -328,11 +387,23 @@ export function ClientFirstLoginGuard({
           setResolvedEmail(payload.email);
         }
 
-        const nextState = resolveClientGateAfterRpc({
-          error: Boolean(error || !payload),
+        let nextState = resolveClientGateAfterRpc({
+          error: Boolean(error || !payload || payload.ok === false),
           role: payload?.role ?? null,
           accessCodeVerified: payload?.access_code_verified ?? null,
+          devicePushRegistered: payload?.device_push_registered === true,
+          canProceedToCodeConfirmation:
+            payload?.can_proceed_to_code_confirmation === true,
         });
+
+        // Se o navegador ainda não confirmou permissão granted, bloqueia em needs_push
+        if (
+          nextState === 'needs_code' &&
+          (typeof Notification === 'undefined' ||
+            Notification.permission !== 'granted')
+        ) {
+          nextState = 'needs_push';
+        }
 
         if (nextState === 'verified') {
           verifiedForUserRef.current = userId;
@@ -378,6 +449,16 @@ export function ClientFirstLoginGuard({
     userId,
   ]);
 
+  // Se estiver parado em 'needs_push' e o card Push acabar de ficar pronto, dispara sincronização automática
+  const prevPushReadyRef = useRef<boolean>(pushGate.isReady);
+  useEffect(() => {
+    const becameReady = !prevPushReadyRef.current && pushGate.isReady;
+    prevPushReadyRef.current = pushGate.isReady;
+    if (becameReady && gateState === 'needs_push') {
+      void handleConfirmPushAndProceed();
+    }
+  }, [gateState, handleConfirmPushAndProceed, pushGate.isReady]);
+
   if (gateState === 'checking') {
     return (
       <div
@@ -387,7 +468,7 @@ export function ClientFirstLoginGuard({
         <BrandLogo size="md" />
         <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
           <Loader2 size={15} className="animate-spin text-mq-gold" aria-hidden="true" />
-          <span>Validando segurança do seu acesso...</span>
+          <span>Validando notificações e segurança do seu acesso...</span>
         </div>
       </div>
     );
@@ -431,6 +512,94 @@ export function ClientFirstLoginGuard({
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (gateState === 'needs_push') {
+    const firstName = userName.trim().split(/\s+/)[0] || 'Cliente';
+    return (
+      <div
+        data-testid="client-first-login-push-gate"
+        className="flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black pb-[var(--safe-bottom)] text-mq-white"
+      >
+        <div aria-hidden="true" className="safe-top-strip" />
+        <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 py-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <BrandLogo size="sm" />
+            <span className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
+              Mariane Quintiliano
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void onSignOut();
+            }}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
+          >
+            <LogOut size={13} aria-hidden="true" />
+            <span>Sair</span>
+          </button>
+        </header>
+
+        <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-mq-gold/55 bg-mq-charcoal p-5 shadow-2xl">
+            <div className="flex flex-col items-center text-center">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full border border-mq-gold/60 bg-mq-gold/15 text-mq-gold">
+                <ShieldCheck size={24} aria-hidden="true" />
+              </span>
+              <h1 className="mt-3 font-display text-lg font-semibold leading-snug text-mq-white">
+                Ative as notificações do Robô Push PWA e Gmail para receber seu código
+              </h1>
+              <p className="mt-1.5 text-xs leading-relaxed text-mq-muted">
+                Olá, <strong className="text-mq-white">{firstName}</strong>! Para sua segurança,
+                este dispositivo precisa ter as notificações ativas e validadas antes de
+                gerarmos e enviarmos seu código de 6 dígitos de 1º acesso.
+              </p>
+            </div>
+
+            {pushStepNotice && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2 text-xs leading-snug text-amber-200"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
+                <span>{pushStepNotice}</span>
+              </div>
+            )}
+
+            <PushPermissionGateCard
+              gate={pushGate}
+              contextLabel="obrigatório antes de enviar o código"
+            />
+
+            <button
+              type="button"
+              data-testid="first-login-activate-push-cta"
+              disabled={syncingPushForCode || pushGate.isRequesting}
+              onClick={() => {
+                void handleConfirmPushAndProceed();
+              }}
+              className={`inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-60 ${
+                !pushGate.isReady ? 'ring-2 ring-[#D4AF55]/75 animate-pulse' : ''
+              }`}
+            >
+              {syncingPushForCode || pushGate.isRequesting ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={15} aria-hidden="true" />
+              )}
+              <span>
+                {syncingPushForCode
+                  ? 'Validando aparelho e preparando código...'
+                  : pushGate.isReady
+                    ? 'Confirmar Aparelho e Receber Código'
+                    : 'Ativar Notificações e Receber Código'}
+              </span>
+            </button>
+          </div>
+        </main>
       </div>
     );
   }

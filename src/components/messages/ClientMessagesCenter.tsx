@@ -46,6 +46,13 @@ import {
 } from '../../utils/typingIndicator';
 import { toast } from '../../utils/toastBus';
 import { ClientMessagesReceiptsView } from '../client/ClientMessagesReceiptsView';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { MessagesSkeleton } from '../ui/ScreenSkeleton';
+
+interface CachedClientMessagesInit {
+  readonly admins: AvailableAdminOption[];
+  readonly conversations: DirectConversationSummary[];
+}
 
 interface ClientMessagesCenterProps {
   readonly clientId: string;
@@ -63,10 +70,19 @@ export function ClientMessagesCenter({
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
 
+  const cacheKey = `client:messages:init:${clientId}`;
+  const initialCached = useMemo(
+    () => getSmartCacheEntry<CachedClientMessagesInit>(cacheKey),
+    [cacheKey],
+  );
   const [sectionTab, setSectionTab] = useState<ClientMessagesTab>('chat');
-  const [admins, setAdmins] = useState<AvailableAdminOption[]>([]);
-  const [conversations, setConversations] = useState<DirectConversationSummary[]>([]);
-  const [loadingInit, setLoadingInit] = useState(true);
+  const [admins, setAdmins] = useState<AvailableAdminOption[]>(
+    () => initialCached?.data.admins ?? [],
+  );
+  const [conversations, setConversations] = useState<DirectConversationSummary[]>(
+    () => initialCached?.data.conversations ?? [],
+  );
+  const [loadingInit, setLoadingInit] = useState(() => !initialCached);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedAdminId, setSelectedAdminId] = useState<string | null>(null);
@@ -107,6 +123,11 @@ export function ClientMessagesCenter({
         ]);
         setAdmins(adminsList);
         setConversations(convsRes.items);
+        setSmartCache<CachedClientMessagesInit>(
+          cacheKey,
+          { admins: adminsList, conversations: convsRes.items },
+          { realtimeTables: ['direct_messages', 'direct_conversations'] },
+        );
 
         // Auto-seleciona automaticamente quando há 1 único administrador
         if (!selectedAdminId && !activeConversationId) {
@@ -145,7 +166,7 @@ export function ClientMessagesCenter({
         setRefreshing(false);
       }
     },
-    [selectedAdminId, activeConversationId, initialConversationId, isDesktop],
+    [cacheKey, selectedAdminId, activeConversationId, initialConversationId, isDesktop],
   );
 
   const loadThread = useCallback(async (conversationId: string, silent = false) => {
@@ -174,8 +195,20 @@ export function ClientMessagesCenter({
   }, []);
 
   useEffect(() => {
-    void loadInbox(false);
-  }, [loadInbox]);
+    const cached = getSmartCacheEntry<CachedClientMessagesInit>(cacheKey);
+    if (cached && !cached.stale) {
+      setLoadingInit(false);
+      if (!selectedAdminId && !activeConversationId && cached.data.admins.length === 1) {
+        const onlyAdmin = cached.data.admins[0];
+        setSelectedAdminId(onlyAdmin.id);
+        const existing = cached.data.conversations.find((c) => c.adminId === onlyAdmin.id);
+        if (existing) setActiveConversationId(existing.id);
+        if (isDesktop) setMobileChatOpen(true);
+      }
+      return;
+    }
+    void loadInbox(Boolean(cached));
+  }, [cacheKey, loadInbox, selectedAdminId, activeConversationId, isDesktop]);
 
   useEffect(() => {
     if (activeConversationId) {
@@ -414,6 +447,10 @@ export function ClientMessagesCenter({
     isDesktop || (admins.length > 1 && !mobileChatOpen);
   const showChatArea =
     isDesktop || admins.length <= 1 || mobileChatOpen;
+
+  if (loadingInit && admins.length === 0 && conversations.length === 0) {
+    return <MessagesSkeleton />;
+  }
 
   return (
     <div

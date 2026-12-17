@@ -230,12 +230,16 @@ export function AuthClientView({
         return;
       }
 
-      // Vincula a inscrição Push deste dispositivo em segundo plano sem atrasar a entrada
+      // Vincula e confirma a inscrição Push no banco (upsert + verify_device_push_ready)
+      // antes de avançar para o guardião de 1º login / confirmação de código
       if (
         typeof Notification !== 'undefined' &&
         Notification.permission === 'granted'
       ) {
-        void silentlySyncDevicePushSubscription().catch(() => false);
+        await Promise.race([
+          silentlySyncDevicePushSubscription().catch(() => false),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+        ]);
       }
 
       loginSucceeded = true;

@@ -24,6 +24,9 @@ import {
   isValidPhone,
   stripDigits,
 } from '../../utils/validators';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+
+const ADMIN_INVITES_CACHE_KEY = 'admin:team:invites';
 
 export interface AdminUserInfo {
   readonly id: string;
@@ -88,8 +91,15 @@ export function AdminInvitesManager({
   const [expiresInHours, setExpiresInHours] = useState<number>(24);
   const [cpfTouched, setCpfTouched] = useState<boolean>(false);
 
-  const [invitations, setInvitations] = useState<InvitationItem[]>([]);
-  const [loadingList, setLoadingList] = useState<boolean>(false);
+  const initialCachedInvites = getSmartCacheEntry<InvitationItem[]>(
+    ADMIN_INVITES_CACHE_KEY,
+  );
+  const [invitations, setInvitations] = useState<InvitationItem[]>(
+    () => initialCachedInvites?.data ?? [],
+  );
+  const [loadingList, setLoadingList] = useState<boolean>(
+    () => !initialCachedInvites && admin.role === 'owner',
+  );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -128,13 +138,14 @@ export function AdminInvitesManager({
     return headers;
   }, [sessionToken]);
 
-  const loadInvitations = useCallback(async () => {
+  const loadInvitations = useCallback(async (silent = false) => {
     if (admin.role !== 'owner') return;
     if (!sessionToken && !supabase) {
       setInvitations([]);
+      setLoadingList(false);
       return;
     }
-    setLoadingList(true);
+    if (!silent) setLoadingList(true);
     try {
       const headers = await resolveAuthHeaders();
       const response = await fetch('/api/admin/invites', {
@@ -148,6 +159,7 @@ export function AdminInvitesManager({
       };
       if (response.ok && Array.isArray(data.invitations)) {
         setInvitations(data.invitations);
+        setSmartCache(ADMIN_INVITES_CACHE_KEY, data.invitations);
       }
     } finally {
       setLoadingList(false);
@@ -155,7 +167,12 @@ export function AdminInvitesManager({
   }, [admin.role, resolveAuthHeaders, sessionToken]);
 
   useEffect(() => {
-    void loadInvitations();
+    const cached = getSmartCacheEntry<InvitationItem[]>(ADMIN_INVITES_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setLoadingList(false);
+      return;
+    }
+    void loadInvitations(Boolean(cached));
   }, [loadInvitations]);
 
   if (admin.role !== 'owner') {

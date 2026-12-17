@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  SettingsAccountSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { isCachedValueFresh } from '../../utils/queryCache';
 import {
   Bot,
   CheckCircle2,
@@ -84,9 +89,15 @@ export function AdminScheduleSettingsManager({
     [sessionToken],
   );
 
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCached));
+
   useEffect(() => {
-    void loadSettings(Boolean(initialCached));
-  }, [loadSettings, initialCached]);
+    if (!hasLoadedOnceRef.current || !isCachedValueFresh('settings:admin')) {
+      void loadSettings(hasLoadedOnceRef.current).then(() => {
+        hasLoadedOnceRef.current = true;
+      });
+    }
+  }, [loadSettings]);
 
   const previewSlots = useMemo(
     () =>
@@ -262,6 +273,17 @@ export function AdminScheduleSettingsManager({
       )}
     </div>
   );
+
+  if (loading && !hasLoadedOnceRef.current) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<SettingsAccountSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

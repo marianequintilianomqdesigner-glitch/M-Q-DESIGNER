@@ -89,7 +89,7 @@ test('resolveSyncPushGateStatus blocks immediately when browser permission is re
   );
 });
 
-test('resolveInitialClientGateState jumps directly to verified or needs_code without black-screen checking', () => {
+test('resolveInitialClientGateState enters verified immediately when already verified and checks Push when unverified', () => {
   assert.equal(
     resolveInitialClientGateState({
       isStaff: true,
@@ -110,6 +110,7 @@ test('resolveInitialClientGateState jumps directly to verified or needs_code wit
     'verified',
   );
 
+  // Mesmo sabendo que access_code_verified=false, deve validar Push no banco antes de abrir /confirmar-acesso
   assert.equal(
     resolveInitialClientGateState({
       isStaff: false,
@@ -117,7 +118,7 @@ test('resolveInitialClientGateState jumps directly to verified or needs_code wit
       isDevPreviewGate: false,
       initialAccessCodeVerified: false,
     }),
-    'needs_code',
+    'checking',
   );
 
   assert.equal(
@@ -131,14 +132,28 @@ test('resolveInitialClientGateState jumps directly to verified or needs_code wit
   );
 });
 
-test('resolveClientGateAfterRpc is strictly fail-closed on RPC errors or unverified accounts', () => {
+test('resolveClientGateAfterRpc requires devicePushRegistered and canProceedToCodeConfirmation before needs_code', () => {
   assert.equal(
     resolveClientGateAfterRpc({
       error: true,
       role: 'client',
       accessCodeVerified: true,
+      devicePushRegistered: true,
+      canProceedToCodeConfirmation: true,
     }),
     'verification_error',
+  );
+
+  // Sem Push registrado no dispositivo -> bloqueia em needs_push (NUNCA vai direto para needs_code)
+  assert.equal(
+    resolveClientGateAfterRpc({
+      error: false,
+      role: 'client',
+      accessCodeVerified: false,
+      devicePushRegistered: false,
+      canProceedToCodeConfirmation: false,
+    }),
+    'needs_push',
   );
 
   assert.equal(
@@ -146,8 +161,10 @@ test('resolveClientGateAfterRpc is strictly fail-closed on RPC errors or unverif
       error: false,
       role: 'client',
       accessCodeVerified: false,
+      devicePushRegistered: true,
+      canProceedToCodeConfirmation: false,
     }),
-    'needs_code',
+    'needs_push',
   );
 
   assert.equal(
@@ -155,15 +172,32 @@ test('resolveClientGateAfterRpc is strictly fail-closed on RPC errors or unverif
       error: false,
       role: 'client',
       accessCodeVerified: null,
+      devicePushRegistered: false,
+      canProceedToCodeConfirmation: true,
+    }),
+    'needs_push',
+  );
+
+  // Com Push registrado E liberado pelo banco -> avança para tela de código
+  assert.equal(
+    resolveClientGateAfterRpc({
+      error: false,
+      role: 'client',
+      accessCodeVerified: false,
+      devicePushRegistered: true,
+      canProceedToCodeConfirmation: true,
     }),
     'needs_code',
   );
 
+  // Já verificado -> entra direto no dashboard
   assert.equal(
     resolveClientGateAfterRpc({
       error: false,
       role: 'client',
       accessCodeVerified: true,
+      devicePushRegistered: false,
+      canProceedToCodeConfirmation: false,
     }),
     'verified',
   );

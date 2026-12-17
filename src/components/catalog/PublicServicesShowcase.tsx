@@ -1,18 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Calendar, Clock, Expand } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
-import {
-  fetchPublicCatalog,
-  peekCachedPublicCatalog,
-} from '../../services/catalogService';
+import { useSmartQuery } from '../../hooks/useSmartQuery';
+import { fetchPublicCatalog } from '../../services/catalogService';
 import {
   filterServicesByCategory,
   formatDuration,
   formatPriceBRL,
   OFFICIAL_CATEGORIES,
   type CatalogServiceItem,
-  type ServiceCategoryItem,
 } from '../../utils/catalog';
+import {
+  CatalogServicesSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
@@ -23,42 +23,21 @@ interface PublicServicesShowcaseProps {
 export function PublicServicesShowcase({
   onBookService,
 }: PublicServicesShowcaseProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isDesktop = shellMode === 'desktop';
-  const initialCached = useMemo(() => peekCachedPublicCatalog(), []);
+  const {
+    data: catalogData,
+    isInitialLoading,
+    error,
+    refetch,
+  } = useSmartQuery('public:catalog', () => fetchPublicCatalog(), {
+    scope: 'public',
+    realtimeTables: ['services'],
+  });
 
-  const [categories, setCategories] = useState<readonly ServiceCategoryItem[]>(
-    () => initialCached?.categories ?? OFFICIAL_CATEGORIES,
-  );
-  const [services, setServices] = useState<readonly CatalogServiceItem[]>(
-    () => initialCached?.services ?? [],
-  );
-  const [loading, setLoading] = useState<boolean>(() => !initialCached);
+  const categories = catalogData?.categories ?? OFFICIAL_CATEGORIES;
+  const services = catalogData?.services ?? [];
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
   const [selectedService, setSelectedService] =
     useState<CatalogServiceItem | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const loadCatalog = async () => {
-      if (!initialCached) setLoading(true);
-      try {
-        const result = await fetchPublicCatalog();
-        if (!active) return;
-        setCategories(result.categories);
-        setServices(result.services);
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void loadCatalog();
-    return () => {
-      active = false;
-    };
-  }, [initialCached]);
 
   const filteredServices = useMemo(
     () => filterServicesByCategory(services, activeCategorySlug),
@@ -73,6 +52,21 @@ export function PublicServicesShowcase({
     }
     return counts;
   }, [services]);
+
+  if (isInitialLoading) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<CatalogServicesSkeleton />}
+        error={error}
+        onRetry={() => {
+          void refetch({ force: true });
+        }}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <section
@@ -137,23 +131,7 @@ export function PublicServicesShowcase({
         className="mq-scroll-isolated min-h-0 flex-1 px-3 py-3 lg:px-6 lg:py-4"
       >
         <div className="mx-auto w-full max-w-6xl">
-          {loading ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {(isDesktop ? [0, 1, 2] : [0, 1]).map((skeleton) => (
-                <div
-                  key={skeleton}
-                  className="overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-                >
-                  <div className="aspect-[16/10] w-full animate-pulse bg-[#232323]" />
-                  <div className="space-y-2.5 p-4">
-                    <div className="h-3 w-24 animate-pulse rounded bg-[#333]" />
-                    <div className="h-5 w-3/4 animate-pulse rounded bg-[#333]" />
-                    <div className="h-9 w-full animate-pulse rounded bg-[#333]" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : filteredServices.length === 0 ? (
+          {filteredServices.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-10 text-center">
               <p className="font-display text-lg font-semibold text-mq-white">
                 Nenhum serviço publicado nesta categoria

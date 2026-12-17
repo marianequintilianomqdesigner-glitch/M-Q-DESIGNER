@@ -1,0 +1,500 @@
+/**
+ * Store central de Cache Inteligente em memória (isolado por conta/userId).
+ *
+ * Princípios:
+ * 1. A 1ª visita a uma tela busca do banco exibindo o Skeleton padronizado.
+ * 2. Da 2ª visita em diante, a tela lê sincronamente daqui com ZERO skeleton e ZERO refetch redundante.
+ * 3. Alterações via Supabase Realtime, `get_app_data_versions()` ou mutações locais apenas marcam
+ *    o domínio afetado como stale e disparam revalidação silenciosa em segundo plano (nunca limpam a UI).
+ * 4. Ao trocar de conta ou clicar em Sair (`signOut`), `clearSmartDataCache()` limpa todos os dados
+ *    da conta anterior para garantir isolamento absoluto entre contas.
+ */
+
+import {
+  invalidateQueryCache,
+  markQueryCacheStale,
+  registerQueryCacheInvalidationHook,
+} from '../utils/queryCache';
+
+export type SmartCacheScope = 'user' | 'public';
+
+export interface SmartCacheEntry<T = unknown> {
+  readonly key: string;
+  readonly data: T;
+  readonly loadedAt: number;
+  readonly stale: boolean;
+  readonly scope: SmartCacheScope;
+  readonly userId: string | null;
+  readonly realtimeTables: readonly string[];
+}
+
+export type SmartCacheEventType = 'updated' | 'invalidated' | 'cleared';
+
+export interface SmartCacheEvent {
+  readonly type: SmartCacheEventType;
+  readonly key: string;
+  readonly backgroundRefresh?: boolean;
+}
+
+type CacheListener = (event: SmartCacheEvent) => void;
+
+export const DEFAULT_SMART_STALE_TIME_MS = 5 * 60 * 1000;
+
+/**
+ * Mapa oficial entre tabelas com Supabase Realtime ativo (migration 20261217000000)
+ * e os prefixos de chave de cache de cada domínio do sistema.
+ */
+export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
+  Record<string, readonly string[]>
+> = {
+  appointments: [
+    'admin:dashboard',
+    'admin:agenda',
+    'admin:crm',
+    'admin:reports',
+    'admin:goals',
+    'admin:pendencies',
+    'client:dashboard',
+    'client:appointments',
+    'client:booking',
+    'appointments:',
+    'finance:dashboard',
+    'reports:',
+    'slots:',
+  ],
+  payments: [
+    'admin:dashboard',
+    'admin:cash',
+    'admin:reports',
+    'admin:goals',
+    'admin:pendencies',
+    'admin:crm',
+    'client:dashboard',
+    'client:payments',
+    'client:appointments',
+    'finance:',
+    'reports:',
+  ],
+  cash_transactions: [
+    'admin:dashboard',
+    'admin:cash',
+    'admin:reports',
+    'admin:goals',
+    'finance:',
+    'reports:',
+  ],
+  admin_pendencies: [
+    'admin:dashboard',
+    'admin:pendencies',
+    'admin:agenda',
+    'notifications',
+    'pendencies:',
+  ],
+  appointment_renewal_requests: [
+    'admin:dashboard',
+    'admin:agenda',
+    'admin:pendencies',
+    'client:appointments',
+    'appointments:',
+    'pendencies:',
+  ],
+  services: [
+    'public:catalog',
+    'admin:services',
+    'admin:agenda',
+    'client:booking',
+    'catalog:',
+  ],
+  profiles: [
+    'admin:crm',
+    'admin:dashboard',
+    'admin:team',
+    'client:profile',
+    'client:dashboard',
+    'finance:crm',
+  ],
+  pre_registered_clients: [
+    'admin:crm',
+    'admin:agenda',
+    'admin:dashboard',
+    'appointments:',
+    'finance:crm',
+  ],
+  direct_messages: [
+    'admin:messages',
+    'client:messages',
+    'client:payments',
+  ],
+  direct_conversations: [
+    'admin:messages',
+    'client:messages',
+  ],
+  notification_events: [
+    'notifications',
+    'admin:dashboard',
+    'client:dashboard',
+  ],
+  waitlist_entries: [
+    'admin:agenda',
+    'admin:dashboard',
+    'client:appointments',
+    'client:booking',
+    'appointments:',
+  ],
+  bot_health_state: [
+    'admin:dashboard',
+    'admin:bot',
+    'admin:settings',
+  ],
+  gmail_push_bot_queue: [
+    'admin:dashboard',
+    'admin:bot',
+    'admin:settings',
+  ],
+};
+
+/**
+ * Mapa entre os nomes de domínios retornados pela RPC `get_app_data_versions()`
+ * e os prefixos das chaves de cache no frontend.
+ */
+export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
+  Record<string, readonly string[]>
+> = {
+  appointments: [
+    'admin:dashboard',
+    'admin:agenda',
+    'admin:reports',
+    'admin:goals',
+    'appointments:',
+    'reports:',
+  ],
+  pendencies: [
+    'admin:pendencies',
+    'admin:dashboard',
+    'admin:agenda',
+    'pendencies:',
+  ],
+  clients: ['admin:crm', 'admin:dashboard', 'admin:team', 'finance:crm'],
+  services: ['public:catalog', 'admin:services', 'client:booking', 'catalog:'],
+  cash: [
+    'admin:cash',
+    'admin:dashboard',
+    'admin:reports',
+    'admin:goals',
+    'finance:',
+    'reports:',
+  ],
+  inventory: ['admin:inventory', 'admin:reports'],
+  messages: ['admin:messages', 'client:messages'],
+  notifications: ['notifications', 'admin:dashboard', 'client:dashboard'],
+  bot_health: ['admin:bot', 'admin:dashboard', 'admin:settings'],
+  settings: ['admin:settings', 'admin:hours', 'admin:bot', 'settings:'],
+  my_appointments: [
+    'client:dashboard',
+    'client:appointments',
+    'client:booking',
+    'appointments:client',
+  ],
+  my_payments: ['client:dashboard', 'client:payments', 'finance:client'],
+  my_messages: ['client:messages', 'client:payments'],
+  my_notifications: ['notifications', 'client:dashboard'],
+  waitlist: ['client:appointments', 'client:booking'],
+  profile: ['client:profile', 'client:dashboard'],
+};
+
+const cacheMap = new Map<string, SmartCacheEntry<unknown>>();
+const inFlightMap = new Map<string, Promise<unknown>>();
+const listenersMap = new Map<string, Set<CacheListener>>();
+let activeUserScope: string | null = null;
+
+function notifyKey(
+  key: string,
+  type: SmartCacheEventType,
+  backgroundRefresh?: boolean,
+): void {
+  const listeners = listenersMap.get(key);
+  if (!listeners || listeners.size === 0) return;
+  const event: SmartCacheEvent = { type, key, backgroundRefresh };
+  for (const listener of listeners) {
+    try {
+      listener(event);
+    } catch {
+      // Isola falhas individuais de assinantes
+    }
+  }
+}
+
+export function getSmartCacheUserScope(): string | null {
+  return activeUserScope;
+}
+
+/**
+ * Define o escopo do usuário autenticado atual.
+ * Se mudar de conta (ex.: Cliente A -> Cliente B ou Admin -> Cliente),
+ * limpa imediatamente todos os dados privados da conta anterior.
+ */
+export function setSmartCacheUserScope(userId: string | null): void {
+  const normalized = userId && userId.trim() ? userId.trim() : null;
+  if (activeUserScope === normalized) return;
+  const hadPreviousUser = activeUserScope !== null;
+  activeUserScope = normalized;
+  if (hadPreviousUser) {
+    clearSmartDataCache({ includePublic: false });
+  }
+}
+
+export function getSmartCacheEntry<T>(key: string): SmartCacheEntry<T> | null {
+  const entry = cacheMap.get(key);
+  if (!entry) return null;
+  if (entry.scope === 'user' && entry.userId !== activeUserScope) {
+    return null;
+  }
+  return entry as SmartCacheEntry<T>;
+}
+
+export function hasSmartCacheLoaded(key: string): boolean {
+  return getSmartCacheEntry(key) !== null;
+}
+
+export function setSmartCache<T>(
+  key: string,
+  data: T,
+  options?: {
+    readonly realtimeTables?: readonly string[];
+    readonly scope?: SmartCacheScope;
+  },
+): SmartCacheEntry<T> {
+  const scope: SmartCacheScope =
+    options?.scope ?? (key.startsWith('public:') ? 'public' : 'user');
+  const entry: SmartCacheEntry<T> = {
+    key,
+    data,
+    loadedAt: Date.now(),
+    stale: false,
+    scope,
+    userId: scope === 'user' ? activeUserScope : null,
+    realtimeTables: options?.realtimeTables ?? [],
+  };
+  cacheMap.set(key, entry);
+  notifyKey(key, 'updated');
+  return entry;
+}
+
+export function getOrCreateSmartInFlight<T>(
+  key: string,
+  factory: () => Promise<T>,
+): Promise<T> {
+  const existing = inFlightMap.get(key);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  const promise = Promise.resolve()
+    .then(factory)
+    .finally(() => {
+      if (inFlightMap.get(key) === promise) {
+        inFlightMap.delete(key);
+      }
+    });
+  inFlightMap.set(key, promise);
+  return promise;
+}
+
+function matchesPrefixOrKey(cacheKey: string, pattern: string): boolean {
+  if (!pattern) return false;
+  if (cacheKey === pattern) return true;
+  if (cacheKey.startsWith(`${pattern}:`)) return true;
+  if (cacheKey.startsWith(pattern)) return true;
+  return false;
+}
+
+/**
+ * Marca os domínios/chaves como desatualizados SEM apagar os dados em tela e
+ * dispara atualização silenciosa em segundo plano para as telas montadas.
+ */
+export function invalidateSmartCache(
+  keysOrPrefixes: readonly string[],
+  options?: { readonly backgroundRefresh?: boolean },
+): string[] {
+  const normalizedPatterns = Array.from(
+    new Set(keysOrPrefixes.map((p) => p.trim()).filter(Boolean)),
+  );
+  if (normalizedPatterns.length === 0) return [];
+
+  const backgroundRefresh = options?.backgroundRefresh !== false;
+  const affectedKeys = new Set<string>();
+
+  for (const [key, entry] of cacheMap.entries()) {
+    if (normalizedPatterns.some((pattern) => matchesPrefixOrKey(key, pattern))) {
+      cacheMap.set(key, { ...entry, stale: true });
+      affectedKeys.add(key);
+    }
+  }
+
+  // Também notifica assinantes cuja chave ainda possa estar ativa mesmo sem entrada gravada
+  for (const key of listenersMap.keys()) {
+    if (normalizedPatterns.some((pattern) => matchesPrefixOrKey(key, pattern))) {
+      affectedKeys.add(key);
+    }
+  }
+
+  for (const key of affectedKeys) {
+    notifyKey(key, 'invalidated', backgroundRefresh);
+  }
+
+  for (const pattern of normalizedPatterns) {
+    markQueryCacheStale(pattern);
+  }
+
+  return Array.from(affectedKeys);
+}
+
+/**
+ * Chamado pelo gerenciador global Realtime quando qualquer tabela monitorada muda no Supabase.
+ */
+export function invalidateSmartCacheByTable(tableName: string): string[] {
+  const normalizedTable = tableName.trim().toLowerCase();
+  if (!normalizedTable) return [];
+
+  const prefixes = new Set<string>(
+    REALTIME_TABLE_TO_CACHE_PREFIXES[normalizedTable] ?? [],
+  );
+
+  for (const [key, entry] of cacheMap.entries()) {
+    if (
+      entry.realtimeTables.some(
+        (tbl) => tbl.trim().toLowerCase() === normalizedTable,
+      )
+    ) {
+      prefixes.add(key);
+    }
+  }
+
+  if (prefixes.size === 0) return [];
+  return invalidateSmartCache(Array.from(prefixes), { backgroundRefresh: true });
+}
+
+/**
+ * Compara dois payloads retornados pela RPC `get_app_data_versions()` e retorna
+ * apenas os nomes dos domínios cuja assinatura mudou.
+ */
+export function computeChangedDomainsFromVersions(
+  previous: Readonly<Record<string, unknown>> | null,
+  next: Readonly<Record<string, unknown>> | null,
+): string[] {
+  if (!next || typeof next !== 'object') return [];
+  if (!previous || typeof previous !== 'object') return [];
+
+  const changed: string[] = [];
+  const allKeys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  for (const domain of allKeys) {
+    if (domain === 'ok' || domain === 'role' || domain === 'checked_at') {
+      continue;
+    }
+    const prevSerialized = JSON.stringify(previous[domain] ?? null);
+    const nextSerialized = JSON.stringify(next[domain] ?? null);
+    if (prevSerialized !== nextSerialized) {
+      changed.push(domain);
+    }
+  }
+  return changed;
+}
+
+export function mapVersionDomainsToCachePrefixes(
+  domains: readonly string[],
+): string[] {
+  const prefixes = new Set<string>();
+  for (const domain of domains) {
+    const mapped = VERSION_DOMAIN_TO_CACHE_PREFIXES[domain];
+    if (mapped) {
+      for (const prefix of mapped) {
+        prefixes.add(prefix);
+      }
+    } else if (domain.trim()) {
+      prefixes.add(domain.trim());
+    }
+  }
+  return Array.from(prefixes);
+}
+
+/**
+ * Limpa imediatamente o cache inteligente ao sair da conta (`signOut`) ou trocar de usuário.
+ */
+export function clearSmartDataCache(options?: {
+  readonly includePublic?: boolean;
+}): void {
+  const includePublic = options?.includePublic === true;
+  const clearedKeys: string[] = [];
+
+  for (const [key, entry] of cacheMap.entries()) {
+    if (includePublic || entry.scope !== 'public') {
+      cacheMap.delete(key);
+      inFlightMap.delete(key);
+      clearedKeys.push(key);
+    }
+  }
+
+  // Limpa também todas as entradas do cache de serviços legados (isolamento estrito entre contas)
+  invalidateQueryCache(undefined, { silent: true });
+
+  if (includePublic) {
+    activeUserScope = null;
+  }
+
+  for (const key of clearedKeys) {
+    notifyKey(key, 'cleared');
+  }
+}
+
+export function subscribeSmartCache(
+  key: string,
+  listener: CacheListener,
+): () => void {
+  let set = listenersMap.get(key);
+  if (!set) {
+    set = new Set<CacheListener>();
+    listenersMap.set(key, set);
+  }
+  set.add(listener);
+
+  return () => {
+    const current = listenersMap.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      listenersMap.delete(key);
+    }
+  };
+}
+
+export function getSmartCacheSnapshotSize(): number {
+  return cacheMap.size;
+}
+
+const LEGACY_PREFIX_TO_SMART_DOMAINS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  'appointments:': [
+    'admin:agenda',
+    'admin:dashboard',
+    'client:appointments',
+    'client:dashboard',
+  ],
+  'finance:': [
+    'admin:cash',
+    'admin:dashboard',
+    'admin:crm',
+    'client:payments',
+    'client:dashboard',
+  ],
+  'reports:': ['admin:reports', 'admin:dashboard'],
+  'catalog:': ['public:catalog', 'admin:services', 'client:booking'],
+  'settings:': ['admin:settings', 'admin:hours'],
+  'goals:': ['admin:goals'],
+  'pendencies:': ['admin:pendencies', 'admin:dashboard'],
+};
+
+registerQueryCacheInvalidationHook((prefix) => {
+  if (!prefix) return;
+  const targets = LEGACY_PREFIX_TO_SMART_DOMAINS[prefix] ?? [prefix];
+  invalidateSmartCache(targets, { backgroundRefresh: true });
+});

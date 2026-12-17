@@ -353,6 +353,7 @@ export function ConfirmAccessCodePage({
         body: JSON.stringify({
           email: userEmail,
           purpose: 'first_login',
+          deviceFingerprint,
           device_fingerprint: deviceFingerprint,
         }),
       });
@@ -448,105 +449,124 @@ export function ConfirmAccessCodePage({
             </p>
           </div>
 
-          {/* Status de envio automático e preenchimento automático */}
-          <div className="mt-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs">
-            <div className="flex items-center gap-2 text-mq-white/95">
-              {initialDispatching ? (
-                <Loader2
-                  size={14}
-                  className="shrink-0 animate-spin text-mq-gold"
-                  aria-hidden="true"
-                />
-              ) : (
-                <MailCheck
-                  size={14}
-                  className="shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="leading-snug">
-                {initialDispatching
-                  ? 'Enviando seu código automaticamente via Push e Gmail...'
-                  : delivery?.message ??
-                    'Aguardando detecção automática do Push ou clique no botão dourado do seu Gmail.'}
-              </span>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-mq-border/60 pt-1.5 text-[11px] text-mq-muted">
-              <span className="inline-flex items-center gap-1 text-mq-gold">
-                <Clock size={11} aria-hidden="true" />
-                <span>Validade: 1 hora</span>
-              </span>
-              <span className="truncate font-mono text-[10px]">
-                {delivery?.maskedEmail || userEmail}
-              </span>
-            </div>
-          </div>
-
-          {errorMessage && (
+          {!previewMode && !pushGate.isReady ? (
             <div
-              role="alert"
-              data-testid="confirm-access-error"
-              className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs leading-snug text-red-200"
+              data-testid="confirm-access-push-blocker"
+              className="mt-4 space-y-3"
             >
-              <AlertCircle
-                size={14}
-                className="mt-0.5 shrink-0 text-red-300"
-                aria-hidden="true"
-              />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleManualSubmit} noValidate className="mt-3 space-y-3">
-            <div>
-              <label
-                htmlFor="confirm-access-otp-input"
-                className="block text-xs font-medium text-mq-white"
-              >
-                Código de 6 dígitos
-              </label>
-              <input
-                id="confirm-access-otp-input"
-                data-testid="confirm-access-otp-input"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={code}
-                onChange={(event) => {
-                  const digits = event.target.value.replace(/\D/g, '').slice(0, 6);
-                  setCode(digits);
-                  setErrorMessage(null);
-                }}
-                placeholder="000000"
-                className="mt-1.5 h-12 w-full rounded-lg border border-mq-gold/65 bg-mq-black px-4 text-center font-mono text-2xl font-bold tracking-[0.45em] text-mq-gold tabular-nums placeholder:text-mq-muted/40 focus:border-mq-gold focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              data-testid="confirm-access-submit-btn"
-              disabled={verifying || code.length !== 6}
-              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
-            >
-              {verifying ? (
-                <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 size={16} aria-hidden="true" />
-              )}
-              <span>
-                {verifying ? 'Confirmando acesso...' : 'Confirmar e Entrar'}
-              </span>
-            </button>
-          </form>
-
-          {!previewMode && (
-            <div className="mt-2.5">
+              <div className="rounded-lg border border-mq-gold/45 bg-mq-black/80 px-3 py-2.5 text-center text-xs leading-relaxed text-mq-muted">
+                Antes de digitar ou solicitar seu código de 6 dígitos, ative as
+                notificações do <strong className="text-mq-white">Robô Push PWA e Gmail</strong>{' '}
+                neste dispositivo.
+              </div>
               <PushPermissionGateCard
                 gate={pushGate}
                 contextLabel="obrigatório antes de confirmar o código"
               />
             </div>
+          ) : (
+            <>
+              {/* Status de envio automático e preenchimento automático */}
+              <div className="mt-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 text-mq-white/95">
+                  {initialDispatching ? (
+                    <Loader2
+                      size={14}
+                      className="shrink-0 animate-spin text-mq-gold"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <MailCheck
+                      size={14}
+                      className="shrink-0 text-mq-gold"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="leading-snug">
+                    {initialDispatching
+                      ? 'Enviando seu código automaticamente via Push e Gmail...'
+                      : delivery?.message ??
+                        'Aguardando detecção automática do Push ou clique no botão dourado do seu Gmail.'}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-mq-border/60 pt-1.5 text-[11px] text-mq-muted">
+                  <span className="inline-flex items-center gap-1 text-mq-gold">
+                    <Clock size={11} aria-hidden="true" />
+                    <span>Validade: 1 hora</span>
+                  </span>
+                  <span className="truncate font-mono text-[10px]">
+                    {delivery?.maskedEmail || userEmail}
+                  </span>
+                </div>
+              </div>
+
+              {errorMessage && (
+                <div
+                  role="alert"
+                  data-testid="confirm-access-error"
+                  className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs leading-snug text-red-200"
+                >
+                  <AlertCircle
+                    size={14}
+                    className="mt-0.5 shrink-0 text-red-300"
+                    aria-hidden="true"
+                  />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleManualSubmit} noValidate className="mt-3 space-y-3">
+                <div>
+                  <label
+                    htmlFor="confirm-access-otp-input"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Código de 6 dígitos
+                  </label>
+                  <input
+                    id="confirm-access-otp-input"
+                    data-testid="confirm-access-otp-input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={code}
+                    onChange={(event) => {
+                      const digits = event.target.value.replace(/\D/g, '').slice(0, 6);
+                      setCode(digits);
+                      setErrorMessage(null);
+                    }}
+                    placeholder="000000"
+                    className="mt-1.5 h-12 w-full rounded-lg border border-mq-gold/65 bg-mq-black px-4 text-center font-mono text-2xl font-bold tracking-[0.45em] text-mq-gold tabular-nums placeholder:text-mq-muted/40 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  data-testid="confirm-access-submit-btn"
+                  disabled={verifying || code.length !== 6}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  {verifying ? (
+                    <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 size={16} aria-hidden="true" />
+                  )}
+                  <span>
+                    {verifying ? 'Confirmando acesso...' : 'Confirmar e Entrar'}
+                  </span>
+                </button>
+              </form>
+
+              {!previewMode && (
+                <div className="mt-2.5">
+                  <PushPermissionGateCard
+                    gate={pushGate}
+                    contextLabel="obrigatório antes de confirmar o código"
+                  />
+                </div>
+              )}
+            </>
           )}
 
           <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border/70 pt-2.5 text-xs">

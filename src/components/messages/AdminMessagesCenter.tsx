@@ -59,6 +59,14 @@ import {
 import { formatDateBR, formatTimeShort } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
 import { openExternalMessengerLink } from '../../utils/whatsapp';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { MessagesSkeleton } from '../ui/ScreenSkeleton';
+
+const ADMIN_MESSAGES_CACHE_KEY = 'admin:messages:list';
+interface CachedAdminMessages {
+  readonly items: DirectConversationSummary[];
+  readonly preRegisteredClients: PreRegisteredQuickSendItem[];
+}
 
 interface AdminMessagesCenterProps {
   readonly sessionToken?: string | null;
@@ -80,11 +88,19 @@ export function AdminMessagesCenter({
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
 
+  const initialCachedMessages = useMemo(
+    () => getSmartCacheEntry<CachedAdminMessages>(ADMIN_MESSAGES_CACHE_KEY),
+    [],
+  );
   const [leftTab, setLeftTab] = useState<LeftTab>('registered');
   const [searchQuery, setSearchQuery] = useState('');
-  const [conversations, setConversations] = useState<DirectConversationSummary[]>([]);
-  const [preRegistered, setPreRegistered] = useState<PreRegisteredQuickSendItem[]>([]);
-  const [loadingList, setLoadingList] = useState(true);
+  const [conversations, setConversations] = useState<DirectConversationSummary[]>(
+    () => initialCachedMessages?.data.items ?? [],
+  );
+  const [preRegistered, setPreRegistered] = useState<PreRegisteredQuickSendItem[]>(
+    () => initialCachedMessages?.data.preRegisteredClients ?? [],
+  );
+  const [loadingList, setLoadingList] = useState(() => !initialCachedMessages);
   const [refreshingList, setRefreshingList] = useState(false);
 
   // Conversa ativa ou rascunho de nova conversa para cliente cadastrada
@@ -135,6 +151,20 @@ export function AdminMessagesCenter({
         });
         setConversations(res.items);
         setPreRegistered(res.preRegisteredClients);
+        setSmartCache<CachedAdminMessages>(
+          ADMIN_MESSAGES_CACHE_KEY,
+          {
+            items: res.items,
+            preRegisteredClients: res.preRegisteredClients,
+          },
+          {
+            realtimeTables: [
+              'direct_messages',
+              'direct_conversations',
+              'pre_registered_clients',
+            ],
+          },
+        );
       } catch (err) {
         toast.error(
           err instanceof Error
@@ -179,7 +209,12 @@ export function AdminMessagesCenter({
   );
 
   useEffect(() => {
-    void loadConversations(false);
+    const cached = getSmartCacheEntry<CachedAdminMessages>(ADMIN_MESSAGES_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setLoadingList(false);
+      return;
+    }
+    void loadConversations(Boolean(cached));
   }, [loadConversations]);
 
   // Abre automaticamente conversa específica vinda de URL (?conversa=...) ou CRM
@@ -637,6 +672,10 @@ export function AdminMessagesCenter({
     thread?.counterpartName ??
     activeConversationMeta?.counterpartName ??
     'Cliente';
+
+  if (loadingList && conversations.length === 0 && preRegistered.length === 0) {
+    return <MessagesSkeleton />;
+  }
 
   return (
     <div

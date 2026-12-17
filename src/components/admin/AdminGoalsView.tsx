@@ -22,6 +22,16 @@ import {
   type MonthlyGoalProgressSummary,
 } from '../../utils/loyaltyCampaigns';
 import { getManausIsoDate } from '../../utils/scheduling';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { CardsGridSkeleton } from '../ui/ScreenSkeleton';
+
+interface CachedGoalsData {
+  readonly goals: BusinessGoalRecord[];
+  readonly progress: MonthlyGoalProgressSummary | null;
+  readonly revenueGoalInput: string;
+  readonly appointmentsGoalInput: string;
+  readonly notesInput: string;
+}
 
 interface AdminGoalsViewProps {
   readonly sessionToken?: string | null;
@@ -40,42 +50,65 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
   const [monthKey, setMonthKey] = useState<string>(() =>
     getManausIsoDate().slice(0, 7),
   );
-  const [loading, setLoading] = useState(true);
+  const initialCached = getSmartCacheEntry<CachedGoalsData>(
+    `admin:goals:${monthKey}`,
+  );
+  const [loading, setLoading] = useState(() => !initialCached);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [goals, setGoals] = useState<BusinessGoalRecord[]>([]);
+  const [goals, setGoals] = useState<BusinessGoalRecord[]>(
+    () => initialCached?.data.goals ?? [],
+  );
   const [progress, setProgress] = useState<MonthlyGoalProgressSummary | null>(
-    null,
+    () => initialCached?.data.progress ?? null,
   );
 
-  const [revenueGoalInput, setRevenueGoalInput] = useState('');
-  const [appointmentsGoalInput, setAppointmentsGoalInput] = useState('');
-  const [notesInput, setNotesInput] = useState('');
+  const [revenueGoalInput, setRevenueGoalInput] = useState(
+    () => initialCached?.data.revenueGoalInput ?? '',
+  );
+  const [appointmentsGoalInput, setAppointmentsGoalInput] = useState(
+    () => initialCached?.data.appointmentsGoalInput ?? '',
+  );
+  const [notesInput, setNotesInput] = useState(
+    () => initialCached?.data.notesInput ?? '',
+  );
 
   useAutoDismiss(notice, () => setNotice(null), 4500);
   useAutoDismiss(error, () => setError(null), 6000);
 
   const loadMonth = useCallback(
-    async (targetMonth: string) => {
-      setLoading(true);
+    async (targetMonth: string, silent = false) => {
+      if (!silent) setLoading(true);
       setError(null);
       try {
         const res = await fetchAdminMonthlyGoals(targetMonth, sessionToken);
-        setGoals(res.goals);
-        setProgress(res.progress);
-        setRevenueGoalInput(
+        const revStr =
           res.goal && res.goal.revenueGoal > 0
             ? String(res.goal.revenueGoal)
-            : '',
-        );
-        setAppointmentsGoalInput(
+            : '';
+        const apptStr =
           res.goal && res.goal.appointmentsGoal > 0
             ? String(res.goal.appointmentsGoal)
-            : '',
+            : '';
+        const notesStr = res.goal?.notes ?? '';
+        setGoals(res.goals);
+        setProgress(res.progress);
+        setRevenueGoalInput(revStr);
+        setAppointmentsGoalInput(apptStr);
+        setNotesInput(notesStr);
+        setSmartCache<CachedGoalsData>(
+          `admin:goals:${targetMonth}`,
+          {
+            goals: res.goals,
+            progress: res.progress,
+            revenueGoalInput: revStr,
+            appointmentsGoalInput: apptStr,
+            notesInput: notesStr,
+          },
+          { realtimeTables: ['appointments', 'payments', 'cash_transactions'] },
         );
-        setNotesInput(res.goal?.notes ?? '');
       } catch (err) {
         setError(
           err instanceof Error
@@ -90,7 +123,22 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
   );
 
   useEffect(() => {
-    void loadMonth(monthKey);
+    const cached = getSmartCacheEntry<CachedGoalsData>(
+      `admin:goals:${monthKey}`,
+    );
+    if (cached) {
+      setGoals(cached.data.goals);
+      setProgress(cached.data.progress);
+      setRevenueGoalInput(cached.data.revenueGoalInput);
+      setAppointmentsGoalInput(cached.data.appointmentsGoalInput);
+      setNotesInput(cached.data.notesInput);
+      setLoading(false);
+      if (cached.stale) {
+        void loadMonth(monthKey, true);
+      }
+      return;
+    }
+    void loadMonth(monthKey, false);
   }, [monthKey, loadMonth]);
 
   useEffect(() => {
@@ -137,6 +185,10 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
       setSaving(false);
     }
   };
+
+  if (loading && !progress) {
+    return <CardsGridSkeleton cards={4} />;
+  }
 
   return (
     <div

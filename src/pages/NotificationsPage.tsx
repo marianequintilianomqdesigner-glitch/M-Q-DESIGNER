@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  SmartScreenGate,
+  TableListSkeleton,
+} from '../components/ui/ScreenSkeleton';
+import {
+  getSmartCacheEntry,
+  setSmartCache,
+} from '../store/smartDataCache';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../hooks/useSmartRealtimeSync';
 import { useAutoDismiss } from '../hooks/useAutoDismiss';
 import {
   Archive,
@@ -108,10 +117,13 @@ export function NotificationsPage({
   const [debouncedSearch, setDebouncedSearch] = useState<string>(
     activeFilters.search,
   );
+  const notifCacheKey = `notifications:${isStaff ? 'admin' : 'client'}:${activeFilters.filter}:${activeFilters.category}:${debouncedSearch}`;
+  const cachedNotifs = getSmartCacheEntry<NotificationListResult>(notifCacheKey);
   const [result, setResult] = useState<NotificationListResult>(
-    EMPTY_NOTIFICATION_LIST,
+    () => cachedNotifs?.data ?? EMPTY_NOTIFICATION_LIST,
   );
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => !cachedNotifs);
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(cachedNotifs));
   const [markingAll, setMarkingAll] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -147,7 +159,11 @@ export function NotificationsPage({
             limit: 100,
           },
         );
+        hasLoadedOnceRef.current = true;
         setResult(data);
+        setSmartCache(notifCacheKey, data, {
+          realtimeTables: ['notification_events', 'admin_pendencies'],
+        });
       } catch (err) {
         setError(
           err instanceof Error
@@ -155,7 +171,7 @@ export function NotificationsPage({
             : 'Não foi possível carregar suas notificações.',
         );
       } finally {
-        if (!silent) setLoading(false);
+        setLoading(false);
       }
     },
     [
@@ -163,18 +179,43 @@ export function NotificationsPage({
       activeFilters.filter,
       debouncedSearch,
       isStaff,
+      notifCacheKey,
       sessionToken,
     ],
   );
 
   useEffect(() => {
+    const existing = getSmartCacheEntry<NotificationListResult>(notifCacheKey);
+    if (existing) {
+      hasLoadedOnceRef.current = true;
+      setResult(existing.data);
+      setLoading(false);
+      if (existing.stale) {
+        void fetchFullList(true);
+      }
+      return;
+    }
     void fetchFullList(false);
-  }, [fetchFullList]);
+  }, [fetchFullList, notifCacheKey]);
 
   useEffect(() => {
-    return subscribeNotificationsSync(() => {
+    const unsubscribeSync = subscribeNotificationsSync(() => {
       void fetchFullList(true);
     });
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some((k) => k.startsWith('notifications'))
+      ) {
+        void fetchFullList(true);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      unsubscribeSync();
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
   }, [fetchFullList]);
 
   const handleMarkAllRead = async () => {
@@ -194,6 +235,21 @@ export function NotificationsPage({
       setMarkingAll(false);
     }
   };
+
+  if (loading && !hasLoadedOnceRef.current) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<TableListSkeleton rows={6} />}
+        error={error}
+        onRetry={() => {
+          void fetchFullList(false);
+        }}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <section

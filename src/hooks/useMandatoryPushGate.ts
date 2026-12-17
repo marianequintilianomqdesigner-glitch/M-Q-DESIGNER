@@ -12,6 +12,8 @@ import {
   type SyncPushGateStatus,
 } from '../utils/authPushGatePolicy';
 import { readBrowserIosPwaEnvironment } from '../utils/iosPwaDetection';
+import { compareVapidKeys } from '../utils/accessCodeOtp';
+import { urlBase64ToUint8Array } from '../utils/pushNotifications';
 import { toast } from '../utils/toastBus';
 
 export type MandatoryPushStatus = SyncPushGateStatus;
@@ -34,7 +36,7 @@ export interface MandatoryPushGateState {
 }
 
 const BLOCKED_TOAST_MESSAGE =
-  'Ative as notificações Push deste dispositivo para liberar o acesso.';
+  'Para continuar neste dispositivo, ative primeiro as notificações do Robô Push PWA e Gmail.';
 
 const ACTIVATED_NOTICE_HOLD_MS = 2300;
 const ACTIVATED_NOTICE_FADE_MS = 500;
@@ -124,15 +126,31 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
 
   const registration = await getActiveSwRegistration(1600);
   if (registration?.pushManager) {
+    const vapidKey = await resolvePublicVapidKey();
     const existingSub = await registration.pushManager
       .getSubscription()
       .catch(() => null);
+
     if (existingSub?.endpoint) {
-      markPushDeviceVerified(existingSub.endpoint);
-      return 'ready';
+      let vapidMatches = true;
+      if (vapidKey && existingSub.options?.applicationServerKey) {
+        try {
+          const expectedBytes = urlBase64ToUint8Array(vapidKey);
+          vapidMatches = compareVapidKeys(
+            existingSub.options.applicationServerKey,
+            expectedBytes,
+          );
+        } catch {
+          vapidMatches = false;
+        }
+      }
+
+      if (vapidMatches) {
+        markPushDeviceVerified(existingSub.endpoint);
+        return 'ready';
+      }
     }
 
-    const vapidKey = await resolvePublicVapidKey();
     if (vapidKey) {
       const createdSub = await Promise.race<PushSubscription | null>([
         ensureBrowserPushSubscription(vapidKey).catch(() => null),

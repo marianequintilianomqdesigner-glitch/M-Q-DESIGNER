@@ -39,6 +39,16 @@ import {
   type PromotionalCampaignRecord,
 } from '../../utils/loyaltyCampaigns';
 import { formatDateBR } from '../../utils/scheduling';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { CardsGridSkeleton } from '../ui/ScreenSkeleton';
+
+const ADMIN_LOYALTY_CACHE_KEY = 'admin:loyalty';
+interface CachedAdminLoyaltyData {
+  readonly config: LoyaltyProgramConfig;
+  readonly campaigns: PromotionalCampaignRecord[];
+  readonly redemptions: LoyaltyRedemptionRecord[];
+  readonly clients: AdminClientLoyaltyMetrics[];
+}
 
 interface AdminLoyaltyPromotionsViewProps {
   readonly sessionToken?: string | null;
@@ -91,8 +101,12 @@ const TIER_BADGE_STYLES = {
 export function AdminLoyaltyPromotionsView({
   sessionToken = null,
 }: AdminLoyaltyPromotionsViewProps) {
+  const initialCached = useMemo(
+    () => getSmartCacheEntry<CachedAdminLoyaltyData>(ADMIN_LOYALTY_CACHE_KEY),
+    [],
+  );
   const [activeTab, setActiveTab] = useState<LoyaltyTab>('card');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCached);
   const [savingConfig, setSavingConfig] = useState(false);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [redeemingClientId, setRedeemingClientId] = useState<string | null>(
@@ -102,11 +116,17 @@ export function AdminLoyaltyPromotionsView({
   const [notice, setNotice] = useState<string | null>(null);
 
   const [config, setConfig] = useState<LoyaltyProgramConfig>(
-    DEFAULT_LOYALTY_PROGRAM_CONFIG,
+    () => initialCached?.data.config ?? DEFAULT_LOYALTY_PROGRAM_CONFIG,
   );
-  const [campaigns, setCampaigns] = useState<PromotionalCampaignRecord[]>([]);
-  const [redemptions, setRedemptions] = useState<LoyaltyRedemptionRecord[]>([]);
-  const [clients, setClients] = useState<AdminClientLoyaltyMetrics[]>([]);
+  const [campaigns, setCampaigns] = useState<PromotionalCampaignRecord[]>(
+    () => initialCached?.data.campaigns ?? [],
+  );
+  const [redemptions, setRedemptions] = useState<LoyaltyRedemptionRecord[]>(
+    () => initialCached?.data.redemptions ?? [],
+  );
+  const [clients, setClients] = useState<AdminClientLoyaltyMetrics[]>(
+    () => initialCached?.data.clients ?? [],
+  );
 
   // Filtros de seleção de clientes personalizados (Cartão)
   const [clientSearch, setClientSearch] = useState('');
@@ -120,8 +140,8 @@ export function AdminLoyaltyPromotionsView({
   useAutoDismiss(notice, () => setNotice(null), 4500);
   useAutoDismiss(error, () => setError(null), 6000);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const data = await fetchAdminLoyaltyAndPromotions(sessionToken);
@@ -129,6 +149,16 @@ export function AdminLoyaltyPromotionsView({
       setCampaigns(data.campaigns);
       setRedemptions(data.redemptions);
       setClients(data.clients);
+      setSmartCache<CachedAdminLoyaltyData>(
+        ADMIN_LOYALTY_CACHE_KEY,
+        {
+          config: data.config,
+          campaigns: data.campaigns,
+          redemptions: data.redemptions,
+          clients: data.clients,
+        },
+        { realtimeTables: ['appointments', 'profiles'] },
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -141,7 +171,14 @@ export function AdminLoyaltyPromotionsView({
   }, [sessionToken]);
 
   useEffect(() => {
-    void loadAll();
+    const cached = getSmartCacheEntry<CachedAdminLoyaltyData>(
+      ADMIN_LOYALTY_CACHE_KEY,
+    );
+    if (cached && !cached.stale) {
+      setLoading(false);
+      return;
+    }
+    void loadAll(Boolean(cached));
   }, [loadAll]);
 
   const authorizedCardClientsCount = useMemo(() => {
@@ -435,6 +472,10 @@ export function AdminLoyaltyPromotionsView({
   };
 
   const activeCampaignsCount = campaigns.filter((c) => c.isActive).length;
+
+  if (loading && clients.length === 0 && campaigns.length === 0) {
+    return <CardsGridSkeleton cards={6} />;
+  }
 
   return (
     <div

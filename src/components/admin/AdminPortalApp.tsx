@@ -11,6 +11,8 @@ import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from '../../hooks/useAdminPendencies';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { useSmartRealtimeSync } from '../../hooks/useSmartRealtimeSync';
+import { clearSmartDataCache } from '../../store/smartDataCache';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -346,6 +348,11 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     autoOpenModal: true,
   });
 
+  useSmartRealtimeSync({
+    userId: adminUser?.id ?? null,
+    enabled: Boolean(adminUser),
+  });
+
   useEffect(() => {
     if (!adminUser) {
       setAdminIdentity({});
@@ -420,6 +427,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   useEffect(() => {
     const handleExpired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
+      clearSmartDataCache({ includePublic: false });
       setAdminUser(null);
       setSessionToken(null);
       setAuthStep('credentials');
@@ -565,7 +573,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           await sbClient.auth
             .signInWithPassword({ email: normalizedEmail, password })
             .catch(() => undefined);
-          void silentlySyncDevicePushSubscription().catch(() => false);
+          await Promise.race([
+            silentlySyncDevicePushSubscription().catch(() => false),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+          ]);
         }
         setSessionToken(data.sessionToken ?? null);
         setAdminUser(data.admin);
@@ -676,7 +687,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         await sbClient.auth
           .signInWithPassword({ email: normalizedAdminEmail, password })
           .catch(() => undefined);
-        void silentlySyncDevicePushSubscription().catch(() => false);
+        await Promise.race([
+          silentlySyncDevicePushSubscription().catch(() => false),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+        ]);
       }
 
       setSessionToken(data.sessionToken ?? null);
@@ -732,6 +746,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   const handleLogout = async () => {
     try {
+      clearSmartDataCache({ includePublic: false });
       await unlinkCurrentDevicePushSubscription();
       await fetch('/api/admin/session', {
         method: 'DELETE',
@@ -742,6 +757,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         await sbClient.auth.signOut().catch(() => undefined);
       }
     } finally {
+      clearSmartDataCache({ includePublic: false });
       setAdminUser(null);
       setSessionToken(null);
       setAuthStep('credentials');

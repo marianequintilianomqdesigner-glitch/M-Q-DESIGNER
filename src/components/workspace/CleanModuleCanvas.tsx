@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { CalendarClock, Loader2, LogIn, Sparkles, User } from 'lucide-react';
+import { CalendarClock, LogIn, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import type { NotificationsPageFilters } from '../../pages/NotificationsPage';
 import type { AppNavId } from '../../types/layout';
@@ -13,6 +13,17 @@ import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
 import { PublicServicesShowcase } from '../catalog/PublicServicesShowcase';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
+import {
+  AgendaSkeleton,
+  CardsGridSkeleton,
+  CatalogServicesSkeleton,
+  ClientsCrmSkeleton,
+  DashboardSkeleton,
+  FinanceCashSkeleton,
+  MessagesSkeleton,
+  SettingsAccountSkeleton,
+  TableListSkeleton,
+} from '../ui/ScreenSkeleton';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
 import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
 import { ClientDashboardView } from '../client/ClientDashboardView';
@@ -122,24 +133,59 @@ const INITIAL_NOTIFICATIONS_FILTERS: NotificationsPageFilters = {
   search: '',
 };
 
-function ModuleSuspense({ children }: { readonly children: ReactNode }) {
+function resolveSkeletonForSlot(
+  slotId: AppNavId,
+  activeNotificationId?: string | null,
+): ReactNode {
+  if (activeNotificationId || slotId === 'notificacoes') {
+    return <TableListSkeleton rows={6} />;
+  }
+  switch (slotId) {
+    case 'admin-dashboard':
+    case 'inicio':
+      return <DashboardSkeleton />;
+    case 'admin-agenda':
+    case 'agendar':
+    case 'reservas':
+      return <AgendaSkeleton />;
+    case 'admin-crm':
+      return <ClientsCrmSkeleton />;
+    case 'admin-caixa':
+    case 'pagamentos':
+      return <FinanceCashSkeleton />;
+    case 'admin-servicos':
+    case 'servicos':
+      return <CatalogServicesSkeleton />;
+    case 'mensagens':
+      return <MessagesSkeleton />;
+    case 'perfil':
+    case 'arquivos':
+    case 'admin-horarios':
+      return <SettingsAccountSkeleton />;
+    case 'admin-metas':
+    case 'admin-fidelizacao':
+    case 'admin-avaliacoes':
+      return <CardsGridSkeleton cards={6} />;
+    case 'admin-relatorios':
+    case 'admin-estoque':
+    case 'admin-equipe':
+    default:
+      return <TableListSkeleton rows={6} />;
+  }
+}
+
+function ModuleSuspense({
+  slotId,
+  activeNotificationId,
+  children,
+}: {
+  readonly slotId: AppNavId;
+  readonly activeNotificationId?: string | null;
+  readonly children: ReactNode;
+}) {
   return (
     <Suspense
-      fallback={
-        <div
-          aria-live="polite"
-          className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-mq-black px-6"
-        >
-          <div className="flex items-center gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-2.5 text-xs font-medium text-mq-muted">
-            <Loader2
-              size={15}
-              className="animate-spin text-mq-gold"
-              aria-hidden="true"
-            />
-            <span>Carregando módulo...</span>
-          </div>
-        </div>
-      }
+      fallback={resolveSkeletonForSlot(slotId, activeNotificationId)}
     >
       {children}
     </Suspense>
@@ -623,5 +669,12 @@ export function CleanModuleCanvas({
     );
   };
 
-  return <ModuleSuspense>{renderSlotContent()}</ModuleSuspense>;
+  return (
+    <ModuleSuspense
+      slotId={activeSlotId}
+      activeNotificationId={activeNotificationId}
+    >
+      {renderSlotContent()}
+    </ModuleSuspense>
+  );
 }

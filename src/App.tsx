@@ -32,6 +32,8 @@ import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
 import type { IdentityAccessCheckResult } from './services/moderationService';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
+import { useSmartRealtimeSync } from './hooks/useSmartRealtimeSync';
+import { clearSmartDataCache } from './store/smartDataCache';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
@@ -409,6 +411,11 @@ export default function App() {
     autoOpenModal: true,
   });
 
+  useSmartRealtimeSync({
+    userId: userSummary?.id ?? null,
+    enabled: Boolean(userSummary) && portalStatus.state === 'public',
+  });
+
   useEffect(() => {
     if (!isStaffSessionActive) return;
     void syncAdminRetentionAutomationsOnce(null);
@@ -583,6 +590,7 @@ export default function App() {
       try {
         if (!currentSession?.user) {
           lastHydratedSessionKeyRef.current = null;
+          clearSmartDataCache({ includePublic: false });
           setUserSummary(null);
           return;
         }
@@ -1082,6 +1090,7 @@ export default function App() {
 
   const handleSignOut = () => {
     void (async () => {
+      clearSmartDataCache({ includePublic: false });
       await unlinkCurrentDevicePushSubscription();
       const client = supabase;
       if (client) {

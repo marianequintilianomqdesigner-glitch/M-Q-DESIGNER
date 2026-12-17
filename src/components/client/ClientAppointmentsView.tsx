@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AgendaSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
 import {
   AlertCircle,
   AlertTriangle,
@@ -200,18 +203,46 @@ export function ClientAppointmentsView({
     [],
   );
 
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCached));
+
   useEffect(() => {
-    void loadAppointments({
-      silent: Boolean(initialCached) && refreshKey === 0,
-      forceRefresh: refreshKey > 0,
-    });
+    const needFetch =
+      refreshKey > 0 ||
+      !hasLoadedOnceRef.current ||
+      !isCachedValueFresh('appointments:client');
+    if (needFetch) {
+      void loadAppointments({
+        silent: hasLoadedOnceRef.current && refreshKey === 0,
+        forceRefresh: refreshKey > 0,
+      }).then(() => {
+        hasLoadedOnceRef.current = true;
+      });
+    }
     void fetchClientLoyaltyAndReviews()
       .then((res) => setReviews(res.reviews))
       .catch(() => undefined);
     void fetchClientWaitlistEntries()
       .then((entries) => setWaitlistEntries(entries))
       .catch(() => undefined);
-  }, [loadAppointments, refreshKey, initialCached]);
+
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) =>
+            k.startsWith('client:appointments') ||
+            k.startsWith('appointments:client'),
+        )
+      ) {
+        void loadAppointments({ forceRefresh: true, silent: true });
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
+  }, [loadAppointments, refreshKey]);
 
   useEffect(() => {
     if (!focusConfirmAppointmentId || appointments.length === 0) return;
@@ -664,6 +695,14 @@ export function ClientAppointmentsView({
       setRenewalSubmitting(false);
     }
   };
+
+  if (loading && !hasLoadedOnceRef.current && appointments.length === 0) {
+    return (
+      <SmartScreenGate isInitialLoading={true} skeleton={<AgendaSkeleton />}>
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

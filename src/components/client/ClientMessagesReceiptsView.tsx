@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FinanceCashSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
+import {
+  getSmartCacheEntry,
+  setSmartCache,
+} from '../../store/smartDataCache';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
 import {
   BellRing,
   CalendarClock,
@@ -79,8 +85,13 @@ export function ClientMessagesReceiptsView({
   clientName,
   initialFilter = 'all',
 }: ClientMessagesReceiptsViewProps) {
-  const [messages, setMessages] = useState<ClientPortalMessageRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const cacheKey = `client:payments:receipts:${clientId}`;
+  const cachedEntry = getSmartCacheEntry<ClientPortalMessageRecord[]>(cacheKey);
+  const [messages, setMessages] = useState<ClientPortalMessageRecord[]>(
+    () => cachedEntry?.data ?? [],
+  );
+  const [loading, setLoading] = useState<boolean>(() => !cachedEntry);
+  const hasLoadedOnceRef = useRef<boolean>(Boolean(cachedEntry));
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [filter, setFilter] = useState<MessagesFilter>(initialFilter);
   const [receiptTarget, setReceiptTarget] = useState<{
@@ -89,25 +100,52 @@ export function ClientMessagesReceiptsView({
     readonly serviceCategory: string | null;
   } | null>(null);
 
-  const fetchMessages = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setRefreshing(true);
-    try {
-      const result = await loadClientDirectMessages();
-      setMessages(result.items);
-    } catch {
-      // mantém estado seguro
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const fetchMessages = useCallback(
+    async (showSpinner = false) => {
+      if (showSpinner) setRefreshing(true);
+      try {
+        const result = await loadClientDirectMessages();
+        hasLoadedOnceRef.current = true;
+        setMessages(result.items);
+        setSmartCache(cacheKey, result.items, {
+          realtimeTables: ['payments', 'direct_messages'],
+        });
+      } catch {
+        // mantém estado seguro
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [cacheKey],
+  );
 
   useEffect(() => {
-    void fetchMessages(false);
-    return subscribeClientMessagesUpdated(() => {
+    const current = getSmartCacheEntry<ClientPortalMessageRecord[]>(cacheKey);
+    if (!current || current.stale) {
+      void fetchMessages(false);
+    }
+    const unsubscribeSync = subscribeClientMessagesUpdated(() => {
       void fetchMessages(false);
     });
-  }, [fetchMessages]);
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) =>
+            k.startsWith('client:payments') || k.startsWith('client:messages'),
+        )
+      ) {
+        void fetchMessages(false);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      unsubscribeSync();
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
+  }, [cacheKey, fetchMessages]);
 
   const unreadIds = useMemo(
     () => messages.filter((m) => !m.isRead).map((m) => m.id),
@@ -179,6 +217,17 @@ export function ClientMessagesReceiptsView({
       },
     });
   };
+
+  if (loading && !hasLoadedOnceRef.current) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<FinanceCashSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

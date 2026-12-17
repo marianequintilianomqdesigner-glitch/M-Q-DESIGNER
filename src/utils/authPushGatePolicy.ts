@@ -126,6 +126,7 @@ export function resolveSyncPushGateStatus(
 export type ClientAccessGateState =
   | 'checking'
   | 'verified'
+  | 'needs_push'
   | 'needs_code'
   | 'verification_error';
 
@@ -140,8 +141,9 @@ export interface InitialClientGateInput {
  * Máquina de estados fail-closed para a trava de 1º login / código de 6 dígitos da cliente:
  * - Equipe administrativa (`owner` / `admin`) entra direto (2FA administrativo próprio).
  * - Quando o perfil já trouxe `access_code_verified = true` do banco, entra imediatamente (zero tela preta).
- * - Quando `access_code_verified = false`, bloqueia imediatamente em `'needs_code'` sem montar o portal.
- * - Quando desconhecido (`undefined`), consulta o banco em `'checking'` e NUNCA libera por timeout ou erro.
+ * - Quando `access_code_verified = false` ou indefinido, entra em `'checking'` para validar
+ *   `device_push_registered` e `can_proceed_to_code_confirmation` no banco antes de abrir `/confirmar-acesso`.
+ * - NUNCA libera por timeout ou erro.
  */
 export function resolveInitialClientGateState(
   input: InitialClientGateInput,
@@ -153,9 +155,6 @@ export function resolveInitialClientGateState(
   if (input.initialAccessCodeVerified === true) {
     return 'verified';
   }
-  if (input.initialAccessCodeVerified === false) {
-    return 'needs_code';
-  }
   return 'checking';
 }
 
@@ -163,11 +162,16 @@ export interface RpcAccessStatusInput {
   readonly error: boolean;
   readonly role?: string | null;
   readonly accessCodeVerified?: boolean | null;
+  readonly devicePushRegistered?: boolean | null;
+  readonly canProceedToCodeConfirmation?: boolean | null;
 }
 
 /**
  * Resolve o resultado da RPC `get_my_access_verification_status` em modo estritamente fail-closed:
- * erros de rede ou respostas inválidas NUNCA liberam o dashboard (`'verification_error'`).
+ * - Erros de rede ou respostas inválidas NUNCA liberam o dashboard (`'verification_error'`).
+ * - Para cliente com 1º acesso pendente, SÓ avança para `'needs_code'` quando
+ *   `devicePushRegistered === true` E `canProceedToCodeConfirmation === true`.
+ * - Caso contrário, bloqueia na tela obrigatória `'needs_push'` sem navegar para `/confirmar-acesso`.
  */
 export function resolveClientGateAfterRpc(
   input: RpcAccessStatusInput,
@@ -181,5 +185,11 @@ export function resolveClientGateAfterRpc(
   if (input.accessCodeVerified === true) {
     return 'verified';
   }
-  return 'needs_code';
+  if (
+    input.devicePushRegistered === true &&
+    input.canProceedToCodeConfirmation === true
+  ) {
+    return 'needs_code';
+  }
+  return 'needs_push';
 }

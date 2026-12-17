@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SmartScreenGate, TableListSkeleton } from '../ui/ScreenSkeleton';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -590,6 +591,17 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
       return seg;
     });
   }, [report.paymentMethods]);
+
+  if (loading && !hasRawDataRef.current && !rawData) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<TableListSkeleton rows={6} />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

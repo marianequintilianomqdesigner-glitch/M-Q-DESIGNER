@@ -19,6 +19,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
+import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { PushPermissionGateCard } from './PushPermissionGateCard';
 import {
   bootstrapSupabaseClient,
   clearLocalPersistedSupabaseSession,
@@ -156,6 +158,8 @@ export function AuthEmailActionScreen({
 }: AuthEmailActionScreenProps) {
   const copy = ACTION_COPY[callback.actionType];
   const devPreview = useMemo(() => resolveDevPreviewChallenge(), []);
+  const pushGate = useMandatoryPushGate();
+  const requiresPushForInvite = callback.actionType === 'invite';
 
   const [phase, setPhase] = useState<ScreenPhase>(() =>
     devPreview ? 'challenge' : 'verifying-link',
@@ -569,6 +573,10 @@ export function AuthEmailActionScreen({
     event.preventDefault();
     setErrorMessage(null);
 
+    if (requiresPushForInvite && !pushGate.guardAction()) {
+      return;
+    }
+
     const validationError = validateChallengeInputsLocally();
     if (validationError) {
       setErrorMessage(validationError);
@@ -586,6 +594,9 @@ export function AuthEmailActionScreen({
   const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
+    if (requiresPushForInvite && !pushGate.guardAction()) {
+      return;
+    }
     await executeServerCompletion();
   };
 
@@ -901,6 +912,13 @@ export function AuthEmailActionScreen({
               </div>
             )}
 
+          {requiresPushForInvite && (
+            <PushPermissionGateCard
+              gate={pushGate}
+              contextLabel="obrigatório para aceitar o convite"
+            />
+          )}
+
           <button
             type="submit"
             disabled={submitting}
@@ -1062,6 +1080,13 @@ export function AuthEmailActionScreen({
               {passwordStrengthChecks.min4 ? '✓' : '•'} Mín. 4 caracteres (letras ou números)
             </span>
           </div>
+        )}
+
+        {requiresPushForInvite && (
+          <PushPermissionGateCard
+            gate={pushGate}
+            contextLabel="obrigatório para concluir o convite"
+          />
         )}
 
         <button

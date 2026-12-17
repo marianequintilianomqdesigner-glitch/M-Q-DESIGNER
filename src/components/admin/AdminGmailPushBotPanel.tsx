@@ -31,6 +31,19 @@ import {
 } from '../../services/gmailPushBotService';
 import { toast } from '../../utils/toastBus';
 import { OwnerBotHealthBanner } from './OwnerBotHealthBanner';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { SettingsAccountSkeleton } from '../ui/ScreenSkeleton';
+
+const BOT_STATUS_CACHE_KEY = 'admin:bot:status';
+const BOT_SETTINGS_CACHE_KEY = 'admin:bot:settings';
+interface CachedBotStatus {
+  readonly status: GmailPushBotAdminStatus | null;
+  readonly health: GmailPushBotHealthStatus | null;
+}
+interface CachedBotSettings {
+  readonly draft: GmailPushBotSettingsDraft;
+  readonly updatedAt: string | null;
+}
 
 interface AdminGmailPushBotPanelProps {
   readonly sessionToken: string | null;
@@ -195,18 +208,30 @@ export function AdminGmailPushBotPanel({
   sessionToken,
   userRole = null,
 }: AdminGmailPushBotPanelProps) {
-  const [status, setStatus] = useState<GmailPushBotAdminStatus | null>(null);
-  const [health, setHealth] = useState<GmailPushBotHealthStatus | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialCachedStatus = getSmartCacheEntry<CachedBotStatus>(BOT_STATUS_CACHE_KEY);
+  const initialCachedSettings = getSmartCacheEntry<CachedBotSettings>(BOT_SETTINGS_CACHE_KEY);
+  const [status, setStatus] = useState<GmailPushBotAdminStatus | null>(
+    () => initialCachedStatus?.data.status ?? null,
+  );
+  const [health, setHealth] = useState<GmailPushBotHealthStatus | null>(
+    () => initialCachedStatus?.data.health ?? null,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialCachedStatus);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [processingQueue, setProcessingQueue] = useState<boolean>(false);
   const [runningTest, setRunningTest] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<'overview' | 'settings'>('overview');
   const [settingsDraft, setSettingsDraft] =
-    useState<GmailPushBotSettingsDraft | null>(null);
-  const [settingsUpdatedAt, setSettingsUpdatedAt] = useState<string | null>(null);
-  const [settingsLoading, setSettingsLoading] = useState<boolean>(true);
+    useState<GmailPushBotSettingsDraft | null>(
+      () => initialCachedSettings?.data.draft ?? null,
+    );
+  const [settingsUpdatedAt, setSettingsUpdatedAt] = useState<string | null>(
+    () => initialCachedSettings?.data.updatedAt ?? null,
+  );
+  const [settingsLoading, setSettingsLoading] = useState<boolean>(
+    () => !initialCachedSettings,
+  );
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
@@ -225,6 +250,11 @@ export function AdminGmailPushBotPanel({
           fetchGmailPushBotHealth(sessionToken),
         ]);
 
+        const nextStatus =
+          statusRes.status === 'fulfilled' ? statusRes.value : null;
+        const nextHealth =
+          healthRes.status === 'fulfilled' ? healthRes.value : null;
+
         if (statusRes.status === 'fulfilled') {
           setStatus(statusRes.value);
         } else {
@@ -241,6 +271,14 @@ export function AdminGmailPushBotPanel({
         if (healthRes.status === 'fulfilled') {
           setHealth(healthRes.value);
         }
+
+        if (nextStatus || nextHealth) {
+          setSmartCache<CachedBotStatus>(
+            BOT_STATUS_CACHE_KEY,
+            { status: nextStatus, health: nextHealth },
+            { realtimeTables: ['bot_health_state', 'gmail_push_bot_queue'] },
+          );
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -249,13 +287,18 @@ export function AdminGmailPushBotPanel({
     [sessionToken],
   );
 
-  const loadSettings = useCallback(async () => {
-    setSettingsLoading(true);
+  const loadSettings = useCallback(async (silent = false) => {
+    if (!silent) setSettingsLoading(true);
     setSettingsError(null);
     try {
       const data = await fetchBotSettings(sessionToken);
-      setSettingsDraft(toSettingsDraft(data));
+      const draft = toSettingsDraft(data);
+      setSettingsDraft(draft);
       setSettingsUpdatedAt(data.updated_at);
+      setSmartCache<CachedBotSettings>(BOT_SETTINGS_CACHE_KEY, {
+        draft,
+        updatedAt: data.updated_at,
+      });
     } catch (err) {
       const message =
         err instanceof Error
@@ -268,11 +311,21 @@ export function AdminGmailPushBotPanel({
   }, [sessionToken]);
 
   useEffect(() => {
-    void loadStatus('initial');
+    const cached = getSmartCacheEntry<CachedBotStatus>(BOT_STATUS_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setLoading(false);
+      return;
+    }
+    void loadStatus(cached ? 'refresh' : 'initial');
   }, [loadStatus]);
 
   useEffect(() => {
-    void loadSettings();
+    const cached = getSmartCacheEntry<CachedBotSettings>(BOT_SETTINGS_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setSettingsLoading(false);
+      return;
+    }
+    void loadSettings(Boolean(cached));
   }, [loadSettings]);
 
   const patchSettings = (
@@ -356,12 +409,9 @@ export function AdminGmailPushBotPanel({
     return (
       <div
         data-testid="admin-gmail-push-bot-panel"
-        className="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal p-6"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
       >
-        <div className="flex items-center gap-2 text-xs text-mq-muted">
-          <Loader2 size={15} className="animate-spin text-mq-gold" aria-hidden="true" />
-          <span>Carregando status do Robô Gmail e Push PWA...</span>
-        </div>
+        <SettingsAccountSkeleton />
       </div>
     );
   }

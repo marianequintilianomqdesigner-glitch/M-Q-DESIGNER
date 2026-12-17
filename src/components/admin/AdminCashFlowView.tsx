@@ -7,6 +7,12 @@ import {
   type FormEvent,
 } from 'react';
 import {
+  FinanceCashSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
+import {
   AlertCircle,
   AlertTriangle,
   ArrowDownCircle,
@@ -248,7 +254,25 @@ export function AdminCashFlowView({
   );
 
   useEffect(() => {
-    void loadCash(selectedDate, false);
+    const auxCacheKey = `finance:cash:${selectedDate}`;
+    if (!hasLoadedOverviewRef.current || !isCachedValueFresh(auxCacheKey)) {
+      void loadCash(selectedDate, false);
+    }
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) => k.startsWith('admin:cash') || k.startsWith('finance:'),
+        )
+      ) {
+        void loadCash(selectedDate, true);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
   }, [loadCash, selectedDate]);
 
   // Sincronização reativa global (barramento local + Supabase Realtime com debounce de 250ms)
@@ -862,6 +886,17 @@ export function AdminCashFlowView({
     forecastSummary.lastAppointmentDate,
     forecastSummary.appointmentsCount,
   ]);
+
+  if (loading && !hasLoadedOverviewRef.current) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<FinanceCashSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

@@ -7,6 +7,7 @@ import {
   detectPushDeviceType,
   getDefaultDeviceLabel,
   getOrCreateDeviceFingerprint,
+  toCanonicalPushDeviceType,
   urlBase64ToUint8Array,
 } from '../utils/pushNotifications';
 
@@ -170,6 +171,7 @@ export interface DevicePushReadyCheck {
  */
 export async function verifyDevicePushReady(
   deviceFingerprint?: string,
+  endpoint?: string | null,
 ): Promise<DevicePushReadyCheck> {
   const fingerprint = (deviceFingerprint ?? getOrCreateDeviceFingerprint()).trim();
   const blocked: DevicePushReadyCheck = {
@@ -185,9 +187,19 @@ export async function verifyDevicePushReady(
   }
 
   try {
-    const { data, error } = await client.rpc('verify_device_push_ready', {
+    const rpcPayload: {
+      p_device_fingerprint: string;
+      p_endpoint?: string | null;
+    } = {
       p_device_fingerprint: fingerprint,
-    });
+    };
+    if (endpoint && endpoint.trim().length > 0) {
+      rpcPayload.p_endpoint = endpoint.trim();
+    }
+    const { data, error } = await client.rpc(
+      'verify_device_push_ready',
+      rpcPayload,
+    );
     if (error || !data || typeof data !== 'object') {
       return {
         ...blocked,
@@ -262,12 +274,13 @@ export async function silentlySyncDevicePushSubscription(): Promise<boolean> {
     if (!endpoint || !p256dh || !auth) return false;
 
     const deviceFingerprint = getOrCreateDeviceFingerprint();
-    const deviceType = detectPushDeviceType(navigator.userAgent, isStandaloneMode());
-    const deviceLabel = getDefaultDeviceLabel(deviceType);
+    const detectedType = detectPushDeviceType(navigator.userAgent, isStandaloneMode());
+    const canonicalDeviceType = toCanonicalPushDeviceType(navigator.userAgent);
+    const deviceLabel = getDefaultDeviceLabel(detectedType);
 
     const { error } = await client.rpc('upsert_push_subscription', {
       p_device_fingerprint: deviceFingerprint,
-      p_device_type: deviceType,
+      p_device_type: canonicalDeviceType,
       p_device_label: deviceLabel,
       p_endpoint: endpoint,
       p_p256dh: p256dh,
@@ -277,7 +290,11 @@ export async function silentlySyncDevicePushSubscription(): Promise<boolean> {
       p_user_agent: navigator.userAgent || null,
     });
 
-    return !error;
+    if (error) return false;
+
+    // Confirma imediatamente no banco se o aparelho está pronto para Push PWA
+    const verifyCheck = await verifyDevicePushReady(deviceFingerprint, endpoint);
+    return verifyCheck.ok && verifyCheck.pushRegistered;
   } catch {
     return false;
   }

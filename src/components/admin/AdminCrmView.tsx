@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ClientsCrmSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
+import {
   AlertCircle,
   AlertTriangle,
   CalendarClock,
@@ -277,7 +283,9 @@ export function AdminCrmView({
   );
 
   useEffect(() => {
-    void loadCrm(false);
+    if (!crmPayload || !isCachedValueFresh('finance:crm')) {
+      void loadCrm(false);
+    }
     void fetchLegalDocumentsBundle()
       .then((bundle) => {
         if (bundle.clauses.length > 0) {
@@ -285,6 +293,22 @@ export function AdminCrmView({
         }
       })
       .catch(() => undefined);
+
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) => k.startsWith('admin:crm') || k.startsWith('finance:crm'),
+        )
+      ) {
+        void loadCrm(true);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionToken]);
 
@@ -653,6 +677,17 @@ export function AdminCrmView({
   };
 
   const telHref = selectedClient ? buildTelHref(selectedClient.phone) : null;
+
+  if (loading && !crmPayload) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<ClientsCrmSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

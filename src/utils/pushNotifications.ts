@@ -166,6 +166,32 @@ export function applyCategoryOptionToggle(
   return next;
 }
 
+export type CanonicalPushDeviceType =
+  | 'mobile_android'
+  | 'mobile_ios'
+  | 'desktop'
+  | 'tablet';
+
+export function toCanonicalPushDeviceType(
+  userAgent: string,
+): CanonicalPushDeviceType {
+  const ua = (userAgent || '').toLowerCase();
+  const isIpad =
+    /ipad/.test(ua) || (/macintosh/.test(ua) && /mobile/.test(ua));
+  const isAndroidTablet = /android/.test(ua) && !/mobile/.test(ua);
+  const isGenericTablet = /tablet|playbook|silk/.test(ua);
+  if (isIpad || isAndroidTablet || isGenericTablet) {
+    return 'tablet';
+  }
+  if (/iphone|ipod/.test(ua)) {
+    return 'mobile_ios';
+  }
+  if (/android/.test(ua)) {
+    return 'mobile_android';
+  }
+  return 'desktop';
+}
+
 export function detectPushDeviceType(
   userAgent: string,
   isStandalone: boolean,

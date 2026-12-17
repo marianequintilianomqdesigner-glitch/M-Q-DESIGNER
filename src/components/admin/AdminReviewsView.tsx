@@ -17,6 +17,10 @@ import {
   type AdminReviewItem,
 } from '../../utils/loyaltyCampaigns';
 import { formatDateBR } from '../../utils/scheduling';
+import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import { CardsGridSkeleton } from '../ui/ScreenSkeleton';
+
+const ADMIN_REVIEWS_CACHE_KEY = 'admin:reviews';
 
 interface AdminReviewsViewProps {
   readonly sessionToken?: string | null;
@@ -27,8 +31,14 @@ type RatingFilter = 'all' | '5' | '4' | 'low';
 export function AdminReviewsView({
   sessionToken = null,
 }: AdminReviewsViewProps) {
-  const [reviews, setReviews] = useState<AdminReviewItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCached = useMemo(
+    () => getSmartCacheEntry<AdminReviewItem[]>(ADMIN_REVIEWS_CACHE_KEY),
+    [],
+  );
+  const [reviews, setReviews] = useState<AdminReviewItem[]>(
+    () => initialCached?.data ?? [],
+  );
+  const [loading, setLoading] = useState(() => !initialCached);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all');
@@ -38,12 +48,13 @@ export function AdminReviewsView({
   useAutoDismiss(notice, () => setNotice(null), 4000);
   useAutoDismiss(error, () => setError(null), 6000);
 
-  const loadReviews = useCallback(async () => {
-    setLoading(true);
+  const loadReviews = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const data = await fetchAdminReviews(sessionToken);
       setReviews(data.reviews);
+      setSmartCache(ADMIN_REVIEWS_CACHE_KEY, data.reviews);
     } catch (err) {
       setError(
         err instanceof Error
@@ -56,7 +67,12 @@ export function AdminReviewsView({
   }, [sessionToken]);
 
   useEffect(() => {
-    void loadReviews();
+    const cached = getSmartCacheEntry<AdminReviewItem[]>(ADMIN_REVIEWS_CACHE_KEY);
+    if (cached && !cached.stale) {
+      setLoading(false);
+      return;
+    }
+    void loadReviews(Boolean(cached));
   }, [loadReviews]);
 
   const summary = useMemo(() => computeAdminReviewsSummary(reviews), [reviews]);
@@ -109,6 +125,10 @@ export function AdminReviewsView({
       setTogglingId(null);
     }
   };
+
+  if (loading && reviews.length === 0) {
+    return <CardsGridSkeleton cards={6} />;
+  }
 
   return (
     <div

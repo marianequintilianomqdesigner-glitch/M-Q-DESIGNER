@@ -12,6 +12,9 @@ import {
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
+import { DashboardSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
 import {
   fetchClientAppointments,
   peekCachedClientAppointments,
@@ -156,15 +159,37 @@ export function ClientDashboardView({
         if (active) setLoading(false);
       }
     };
-    void loadAll();
+    if (
+      !cachedApts ||
+      !isCachedValueFresh('appointments:client') ||
+      !isCachedValueFresh('finance:client-overview')
+    ) {
+      void loadAll();
+    }
 
     const onConfigUpdated = () => {
       void loadAll();
     };
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) =>
+            k.startsWith('client:dashboard') ||
+            k.startsWith('appointments:client') ||
+            k.startsWith('finance:client'),
+        )
+      ) {
+        void loadAll();
+      }
+    };
     window.addEventListener(LOYALTY_CONFIG_UPDATED_EVENT, onConfigUpdated);
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     return () => {
       active = false;
       window.removeEventListener(LOYALTY_CONFIG_UPDATED_EVENT, onConfigUpdated);
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -321,6 +346,14 @@ export function ClientDashboardView({
       </section>
     );
   };
+
+  if (loading && !cachedApts) {
+    return (
+      <SmartScreenGate isInitialLoading={true} skeleton={<DashboardSkeleton />}>
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div

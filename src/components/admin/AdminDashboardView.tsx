@@ -38,6 +38,12 @@ import {
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { OwnerBotHealthBanner } from './OwnerBotHealthBanner';
+import {
+  DashboardSkeleton,
+  SmartScreenGate,
+} from '../ui/ScreenSkeleton';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { isCachedValueFresh } from '../../utils/queryCache';
 
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
@@ -123,41 +129,36 @@ export function AdminDashboardView({
     [sessionToken],
   );
 
-  // Recarrega automaticamente na abertura e sempre que a data oficial virar (meia-noite)
+  // Recarrega na 1ª visita, quando o cache estiver stale/expirado ou quando virar o dia (meia-noite)
   useEffect(() => {
     const isDayMismatch = Boolean(payload && payload.todayDate !== clock.todayIso);
-    void loadDashboard(isDayMismatch);
+    if (!hasPayloadRef.current || isDayMismatch || !isCachedValueFresh('finance:dashboard')) {
+      void loadDashboard(isDayMismatch);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadDashboard, clock.todayIso]);
 
-  // Mantém o Dashboard e a Fila de Hoje sincronizados sem sobrecarga de rede
+  // Mantém o Dashboard e a Fila de Hoje sincronizados via Realtime, versões do banco e eventos locais
   useEffect(() => {
-    const refreshIfStale = () => {
-      if (Date.now() - lastFetchedAtRef.current >= 60_000) {
-        void loadDashboard(true);
-      }
-    };
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void loadDashboard(true);
-      }
-    }, 90_000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        refreshIfStale();
-      }
-    };
     const onFinanceUpdated = () => {
       void loadDashboard(true);
     };
-    window.addEventListener('focus', refreshIfStale);
-    document.addEventListener('visibilitychange', onVisibility);
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) => k.startsWith('admin:dashboard') || k.startsWith('finance:dashboard'),
+        )
+      ) {
+        void loadDashboard(true);
+      }
+    };
     window.addEventListener('mq:finance-updated', onFinanceUpdated);
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refreshIfStale);
-      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('mq:finance-updated', onFinanceUpdated);
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     };
   }, [loadDashboard]);
 
@@ -213,6 +214,17 @@ export function AdminDashboardView({
   };
 
   const metrics = payload?.metrics;
+
+  if (loading && !payload) {
+    return (
+      <SmartScreenGate
+        isInitialLoading={true}
+        skeleton={<DashboardSkeleton />}
+      >
+        {null}
+      </SmartScreenGate>
+    );
+  }
 
   return (
     <div
