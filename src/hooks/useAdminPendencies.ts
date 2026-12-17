@@ -37,6 +37,8 @@ export interface UseAdminPendenciesResult {
   }) => Promise<void>;
 }
 
+let adminPendenciesChannelSeq = 0;
+
 export function useAdminPendencies({
   enabled,
   sessionToken = null,
@@ -53,6 +55,15 @@ export function useAdminPendencies({
   const dismissedAlertSignatureRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const showSnoozedRef = useRef<boolean>(false);
+  // Nome único por instância: vários componentes (App, AdminPortalApp e
+  // AdminCashFlowView) usam este hook ao mesmo tempo. Reutilizar o mesmo
+  // tópico faz o Supabase devolver o canal já inscrito e lançar erro ao
+  // registrar novos callbacks `postgres_changes` após `subscribe()`.
+  const channelNameRef = useRef<string>('');
+  if (!channelNameRef.current) {
+    adminPendenciesChannelSeq += 1;
+    channelNameRef.current = `mq-admin-pendencies-realtime-${adminPendenciesChannelSeq}`;
+  }
 
   useAutoDismiss(snoozeToast, () => setSnoozeToast(null), 5000);
   useAutoDismiss(error, () => setError(null), 6000);
@@ -140,7 +151,7 @@ export function useAdminPendencies({
     };
 
     const channel = client
-      .channel('mq-admin-pendencies-realtime')
+      .channel(channelNameRef.current)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'admin_pendencies' },
