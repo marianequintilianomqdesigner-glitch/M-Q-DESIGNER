@@ -922,7 +922,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   return (
     <div
       data-testid="admin-portal-login"
-      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5"
+      className="safe-fullscreen fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full items-center justify-center overflow-hidden bg-mq-black text-mq-white sm:p-5"
     >
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         {/* Identidade Executiva Preto e Dourado com logotipo oficial */}

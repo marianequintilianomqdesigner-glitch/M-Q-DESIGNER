@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFinancialSync } from './useFinancialSync';
+import { getSupabaseClient } from '../lib/supabase';
+import { triggerBotWorker } from '../services/gmailPushBotService';
 import {
   subscribePendenciesUpdated,
   syncAndGetAdminPendencies,
 } from '../services/pendenciesService';
 import type { AdminPendenciesSummary } from '../utils/adminPendencies';
 import { useAutoDismiss } from './useAutoDismiss';
+import { useFinancialSync } from './useFinancialSync';
 
 export interface UseAdminPendenciesOptions {
   readonly enabled: boolean;
@@ -18,12 +20,21 @@ export interface UseAdminPendenciesResult {
   readonly loading: boolean;
   readonly error: string | null;
   readonly modalOpen: boolean;
+  readonly showSnoozedInModal: boolean;
   readonly focusedPendencyId: string | null;
+  readonly totalOpenCount: number;
+  readonly visibleNowCount: number;
   readonly snoozeToast: string | null;
   readonly setSnoozeToast: (msg: string | null) => void;
-  readonly openModal: (pendencyId?: string | null) => void;
+  readonly openModal: (
+    pendencyId?: string | null,
+    options?: { readonly includeSnoozed?: boolean },
+  ) => void;
   readonly closeModal: () => void;
-  readonly refresh: (options?: { readonly silent?: boolean }) => Promise<void>;
+  readonly refresh: (options?: {
+    readonly silent?: boolean;
+    readonly includeSnoozed?: boolean;
+  }) => Promise<void>;
 }
 
 export function useAdminPendencies({
@@ -35,32 +46,52 @@ export function useAdminPendencies({
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState<boolean>(false);
+  const [showSnoozedInModal, setShowSnoozedInModal] = useState<boolean>(false);
   const [focusedPendencyId, setFocusedPendencyId] = useState<string | null>(null);
   const [snoozeToast, setSnoozeToast] = useState<string | null>(null);
 
   const dismissedAlertSignatureRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
+  const showSnoozedRef = useRef<boolean>(false);
 
   useAutoDismiss(snoozeToast, () => setSnoozeToast(null), 5000);
   useAutoDismiss(error, () => setError(null), 6000);
 
   const refresh = useCallback(
-    async (options: { readonly silent?: boolean } = {}) => {
+    async (
+      options: {
+        readonly silent?: boolean;
+        readonly includeSnoozed?: boolean;
+      } = {},
+    ) => {
       if (!enabled || inFlightRef.current) return;
       inFlightRef.current = true;
       if (!options.silent) setLoading(true);
+      const includeSnoozed =
+        options.includeSnoozed ?? showSnoozedRef.current ?? false;
+
       try {
-        const next = await syncAndGetAdminPendencies(sessionToken);
+        const next = await syncAndGetAdminPendencies(sessionToken, {
+          includeSnoozed,
+        });
         setSummary(next);
         setError(null);
 
-        if (autoOpenModal && next.dueAlerts.length > 0) {
+        if (next.hasQueuedBotEvents) {
+          triggerBotWorker(sessionToken ?? null, 15);
+        }
+
+        const visibleCount = next.visibleNowCount ?? next.dueAlerts.length;
+        const shouldOpen = next.shouldOpenModal ?? visibleCount > 0;
+        if (autoOpenModal && shouldOpen && visibleCount > 0) {
           const signature = next.dueAlerts
             .map((item) => item.id)
             .sort()
             .join(',');
           if (dismissedAlertSignatureRef.current !== signature) {
             setFocusedPendencyId(null);
+            showSnoozedRef.current = false;
+            setShowSnoozedInModal(false);
             setModalOpen(true);
           }
         }
@@ -85,11 +116,57 @@ export function useAdminPendencies({
     if (!enabled) {
       setSummary(null);
       setModalOpen(false);
+      setShowSnoozedInModal(false);
+      showSnoozedRef.current = false;
       setFocusedPendencyId(null);
       dismissedAlertSignatureRef.current = null;
       return;
     }
-    void refresh();
+    void refresh({ includeSnoozed: false });
+  }, [enabled, refresh]);
+
+  // Realtime em admin_pendencies, appointments, appointment_renewal_requests e payments
+  useEffect(() => {
+    if (!enabled) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        void refresh({ silent: true });
+      }, 450);
+    };
+
+    const channel = client
+      .channel('mq-admin-pendencies-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'admin_pendencies' },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'appointments' },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'appointment_renewal_requests' },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'payments' },
+        scheduleRefresh,
+      )
+      .subscribe();
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      void client.removeChannel(channel);
+    };
   }, [enabled, refresh]);
 
   // Re-verifica ao retornar foco/visibilidade da aba e quando outra tela altera pendências
@@ -108,10 +185,16 @@ export function useAdminPendencies({
       void refresh({ silent: true });
     };
     const handleOpenPendencyModalEvent = (event: Event) => {
-      const customEvent = event as CustomEvent<{ pendencyId?: string | null }>;
+      const customEvent = event as CustomEvent<{
+        pendencyId?: string | null;
+        includeSnoozed?: boolean;
+      }>;
+      const includeSnoozed = customEvent.detail?.includeSnoozed ?? true;
+      showSnoozedRef.current = includeSnoozed;
+      setShowSnoozedInModal(includeSnoozed);
       setFocusedPendencyId(customEvent.detail?.pendencyId ?? null);
       setModalOpen(true);
-      void refresh({ silent: true });
+      void refresh({ silent: true, includeSnoozed });
     };
 
     window.addEventListener('focus', handleFocus);
@@ -146,14 +229,26 @@ export function useAdminPendencies({
     },
   });
 
-  const openModal = useCallback((pendencyId?: string | null) => {
-    setFocusedPendencyId(pendencyId ?? null);
-    setModalOpen(true);
-  }, []);
+  const openModal = useCallback(
+    (
+      pendencyId?: string | null,
+      options: { readonly includeSnoozed?: boolean } = {},
+    ) => {
+      const includeSnoozed = options.includeSnoozed ?? true;
+      showSnoozedRef.current = includeSnoozed;
+      setShowSnoozedInModal(includeSnoozed);
+      setFocusedPendencyId(pendencyId ?? null);
+      setModalOpen(true);
+      void refresh({ silent: true, includeSnoozed });
+    },
+    [refresh],
+  );
 
   const closeModal = useCallback(() => {
     setModalOpen(false);
     setFocusedPendencyId(null);
+    showSnoozedRef.current = false;
+    setShowSnoozedInModal(false);
     if (summary && summary.dueAlerts.length > 0) {
       dismissedAlertSignatureRef.current = summary.dueAlerts
         .map((item) => item.id)
@@ -162,12 +257,20 @@ export function useAdminPendencies({
     }
   }, [summary]);
 
+  const totalOpenCount =
+    summary?.totalOpen ?? summary?.allPendencies.length ?? 0;
+  const visibleNowCount =
+    summary?.visibleNowCount ?? summary?.dueAlerts.length ?? 0;
+
   return {
     summary,
     loading,
     error,
     modalOpen,
+    showSnoozedInModal,
     focusedPendencyId,
+    totalOpenCount,
+    visibleNowCount,
     snoozeToast,
     setSnoozeToast,
     openModal,

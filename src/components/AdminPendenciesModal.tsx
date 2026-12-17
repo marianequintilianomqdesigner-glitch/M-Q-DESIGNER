@@ -1,304 +1,336 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
-  Banknote,
+  ArrowRight,
+  BellRing,
   CalendarClock,
   Check,
   CheckCircle2,
   Clock,
   Copy,
-  CreditCard,
   ExternalLink,
   Instagram,
   Loader2,
-  Mail,
   MessageCircle,
-  QrCode,
-  ReceiptText,
-  UserX,
+  RefreshCw,
+  Send,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../hooks/useAdaptiveDeviceShell';
-import { useAutoDismiss } from '../hooks/useAutoDismiss';
-import { sendStudioDirectMessageToClient } from '../services/clientMessagesService';
-import {
-  buildDeferredPaymentThankYouMessage,
-  dispatchDeferredThankYouInstagram,
-  dispatchDeferredThankYouWhatsapp,
-} from '../services/messageDispatchService';
-import {
-  resolveServicePendency,
-  settleDeferredPayment,
-  snoozeAdminPendency,
-} from '../services/pendenciesService';
 import type { PaymentMethod } from '../types/database';
 import {
-  isDeferredPaymentOverdue,
+  adminRescheduleAppointment,
+  decideAdminRenewalRequest,
+} from '../services/appointmentsService';
+import { triggerBotWorker } from '../services/gmailPushBotService';
+import {
+  dismissOrAckPendency,
+  markPreviewPendencyResolved,
+  resolveServicePendency,
+  sendOverduePaymentReminder,
+  settleDeferredPayment,
+  snoozeAdminPendencies24h,
+  type PaymentReceiptRecord,
+} from '../services/pendenciesService';
+import {
+  isClientReschedulePendency,
+  isLateRenewalPendency,
+  isOverduePaymentPendency,
+  isPastAppointmentPendency,
+  isPendencySnoozedNow,
+  isRescheduledReviewPendency,
   type AdminPendenciesSummary,
   type AdminPendencyRecord,
 } from '../utils/adminPendencies';
 import { formatPriceBRL } from '../utils/catalog';
-import { classifyClientAccount } from '../utils/clientAccountClassification';
-import {
-  parseLocalizedNumber,
-  sanitizeDecimalInput,
-} from '../utils/numericInput';
-import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import {
   formatDateBR,
-  formatTimeShort,
   getLocalIsoDate,
-  getManausDateParts,
+  type AppointmentRecord,
 } from '../utils/scheduling';
-import { ContactChannelBadge } from './admin/PreRegistrationChannelControls';
+import { toast } from '../utils/toastBus';
+import { buildWhatsappUrl } from '../utils/whatsapp';
 import {
   CompleteAppointmentModal,
   type CompleteAppointmentTarget,
 } from './admin/CompleteAppointmentModal';
 import { PaymentReceiptModal } from './common/PaymentReceiptModal';
 
-export interface AdminPendenciesModalProps {
+interface AdminPendenciesModalProps {
   readonly open: boolean;
   readonly summary: AdminPendenciesSummary | null;
   readonly focusedPendencyId?: string | null;
+  readonly showSnoozed?: boolean;
   readonly sessionToken?: string | null;
   readonly onClose: () => void;
   readonly onSnoozed?: (message: string) => void;
-  readonly onResolved?: () => void;
+  readonly onResolved: () => void;
 }
 
-type ExpandedAction =
-  | { readonly pendencyId: string; readonly kind: 'complete_service' }
-  | { readonly pendencyId: string; readonly kind: 'settle_payment' }
-  | { readonly pendencyId: string; readonly kind: 'reschedule_due' };
-
-interface DeferredConfirmationState {
-  readonly clientId: string | null;
-  readonly preClientId: string | null;
-  readonly appointmentId: string;
-  readonly scheduledDate: string;
-  readonly startTime: string;
-  readonly bookingCode: string;
-  readonly serviceCategory: string | null;
-  readonly clientName: string;
-  readonly clientPhone: string | null;
-  readonly contactChannel: 'whatsapp' | 'instagram';
-  readonly serviceName: string;
-  readonly dueDateIso: string;
-  readonly amountPending: number;
-  readonly message: string;
-}
-
-const METHOD_OPTIONS: readonly {
+const PAYMENT_METHODS: readonly {
   readonly id: PaymentMethod;
   readonly label: string;
-  readonly Icon: typeof QrCode;
 }[] = [
-  { id: 'pix', label: 'Pix', Icon: QrCode },
-  { id: 'cash', label: 'Dinheiro', Icon: Banknote },
-  { id: 'card', label: 'Cartão', Icon: CreditCard },
+  { id: 'pix', label: 'Pix' },
+  { id: 'cash', label: 'Dinheiro' },
+  { id: 'card', label: 'Cartão' },
 ];
 
-function getTomorrowIsoDate(): string {
-  const parts = getManausDateParts(new Date());
-  const tomorrow = new Date(
-    Date.UTC(parts.year, parts.month - 1, parts.day + 1, 12, 0, 0),
-  );
-  return `${tomorrow.getUTCFullYear()}-${String(tomorrow.getUTCMonth() + 1).padStart(2, '0')}-${String(tomorrow.getUTCDate()).padStart(2, '0')}`;
+type InlineActionState =
+  | null
+  | { readonly kind: 'reschedule'; readonly pendencyId: string }
+  | { readonly kind: 'settle'; readonly pendencyId: string }
+  | { readonly kind: 'renewal_approve'; readonly pendencyId: string };
+
+function buildPaymentReminderMessage(
+  clientName: string,
+  serviceName: string,
+  amountPending: number,
+  dueDate: string | null,
+): string {
+  const firstName = clientName.trim().split(' ')[0] || 'Cliente';
+  const formattedDate = dueDate ? formatDateBR(dueDate) : 'a data combinada';
+  return [
+    `Olá, ${firstName}! ✨`,
+    `Passando com carinho para lembrar do pagamento combinado do atendimento *${serviceName}*.`,
+    `• Valor em aberto: *${formatPriceBRL(amountPending)}*`,
+    `• Data combinada: *${formattedDate}*`,
+    'Assim que realizar o pagamento, me avise por aqui para emitirmos o seu comprovante oficial. 💅',
+    '— Mariane Quintiliano · Nail Designer',
+  ].join('\n');
 }
 
-function computeOverdueDays(dueDateIso: string | null, todayIso: string): number {
-  if (!dueDateIso || dueDateIso >= todayIso) return 0;
-  const dueMs = Date.parse(`${dueDateIso}T12:00:00Z`);
-  const todayMs = Date.parse(`${todayIso}T12:00:00Z`);
-  if (!Number.isFinite(dueMs) || !Number.isFinite(todayMs)) return 0;
-  return Math.max(0, Math.round((todayMs - dueMs) / (24 * 60 * 60 * 1000)));
+function buildPreRegRescheduleShareMessage(params: {
+  readonly clientName: string;
+  readonly serviceName: string;
+  readonly newDate: string;
+  readonly newStartTime: string;
+  readonly registrationLink: string | null;
+}): string {
+  const firstName = params.clientName.trim().split(' ')[0] || 'Cliente';
+  return [
+    `Olá, ${firstName}! ✨`,
+    `Seu atendimento de *${params.serviceName}* foi reagendado para *${formatDateBR(params.newDate)}* às *${params.newStartTime}*.`,
+    params.registrationLink
+      ? `Complete seu cadastro neste novo link exclusivo: ${params.registrationLink}`
+      : '',
+    '— Mariane Quintiliano · Nail Designer',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function toAppointmentStub(item: AdminPendencyRecord): AppointmentRecord {
+  return {
+    id: item.appointmentId,
+    clientId: item.clientId,
+    preRegisteredClientId: item.preRegisteredClientId,
+    isPreRegistered: item.isPreRegistered,
+    clientName: item.clientName,
+    clientPhone: item.clientPhone,
+    clientContactChannel: item.contactChannel,
+    serviceId: null,
+    serviceName: item.serviceName,
+    price: item.totalPrice,
+    durationMinutes: 60,
+    scheduledDate: item.scheduledDate,
+    startTime: item.startTime,
+    endTime: item.endTime,
+    status: 'confirmed',
+    notes: item.notes,
+    cancellationReason: '',
+    bookingCode: item.bookingCode,
+  };
+}
+
+function getPendencyBadgeMeta(item: AdminPendencyRecord): {
+  readonly label: string;
+  readonly badgeClass: string;
+} {
+  if (isPastAppointmentPendency(item.pendencyType)) {
+    return {
+      label: 'Atendimento passado',
+      badgeClass: 'border-amber-400/50 bg-amber-950/40 text-amber-200',
+    };
+  }
+  if (isOverduePaymentPendency(item.pendencyType)) {
+    return {
+      label:
+        item.pendencyType === 'partial_payment_due'
+          ? 'Saldo parcial pendente'
+          : 'Pagamento vencido',
+      badgeClass: 'border-red-400/50 bg-red-950/40 text-red-200',
+    };
+  }
+  if (isLateRenewalPendency(item.pendencyType)) {
+    return {
+      label: 'Renovação de atraso',
+      badgeClass: 'border-orange-400/50 bg-orange-950/40 text-orange-200',
+    };
+  }
+  if (isClientReschedulePendency(item.pendencyType)) {
+    return {
+      label: 'Pediu reagendamento',
+      badgeClass: 'border-sky-400/50 bg-sky-950/40 text-sky-200',
+    };
+  }
+  return {
+    label: 'Reagendamento para conferência',
+    badgeClass: 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold',
+  };
 }
 
 export function AdminPendenciesModal({
   open,
   summary,
   focusedPendencyId = null,
+  showSnoozed = false,
   sessionToken = null,
   onClose,
   onSnoozed,
   onResolved,
 }: AdminPendenciesModalProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isDesktop = shellMode === 'desktop';
-  const todayIso = getLocalIsoDate(new Date());
-
-  const [expanded, setExpanded] = useState<ExpandedAction | null>(null);
-  const [hiddenIds, setHiddenIds] = useState<readonly string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [snoozingAll, setSnoozingAll] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [inlineAction, setInlineAction] = useState<InlineActionState>(null);
 
-  // Campos de formulário da ação expandida
-  const [paymentMode, setPaymentMode] = useState<'pay_now' | 'pay_later'>('pay_now');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
-  const [paymentType, setPaymentType] = useState<'full' | 'partial'>('full');
-  const [amountInput, setAmountInput] = useState<string>('');
-  const [dueDateInput, setDueDateInput] = useState<string>(() =>
-    getTomorrowIsoDate(),
-  );
-  const [notesInput, setNotesInput] = useState<string>('');
+  // Inputs inline para Reagendar / Aprovar Renovação / Quitar
+  const [newDate, setNewDate] = useState<string>(() => getLocalIsoDate(new Date()));
+  const [newTime, setNewTime] = useState<string>('10:00');
+  const [actionNote, setActionNote] = useState<string>('');
+  const [settleMethod, setSettleMethod] = useState<PaymentMethod>('pix');
+  const [settleAmount, setSettleAmount] = useState<string>('');
+  const [settleNewDueDate, setSettleNewDueDate] = useState<string>('');
 
-  // Pós-pagamento: abre PaymentReceiptModal com PNG + Agradecimento inteligente
-  const [receiptTarget, setReceiptTarget] = useState<{
-    readonly paymentId: string;
-    readonly fallback: ReceiptFallbackInput;
-    readonly serviceCategory: string | null;
-  } | null>(null);
-
-  // Pós-conclusão com "Pagar em outra data": mensagem opcional SEM recibo "PAGO"
-  const [deferredConfirmation, setDeferredConfirmation] =
-    useState<DeferredConfirmationState | null>(null);
-  const [copiedDeferredMsg, setCopiedDeferredMsg] = useState<boolean>(false);
-  const [portalSending, setPortalSending] = useState<boolean>(false);
-  const [portalNotice, setPortalNotice] = useState<string | null>(null);
-  const [strictCompleteContext, setStrictCompleteContext] = useState<{
+  // Modais secundários integrados
+  const [completeTarget, setCompleteTarget] = useState<{
     readonly pendencyId: string;
-    readonly target: CompleteAppointmentTarget;
+    readonly appointment: AppointmentRecord;
   } | null>(null);
+  const [receiptModal, setReceiptModal] = useState<{
+    readonly receipt: PaymentReceiptRecord;
+    readonly clientType: 'registered' | 'pre_registered';
+  } | null>(null);
+  const [preRegShareModal, setPreRegShareModal] = useState<{
+    readonly title: string;
+    readonly clientName: string;
+    readonly clientPhone: string;
+    readonly channel: 'whatsapp' | 'instagram';
+    readonly message: string;
+    readonly link: string | null;
+  } | null>(null);
+  const [copiedShare, setCopiedShare] = useState<boolean>(false);
 
-  useAutoDismiss(errorMsg, () => setErrorMsg(null), 6000);
-  useAutoDismiss(copiedDeferredMsg ? 'copied' : null, () => setCopiedDeferredMsg(false), 3000);
-  useAutoDismiss(portalNotice, () => setPortalNotice(null), 5000);
+  const visibleItems = useMemo(() => {
+    if (!summary) return [];
+    const base =
+      showSnoozed || Boolean(focusedPendencyId)
+        ? summary.allPendencies
+        : summary.dueAlerts.length > 0
+          ? summary.dueAlerts
+          : summary.allPendencies;
 
-  // Limpa estados transitórios ao abrir/fechar
+    if (!focusedPendencyId) return base;
+    const focused = base.find((item) => item.id === focusedPendencyId);
+    if (!focused) return base;
+    return [focused, ...base.filter((item) => item.id !== focusedPendencyId)];
+  }, [summary, showSnoozed, focusedPendencyId]);
+
   useEffect(() => {
     if (!open) {
-      setExpanded(null);
-      setHiddenIds([]);
+      setInlineAction(null);
       setErrorMsg(null);
-      setDeferredConfirmation(null);
-      setPortalNotice(null);
-      setReceiptTarget(null);
-      setStrictCompleteContext(null);
+      setBusyId(null);
     }
   }, [open]);
 
-  const visibleItems = useMemo<AdminPendencyRecord[]>(() => {
-    if (!summary) return [];
-    const baseList = focusedPendencyId
-      ? summary.allPendencies.filter((item) => item.id === focusedPendencyId)
-      : summary.dueAlerts;
-    return baseList.filter((item) => !hiddenIds.includes(item.id));
-  }, [summary, focusedPendencyId, hiddenIds]);
-
-  // Se focou um item específico de pagamento vindo do Caixa, já abre expandido
   useEffect(() => {
-    if (!open || !focusedPendencyId || visibleItems.length !== 1) return;
-    const item = visibleItems[0];
-    if (item.pendencyType === 'service_closure') return;
-    if (expanded?.pendencyId === item.id) return;
-    setPaymentMode('pay_now');
-    setPaymentMethod('pix');
-    setPaymentType('full');
-    setAmountInput(item.amountPending.toFixed(2));
-    setDueDateInput(item.dueDate && item.dueDate > todayIso ? item.dueDate : getTomorrowIsoDate());
-    setNotesInput('');
-    setExpanded({
-      pendencyId: item.id,
-      kind: 'settle_payment',
-    });
-  }, [open, focusedPendencyId, visibleItems, expanded?.pendencyId, todayIso]);
-
-  if (!open) return null;
-
-  if (strictCompleteContext) {
-    return (
-      <CompleteAppointmentModal
-        open={true}
-        target={strictCompleteContext.target}
-        sessionToken={sessionToken}
-        onClose={() => setStrictCompleteContext(null)}
-        onCompleted={() => {
-          const remaining = removeFromVisibleAndMaybeClose(
-            strictCompleteContext.pendencyId,
-          );
-          setStrictCompleteContext(null);
-          onResolved?.();
-          if (remaining === 0) {
-            onClose();
-          }
-        }}
-      />
-    );
-  }
-
-  // Quando o recibo oficial está aberto, renderiza-o por cima
-  if (receiptTarget) {
-    return (
-      <PaymentReceiptModal
-        open={true}
-        paymentId={receiptTarget.paymentId}
-        fallback={receiptTarget.fallback}
-        serviceCategory={receiptTarget.serviceCategory}
-        sessionToken={sessionToken}
-        audience="admin"
-        onClose={() => {
-          setReceiptTarget(null);
-          onResolved?.();
-          if (visibleItems.length === 0) {
-            onClose();
-          }
-        }}
-      />
-    );
-  }
-
-  const startExpand = (
-    item: AdminPendencyRecord,
-    kind: ExpandedAction['kind'],
-  ) => {
-    setErrorMsg(null);
-    setPaymentMode('pay_now');
-    setPaymentMethod('pix');
-    setPaymentType('full');
-    setAmountInput(item.amountPending.toFixed(2));
-    setDueDateInput(
-      item.dueDate && item.dueDate > todayIso
-        ? item.dueDate
-        : getTomorrowIsoDate(),
-    );
-    setNotesInput('');
-    setExpanded({ pendencyId: item.id, kind });
-  };
-
-  const removeFromVisibleAndMaybeClose = (pendencyId: string) => {
-    const remainingCount = visibleItems.filter((i) => i.id !== pendencyId).length;
-    setHiddenIds((prev) => (prev.includes(pendencyId) ? prev : [...prev, pendencyId]));
-    setExpanded(null);
-    return remainingCount;
-  };
-
-  const handleSnooze = async (item: AdminPendencyRecord) => {
-    setBusyId(item.id);
-    setErrorMsg(null);
-    try {
-      await snoozeAdminPendency(item.id, 24, sessionToken);
-      const remaining = removeFromVisibleAndMaybeClose(item.id);
-      onSnoozed?.(
-        'Adiado! Se não for resolvido, voltará a aparecer em 24 horas.',
-      );
-      if (remaining === 0) {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !completeTarget && !receiptModal && !preRegShareModal) {
         onClose();
       }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose, completeTarget, receiptModal, preRegShareModal]);
+
+  if (!open && !completeTarget && !receiptModal && !preRegShareModal) {
+    return null;
+  }
+
+  const openInlineReschedule = (item: AdminPendencyRecord) => {
+    setErrorMsg(null);
+    setNewDate(item.scheduledDate >= getLocalIsoDate(new Date()) ? item.scheduledDate : getLocalIsoDate(new Date()));
+    setNewTime(item.startTime || '10:00');
+    setActionNote('');
+    setInlineAction({ kind: 'reschedule', pendencyId: item.id });
+  };
+
+  const openInlineSettle = (item: AdminPendencyRecord) => {
+    setErrorMsg(null);
+    setSettleMethod('pix');
+    setSettleAmount(
+      String(
+        item.amountPending > 0 ? item.amountPending : item.totalPrice,
+      ).replace('.', ','),
+    );
+    setSettleNewDueDate(item.dueDate ?? getLocalIsoDate(new Date()));
+    setActionNote('');
+    setInlineAction({ kind: 'settle', pendencyId: item.id });
+  };
+
+  const openInlineRenewalApprove = (item: AdminPendencyRecord) => {
+    setErrorMsg(null);
+    setNewDate(getLocalIsoDate(new Date()));
+    setNewTime('14:00');
+    setActionNote('');
+    setInlineAction({ kind: 'renewal_approve', pendencyId: item.id });
+  };
+
+  const handleSnoozeAll24h = async () => {
+    setSnoozingAll(true);
+    setErrorMsg(null);
+    try {
+      const ids = visibleItems.map((item) => item.id);
+      await snoozeAdminPendencies24h(ids.length > 0 ? ids : null, sessionToken);
+      const msg = 'Pendências adiadas por 24 horas. Elas continuam disponíveis pelo selo do painel.';
+      onSnoozed?.(msg);
+      toast.info(msg);
+      onResolved();
+      onClose();
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Não foi possível adiar esta pendência.',
+          : 'Não foi possível adiar as pendências agora.',
+      );
+    } finally {
+      setSnoozingAll(false);
+    }
+  };
+
+  const handleAckPendency = async (item: AdminPendencyRecord) => {
+    setBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      await dismissOrAckPendency(item.id, sessionToken);
+      toast.success('Pendência confirmada como ciente.');
+      onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível confirmar ciência desta pendência.',
       );
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleQuickNonCompleted = async (
+  const handlePastMarkNoShowOrCancel = async (
     item: AdminPendencyRecord,
     finalStatus: 'no_show' | 'cancelled_by_admin',
   ) => {
@@ -310,1108 +342,950 @@ export function AdminPendenciesModal({
           pendencyId: item.id,
           appointmentId: item.appointmentId,
           finalStatus,
+          notes:
+            finalStatus === 'no_show'
+              ? 'Falta registrada pela central de pendências.'
+              : 'Cancelamento registrado pela central de pendências.',
         },
         sessionToken,
       );
-      const remaining = removeFromVisibleAndMaybeClose(item.id);
-      onResolved?.();
-      if (remaining === 0) {
-        onClose();
-      }
+      triggerBotWorker(sessionToken, 15);
+      toast.success(
+        finalStatus === 'no_show'
+          ? 'Falta registrada e pendência encerrada.'
+          : 'Atendimento cancelado e pendência encerrada.',
+      );
+      onResolved();
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Não foi possível atualizar o status do atendimento.',
+          : 'Não foi possível atualizar este atendimento.',
       );
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleConfirmCompleteService = async (item: AdminPendencyRecord) => {
+  const handleConfirmReschedule = async (item: AdminPendencyRecord) => {
+    if (!newDate || !newTime) {
+      setErrorMsg('Informe a nova data e o novo horário para reagendar.');
+      return;
+    }
+    setBusyId(item.id);
     setErrorMsg(null);
-    const total = item.totalPrice || item.amountPending;
+    try {
+      const result = await adminRescheduleAppointment(sessionToken, {
+        appointment: toAppointmentStub(item),
+        newDate,
+        newStartTime: newTime,
+        reason: actionNote.trim() || 'Reagendado pela administração',
+      });
+      markPreviewPendencyResolved(item.id);
+      triggerBotWorker(sessionToken, 15);
+      setInlineAction(null);
 
-    if (paymentMode === 'pay_later') {
-      if (!dueDateInput || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateInput)) {
-        setErrorMsg('Informe a data combinada para o pagamento.');
-        return;
-      }
-      setBusyId(item.id);
-      try {
-        const result = await resolveServicePendency(
-          {
-            pendencyId: item.id,
-            appointmentId: item.appointmentId,
-            finalStatus: 'completed',
-            paymentMode: 'pay_later',
-            dueDate: dueDateInput,
-            notes: notesInput.trim() || null,
-          },
-          sessionToken,
-        );
-        removeFromVisibleAndMaybeClose(item.id);
-        onResolved?.();
-        const message = buildDeferredPaymentThankYouMessage({
+      if (result.clientType === 'preregistered') {
+        const message = buildPreRegRescheduleShareMessage({
           clientName: result.clientName,
           serviceName: result.serviceName,
-          serviceCategory: result.serviceCategory,
-          dueDateIso: result.dueDate ?? dueDateInput,
-          amountPending: result.amountPending || total,
+          newDate: result.newDate,
+          newStartTime: result.newStartTime,
+          registrationLink: result.registrationLink,
         });
-        setDeferredConfirmation({
-          clientId: item.clientId,
-          preClientId: item.preRegisteredClientId,
-          appointmentId: item.appointmentId,
-          scheduledDate: item.scheduledDate,
-          startTime: item.startTime,
-          bookingCode: item.bookingCode,
-          serviceCategory: result.serviceCategory ?? item.serviceCategory ?? null,
+        setPreRegShareModal({
+          title: 'Novo link de pré-cadastro gerado',
           clientName: result.clientName,
           clientPhone: result.clientPhone,
-          contactChannel: result.contactChannel,
-          serviceName: result.serviceName,
-          dueDateIso: result.dueDate ?? dueDateInput,
-          amountPending: result.amountPending || total,
+          channel: result.contactChannel,
           message,
+          link: result.registrationLink,
         });
-      } catch (err) {
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível registrar o pagamento combinado.',
-        );
-      } finally {
-        setBusyId(null);
-      }
-      return;
-    }
-
-    // Pago Agora (Integral ou Parcial)
-    const parsedPaid =
-      paymentType === 'full' ? total : parseLocalizedNumber(amountInput, 0);
-    if (!Number.isFinite(parsedPaid) || parsedPaid <= 0) {
-      setErrorMsg('Informe um valor recebido maior que zero.');
-      return;
-    }
-    if (paymentType === 'partial') {
-      if (parsedPaid >= total) {
-        setErrorMsg(
-          'Para pagamento parcial, informe um valor menor que o total ou selecione Integral.',
-        );
-        return;
-      }
-      if (!dueDateInput || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateInput)) {
-        setErrorMsg('Informe a data combinada para o saldo restante.');
-        return;
-      }
-    }
-
-    setBusyId(item.id);
-    try {
-      const result = await resolveServicePendency(
-        {
-          pendencyId: item.id,
-          appointmentId: item.appointmentId,
-          finalStatus: 'completed',
-          paymentMode: 'pay_now',
-          paymentMethod,
-          paymentType,
-          amountPaid: parsedPaid,
-          dueDate: paymentType === 'partial' ? dueDateInput : null,
-          notes: notesInput.trim() || null,
-        },
-        sessionToken,
-      );
-      removeFromVisibleAndMaybeClose(item.id);
-      if (result.paymentId) {
-        setReceiptTarget({
-          paymentId: result.paymentId,
-          serviceCategory: result.serviceCategory ?? item.serviceCategory ?? null,
-          fallback: {
-            paymentId: result.paymentId,
-            appointmentId: result.appointmentId,
-            clientId: item.clientId,
-            preClientId: item.preRegisteredClientId,
-            contactChannel: item.contactChannel,
-            clientName: result.clientName,
-            clientPhone: result.clientPhone ?? '',
-            serviceName: result.serviceName,
-            appointmentDate: result.appointmentDate,
-            appointmentTime: result.startTime,
-            bookingCode: item.bookingCode || null,
-            paymentMethod,
-            paymentType,
-            paymentStatus: result.amountPending > 0 ? 'pending' : 'paid',
-            amountPaid: result.amountPaid,
-            amountPending: result.amountPending,
-            totalServiceValue: total,
-            notes: notesInput.trim(),
-            paidAt: new Date().toISOString(),
-          },
-        });
+        toast.success('Atendimento reagendado e novo link único gerado.');
       } else {
-        onResolved?.();
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível concluir o atendimento e lançar o pagamento.',
-      );
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleConfirmSettleDeferred = async (item: AdminPendencyRecord) => {
-    setErrorMsg(null);
-    if (!item.paymentId) {
-      setErrorMsg('Identificador do pagamento pendente ausente.');
-      return;
-    }
-
-    const parsedPaid =
-      paymentType === 'full'
-        ? item.amountPending
-        : parseLocalizedNumber(amountInput, 0);
-    if (!Number.isFinite(parsedPaid) || parsedPaid <= 0) {
-      setErrorMsg('Informe um valor recebido maior que zero.');
-      return;
-    }
-    if (paymentType === 'partial') {
-      if (parsedPaid >= item.amountPending) {
-        setErrorMsg(
-          'Para pagamento parcial, informe um valor menor que o saldo pendente ou selecione Integral.',
+        toast.success(
+          `Reagendado para ${formatDateBR(result.newDate)} às ${result.newStartTime}. Cliente notificada via Gmail e Push PWA.`,
         );
-        return;
       }
-      if (!dueDateInput || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateInput)) {
-        setErrorMsg('Informe a nova data para o saldo restante.');
-        return;
-      }
-    }
-
-    setBusyId(item.id);
-    try {
-      const result = await settleDeferredPayment(
-        {
-          pendencyId: item.id,
-          paymentId: item.paymentId,
-          action: 'pay',
-          paymentMethod,
-          amountPaid: parsedPaid,
-          newDueDate: paymentType === 'partial' ? dueDateInput : null,
-          notes: notesInput.trim() || null,
-        },
-        sessionToken,
-      );
-      removeFromVisibleAndMaybeClose(item.id);
-      setReceiptTarget({
-        paymentId: result.paymentId,
-        serviceCategory: result.serviceCategory ?? item.serviceCategory ?? null,
-        fallback: {
-          paymentId: result.paymentId,
-          appointmentId: result.appointmentId,
-          clientId: item.clientId,
-          preClientId: item.preRegisteredClientId,
-          contactChannel: item.contactChannel,
-          clientName: result.clientName,
-          clientPhone: result.clientPhone ?? '',
-          serviceName: result.serviceName,
-          appointmentDate: result.appointmentDate,
-          appointmentTime: result.startTime,
-          bookingCode: item.bookingCode || null,
-          paymentMethod,
-          paymentType: result.amountPending > 0 ? 'partial' : 'full',
-          paymentStatus: result.amountPending > 0 ? 'pending' : 'paid',
-          amountPaid: result.amountPaid,
-          amountPending: result.amountPending,
-          totalServiceValue: item.totalPrice || item.amountPending,
-          notes: notesInput.trim(),
-          paidAt: result.paidAt ?? new Date().toISOString(),
-        },
-      });
+      onResolved();
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Não foi possível confirmar o recebimento.',
+          : 'Não foi possível reagendar este atendimento.',
       );
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleConfirmRescheduleDue = async (item: AdminPendencyRecord) => {
-    setErrorMsg(null);
+  const handleSendPaymentReminder = async (item: AdminPendencyRecord) => {
     if (!item.paymentId) {
-      setErrorMsg('Identificador do pagamento pendente ausente.');
+      setErrorMsg('Este item não possui um registro de pagamento vinculado.');
       return;
     }
-    if (!dueDateInput || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateInput)) {
-      setErrorMsg('Escolha a nova data de vencimento.');
-      return;
-    }
-
     setBusyId(item.id);
+    setErrorMsg(null);
     try {
-      await settleDeferredPayment(
-        {
-          pendencyId: item.id,
-          paymentId: item.paymentId,
-          action: 'reschedule_date',
-          newDueDate: dueDateInput,
-          notes: notesInput.trim() || null,
-        },
+      const res = await sendOverduePaymentReminder(
+        item.paymentId,
+        item,
         sessionToken,
       );
-      const remaining = removeFromVisibleAndMaybeClose(item.id);
-      onResolved?.();
-      if (remaining === 0) {
-        onClose();
+      if (res.channel === 'gmail_push_bot') {
+        toast.success('Lembrete enviado por Gmail e Push PWA!');
+      } else {
+        const message = buildPaymentReminderMessage(
+          res.clientName,
+          item.serviceName,
+          res.amountPending || item.amountPending,
+          res.dueDate,
+        );
+        setPreRegShareModal({
+          title:
+            res.channel === 'instagram'
+              ? 'Enviar lembrete pelo Instagram'
+              : 'Enviar lembrete pelo WhatsApp',
+          clientName: res.clientName,
+          clientPhone: res.clientPhone,
+          channel: res.channel,
+          message,
+          link: null,
+        });
       }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Não foi possível alterar a data do pagamento.',
+          : 'Não foi possível enviar o lembrete de pagamento.',
       );
     } finally {
       setBusyId(null);
     }
   };
+
+  const handleConfirmSettlePayment = async (
+    item: AdminPendencyRecord,
+    action: 'pay' | 'reschedule_date',
+  ) => {
+    if (!item.paymentId) {
+      setErrorMsg('Pagamento vinculado não encontrado.');
+      return;
+    }
+    setBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      const parsedAmount = Number(settleAmount.replace(',', '.'));
+      if (action === 'pay' && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
+        setErrorMsg('Informe um valor recebido maior que zero.');
+        setBusyId(null);
+        return;
+      }
+      if (action === 'reschedule_date' && !settleNewDueDate) {
+        setErrorMsg('Informe a nova data combinada para o pagamento.');
+        setBusyId(null);
+        return;
+      }
+
+      const res = await settleDeferredPayment(
+        {
+          pendencyId: item.id,
+          paymentId: item.paymentId,
+          action,
+          paymentMethod: action === 'pay' ? settleMethod : null,
+          amountPaid: action === 'pay' ? parsedAmount : undefined,
+          newDueDate: action === 'reschedule_date' ? settleNewDueDate : null,
+          notes: actionNote.trim() || null,
+        },
+        sessionToken,
+      );
+      triggerBotWorker(sessionToken, 15);
+      setInlineAction(null);
+
+      if (action === 'pay' && res.receipt) {
+        setReceiptModal({
+          receipt: res.receipt,
+          clientType: res.clientType,
+        });
+        toast.success(
+          res.clientType === 'registered'
+            ? 'Pagamento quitado no caixa e recibo enviado via Gmail e Push PWA!'
+            : 'Pagamento quitado no caixa! Recibo pronto para compartilhar.',
+        );
+      } else if (action === 'reschedule_date') {
+        toast.success(
+          `Nova data de pagamento definida para ${formatDateBR(settleNewDueDate)}.`,
+        );
+      }
+      onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível atualizar este pagamento.',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDecideRenewal = async (
+    item: AdminPendencyRecord,
+    decision: 'reschedule_late' | 'require_new_booking',
+  ) => {
+    const renewalId = item.renewalRequestId;
+    if (!renewalId) {
+      setErrorMsg('Solicitação de renovação não identificada.');
+      return;
+    }
+    if (decision === 'reschedule_late' && (!newDate || !newTime)) {
+      setErrorMsg('Informe a nova data e horário para aprovar com atraso.');
+      return;
+    }
+    setBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      await decideAdminRenewalRequest(sessionToken, {
+        renewalRequestId: renewalId,
+        decision,
+        newDate: decision === 'reschedule_late' ? newDate : undefined,
+        newStartTime: decision === 'reschedule_late' ? newTime : undefined,
+        adminNote:
+          actionNote.trim() ||
+          (decision === 'require_new_booking'
+            ? 'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.'
+            : 'Renovação aprovada com novo horário pela administração.'),
+      });
+      markPreviewPendencyResolved(item.id);
+      triggerBotWorker(sessionToken, 15);
+      setInlineAction(null);
+      toast.success(
+        decision === 'reschedule_late'
+          ? `Renovação aprovada para ${formatDateBR(newDate)} às ${newTime}. Cliente notificada via Gmail e Push PWA.`
+          : 'Solicitação respondida: cliente orientada via Gmail e Push PWA a fazer novo agendamento.',
+      );
+      onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registrar a decisão de renovação.',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCopyShareMessage = async () => {
+    if (!preRegShareModal) return;
+    try {
+      await navigator.clipboard.writeText(preRegShareModal.message);
+      setCopiedShare(true);
+      toast.success('Mensagem copiada! Cole no Instagram ou WhatsApp da cliente.');
+      setTimeout(() => setCopiedShare(false), 2500);
+    } catch {
+      toast.warning('Não foi possível copiar automaticamente.');
+    }
+  };
+
+  const totalOpen = summary?.totalOpen ?? summary?.allPendencies.length ?? visibleItems.length;
 
   return (
-    <div
-      data-testid="admin-pendencies-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="admin-pendencies-modal-title"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/85 ${
-        isDesktop ? 'p-6' : 'p-3'
-      }`}
-    >
-      <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
-          isDesktop ? 'max-w-3xl' : 'max-w-lg'
-        }`}
-      >
-        {/* Cabeçalho fixo */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
-              <AlertTriangle size={17} aria-hidden="true" />
-            </span>
-            <div className="min-w-0">
-              <h2
-                id="admin-pendencies-modal-title"
-                className="truncate font-display text-base font-semibold text-mq-white"
-              >
-                {deferredConfirmation
-                  ? 'Pagamento Combinado Registrado'
-                  : 'Pendências Administrativas'}
-              </h2>
-              <p className="truncate text-[11px] text-mq-muted">
-                {deferredConfirmation
-                  ? 'O valor já consta em Caixa > Pendências e A Receber.'
-                  : `${visibleItems.length} item(ns) aguardando definição · Total pendente: ${formatPriceBRL(summary?.totalPendingAmount ?? 0)}`}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            data-testid="pendencies-modal-close-btn"
-            onClick={onClose}
-            aria-label="Fechar pendências"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </header>
-
-        {/* Corpo com rolagem isolada */}
-        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 p-4 sm:p-5">
-          {errorMsg && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
-            >
-              <AlertCircle size={15} className="mt-0.5 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {/* Tela de confirmação após "Pagar em outra data" (SEM recibo "PAGO") */}
-          {deferredConfirmation ? (
-            <div
-              data-testid="deferred-thankyou-panel"
-              className="space-y-3 rounded-xl border border-mq-gold/45 bg-mq-black p-4"
-            >
-              <div className="flex items-start gap-2.5">
-                <CheckCircle2
-                  size={18}
-                  className="mt-0.5 shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
+    <>
+      {open && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-pendencies-modal-title"
+          data-testid="admin-pendencies-modal"
+          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onClose();
+            }
+          }}
+        >
+          <div className="safe-modal-panel flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-mq-gold/45 bg-mq-charcoal text-mq-white shadow-2xl">
+            {/* Cabeçalho */}
+            <header className="flex shrink-0 items-start justify-between gap-3 border-b border-mq-border bg-mq-black/80 px-4 py-3.5 sm:px-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
+                  <BellRing size={19} aria-hidden="true" />
+                </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-mq-white">
-                    Atendimento concluído · Pagamento agendado para{' '}
-                    <span className="font-mono text-mq-gold">
-                      {formatDateBR(deferredConfirmation.dueDateIso)}
-                    </span>
-                  </p>
+                  <h2
+                    id="admin-pendencies-modal-title"
+                    className="truncate font-display text-base font-semibold text-mq-white sm:text-lg"
+                  >
+                    Central de Pendências ({totalOpen})
+                  </h2>
                   <p className="mt-0.5 text-xs text-mq-muted">
-                    {deferredConfirmation.clientName} · {deferredConfirmation.serviceName} ·{' '}
-                    <span className="font-mono text-amber-300">
-                      {formatPriceBRL(deferredConfirmation.amountPending)}
-                    </span>{' '}
-                    (sem recibo de pagamento quitado até receber).
+                    Atendimentos, pagamentos vencidos, renovações e reagendamentos conectados ao Robô Gmail e Push PWA.
                   </p>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Fechar central de pendências"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold hover:text-mq-gold"
+              >
+                <X size={17} aria-hidden="true" />
+              </button>
+            </header>
 
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="deferred-thankyou-textarea"
-                    className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold"
-                  >
-                    Enviar agradecimento pelo atendimento (sem recibo pago)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard
-                        ?.writeText(deferredConfirmation.message)
-                        .then(() => setCopiedDeferredMsg(true))
-                        .catch(() => undefined);
-                    }}
-                    className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-charcoal px-2 py-1 text-[11px] font-medium text-mq-white hover:border-mq-gold hover:text-mq-gold"
-                  >
-                    {copiedDeferredMsg ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedDeferredMsg ? 'Copiada!' : 'Copiar'}</span>
-                  </button>
-                </div>
-                <textarea
-                  id="deferred-thankyou-textarea"
-                  rows={5}
-                  value={deferredConfirmation.message}
-                  onChange={(e) =>
-                    setDeferredConfirmation((prev) =>
-                      prev ? { ...prev, message: e.target.value } : null,
-                    )
-                  }
-                  className="mt-1.5 w-full rounded-lg border border-mq-border bg-mq-charcoal p-2.5 text-xs leading-relaxed text-mq-white focus:border-mq-gold focus:outline-none"
-                />
+            {errorMsg && (
+              <div
+                role="alert"
+                className="mx-4 mt-3 flex items-center gap-2 rounded-xl border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200 sm:mx-5"
+              >
+                <AlertTriangle size={14} className="shrink-0 text-red-300" aria-hidden="true" />
+                <span>{errorMsg}</span>
               </div>
+            )}
 
-              {portalNotice && (
-                <div
-                  role="status"
-                  className="flex items-center gap-2 rounded-lg border border-emerald-400/45 bg-emerald-950/35 px-3 py-2 text-xs text-emerald-100"
-                >
-                  <CheckCircle2 size={14} className="shrink-0 text-emerald-300" aria-hidden="true" />
-                  <span>{portalNotice}</span>
+            {/* Corpo com rolagem isolada */}
+            <div className="mq-scroll-isolated flex-1 space-y-3 p-4 sm:p-5">
+              {visibleItems.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-black/70 px-4 py-10 text-center">
+                  <CheckCircle2 size={32} className="text-emerald-400" aria-hidden="true" />
+                  <p className="mt-2 font-display text-base font-semibold text-mq-white">
+                    Nenhuma pendência em aberto
+                  </p>
+                  <p className="mt-1 text-xs text-mq-muted">
+                    Sua agenda, pagamentos combinados e solicitações de clientes estão em dia.
+                  </p>
                 </div>
-              )}
+              ) : (
+                visibleItems.map((item) => {
+                  const isBusy = busyId === item.id;
+                  const meta = getPendencyBadgeMeta(item);
+                  const snoozed = isPendencySnoozedNow(item);
+                  const isPast = isPastAppointmentPendency(item.pendencyType);
+                  const isOverduePay = isOverduePaymentPendency(item.pendencyType);
+                  const isRenewal = isLateRenewalPendency(item.pendencyType);
+                  const isClientResched = isClientReschedulePendency(item.pendencyType);
+                  const isReschedReview = isRescheduledReviewPendency(item.pendencyType);
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  {classifyClientAccount({
-                    clientId: deferredConfirmation.clientId,
-                    preClientId: deferredConfirmation.preClientId,
-                    contactChannel: deferredConfirmation.contactChannel,
-                    clientPhone: deferredConfirmation.clientPhone,
-                  }).canSendInAppToClientPortal &&
-                    deferredConfirmation.clientId && (
-                      <button
-                        type="button"
-                        data-testid="pendency-deferred-send-portal-btn"
-                        disabled={portalSending}
-                        onClick={() => {
-                          if (!deferredConfirmation.clientId) return;
-                          setPortalSending(true);
-                          setErrorMsg(null);
-                          void sendStudioDirectMessageToClient(
-                            {
-                              clientId: deferredConfirmation.clientId,
-                              clientName: deferredConfirmation.clientName,
-                              kind: 'deferred_thank_you',
-                              title: `Agradecimento — ${deferredConfirmation.serviceName}`,
-                              message: deferredConfirmation.message,
-                              serviceName: deferredConfirmation.serviceName,
-                              serviceCategory: deferredConfirmation.serviceCategory,
-                              scheduledDate: deferredConfirmation.scheduledDate,
-                              startTime: deferredConfirmation.startTime,
-                              bookingCode: deferredConfirmation.bookingCode,
-                              appointmentId: deferredConfirmation.appointmentId,
-                              amountPaid: 0,
-                              amountPending: deferredConfirmation.amountPending,
-                              totalServiceValue: deferredConfirmation.amountPending,
-                              dueDate: deferredConfirmation.dueDateIso,
-                            },
-                            sessionToken,
-                          )
-                            .then(() => {
-                              setPortalNotice(
-                                'Mensagem enviada direto para o Portal da Cliente (Mensagens e Recibos)!',
-                              );
-                            })
-                            .catch((err) => {
-                              setErrorMsg(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Não foi possível enviar no Portal da Cliente.',
-                              );
-                            })
-                            .finally(() => {
-                              setPortalSending(false);
-                            });
-                        }}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
-                      >
-                        {portalSending ? (
-                          <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Mail size={14} aria-hidden="true" />
-                        )}
-                        <span>
-                          {portalSending ? 'Enviando...' : 'Enviar no Portal da Cliente'}
-                        </span>
-                      </button>
-                    )}
+                  const showRescheduleBox =
+                    inlineAction?.kind === 'reschedule' &&
+                    inlineAction.pendencyId === item.id;
+                  const showSettleBox =
+                    inlineAction?.kind === 'settle' &&
+                    inlineAction.pendencyId === item.id;
+                  const showRenewalApproveBox =
+                    inlineAction?.kind === 'renewal_approve' &&
+                    inlineAction.pendencyId === item.id;
 
-                  {deferredConfirmation.clientPhone && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void dispatchDeferredThankYouWhatsapp({
-                          targetPhone: deferredConfirmation.clientPhone ?? '',
-                          message: deferredConfirmation.message,
-                        }).then((res) => {
-                          setPortalNotice(res.feedback);
-                        });
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-mq-black hover:opacity-90"
+                  return (
+                    <article
+                      key={item.id}
+                      data-testid={`pendency-card-${item.pendencyType}`}
+                      className="rounded-xl border border-mq-border bg-mq-black/90 p-3.5 transition-colors hover:border-mq-gold/35 sm:p-4"
                     >
-                      <MessageCircle size={14} aria-hidden="true" />
-                      <span>Enviar no WhatsApp</span>
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </button>
-                  )}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                            >
+                              {meta.label}
+                            </span>
+                            {item.isPreRegistered && (
+                              <span className="inline-flex items-center rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted">
+                                Pré-cadastro ·{' '}
+                                {item.contactChannel === 'instagram'
+                                  ? 'Instagram'
+                                  : 'WhatsApp'}
+                              </span>
+                            )}
+                            {snoozed && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted">
+                                <Clock size={10} aria-hidden="true" />
+                                Adiada 24h
+                              </span>
+                            )}
+                          </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void dispatchDeferredThankYouInstagram({
-                        message: deferredConfirmation.message,
-                      }).then((res) => {
-                        setPortalNotice(res.feedback);
-                      });
-                    }}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold hover:text-mq-black"
-                  >
-                    <Instagram size={14} aria-hidden="true" />
-                    <span>Enviar no Instagram</span>
-                  </button>
-                </div>
+                          <h3 className="mt-1.5 text-sm font-semibold text-mq-white">
+                            {item.clientName} ·{' '}
+                            <span className="text-mq-gold">{item.serviceName}</span>
+                          </h3>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeferredConfirmation(null);
-                    setPortalNotice(null);
-                    if (visibleItems.length === 0) {
-                      onClose();
-                    }
-                  }}
-                  className="inline-flex h-9 items-center justify-center rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90"
-                >
-                  {visibleItems.length > 0 ? 'Próxima pendência' : 'Concluir'}
-                </button>
-              </div>
-            </div>
-          ) : visibleItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-              <CheckCircle2 size={28} className="text-emerald-400" />
-              <p className="text-sm font-semibold text-mq-white">
-                Tudo em dia por aqui!
-              </p>
-              <p className="text-xs text-mq-muted">
-                Não há pendências aguardando definição imediata.
-              </p>
-            </div>
-          ) : (
-            visibleItems.map((item) => {
-              const isServiceClosure = item.pendencyType === 'service_closure';
-              const isOverdue = isDeferredPaymentOverdue(item, todayIso);
-              const overdueDays = computeOverdueDays(item.dueDate, todayIso);
-              const isBusy = busyId === item.id;
-              const isExpandedHere = expanded?.pendencyId === item.id;
+                          <p className="mt-0.5 text-xs text-mq-muted">
+                            {formatDateBR(item.scheduledDate)} às {item.startTime}
+                            {item.bookingCode ? ` · Cód. ${item.bookingCode}` : ''}
+                            {item.amountPending > 0
+                              ? ` · Em aberto: ${formatPriceBRL(item.amountPending)}`
+                              : item.totalPrice > 0
+                                ? ` · ${formatPriceBRL(item.totalPrice)}`
+                                : ''}
+                          </p>
+                        </div>
 
-              return (
-                <article
-                  key={item.id}
-                  data-testid={`pendency-card-${item.pendencyType}`}
-                  data-pendency-id={item.id}
-                  className={`rounded-xl border p-3.5 sm:p-4 ${
-                    isServiceClosure
-                      ? 'border-mq-gold/45 bg-mq-black'
-                      : isOverdue
-                        ? 'border-amber-400/60 bg-mq-black'
-                        : 'border-mq-border bg-mq-black'
-                  }`}
-                >
-                  {/* Cabeçalho do Card */}
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                            isServiceClosure
-                              ? 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold'
-                              : isOverdue
-                                ? 'border-amber-400/60 bg-amber-950/50 text-amber-200'
-                                : 'border-sky-400/45 bg-sky-950/40 text-sky-200'
-                          }`}
-                        >
-                          {isServiceClosure
-                            ? 'Atendimento Encerrado'
-                            : item.pendencyType === 'partial_payment_due'
-                              ? 'Saldo Restante'
-                              : 'Pagamento Combinado'}
-                        </span>
-
-                        {item.isPreRegistered && (
-                          <ContactChannelBadge channel={item.contactChannel} />
-                        )}
-
-                        {!isServiceClosure && item.dueDate && (
-                          <span
-                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
-                              overdueDays > 0
-                                ? 'border-red-400/55 bg-red-950/45 text-red-200'
-                                : isOverdue
-                                  ? 'border-amber-400/55 bg-amber-950/45 text-amber-200'
-                                  : 'border-mq-border bg-mq-charcoal text-mq-muted'
-                            }`}
-                          >
-                            {overdueDays > 0
-                              ? `Atrasado há ${overdueDays} dia(s)`
-                              : isOverdue
-                                ? `Vence hoje (${formatDateBR(item.dueDate)})`
-                                : `Previsto: ${formatDateBR(item.dueDate)}`}
+                        {isOverduePay && item.dueDate && (
+                          <span className="shrink-0 rounded-lg border border-red-400/40 bg-red-950/35 px-2.5 py-1 text-[11px] font-semibold text-red-200">
+                            Venc.: {formatDateBR(item.dueDate)}
                           </span>
                         )}
                       </div>
 
-                      <h3 className="truncate text-sm font-semibold text-mq-white">
-                        {item.clientName}{' '}
-                        <span className="font-normal text-mq-muted">—</span>{' '}
-                        <span className="text-mq-gold">{item.serviceName}</span>
-                      </h3>
-
-                      <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
-                        <span>{formatDateBR(item.scheduledDate)}</span>
-                        <span>·</span>
-                        <span>{formatTimeShort(item.startTime)}</span>
-                        {item.clientPhone && (
-                          <>
-                            <span>·</span>
-                            <span>{item.clientPhone}</span>
-                          </>
-                        )}
-                      </p>
-
-                      <p className="mt-1 text-xs leading-relaxed text-mq-white/90">
-                        {isServiceClosure
-                          ? 'O horário deste atendimento já passou. Informe o status e finalize o pagamento:'
-                          : isOverdue
-                            ? `Pagamento pendente vencido — Cliente ${item.clientName} • ${item.serviceName} • Data informada: ${item.dueDate ? formatDateBR(item.dueDate) : 'A definir'} • Valor pendente: ${formatPriceBRL(item.amountPending)}. Este pagamento já foi realizado?`
-                            : `Pagamento combinado — Cliente ${item.clientName} • ${item.serviceName} • Data informada: ${item.dueDate ? formatDateBR(item.dueDate) : 'A definir'} • Valor pendente: ${formatPriceBRL(item.amountPending)}.`}
-                      </p>
+                      {/* Destaque visual Antes -> Novo para reagendamentos em revisão */}
+                      {isReschedReview && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-2 text-xs text-mq-white">
+                          <CalendarClock size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
+                          <span className="font-medium text-mq-muted">
+                            Antes:{' '}
+                            <strong className="text-mq-white">
+                              {item.previousAppointmentDate
+                                ? formatDateBR(item.previousAppointmentDate)
+                                : 'Data anterior'}
+                              {item.previousStartTime ? ` às ${item.previousStartTime}` : ''}
+                            </strong>
+                          </span>
+                          <ArrowRight size={13} className="shrink-0 text-mq-gold" aria-hidden="true" />
+                          <span className="font-medium text-mq-gold">
+                            Novo:{' '}
+                            <strong>
+                              {formatDateBR(item.newAppointmentDate ?? item.scheduledDate)} às{' '}
+                              {item.newStartTime ?? item.startTime}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
 
                       {item.notes && (
-                        <p className="text-[11px] leading-snug text-mq-muted">
-                          Obs.: {item.notes}
+                        <p className="mt-2 rounded-lg border border-mq-border/70 bg-mq-charcoal/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-mq-muted">
+                          {item.notes}
                         </p>
                       )}
-                    </div>
 
-                    <div className="flex shrink-0 items-baseline justify-between gap-2 sm:flex-col sm:items-end">
-                      <span className="text-[10px] uppercase tracking-wide text-mq-muted">
-                        {isServiceClosure ? 'Valor previsto' : 'Valor a receber'}
-                      </span>
-                      <span className="font-mono text-base font-bold text-mq-gold tabular-nums">
-                        {formatPriceBRL(item.amountPending)}
-                      </span>
-                    </div>
-                  </div>
+                      {/* AÇÕES POR TIPO DE PENDÊNCIA */}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {isPast && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setCompleteTarget({
+                                  pendencyId: item.id,
+                                  appointment: toAppointmentStub(item),
+                                })
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <CheckCircle2 size={14} aria-hidden="true" />
+                              <span>Concluir Atendimento</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openInlineReschedule(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 py-1.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15 disabled:opacity-50"
+                            >
+                              <RefreshCw size={13} aria-hidden="true" />
+                              <span>Reagendar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handlePastMarkNoShowOrCancel(item, 'no_show')
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-1.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <XCircle size={13} aria-hidden="true" />
+                              )}
+                              <span>Marcar Falta</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handlePastMarkNoShowOrCancel(
+                                  item,
+                                  'cancelled_by_admin',
+                                )
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-medium text-mq-muted transition-colors hover:border-red-400/50 hover:text-red-200 disabled:opacity-50"
+                            >
+                              <span>Cancelar</span>
+                            </button>
+                          </>
+                        )}
 
-                  {/* Ações primárias quando recolhido */}
-                  {!isExpandedHere && (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-mq-border/70 pt-3">
-                      {isServiceClosure ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        {isOverduePay && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openInlineSettle(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <Wallet size={14} aria-hidden="true" />
+                              <span>Quitar Pagamento</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || !item.paymentId}
+                              onClick={() => void handleSendPaymentReminder(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 py-1.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Send size={13} aria-hidden="true" />
+                              )}
+                              <span>Enviar Lembrete</span>
+                            </button>
+                          </>
+                        )}
+
+                        {isRenewal && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openInlineRenewalApprove(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <CalendarClock size={14} aria-hidden="true" />
+                              <span>Aprovar e Reagendar com Atraso</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleDecideRenewal(item, 'require_new_booking')
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
+                            >
+                              <span>Pedir Novo Agendamento</span>
+                            </button>
+                          </>
+                        )}
+
+                        {isClientResched && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openInlineReschedule(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <RefreshCw size={13} aria-hidden="true" />
+                              <span>Reagendar Agora</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleAckPendency(item)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white disabled:opacity-50"
+                            >
+                              <Check size={13} aria-hidden="true" />
+                              <span>Ciente</span>
+                            </button>
+                          </>
+                        )}
+
+                        {isReschedReview && (
                           <button
                             type="button"
                             disabled={isBusy}
-                            data-testid={`pendency-complete-btn-${item.id}`}
-                            onClick={() =>
-                              setStrictCompleteContext({
-                                pendencyId: item.id,
-                                target: {
-                                  id: item.appointmentId,
-                                  clientId: item.clientId,
-                                  preRegisteredClientId: item.preRegisteredClientId,
-                                  clientName: item.clientName,
-                                  clientPhone: item.clientPhone,
-                                  clientContactChannel: item.contactChannel,
-                                  serviceName: item.serviceName,
-                                  serviceCategory: item.serviceCategory,
-                                  scheduledDate: item.scheduledDate,
-                                  startTime: item.startTime,
-                                  price: item.totalPrice || item.amountPending,
-                                  bookingCode: item.bookingCode,
-                                },
-                              })
-                            }
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            onClick={() => void handleAckPendency(item)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
                           >
-                            <CheckCircle2 size={14} aria-hidden="true" />
-                            <span>Concluído</span>
+                            {isBusy ? (
+                              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Check size={14} aria-hidden="true" />
+                            )}
+                            <span>Ciente</span>
                           </button>
+                        )}
+                      </div>
 
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            data-testid={`pendency-noshow-btn-${item.id}`}
-                            onClick={() => {
-                              void handleQuickNonCompleted(item, 'no_show');
-                            }}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-950/30 px-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-950/55 disabled:opacity-50"
-                          >
-                            <UserX size={13} aria-hidden="true" />
-                            <span>Falta</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            data-testid={`pendency-cancel-btn-${item.id}`}
-                            onClick={() => {
-                              void handleQuickNonCompleted(
-                                item,
-                                'cancelled_by_admin',
-                              );
-                            }}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-400/45 bg-red-950/30 px-2.5 text-xs font-semibold text-red-200 hover:bg-red-950/55 disabled:opacity-50"
-                          >
-                            <XCircle size={13} aria-hidden="true" />
-                            <span>Cancelado</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            data-testid={`pendency-settle-btn-${item.id}`}
-                            onClick={() => startExpand(item, 'settle_payment')}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
-                          >
-                            <ReceiptText size={14} aria-hidden="true" />
-                            <span>Confirmar Pagamento Agora</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            data-testid={`pendency-reschedule-btn-${item.id}`}
-                            onClick={() => startExpand(item, 'reschedule_due')}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10 disabled:opacity-50"
-                          >
-                            <CalendarClock size={13} aria-hidden="true" />
-                            <span>Alterar Data</span>
-                          </button>
+                      {/* FORMULÁRIO INLINE: REAGENDAR */}
+                      {showRescheduleBox && (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-mq-gold/40 bg-mq-charcoal p-3">
+                          <p className="text-xs font-semibold text-mq-gold">
+                            Escolher nova data e horário
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">Nova data</span>
+                              <input
+                                type="date"
+                                value={newDate}
+                                onChange={(e) => setNewDate(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">Novo horário</span>
+                              <input
+                                type="time"
+                                value={newTime}
+                                onChange={(e) => setNewTime(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                          </div>
+                          <input
+                            type="text"
+                            value={actionNote}
+                            onChange={(e) => setActionNote(e.target.value)}
+                            placeholder="Motivo ou observação opcional"
+                            className="w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white placeholder:text-mq-muted/70 outline-none focus:border-mq-gold"
+                          />
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInlineAction(null)}
+                              className="rounded-lg border border-mq-border px-3 py-1.5 text-xs font-medium text-mq-muted hover:text-mq-white"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleConfirmReschedule(item)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black disabled:opacity-50"
+                            >
+                              {isBusy && (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              )}
+                              <span>Confirmar Reagendamento</span>
+                            </button>
+                          </div>
                         </div>
                       )}
 
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        data-testid={`pendency-snooze-btn-${item.id}`}
-                        onClick={() => {
-                          void handleSnooze(item);
-                        }}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white disabled:opacity-50"
-                      >
-                        <Clock size={13} aria-hidden="true" />
-                        <span>Resolver depois</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Painel expandido: TIPO A (Concluído -> Pago Agora vs Pagar em Outra Data) */}
-                  {isExpandedHere && expanded.kind === 'complete_service' && (
-                    <div className="mt-3 space-y-3 border-t border-mq-gold/30 pt-3">
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          data-testid="pendency-mode-pay-now"
-                          onClick={() => setPaymentMode('pay_now')}
-                          className={`flex h-9 items-center justify-center rounded-lg border text-xs font-semibold ${
-                            paymentMode === 'pay_now'
-                              ? 'border-mq-gold bg-mq-gold text-mq-black'
-                              : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
-                          }`}
-                        >
-                          Pago Agora
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="pendency-mode-pay-later"
-                          onClick={() => setPaymentMode('pay_later')}
-                          className={`flex h-9 items-center justify-center rounded-lg border text-xs font-semibold ${
-                            paymentMode === 'pay_later'
-                              ? 'border-amber-400 bg-amber-400 text-mq-black'
-                              : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
-                          }`}
-                        >
-                          Pagar em Outra Data
-                        </button>
-                      </div>
-
-                      {paymentMode === 'pay_now' ? (
-                        <div className="space-y-2.5">
+                      {/* FORMULÁRIO INLINE: QUITAR PAGAMENTO */}
+                      {showSettleBox && (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-mq-gold/40 bg-mq-charcoal p-3">
+                          <p className="text-xs font-semibold text-mq-gold">
+                            Quitar ou reagendar data do pagamento
+                          </p>
                           <div className="grid grid-cols-3 gap-1.5">
-                            {METHOD_OPTIONS.map(({ id, label, Icon }) => (
+                            {PAYMENT_METHODS.map((m) => (
                               <button
-                                key={id}
+                                key={m.id}
                                 type="button"
-                                onClick={() => setPaymentMethod(id)}
-                                className={`flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
-                                  paymentMethod === id
-                                    ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                                    : 'border-mq-border bg-mq-charcoal text-mq-white'
+                                onClick={() => setSettleMethod(m.id)}
+                                className={`rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                                  settleMethod === m.id
+                                    ? 'border-mq-gold bg-mq-gold/20 text-mq-gold'
+                                    : 'border-mq-border bg-mq-black text-mq-muted hover:text-mq-white'
                                 }`}
                               >
-                                <Icon size={14} aria-hidden="true" />
-                                <span>{label}</span>
+                                {m.label}
                               </button>
                             ))}
                           </div>
-
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">
+                                Valor recebido (R$)
+                              </span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={settleAmount}
+                                onChange={(e) => setSettleAmount(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">
+                                Ou nova data combinada
+                              </span>
+                              <input
+                                type="date"
+                                value={settleNewDueDate}
+                                onChange={(e) => setSettleNewDueDate(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex flex-wrap justify-end gap-2">
                             <button
                               type="button"
-                              onClick={() => {
-                                setPaymentType('full');
-                                setAmountInput(item.amountPending.toFixed(2));
-                              }}
-                              className={`h-9 rounded-lg border text-xs font-semibold ${
-                                paymentType === 'full'
-                                  ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                                  : 'border-mq-border bg-mq-charcoal text-mq-muted'
-                              }`}
+                              onClick={() => setInlineAction(null)}
+                              className="rounded-lg border border-mq-border px-3 py-1.5 text-xs font-medium text-mq-muted hover:text-mq-white"
                             >
-                              Integral ({formatPriceBRL(item.amountPending)})
+                              Voltar
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                setPaymentType('partial');
-                                setAmountInput(
-                                  (item.amountPending / 2).toFixed(2),
-                                );
-                              }}
-                              className={`h-9 rounded-lg border text-xs font-semibold ${
-                                paymentType === 'partial'
-                                  ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                                  : 'border-mq-border bg-mq-charcoal text-mq-muted'
-                              }`}
-                            >
-                              Parcial (com saldo)
-                            </button>
-                          </div>
-
-                          {paymentType === 'partial' && (
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <div>
-                                <label className="block text-[11px] text-mq-muted">
-                                  Valor pago agora (R$)
-                                </label>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={amountInput}
-                                  onChange={(e) =>
-                                    setAmountInput(
-                                      sanitizeDecimalInput(e.target.value),
-                                    )
-                                  }
-                                  className="mt-1 h-10 w-full rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 font-mono text-xs text-mq-gold focus:border-mq-gold focus:outline-none"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[11px] text-mq-muted">
-                                  Data do saldo restante *
-                                </label>
-                                <input
-                                  type="date"
-                                  value={dueDateInput}
-                                  onChange={(e) => setDueDateInput(e.target.value)}
-                                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="space-y-2 rounded-lg border border-amber-400/35 bg-amber-950/20 p-3">
-                          <p className="text-[11px] leading-relaxed text-amber-100">
-                            O atendimento será marcado como concluído, ficará em{' '}
-                            <strong>Caixa &gt; Pendências e A Receber</strong> e não
-                            entrará como pago até a confirmação real do recebimento.
-                          </p>
-                          <div>
-                            <label className="block text-[11px] font-medium text-mq-white">
-                              Data combinada para o pagamento *
-                            </label>
-                            <input
-                              type="date"
-                              data-testid="pendency-due-date-input"
-                              value={dueDateInput}
-                              onChange={(e) => setDueDateInput(e.target.value)}
-                              className="mt-1 h-10 w-full rounded-lg border border-amber-400/55 bg-mq-charcoal px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={notesInput}
-                        onChange={(e) => setNotesInput(e.target.value)}
-                        placeholder="Observação opcional (ex.: combinado Pix na sexta)..."
-                        className="h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                      />
-
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setExpanded(null)}
-                          className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted hover:text-mq-white"
-                        >
-                          Voltar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          data-testid="pendency-confirm-complete-btn"
-                          onClick={() => {
-                            void handleConfirmCompleteService(item);
-                          }}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                        >
-                          <CheckCircle2 size={14} aria-hidden="true" />
-                          <span>
-                            {isBusy
-                              ? 'Salvando...'
-                              : paymentMode === 'pay_later'
-                                ? 'Registrar para outra data'
-                                : 'Confirmar e gerar recibo'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Painel expandido: TIPO B (Confirmar Pagamento Agora) */}
-                  {isExpandedHere && expanded.kind === 'settle_payment' && (
-                    <div className="mt-3 space-y-2.5 border-t border-mq-gold/30 pt-3">
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {METHOD_OPTIONS.map(({ id, label, Icon }) => (
-                          <button
-                            key={id}
-                            type="button"
-                            data-testid={`settle-method-${id}`}
-                            onClick={() => setPaymentMethod(id)}
-                            className={`flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
-                              paymentMethod === id
-                                ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                                : 'border-mq-border bg-mq-charcoal text-mq-white'
-                            }`}
-                          >
-                            <Icon size={14} aria-hidden="true" />
-                            <span>{label}</span>
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPaymentType('full');
-                            setAmountInput(item.amountPending.toFixed(2));
-                          }}
-                          className={`h-9 rounded-lg border text-xs font-semibold ${
-                            paymentType === 'full'
-                              ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                              : 'border-mq-border bg-mq-charcoal text-mq-muted'
-                          }`}
-                        >
-                          Quitar Integral ({formatPriceBRL(item.amountPending)})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPaymentType('partial');
-                            setAmountInput((item.amountPending / 2).toFixed(2));
-                          }}
-                          className={`h-9 rounded-lg border text-xs font-semibold ${
-                            paymentType === 'partial'
-                              ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
-                              : 'border-mq-border bg-mq-charcoal text-mq-muted'
-                          }`}
-                        >
-                          Receber Parcial
-                        </button>
-                      </div>
-
-                      {paymentType === 'partial' && (
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          <div>
-                            <label className="block text-[11px] text-mq-muted">
-                              Valor recebido agora (R$)
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={amountInput}
-                              onChange={(e) =>
-                                setAmountInput(
-                                  sanitizeDecimalInput(e.target.value),
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleConfirmSettlePayment(
+                                  item,
+                                  'reschedule_date',
                                 )
                               }
-                              className="mt-1 h-10 w-full rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 font-mono text-xs text-mq-gold focus:border-mq-gold focus:outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] text-mq-muted">
-                              Nova data do restante *
-                            </label>
-                            <input
-                              type="date"
-                              value={dueDateInput}
-                              onChange={(e) => setDueDateInput(e.target.value)}
-                              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
-                            />
+                              className="rounded-lg border border-mq-border bg-mq-black px-3 py-1.5 text-xs font-semibold text-mq-white hover:border-mq-gold/60 disabled:opacity-50"
+                            >
+                              Adiar Data
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleConfirmSettlePayment(item, 'pay')
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black disabled:opacity-50"
+                            >
+                              {isBusy && (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              )}
+                              <span>Confirmar Quitação</span>
+                            </button>
                           </div>
                         </div>
                       )}
 
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={notesInput}
-                        onChange={(e) => setNotesInput(e.target.value)}
-                        placeholder="Observação opcional do recebimento..."
-                        className="h-9 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
-                      />
-
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setExpanded(null)}
-                          className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted hover:text-mq-white"
-                        >
-                          Voltar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          data-testid="pendency-confirm-settle-btn"
-                          onClick={() => {
-                            void handleConfirmSettleDeferred(item);
-                          }}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                        >
-                          <ReceiptText size={14} aria-hidden="true" />
-                          <span>
-                            {isBusy
-                              ? 'Confirmando...'
-                              : 'Confirmar e abrir recibo'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Painel expandido: TIPO B (Alterar Data do Pagamento) */}
-                  {isExpandedHere && expanded.kind === 'reschedule_due' && (
-                    <div className="mt-3 space-y-2.5 border-t border-mq-gold/30 pt-3">
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <div>
-                          <label className="block text-[11px] text-mq-muted">
-                            Nova data combinada *
-                          </label>
-                          <input
-                            type="date"
-                            value={dueDateInput}
-                            onChange={(e) => setDueDateInput(e.target.value)}
-                            className="mt-1 h-10 w-full rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-mq-muted">
-                            Observação (opcional)
-                          </label>
+                      {/* FORMULÁRIO INLINE: APROVAR RENOVAÇÃO COM ATRASO */}
+                      {showRenewalApproveBox && (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-mq-gold/40 bg-mq-charcoal p-3">
+                          <p className="text-xs font-semibold text-mq-gold">
+                            Novo horário de encaixe para aprovação
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">Nova data</span>
+                              <input
+                                type="date"
+                                value={newDate}
+                                onChange={(e) => setNewDate(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-mq-muted">Novo horário</span>
+                              <input
+                                type="time"
+                                value={newTime}
+                                onChange={(e) => setNewTime(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white outline-none focus:border-mq-gold"
+                              />
+                            </label>
+                          </div>
                           <input
                             type="text"
-                            maxLength={200}
-                            value={notesInput}
-                            onChange={(e) => setNotesInput(e.target.value)}
-                            placeholder="Ex.: Reagendado a pedido da cliente"
-                            className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                            value={actionNote}
+                            onChange={(e) => setActionNote(e.target.value)}
+                            placeholder="Observação opcional para a cliente"
+                            className="w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-1.5 text-xs text-mq-white placeholder:text-mq-muted/70 outline-none focus:border-mq-gold"
                           />
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInlineAction(null)}
+                              className="rounded-lg border border-mq-border px-3 py-1.5 text-xs font-medium text-mq-muted hover:text-mq-white"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleDecideRenewal(item, 'reschedule_late')
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black disabled:opacity-50"
+                            >
+                              {isBusy && (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              )}
+                              <span>Aprovar e Notificar</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setExpanded(null)}
-                          className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-medium text-mq-muted hover:text-mq-white"
-                        >
-                          Voltar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          data-testid="pendency-confirm-reschedule-btn"
-                          onClick={() => {
-                            void handleConfirmRescheduleDue(item);
-                          }}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 disabled:opacity-50"
-                        >
-                          <CalendarClock size={14} aria-hidden="true" />
-                          <span>{isBusy ? 'Salvando...' : 'Salvar nova data'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </article>
-              );
-            })
-          )}
+            {/* Rodapé com "Resolver depois (24h)" */}
+            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-mq-border bg-mq-black/80 px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                disabled={snoozingAll || visibleItems.length === 0}
+                onClick={() => void handleSnoozeAll24h()}
+                data-testid="pendencies-snooze-24h-btn"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-45"
+              >
+                {snoozingAll ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Clock size={14} className="text-mq-gold" aria-hidden="true" />
+                )}
+                <span>Resolver depois (24h)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-mq-gold/50 bg-mq-gold/15 px-4 py-2 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+              >
+                Fechar
+              </button>
+            </footer>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+
+      {/* Modal de Conclusão Rígida integrado */}
+      {completeTarget && (
+        <CompleteAppointmentModal
+          open={true}
+          target={
+            {
+              id: completeTarget.appointment.id,
+              clientId: completeTarget.appointment.clientId,
+              preRegisteredClientId:
+                completeTarget.appointment.preRegisteredClientId ?? null,
+              clientName: completeTarget.appointment.clientName ?? 'Cliente',
+              clientPhone: completeTarget.appointment.clientPhone ?? null,
+              clientContactChannel:
+                completeTarget.appointment.clientContactChannel ?? null,
+              serviceName: completeTarget.appointment.serviceName,
+              serviceCategory: null,
+              scheduledDate: completeTarget.appointment.scheduledDate,
+              startTime: completeTarget.appointment.startTime,
+              price: completeTarget.appointment.price,
+              bookingCode: completeTarget.appointment.bookingCode ?? null,
+            } satisfies CompleteAppointmentTarget
+          }
+          sessionToken={sessionToken}
+          onClose={() => setCompleteTarget(null)}
+          onCompleted={() => {
+            markPreviewPendencyResolved(completeTarget.pendencyId);
+            setCompleteTarget(null);
+            onResolved();
+          }}
+        />
+      )}
+
+      {/* Modal de Recibo Oficial PNG após quitação */}
+      {receiptModal && (
+        <PaymentReceiptModal
+          open={true}
+          paymentId={receiptModal.receipt.paymentId}
+          fallback={{
+            paymentId: receiptModal.receipt.paymentId,
+            appointmentId: receiptModal.receipt.appointmentId,
+            clientId: receiptModal.receipt.clientId,
+            studioName: receiptModal.receipt.studioName,
+            studioWhatsapp: receiptModal.receipt.studioPhone,
+            clientName: receiptModal.receipt.clientName,
+            clientPhone: receiptModal.receipt.clientPhone ?? null,
+            contactChannel: receiptModal.receipt.clientContactChannel,
+            serviceName: receiptModal.receipt.serviceName,
+            appointmentDate: receiptModal.receipt.appointmentDate,
+            appointmentTime: receiptModal.receipt.appointmentTime,
+            amountPaid: receiptModal.receipt.amountPaid,
+            totalServiceValue: receiptModal.receipt.totalAmount,
+            amountPending: receiptModal.receipt.amountPending,
+            paymentMethod: receiptModal.receipt.paymentMethod,
+            paymentType: receiptModal.receipt.paymentType,
+            paymentStatus: receiptModal.receipt.paymentStatus,
+            paidAt: receiptModal.receipt.paidAt,
+            notes: receiptModal.receipt.notes ?? null,
+          }}
+          sessionToken={sessionToken}
+          audience="admin"
+          onClose={() => setReceiptModal(null)}
+        />
+      )}
+
+      {/* Modal de envio exclusivo para clientes pré-cadastradas (WhatsApp / Instagram) */}
+      {preRegShareModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="safe-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setPreRegShareModal(null);
+            }
+          }}
+        >
+          <div className="safe-modal-panel w-full max-w-md overflow-hidden rounded-2xl border border-mq-gold/50 bg-mq-charcoal p-5 text-mq-white shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {preRegShareModal.channel === 'instagram' ? (
+                  <Instagram size={18} className="text-mq-gold" aria-hidden="true" />
+                ) : (
+                  <MessageCircle size={18} className="text-emerald-400" aria-hidden="true" />
+                )}
+                <h3 className="font-display text-base font-semibold text-mq-white">
+                  {preRegShareModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreRegShareModal(null)}
+                aria-label="Fechar janela de envio"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border text-mq-muted hover:text-mq-gold"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs text-mq-muted">
+              Cliente pré-cadastrada: <strong className="text-mq-white">{preRegShareModal.clientName}</strong>
+            </p>
+
+            <pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border border-mq-border bg-mq-black p-3 font-sans text-xs leading-relaxed text-mq-white">
+              {preRegShareModal.message}
+            </pre>
+
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyShareMessage()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3.5 py-2 text-xs font-semibold text-mq-gold hover:bg-mq-gold/15"
+              >
+                {copiedShare ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
+                <span>{copiedShare ? 'Copiado!' : 'Copiar Mensagem'}</span>
+              </button>
+
+              {preRegShareModal.channel === 'whatsapp' &&
+                preRegShareModal.clientPhone &&
+                (() => {
+                  const waHref = buildWhatsappUrl(
+                    preRegShareModal.clientPhone,
+                    preRegShareModal.message,
+                  );
+                  if (!waHref) return null;
+                  return (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 py-2 text-xs font-semibold text-mq-black hover:opacity-90"
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      <span>Abrir WhatsApp</span>
+                    </a>
+                  );
+                })()}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

@@ -325,13 +325,13 @@ export function PaymentReceiptModal({
         aria-modal="true"
         aria-label="Recibo oficial de pagamento"
         data-testid="payment-receipt-modal"
-        className="mq-no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-5"
+        className="mq-no-print safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/85 sm:p-5"
         onClick={(event) => {
           if (event.target === event.currentTarget) onClose();
         }}
       >
         <div
-          className={`flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+          className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
             isAdmin ? 'max-w-4xl' : 'max-w-2xl'
           }`}
         >

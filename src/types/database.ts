@@ -83,7 +83,12 @@ export type AdminPendencyType =
   | 'late_renewal_request'
   | 'client_reschedule_request'
   | 'rescheduled_appointment_review';
-export type AdminPendencyStatus = 'open' | 'resolved' | 'dismissed';
+export type AdminPendencyStatus =
+  | 'open'
+  | 'snoozed'
+  | 'resolved'
+  | 'dismissed'
+  | 'acknowledged';
 export type AdminPendencyChannel = 'registered' | 'whatsapp' | 'instagram';
 export type BotFlow =
   | 'first_login_code'
@@ -129,6 +134,7 @@ export type PreRegistrationStatus = 'pending' | 'converted' | 'cancelled';
 export type RenewalRequestStatus =
   | 'pending'
   | 'approved_late_reschedule'
+  | 'reschedule_late'
   | 'require_new_booking'
   | 'resolved_by_new_booking';
 export type RescheduledByRole = 'client' | 'admin';
@@ -717,11 +723,15 @@ export interface Database {
           client_id: string | null;
           pre_client_id: string | null;
           client_note: string | null;
+          justification: string | null;
           status: RenewalRequestStatus;
           admin_decision_by: string | null;
           admin_decision_note: string | null;
+          admin_note: string | null;
+          decided_by: string | null;
           new_appointment_id: string | null;
           created_at: string;
+          updated_at: string | null;
           decided_at: string | null;
         },
         {
@@ -730,11 +740,15 @@ export interface Database {
           client_id?: string | null;
           pre_client_id?: string | null;
           client_note?: string | null;
+          justification?: string | null;
           status?: RenewalRequestStatus;
           admin_decision_by?: string | null;
           admin_decision_note?: string | null;
+          admin_note?: string | null;
+          decided_by?: string | null;
           new_appointment_id?: string | null;
           created_at?: string;
+          updated_at?: string | null;
           decided_at?: string | null;
         }
       >;
@@ -1677,11 +1691,15 @@ export interface Database {
       };
       client_book_replacing_suspended: {
         Args: {
-          p_suspended_appointment_id: string;
           p_service_id: string;
-          p_new_date: string;
-          p_new_start_time: string;
-          p_new_period: string;
+          p_client_id?: string;
+          p_appointment_date?: string;
+          p_start_time?: string;
+          p_notes?: string | null;
+          p_suspended_appointment_id?: string;
+          p_new_date?: string;
+          p_new_start_time?: string;
+          p_new_period?: string;
         };
         Returns: Json;
       };

@@ -125,7 +125,7 @@ export function BrandEntrySplash({
           : { opacity: 1, scale: 1 }
       }
       transition={{ duration: prefersReduced ? 0.18 : 0.38, ease: EASE_EXIT }}
-      className="fixed inset-0 z-50 flex h-full w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-6 text-mq-white select-none"
+      className="safe-fullscreen fixed inset-0 z-50 flex h-full w-full flex-col items-center justify-center overflow-hidden bg-mq-black text-mq-white select-none"
     >
       {/* Luz radial dourada suave centrada atrás da logo */}
       <motion.div

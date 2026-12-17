@@ -18,8 +18,12 @@ export type GmailPushBotFlow =
   | 'booking_missed_deadline'
   | 'renewal_requested'
   | 'renewal_decided'
+  | 'client_reschedule_requested'
+  | 'pendency_alert'
+  | 'payment_overdue_reminder'
   | 'direct_message'
   | 'payment_receipt'
+  | 'booking_completed_deferred'
   | 'appointment_reminder'
   | 'account_moderation'
   | 'maintenance_reminder'
@@ -39,8 +43,12 @@ export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'booking_missed_deadline',
   'renewal_requested',
   'renewal_decided',
+  'client_reschedule_requested',
+  'pendency_alert',
+  'payment_overdue_reminder',
   'direct_message',
   'payment_receipt',
+  'booking_completed_deferred',
   'appointment_reminder',
   'account_moderation',
   'maintenance_reminder',
@@ -100,6 +108,18 @@ const FLOW_CATEGORY_META: Record<
     categoryLabel: 'AGENDA · DECISÃO DE RENOVAÇÃO',
     ctaLabel: 'Ver Detalhes na Agenda',
   },
+  client_reschedule_requested: {
+    categoryLabel: 'AGENDA · PEDIDO DE REAGENDAMENTO',
+    ctaLabel: 'Reagendar na Agenda',
+  },
+  pendency_alert: {
+    categoryLabel: 'GESTÃO · ALERTA DE PENDÊNCIA',
+    ctaLabel: 'Abrir Pendências no Painel',
+  },
+  payment_overdue_reminder: {
+    categoryLabel: 'FINANCEIRO · LEMBRETE DE PAGAMENTO',
+    ctaLabel: 'Ver Meus Pagamentos',
+  },
   direct_message: {
     categoryLabel: 'MENSAGENS · COMUNICAÇÃO DO ESTÚDIO',
     ctaLabel: 'Responder no Portal',
@@ -107,6 +127,10 @@ const FLOW_CATEGORY_META: Record<
   payment_receipt: {
     categoryLabel: 'FINANCEIRO · RECIBO OFICIAL',
     ctaLabel: 'Visualizar Recibo',
+  },
+  booking_completed_deferred: {
+    categoryLabel: 'FINANCEIRO · ATENDIMENTO CONCLUÍDO',
+    ctaLabel: 'Ver Detalhes no Aplicativo',
   },
   appointment_reminder: {
     categoryLabel: 'AGENDA · LEMBRETE DE ATENDIMENTO',

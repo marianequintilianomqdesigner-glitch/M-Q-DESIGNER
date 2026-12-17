@@ -349,7 +349,8 @@ export function ConfirmAccessCodePage({
       data-testid="confirm-access-code-screen"
       className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4">
+      <div aria-hidden="true" className="safe-top-strip" />
+      <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <BrandLogo size="sm" />
           <span className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
@@ -370,7 +371,7 @@ export function ConfirmAccessCodePage({
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
+      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3 pt-3 pb-[calc(var(--safe-bottom)+12px)] sm:p-5">
         <div
           data-testid="confirm-access-code-card"
           className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal p-4 shadow-2xl sm:p-6"

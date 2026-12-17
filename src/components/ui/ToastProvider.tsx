@@ -73,7 +73,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
             data-testid="global-toast-viewport"
             aria-live="polite"
             aria-atomic="false"
-            className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+12px)] z-[9999] flex flex-col items-stretch gap-2 sm:left-auto sm:right-4 sm:top-4 sm:w-full sm:max-w-sm sm:items-end"
+            className="pointer-events-none fixed left-[calc(0.75rem+var(--safe-left))] right-[calc(0.75rem+var(--safe-right))] top-[calc(var(--safe-top)+12px)] z-[9999] flex flex-col items-stretch gap-2 sm:left-auto sm:right-4 sm:top-4 sm:w-full sm:max-w-sm sm:items-end"
           >
             <AnimatePresence initial={false}>
               {items.map((item) => {

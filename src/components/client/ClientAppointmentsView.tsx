@@ -924,6 +924,20 @@ export function ClientAppointmentsView({
                             Código: {item.bookingCode}
                           </p>
                         )}
+                        {item.rescheduledFromId && (
+                          <p
+                            data-testid={`client-rescheduled-badge-${item.id}`}
+                            className="mt-1 inline-flex items-center gap-1 rounded border border-sky-400/45 bg-sky-950/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-200 tabular-nums"
+                          >
+                            <CalendarClock size={11} aria-hidden="true" />
+                            <span>
+                              {item.previousAppointmentDate &&
+                              item.previousStartTime
+                                ? `Reagendado de ${formatDateBR(item.previousAppointmentDate)} às ${item.previousStartTime.slice(0, 5)}`
+                                : 'Reagendado'}
+                            </span>
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex shrink-0 flex-col items-end gap-1">
@@ -1287,8 +1301,8 @@ export function ClientAppointmentsView({
               : 'Perda de prazo e nova reserva na fila'
           }
           data-testid={`slot-picker-modal-${pickerMode.kind}`}
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
-            isDesktop ? 'p-6' : 'p-3'
+          className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'lg:p-6' : ''
           }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !pickerSubmitting) {
@@ -1297,7 +1311,7 @@ export function ClientAppointmentsView({
           }}
         >
           <div
-            className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+            className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
               isDesktop ? 'max-w-3xl' : 'max-w-lg'
             }`}
           >
@@ -1517,8 +1531,8 @@ export function ClientAppointmentsView({
           aria-modal="true"
           aria-label="Solicitar renovação de agendamento suspenso"
           data-testid="renewal-request-modal"
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
-            isDesktop ? 'p-6' : 'p-3'
+          className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'lg:p-6' : ''
           }`}
           onClick={(event) => {
             if (event.target === event.currentTarget && !renewalSubmitting) {
@@ -1527,7 +1541,7 @@ export function ClientAppointmentsView({
           }}
         >
           <div
-            className={`flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+            className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
               isDesktop ? 'max-w-xl' : 'max-w-md'
             }`}
           >

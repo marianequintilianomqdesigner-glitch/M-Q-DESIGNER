@@ -283,8 +283,8 @@ export function AdminRescheduleModal({
       aria-modal="true"
       aria-label="Reagendar atendimento"
       data-testid="admin-reschedule-modal"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-        isDesktop ? 'p-6' : 'p-3'
+      className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'lg:p-6' : ''
       }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
@@ -293,7 +293,7 @@ export function AdminRescheduleModal({
       }}
     >
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+        className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
           isDesktop ? 'max-w-4xl' : 'max-w-lg'
         }`}
       >
@@ -651,7 +651,7 @@ export function AdminRescheduleModal({
                   <p>
                     Cliente cadastrada: o aviso de reagendamento foi disparado
                     automaticamente via <strong className="text-mq-gold">Gmail</strong>{' '}
-                    e <strong className="text-mq-gold">Push Inteligente</strong> no
+                    e <strong className="text-mq-gold">Push PWA</strong> no
                     dispositivo dela.
                   </p>
                 </div>
@@ -834,8 +834,8 @@ export function AdminCancelModal({
       aria-modal="true"
       aria-label="Cancelar agendamento"
       data-testid="admin-cancel-modal"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-        isDesktop ? 'p-6' : 'p-3'
+      className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'lg:p-6' : ''
       }`}
       onClick={(event) => {
         if (event.target === event.currentTarget && !submitting) {
@@ -844,7 +844,7 @@ export function AdminCancelModal({
       }}
     >
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-red-400/45 bg-mq-charcoal shadow-2xl ${
+        className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-red-400/45 bg-mq-charcoal shadow-2xl ${
           isDesktop ? 'max-w-2xl' : 'max-w-md'
         }`}
       >
@@ -1115,7 +1115,7 @@ export function AdminCancelModal({
                   <p>
                     Cliente cadastrada: o aviso de cancelamento foi disparado
                     automaticamente via <strong className="text-mq-gold">Gmail</strong>{' '}
-                    e <strong className="text-mq-gold">Push Inteligente</strong>.
+                    e <strong className="text-mq-gold">Push PWA</strong>.
                   </p>
                 </div>
               )}

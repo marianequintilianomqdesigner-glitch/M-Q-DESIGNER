@@ -68,6 +68,10 @@ export interface AgendaGridAppointmentItem {
   readonly attendance_confirmed_at: string | null;
   readonly booking_code: string | null;
   readonly notes: string | null;
+  readonly rescheduled_from_id?: string | null;
+  readonly previous_appointment_date?: string | null;
+  readonly previous_start_time?: string | null;
+  readonly rescheduled_by_role?: string | null;
 }
 
 export interface AgendaGridDay {
@@ -281,6 +285,8 @@ export async function respondClientAttendanceConfirmation(
       : statusRaw === 'reschedule_requested'
         ? 'reschedule_requested'
         : 'pending';
+
+  triggerBotWorkerSilently();
 
   return {
     ok: true,
@@ -642,6 +648,10 @@ function buildPreviewAgendaGrid(
             attendance_confirmed_at: new Date().toISOString(),
             booking_code: 'MQ-2041',
             notes: 'Formato amendoado com folha de ouro.',
+            rescheduled_from_id: 'grid-apt-prev-1',
+            previous_appointment_date: shiftIsoDateByDays(today, -1),
+            previous_start_time: '14:00',
+            rescheduled_by_role: 'client',
           },
           {
             id: 'grid-apt-2',

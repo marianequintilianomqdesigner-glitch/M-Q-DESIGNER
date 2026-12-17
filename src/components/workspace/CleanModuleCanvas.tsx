@@ -175,6 +175,8 @@ interface CleanModuleCanvasProps {
   readonly onClearBookingIntent: () => void;
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
+  readonly openPendenciesCount?: number;
+  readonly onOpenPendencies?: () => void;
 }
 
 export function CleanModuleCanvas({
@@ -203,6 +205,8 @@ export function CleanModuleCanvas({
   onClearBookingIntent,
   onOpenAuth,
   onSignOut,
+  openPendenciesCount = 0,
+  onOpenPendencies,
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
   const [notificationsFilters, setNotificationsFilters] =
@@ -265,6 +269,8 @@ export function CleanModuleCanvas({
         sessionToken={adminSessionToken}
         filters={notificationsFilters}
         onFiltersChange={setNotificationsFilters}
+        openPendenciesCount={staff ? openPendenciesCount : 0}
+        onOpenPendencies={staff ? onOpenPendencies : undefined}
         onOpenDetail={(notificationId) => {
           onOpenNotificationDetail?.(notificationId);
         }}
@@ -314,6 +320,8 @@ export function CleanModuleCanvas({
         <AdminDashboardView
           sessionToken={adminSessionToken}
           userRole={user.role}
+          openPendenciesCount={openPendenciesCount}
+          onOpenPendencies={onOpenPendencies}
           onNavigateSlot={onNavigateSlot}
           onOpenBotDiagnostics={() => {
             setPendingSettingsTab('robo');
@@ -324,7 +332,13 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-agenda') {
-      return <AdminAppointmentsManager sessionToken={adminSessionToken} />;
+      return (
+        <AdminAppointmentsManager
+          sessionToken={adminSessionToken}
+          openPendenciesCount={openPendenciesCount}
+          onOpenPendencies={onOpenPendencies}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-crm') {

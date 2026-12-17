@@ -119,6 +119,10 @@ export interface AppointmentRecord {
   readonly period?: ServicePeriod;
   readonly bookingOrigin?: AppointmentBookingOrigin;
   readonly rescheduledFromId?: string | null;
+  readonly previousAppointmentDate?: string | null;
+  readonly previousStartTime?: string | null;
+  readonly rescheduledAt?: string | null;
+  readonly rescheduledByRole?: string | null;
   readonly suspendedAt?: string | null;
   readonly cancelledAt?: string | null;
   readonly slotReleased?: boolean;

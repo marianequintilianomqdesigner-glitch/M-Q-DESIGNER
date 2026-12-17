@@ -114,7 +114,7 @@ async function fetchAppointmentsResilient(
 ) {
   const limit = options.limit ?? 500;
   const FINANCE_APT_COLS =
-    'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, actual_completion_date, completed_early, completion_payment_method, notes, created_at';
+    'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, attendance_status, rescheduled_from_id, previous_appointment_date, previous_start_time, rescheduled_at, rescheduled_by_role, actual_completion_date, completed_early, completion_payment_method, completed_at, notes, created_at';
   let q1 = supabaseAdmin.from('appointments').select(FINANCE_APT_COLS);
   if (options.clientId) q1 = q1.eq('client_id', options.clientId);
   if (options.dateIso) q1 = q1.eq('scheduled_date', options.dateIso);

@@ -83,7 +83,7 @@ function renderAttendanceBadge(status: AttendanceStatus, compact = false) {
         }`}
       >
         <CalendarClock size={compact ? 10 : 11} aria-hidden="true" />
-        <span>{compact ? 'Reagendar' : 'Reagendamento Solicitado'}</span>
+        <span>{compact ? 'Pediu Reagend.' : 'Pediu Reagendamento'}</span>
       </span>
     );
   }
@@ -335,7 +335,24 @@ export function AdminAgendaGridView({
                               ({formatDuration(apt.duration_minutes)})
                             </span>
                             {renderAttendanceBadge(apt.attendance_status)}
+                            {apt.rescheduled_from_id && (
+                              <span
+                                data-testid={`grid-rescheduled-badge-${apt.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-sky-400/45 bg-sky-950/40 px-2 py-0.5 text-[10px] font-semibold text-sky-200"
+                              >
+                                <CalendarClock size={11} aria-hidden="true" />
+                                <span>Reagendado</span>
+                              </span>
+                            )}
                           </div>
+                          {apt.rescheduled_from_id &&
+                            apt.previous_appointment_date &&
+                            apt.previous_start_time && (
+                              <p className="mt-1 font-mono text-[10px] text-sky-200/90 tabular-nums">
+                                Antes: {formatDateBR(apt.previous_appointment_date)} às{' '}
+                                {apt.previous_start_time.slice(0, 5)}
+                              </p>
+                            )}
                           <p className="mt-1 truncate text-sm font-semibold text-mq-white">
                             {apt.client_name}
                           </p>
@@ -669,6 +686,21 @@ export function AdminAgendaGridView({
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-1">
                           {renderAttendanceBadge(apt.attendance_status, true)}
+                          {apt.rescheduled_from_id && (
+                            <span
+                              data-testid={`grid-rescheduled-badge-${apt.id}`}
+                              title={
+                                apt.previous_appointment_date &&
+                                apt.previous_start_time
+                                  ? `Antes: ${formatDateBR(apt.previous_appointment_date)} às ${apt.previous_start_time.slice(0, 5)}`
+                                  : 'Atendimento reagendado'
+                              }
+                              className="inline-flex items-center gap-0.5 rounded border border-sky-400/45 bg-sky-950/40 px-1 py-0.5 text-[9px] font-semibold text-sky-200"
+                            >
+                              <CalendarClock size={9} aria-hidden="true" />
+                              <span>Reagendado</span>
+                            </span>
+                          )}
                           {allergy && (
                             <span
                               data-testid={`grid-allergy-badge-${apt.id}`}
@@ -833,6 +865,21 @@ export function AdminAgendaGridView({
                           </p>
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             {renderAttendanceBadge(apt.attendance_status, true)}
+                            {apt.rescheduled_from_id && (
+                              <span
+                                data-testid={`grid-rescheduled-badge-${apt.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-sky-400/45 bg-sky-950/40 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200"
+                              >
+                                <CalendarClock size={9} aria-hidden="true" />
+                                <span>
+                                  Reagendado
+                                  {apt.previous_appointment_date &&
+                                  apt.previous_start_time
+                                    ? ` · Antes: ${formatDateBR(apt.previous_appointment_date)} ${apt.previous_start_time.slice(0, 5)}`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
                             {allergy && (
                               <span
                                 title={`Alergia / Sensibilidade: ${allergy}`}

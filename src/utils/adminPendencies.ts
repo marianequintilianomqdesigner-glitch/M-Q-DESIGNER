@@ -2,18 +2,39 @@ import { getLocalIsoDate, type PreRegistrationContactChannel } from './schedulin
 import type { PaymentMethod } from '../types/database.js';
 
 export type AdminPendencyType =
+  | 'unresolved_past_appointment'
+  | 'overdue_deferred_payment'
+  | 'late_renewal_request'
+  | 'client_reschedule_request'
+  | 'rescheduled_appointment_review'
   | 'service_closure'
   | 'deferred_payment_due'
   | 'partial_payment_due';
 
-export type AdminPendencyStatus = 'open' | 'snoozed' | 'resolved' | 'cancelled';
+export type AdminPendencyStatus =
+  | 'open'
+  | 'snoozed'
+  | 'resolved'
+  | 'dismissed'
+  | 'cancelled';
+
+export interface AdminPendenciesCountsByType {
+  readonly unresolved_past_appointment: number;
+  readonly overdue_deferred_payment: number;
+  readonly late_renewal_request: number;
+  readonly client_reschedule_request: number;
+  readonly rescheduled_appointment_review: number;
+}
 
 export interface AdminPendencyRecord {
   readonly id: string;
   readonly pendencyType: AdminPendencyType;
   readonly status: AdminPendencyStatus;
+  readonly title?: string;
+  readonly description?: string;
   readonly appointmentId: string;
   readonly paymentId: string | null;
+  readonly renewalRequestId?: string | null;
   readonly clientId: string | null;
   readonly preRegisteredClientId: string | null;
   readonly isPreRegistered: boolean;
@@ -25,13 +46,21 @@ export interface AdminPendencyRecord {
   readonly scheduledDate: string; // YYYY-MM-DD
   readonly startTime: string; // HH:MM
   readonly endTime: string; // HH:MM
+  readonly previousAppointmentDate?: string | null;
+  readonly previousStartTime?: string | null;
+  readonly newAppointmentDate?: string | null;
+  readonly newStartTime?: string | null;
+  readonly rescheduledByRole?: string | null;
+  readonly attendanceStatus?: string | null;
   readonly bookingCode: string;
   readonly totalPrice: number;
   readonly amountPaid: number;
   readonly amountPending: number;
   readonly dueDate: string | null; // YYYY-MM-DD
   readonly snoozedUntil: string | null; // ISO timestamp
+  readonly snoozeCount?: number;
   readonly notes: string;
+  readonly metadata?: Record<string, unknown> | null;
   readonly createdAt: string;
 }
 
@@ -42,6 +71,12 @@ export interface AdminPendenciesSummary {
   readonly overdueCount: number;
   readonly serviceClosureCount: number;
   readonly deferredCount: number;
+  readonly totalOpen?: number;
+  readonly visibleNowCount?: number;
+  readonly hasSnoozed?: boolean;
+  readonly shouldOpenModal?: boolean;
+  readonly hasQueuedBotEvents?: boolean;
+  readonly countsByType?: AdminPendenciesCountsByType;
 }
 
 export interface ResolveServicePendencyInput {
@@ -68,6 +103,40 @@ export interface SettleDeferredPaymentInput {
   readonly notes?: string | null;
 }
 
+export function isPastAppointmentPendency(type: AdminPendencyType): boolean {
+  return type === 'unresolved_past_appointment' || type === 'service_closure';
+}
+
+export function isOverduePaymentPendency(type: AdminPendencyType): boolean {
+  return (
+    type === 'overdue_deferred_payment' ||
+    type === 'deferred_payment_due' ||
+    type === 'partial_payment_due'
+  );
+}
+
+export function isLateRenewalPendency(type: AdminPendencyType): boolean {
+  return type === 'late_renewal_request';
+}
+
+export function isClientReschedulePendency(type: AdminPendencyType): boolean {
+  return type === 'client_reschedule_request';
+}
+
+export function isRescheduledReviewPendency(type: AdminPendencyType): boolean {
+  return type === 'rescheduled_appointment_review';
+}
+
+export function isPendencyClosed(
+  pendency: Pick<AdminPendencyRecord, 'status'>,
+): boolean {
+  return (
+    pendency.status === 'resolved' ||
+    pendency.status === 'dismissed' ||
+    pendency.status === 'cancelled'
+  );
+}
+
 export function isPendencySnoozedNow(
   pendency: Pick<AdminPendencyRecord, 'snoozedUntil'>,
   nowMs = Date.now(),
@@ -81,22 +150,23 @@ export function isDeferredPaymentOverdue(
   pendency: Pick<AdminPendencyRecord, 'pendencyType' | 'dueDate'>,
   todayIso = getLocalIsoDate(new Date()),
 ): boolean {
-  if (
-    pendency.pendencyType !== 'deferred_payment_due' &&
-    pendency.pendencyType !== 'partial_payment_due'
-  ) {
+  if (!isOverduePaymentPendency(pendency.pendencyType)) {
     return false;
   }
-  if (!pendency.dueDate) return false;
+  if (!pendency.dueDate) {
+    return pendency.pendencyType === 'overdue_deferred_payment';
+  }
   return pendency.dueDate <= todayIso;
 }
 
 /**
  * Determina se a pendência deve aparecer automaticamente no popup ao entrar no Admin.
- * - `service_closure`: aparece imediatamente (horário do atendimento já passou).
- * - `deferred_payment_due` / `partial_payment_due`: aparece quando a data combinada chegou ou venceu (`dueDate <= hoje`).
- * - Qualquer pendência adiada via "Resolver depois" (`snoozedUntil > agora`) fica oculta no popup por 24h,
- *   mas continua visível em Caixa > Pendências e A Receber.
+ * - `unresolved_past_appointment` / `service_closure`, `late_renewal_request`,
+ *   `client_reschedule_request`, `rescheduled_appointment_review`: aparecem imediatamente.
+ * - `overdue_deferred_payment` / `deferred_payment_due` / `partial_payment_due`:
+ *   aparecem quando a data combinada chegou ou venceu (`dueDate <= hoje`).
+ * - Qualquer pendência adiada via "Resolver depois (24h)" (`snoozedUntil > agora`)
+ *   fica oculta no popup automático por 24h, mas permanece acessível pelo selo/badge.
  */
 export function isPendencyAlertDueNow(
   pendency: AdminPendencyRecord,
@@ -104,28 +174,35 @@ export function isPendencyAlertDueNow(
 ): boolean {
   const nowMs = options.nowMs ?? Date.now();
   const todayIso = options.todayIso ?? getLocalIsoDate(new Date(nowMs));
-  if (pendency.status === 'resolved' || pendency.status === 'cancelled') {
+  if (isPendencyClosed(pendency)) {
     return false;
   }
   if (isPendencySnoozedNow(pendency, nowMs)) {
     return false;
   }
-  if (pendency.pendencyType === 'service_closure') {
-    return true;
+  if (isOverduePaymentPendency(pendency.pendencyType)) {
+    return isDeferredPaymentOverdue(pendency, todayIso);
   }
-  return isDeferredPaymentOverdue(pendency, todayIso);
+  return true;
 }
 
 export function summarizeAdminPendencies(
   list: readonly AdminPendencyRecord[],
-  options: { readonly nowMs?: number; readonly todayIso?: string } = {},
+  options: {
+    readonly nowMs?: number;
+    readonly todayIso?: string;
+    readonly totalOpenOverride?: number;
+    readonly visibleNowCountOverride?: number;
+    readonly hasSnoozedOverride?: boolean;
+    readonly shouldOpenModalOverride?: boolean;
+    readonly hasQueuedBotEvents?: boolean;
+    readonly countsByTypeOverride?: Partial<AdminPendenciesCountsByType>;
+  } = {},
 ): AdminPendenciesSummary {
   const nowMs = options.nowMs ?? Date.now();
   const todayIso = options.todayIso ?? getLocalIsoDate(new Date(nowMs));
 
-  const openItems = list.filter(
-    (item) => item.status !== 'resolved' && item.status !== 'cancelled',
-  );
+  const openItems = list.filter((item) => !isPendencyClosed(item));
 
   const dueAlerts = openItems.filter((item) =>
     isPendencyAlertDueNow(item, { nowMs, todayIso }),
@@ -137,19 +214,57 @@ export function summarizeAdminPendencies(
       .toFixed(2),
   );
 
-  const serviceClosureCount = openItems.filter(
-    (item) => item.pendencyType === 'service_closure',
+  const serviceClosureCount = openItems.filter((item) =>
+    isPastAppointmentPendency(item.pendencyType),
   ).length;
 
-  const deferredItems = openItems.filter(
-    (item) =>
-      item.pendencyType === 'deferred_payment_due' ||
-      item.pendencyType === 'partial_payment_due',
+  const deferredItems = openItems.filter((item) =>
+    isOverduePaymentPendency(item.pendencyType),
   );
 
   const overdueCount = deferredItems.filter((item) =>
     isDeferredPaymentOverdue(item, todayIso),
   ).length;
+
+  const computedCounts: AdminPendenciesCountsByType = {
+    unresolved_past_appointment: serviceClosureCount,
+    overdue_deferred_payment: overdueCount,
+    late_renewal_request: openItems.filter((item) =>
+      isLateRenewalPendency(item.pendencyType),
+    ).length,
+    client_reschedule_request: openItems.filter((item) =>
+      isClientReschedulePendency(item.pendencyType),
+    ).length,
+    rescheduled_appointment_review: openItems.filter((item) =>
+      isRescheduledReviewPendency(item.pendencyType),
+    ).length,
+  };
+
+  const countsByType: AdminPendenciesCountsByType = {
+    unresolved_past_appointment:
+      options.countsByTypeOverride?.unresolved_past_appointment ??
+      computedCounts.unresolved_past_appointment,
+    overdue_deferred_payment:
+      options.countsByTypeOverride?.overdue_deferred_payment ??
+      computedCounts.overdue_deferred_payment,
+    late_renewal_request:
+      options.countsByTypeOverride?.late_renewal_request ??
+      computedCounts.late_renewal_request,
+    client_reschedule_request:
+      options.countsByTypeOverride?.client_reschedule_request ??
+      computedCounts.client_reschedule_request,
+    rescheduled_appointment_review:
+      options.countsByTypeOverride?.rescheduled_appointment_review ??
+      computedCounts.rescheduled_appointment_review,
+  };
+
+  const totalOpen = options.totalOpenOverride ?? openItems.length;
+  const visibleNowCount = options.visibleNowCountOverride ?? dueAlerts.length;
+  const hasSnoozed =
+    options.hasSnoozedOverride ??
+    openItems.some((item) => isPendencySnoozedNow(item, nowMs));
+  const shouldOpenModal =
+    options.shouldOpenModalOverride ?? visibleNowCount > 0;
 
   return {
     dueAlerts,
@@ -158,6 +273,12 @@ export function summarizeAdminPendencies(
     overdueCount,
     serviceClosureCount,
     deferredCount: deferredItems.length,
+    totalOpen,
+    visibleNowCount,
+    hasSnoozed,
+    shouldOpenModal,
+    hasQueuedBotEvents: Boolean(options.hasQueuedBotEvents),
+    countsByType,
   };
 }
 
@@ -175,10 +296,20 @@ export function formatDeferredPaymentBadge(
   return `Aguardando Pagamento (Data: ${d}/${m}/${y})`;
 }
 
+const VALID_PENDENCY_TYPES: ReadonlySet<AdminPendencyType> = new Set([
+  'unresolved_past_appointment',
+  'overdue_deferred_payment',
+  'late_renewal_request',
+  'client_reschedule_request',
+  'rescheduled_appointment_review',
+  'service_closure',
+  'deferred_payment_due',
+  'partial_payment_due',
+]);
+
 /**
  * Normaliza uma linha vinda da tabela `admin_pendencies` ou das RPCs
- * `sync_and_get_admin_pendencies` (`due_alerts`, `all_open_pendencies`,
- * `upcoming_deferred_payments`).
+ * `sync_and_list_admin_pendencies` / `sync_and_get_admin_pendencies`.
  */
 export function normalizePendencyRow(
   raw: Record<string, unknown>,
@@ -192,10 +323,11 @@ export function normalizePendencyRow(
           ? 'deferred_payment_due'
           : raw.type ?? 'service_closure'),
   );
-  const pendencyType: AdminPendencyType =
-    rawType === 'deferred_payment_due' || rawType === 'partial_payment_due'
-      ? rawType
-      : 'service_closure';
+  const pendencyType: AdminPendencyType = VALID_PENDENCY_TYPES.has(
+    rawType as AdminPendencyType,
+  )
+    ? (rawType as AdminPendencyType)
+    : 'service_closure';
 
   const snoozedUntil =
     typeof (raw.snoozed_until ?? raw.snoozedUntil) === 'string' &&
@@ -205,7 +337,9 @@ export function normalizePendencyRow(
 
   const rawStatus = String(raw.status ?? 'open');
   const status: AdminPendencyStatus =
-    rawStatus === 'resolved' || rawStatus === 'cancelled'
+    rawStatus === 'resolved' ||
+    rawStatus === 'dismissed' ||
+    rawStatus === 'cancelled'
       ? rawStatus
       : rawStatus === 'snoozed' ||
           (snoozedUntil && Date.parse(snoozedUntil) > Date.now())
@@ -213,10 +347,15 @@ export function normalizePendencyRow(
         : 'open';
 
   const rawChannel = String(
-    raw.contact_channel ?? raw.contactChannel ?? 'whatsapp',
-  );
+    raw.contact_channel ?? raw.contactChannel ?? raw.channel ?? 'whatsapp',
+  ).toLowerCase();
   const contactChannel: PreRegistrationContactChannel =
     rawChannel === 'instagram' ? 'instagram' : 'whatsapp';
+
+  const metadata =
+    raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)
+      ? (raw.metadata as Record<string, unknown>)
+      : null;
 
   const rawAmountDue = raw.amount_due ?? raw.amountDue;
   const rawPending = raw.amount_pending ?? raw.amountPending ?? rawAmountDue;
@@ -224,6 +363,7 @@ export function normalizePendencyRow(
     Number(
       raw.total_price ??
         raw.totalPrice ??
+        raw.service_price ??
         raw.price ??
         rawAmountDue ??
         rawPending ??
@@ -256,24 +396,82 @@ export function normalizePendencyRow(
   const isPreRegistered = Boolean(
     raw.is_pre_registered ??
       raw.isPreRegistered ??
-      (clientType === 'pre_registered' || (!clientId && preId)),
+      (clientType === 'pre_registered' ||
+        clientType === 'preregistered' ||
+        (!clientId && preId)),
   );
 
   const paymentId =
     typeof (raw.payment_id ?? raw.paymentId) === 'string'
       ? String(raw.payment_id ?? raw.paymentId)
       : null;
+  const renewalRequestId =
+    typeof (raw.renewal_request_id ?? raw.renewalRequestId) === 'string'
+      ? String(raw.renewal_request_id ?? raw.renewalRequestId)
+      : typeof metadata?.renewal_request_id === 'string'
+        ? String(metadata.renewal_request_id)
+        : null;
   const appointmentId = String(raw.appointment_id ?? raw.appointmentId ?? '');
   const id = String(
     raw.id ?? raw.pendency_id ?? (paymentId ? `upcoming-${paymentId}` : appointmentId),
   );
 
+  const rawDueDate = raw.due_date ?? raw.dueDate ?? raw.payment_due_date;
+  const dueDate =
+    typeof rawDueDate === 'string' && rawDueDate.trim().length >= 10
+      ? rawDueDate.trim().slice(0, 10)
+      : null;
+
+  const rawPrevDate =
+    raw.previous_appointment_date ??
+    raw.previousAppointmentDate ??
+    metadata?.previous_appointment_date ??
+    metadata?.old_date;
+  const previousAppointmentDate =
+    typeof rawPrevDate === 'string' && rawPrevDate.trim().length >= 10
+      ? rawPrevDate.trim().slice(0, 10)
+      : null;
+
+  const rawPrevTime =
+    raw.previous_start_time ??
+    raw.previousStartTime ??
+    metadata?.previous_start_time ??
+    metadata?.old_start_time;
+  const previousStartTime =
+    typeof rawPrevTime === 'string' && rawPrevTime.trim().length >= 4
+      ? rawPrevTime.trim().slice(0, 5)
+      : null;
+
+  const rawNewDate =
+    raw.new_appointment_date ??
+    raw.newAppointmentDate ??
+    metadata?.new_appointment_date ??
+    metadata?.new_date;
+  const newAppointmentDate =
+    typeof rawNewDate === 'string' && rawNewDate.trim().length >= 10
+      ? rawNewDate.trim().slice(0, 10)
+      : null;
+
+  const rawNewTime =
+    raw.new_start_time ??
+    raw.newStartTime ??
+    metadata?.new_start_time ??
+    metadata?.new_time;
+  const newStartTime =
+    typeof rawNewTime === 'string' && rawNewTime.trim().length >= 4
+      ? rawNewTime.trim().slice(0, 5)
+      : null;
+
   return {
     id,
     pendencyType,
     status,
+    title: typeof raw.title === 'string' ? raw.title.trim() : undefined,
+    description:
+      typeof raw.description === 'string' ? raw.description.trim() : undefined,
     appointmentId,
     paymentId,
+    renewalRequestId,
     clientId,
     preRegisteredClientId: preId,
     isPreRegistered,
@@ -288,22 +486,35 @@ export function normalizePendencyRow(
       raw.appointment_date ??
         raw.scheduled_date ??
         raw.scheduledDate ??
-        raw.due_date ??
+        rawNewDate ??
+        rawDueDate ??
         getLocalIsoDate(new Date()),
     ).slice(0, 10),
-    startTime: String(raw.start_time ?? raw.startTime ?? '09:00').slice(0, 5),
+    startTime: String(
+      raw.start_time ?? raw.startTime ?? rawNewTime ?? '09:00',
+    ).slice(0, 5),
     endTime: String(raw.end_time ?? raw.endTime ?? '10:00').slice(0, 5),
+    previousAppointmentDate,
+    previousStartTime,
+    newAppointmentDate,
+    newStartTime,
+    rescheduledByRole:
+      typeof (raw.rescheduled_by_role ?? raw.rescheduledByRole ?? metadata?.rescheduled_by_role) === 'string'
+        ? String(raw.rescheduled_by_role ?? raw.rescheduledByRole ?? metadata?.rescheduled_by_role)
+        : null,
+    attendanceStatus:
+      typeof (raw.attendance_status ?? raw.attendanceStatus) === 'string'
+        ? String(raw.attendance_status ?? raw.attendanceStatus)
+        : null,
     bookingCode: String(raw.booking_code ?? raw.bookingCode ?? ''),
     totalPrice,
     amountPaid,
     amountPending,
-    dueDate:
-      typeof (raw.due_date ?? raw.dueDate) === 'string' &&
-      String(raw.due_date ?? raw.dueDate).trim().length >= 10
-        ? String(raw.due_date ?? raw.dueDate).trim().slice(0, 10)
-        : null,
+    dueDate,
     snoozedUntil,
+    snoozeCount: Number(raw.snooze_count ?? raw.snoozeCount ?? 0) || 0,
     notes: String(raw.notes ?? raw.description ?? ''),
+    metadata,
     createdAt: String(raw.created_at ?? raw.createdAt ?? new Date().toISOString()),
   };
 }

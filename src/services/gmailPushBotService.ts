@@ -16,8 +16,12 @@ export type GmailPushBotFlow =
   | 'booking_missed_deadline'
   | 'renewal_requested'
   | 'renewal_decided'
+  | 'client_reschedule_requested'
+  | 'pendency_alert'
+  | 'payment_overdue_reminder'
   | 'direct_message'
   | 'payment_receipt'
+  | 'booking_completed_deferred'
   | 'appointment_reminder'
   | 'account_moderation'
   | 'maintenance_reminder'
@@ -474,6 +478,46 @@ export async function processGmailPushBotQueueNow(
     };
   }
   return data;
+}
+
+let lastBotWorkerTriggerAt = 0;
+
+/**
+ * Helper reutilizável e não-bloqueante para acionar imediatamente o worker
+ * do Robô Gmail e Push PWA (`POST /api/bot/gmail-push-worker`) logo após ações
+ * que enfileiram eventos no banco (pendências, conclusões, reagendamentos,
+ * renovações, lembretes de pagamento e confirmações de presença).
+ */
+export function triggerBotWorker(
+  sessionToken?: string | null,
+  limit = 15,
+): void {
+  if (typeof window === 'undefined') return;
+  const client = getSupabaseClient();
+  if (import.meta.env.DEV && !client && !sessionToken) {
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastBotWorkerTriggerAt < 900) {
+    return;
+  }
+  lastBotWorkerTriggerAt = now;
+
+  void (async () => {
+    try {
+      const headers = await buildAuthenticatedHeaders(sessionToken ?? null, true);
+      await fetch('/api/bot/gmail-push-worker', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers,
+        body: JSON.stringify({ limit }),
+      });
+    } catch {
+      // Disparo assíncrono em segundo plano: nunca bloqueia a interface.
+    }
+  })();
 }
 
 export async function runGmailPushBotTest(

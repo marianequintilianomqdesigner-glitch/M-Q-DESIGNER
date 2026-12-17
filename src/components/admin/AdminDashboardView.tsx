@@ -42,6 +42,8 @@ import { OwnerBotHealthBanner } from './OwnerBotHealthBanner';
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
   readonly userRole?: string | null;
+  readonly openPendenciesCount?: number;
+  readonly onOpenPendencies?: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onOpenBotDiagnostics?: () => void;
 }
@@ -64,6 +66,8 @@ function getStatusAccentClass(status: DashboardQueueItem['status']): string {
 export function AdminDashboardView({
   sessionToken = null,
   userRole = null,
+  openPendenciesCount = 0,
+  onOpenPendencies,
   onNavigateSlot,
   onOpenBotDiagnostics,
 }: AdminDashboardViewProps) {
@@ -230,6 +234,22 @@ export function AdminDashboardView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {openPendenciesCount > 0 && onOpenPendencies && (
+            <button
+              type="button"
+              data-testid="dashboard-pendencies-badge-btn"
+              onClick={onOpenPendencies}
+              aria-label={`Abrir central de pendências (${openPendenciesCount} em aberto)`}
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap"
+            >
+              <Bell size={14} className="text-mq-gold" aria-hidden="true" />
+              <span className="hidden sm:inline">Pendências</span>
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
+                {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="dashboard-export-pdf-btn"

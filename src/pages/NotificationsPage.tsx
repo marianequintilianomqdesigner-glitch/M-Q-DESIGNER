@@ -51,6 +51,8 @@ export interface NotificationsPageProps {
   readonly sessionToken?: string | null;
   readonly filters?: NotificationsPageFilters;
   readonly onFiltersChange?: (next: NotificationsPageFilters) => void;
+  readonly openPendenciesCount?: number;
+  readonly onOpenPendencies?: () => void;
   readonly onOpenDetail: (notificationId: string) => void;
 }
 
@@ -83,6 +85,8 @@ export function NotificationsPage({
   sessionToken = null,
   filters: controlledFilters,
   onFiltersChange,
+  openPendenciesCount = 0,
+  onOpenPendencies,
   onOpenDetail,
 }: NotificationsPageProps) {
   const [internalFilters, setInternalFilters] =
@@ -226,7 +230,22 @@ export function NotificationsPage({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {isStaff && openPendenciesCount > 0 && onOpenPendencies && (
+                <button
+                  type="button"
+                  data-testid="notifications-pendencies-badge-btn"
+                  onClick={onOpenPendencies}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-3 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold"
+                >
+                  <ClockAlert size={14} className="text-mq-gold" aria-hidden="true" />
+                  <span>Pendências</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
+                    {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="notifications-mark-all-read"

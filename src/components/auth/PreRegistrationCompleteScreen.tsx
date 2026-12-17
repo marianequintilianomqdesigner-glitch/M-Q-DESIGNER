@@ -414,8 +414,9 @@ export function PreRegistrationCompleteScreen({
       data-testid="pre-registration-screen"
       className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
+      <div aria-hidden="true" className="safe-top-strip" />
       {/* Cabeçalho compacto fixo */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 lg:px-6">
+      <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 py-1.5 lg:px-6">
         <div className="flex min-w-0 items-center gap-2">
           <BrandLogo size="sm" />
           <span className="truncate font-display text-sm font-semibold tracking-wide text-mq-white sm:text-base">
@@ -434,7 +435,7 @@ export function PreRegistrationCompleteScreen({
       </header>
 
       {/* Conteúdo central em 100dvh sem scroll global */}
-      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
+      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3 pt-3 pb-[calc(var(--safe-bottom)+12px)] sm:p-5">
         {status === 'validating' && (
           <div
             data-testid="pre-reg-validating"

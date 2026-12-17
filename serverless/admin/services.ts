@@ -752,7 +752,7 @@ async function handleAdminServices(
 
     if (resource === 'appointments') {
       const APPOINTMENT_LIST_COLUMNS =
-        'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, appointment_date, period, start_time, end_time, status, payment_status, payment_due_date, attendance_status, actual_completion_date, completed_early, early_completion_note, completion_payment_method, notes, cancellation_reason, booking_origin, booking_code, rescheduled_from_id, suspended_at, replaced_by_appointment_id, created_at';
+        'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, appointment_date, period, start_time, end_time, status, payment_status, payment_due_date, attendance_status, attendance_confirmed_at, actual_completion_date, completed_early, early_completion_note, completion_payment_method, completed_at, notes, cancellation_reason, booking_origin, booking_code, rescheduled_from_id, previous_appointment_date, previous_start_time, rescheduled_at, rescheduled_by_role, suspended_at, replaced_by_appointment_id, created_at';
 
       const fetchAppointmentsResilient = async () => {
         const primary = await supabaseAdmin

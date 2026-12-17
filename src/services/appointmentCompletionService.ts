@@ -8,6 +8,7 @@ import {
   revertPreviewStrictCompletion,
 } from './appointmentsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
+import { triggerBotWorker } from './gmailPushBotService';
 
 export interface CompleteAppointmentStrictInput {
   readonly appointmentId: string;
@@ -168,6 +169,7 @@ export async function completeAppointmentStrict(
 
   const row = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
   invalidateAllAppointmentAndFinanceCaches();
+  triggerBotWorker(input.sessionToken ?? null, 15);
 
   return {
     completed: Boolean(row.completed ?? true),

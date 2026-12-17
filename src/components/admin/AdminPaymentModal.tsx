@@ -355,11 +355,11 @@ export function AdminPaymentModal({
         role="dialog"
         aria-modal="true"
         aria-label="Pagamento combinado em outra data"
-        className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-          isDesktop ? 'p-6' : 'p-3'
+        className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+          isDesktop ? 'lg:p-6' : ''
         }`}
       >
-        <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+        <div className="safe-modal-panel flex w-full max-w-lg flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-5 py-3.5">
             <div className="min-w-0">
               <p className="text-[11px] font-semibold text-amber-300">
@@ -512,15 +512,15 @@ export function AdminPaymentModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-        isDesktop ? 'p-6' : 'p-3'
+      className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'lg:p-6' : ''
       }`}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+        className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
           isDesktop ? 'max-w-3xl' : 'max-w-lg'
         }`}
       >

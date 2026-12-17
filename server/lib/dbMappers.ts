@@ -76,6 +76,10 @@ export interface SafeAppointmentApiRow {
   readonly period: ServicePeriod;
   readonly booking_origin: AppointmentBookingOrigin;
   readonly rescheduled_from_id: string | null;
+  readonly previous_appointment_date: string | null;
+  readonly previous_start_time: string | null;
+  readonly rescheduled_at: string | null;
+  readonly rescheduled_by_role: string | null;
   readonly suspended_at: string | null;
   readonly payment_status: string | null;
   readonly payment_due_date: string | null;
@@ -85,6 +89,11 @@ export interface SafeAppointmentApiRow {
     | 'confirmed_by_client'
     | 'reschedule_requested';
   readonly attendance_confirmed_at: string | null;
+  readonly actual_completion_date: string | null;
+  readonly completed_early: boolean;
+  readonly early_completion_note: string | null;
+  readonly completion_payment_method: string | null;
+  readonly completed_at: string | null;
   readonly created_at: string | null;
 }
 
@@ -126,6 +135,13 @@ export function normalizeAppointmentDbRow(raw: AnyRow): SafeAppointmentApiRow {
     booking_origin: (readString(raw, ['booking_origin']) ??
       'standard') as AppointmentBookingOrigin,
     rescheduled_from_id: readString(raw, ['rescheduled_from_id']),
+    previous_appointment_date: readString(raw, ['previous_appointment_date']),
+    previous_start_time: (() => {
+      const prevTime = readString(raw, ['previous_start_time']);
+      return prevTime ? (normalizeTimeHHMM(prevTime) ?? prevTime.slice(0, 5)) : null;
+    })(),
+    rescheduled_at: readString(raw, ['rescheduled_at']),
+    rescheduled_by_role: readString(raw, ['rescheduled_by_role']),
     suspended_at: readString(raw, ['suspended_at', 'late_suspended_at']),
     payment_status: readString(raw, ['payment_status']),
     payment_due_date: readString(raw, ['payment_due_date']),
@@ -144,6 +160,11 @@ export function normalizeAppointmentDbRow(raw: AnyRow): SafeAppointmentApiRow {
       return 'pending';
     })(),
     attendance_confirmed_at: readString(raw, ['attendance_confirmed_at']),
+    actual_completion_date: readString(raw, ['actual_completion_date']),
+    completed_early: Boolean(raw.completed_early),
+    early_completion_note: readString(raw, ['early_completion_note']),
+    completion_payment_method: readString(raw, ['completion_payment_method']),
+    completed_at: readString(raw, ['completed_at']),
     created_at: readString(raw, ['created_at']),
   };
 }

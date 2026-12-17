@@ -47,6 +47,7 @@ import {
 import { syncLiveWhatsappConfig } from './whatsappService';
 import { dispatchPushNotification } from './pushService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
+import { triggerBotWorker } from './gmailPushBotService';
 import { getPreviewAttendanceOverride } from './studioRetentionService';
 
 const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
@@ -185,6 +186,10 @@ interface RawAppointmentRow {
   readonly period?: ServicePeriod | null;
   readonly booking_origin?: AppointmentBookingOrigin | null;
   readonly rescheduled_from_id?: string | null;
+  readonly previous_appointment_date?: string | null;
+  readonly previous_start_time?: string | null;
+  readonly rescheduled_at?: string | null;
+  readonly rescheduled_by_role?: string | null;
   readonly suspended_at?: string | null;
   readonly payment_status?: string | null;
   readonly payment_due_date?: string | null;
@@ -357,6 +362,13 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     period: row.period ?? derivePeriodFromTime(startTime),
     bookingOrigin: row.booking_origin ?? 'standard',
     rescheduledFromId: row.rescheduled_from_id ?? null,
+    previousAppointmentDate: row.previous_appointment_date ?? null,
+    previousStartTime: row.previous_start_time
+      ? (normalizeTimeHHMM(row.previous_start_time) ??
+        row.previous_start_time.slice(0, 5))
+      : null,
+    rescheduledAt: row.rescheduled_at ?? null,
+    rescheduledByRole: row.rescheduled_by_role ?? null,
     suspendedAt: row.suspended_at ?? null,
     paymentStatus: row.payment_status ?? null,
     paymentDueDate: row.payment_due_date ?? null,
@@ -487,8 +499,12 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       cancellationReason: '',
       bookingCode: 'MQ-261211-A1B2C3D4',
       period: 'morning',
-      bookingOrigin: 'standard',
-      rescheduledFromId: null,
+      bookingOrigin: 'rescheduled',
+      rescheduledFromId: 'preview-apt-old-1',
+      previousAppointmentDate: yesterdayIso,
+      previousStartTime: '14:00',
+      rescheduledAt: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
+      rescheduledByRole: 'client',
     },
     {
       id: 'preview-apt-2',
@@ -510,6 +526,7 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       period: derivePeriodFromTime(soonStart),
       bookingOrigin: 'standard',
       rescheduledFromId: null,
+      attendanceStatus: 'reschedule_requested',
     },
     {
       id: 'preview-apt-3',
@@ -1077,6 +1094,7 @@ export async function requestClientSuspendedRenewal(
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
   if (data.renewalRequest) {
     return mapRenewalRequest(data.renewalRequest);
   }
@@ -1211,6 +1229,7 @@ export async function createClientAppointment(input: {
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
   const mapped = mapAppointment(data.appointment);
   return data.replacedSuspended
     ? { ...mapped, replacedSuspended: true }
@@ -1388,6 +1407,10 @@ export async function rescheduleClientAppointment(input: {
       period: derivePeriodFromTime(input.startTime),
       bookingOrigin: 'rescheduled',
       rescheduledFromId: current.id,
+      previousAppointmentDate: current.scheduledDate,
+      previousStartTime: current.startTime,
+      rescheduledAt: new Date().toISOString(),
+      rescheduledByRole: 'client',
     };
     previewAppointmentsStore = [
       created,
@@ -1435,6 +1458,7 @@ export async function rescheduleClientAppointment(input: {
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
   return {
     appointment: mapAppointment(data.appointment),
     previousAppointment: mapAppointment(data.previousAppointment),
@@ -1533,6 +1557,7 @@ export async function rebookMissedDeadlineQueue(input: {
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
   return {
     appointment: mapAppointment(data.appointment),
     previousAppointment: mapAppointment(data.previousAppointment),
@@ -2199,6 +2224,54 @@ export async function decideAdminRenewalRequest(
     return { ok: true, newBookingCode };
   }
 
+  if (client) {
+    const { data: sessionData } = await client.auth.getSession();
+    if (sessionData.session?.access_token) {
+      const rpcDecision =
+        input.decision === 'reschedule_late'
+          ? 'approve_reschedule'
+          : 'require_new_booking';
+      const newPeriod = input.newStartTime
+        ? derivePeriodFromTime(input.newStartTime)
+        : null;
+      const rpcRes = await (
+        client.rpc as unknown as (
+          fn: string,
+          args: Record<string, unknown>,
+        ) => Promise<{ data: unknown; error: { message?: string } | null }>
+      )('admin_decide_renewal_request', {
+        p_renewal_request_id: input.renewalRequestId,
+        p_decision: rpcDecision,
+        p_new_date: input.newDate ?? null,
+        p_new_start_time: input.newStartTime ?? null,
+        p_new_period: newPeriod,
+        p_admin_note: input.adminNote?.trim() || null,
+      });
+
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const payload = rpcRes.data as Record<string, unknown>;
+        if (payload.ok === false) {
+          throw new Error(
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Não foi possível registrar a decisão de renovação.',
+          );
+        }
+        invalidateSchedulingCaches();
+        triggerBotWorker(sessionToken, 15);
+        return {
+          ok: true,
+          newBookingCode:
+            typeof payload.booking_code === 'string'
+              ? payload.booking_code
+              : typeof payload.new_booking_code === 'string'
+                ? payload.new_booking_code
+                : undefined,
+        };
+      }
+    }
+  }
+
   const headers = await buildAuthHeaders(sessionToken, true);
   const response = await fetch('/api/admin/services', {
     method: 'PATCH',
@@ -2230,6 +2303,7 @@ export async function decideAdminRenewalRequest(
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(sessionToken, 15);
   return { ok: true, newBookingCode: data.result?.booking_code };
 }
 
@@ -2700,6 +2774,10 @@ export async function adminRescheduleAppointment(
       period: newPeriod,
       bookingOrigin: isPreReg ? 'admin_rescheduled_preregistered' : 'rescheduled',
       rescheduledFromId: target.id,
+      previousAppointmentDate: target.scheduledDate,
+      previousStartTime: target.startTime,
+      rescheduledAt: new Date().toISOString(),
+      rescheduledByRole: 'admin',
       suspendedAt: null,
       cancellationReason: '',
     };
@@ -2836,6 +2914,7 @@ export async function adminRescheduleAppointment(
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(sessionToken, 15);
 
   const normalized = normalizeRescheduleRpcPayload(rawResult, {
     oldAppointment: input.appointment,
@@ -2854,7 +2933,7 @@ export async function adminRescheduleAppointment(
     registrationLink = tokenRes.registrationLink;
   }
 
-  // Se for cliente cadastrado, dispara Web Push silenciosamente em segundo plano
+  // Se for cliente cadastrado, dispara Web Push + Robô Gmail/Push silenciosamente em segundo plano
   if (normalized.clientId) {
     void dispatchPushNotification(
       {
@@ -3030,6 +3109,7 @@ export async function adminCancelAppointment(
   }
 
   invalidateSchedulingCaches();
+  triggerBotWorker(sessionToken, 15);
 
   const startTime =
     normalizeTimeHHMM(String(rawResult.start_time ?? input.appointment.startTime)) ??

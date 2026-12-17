@@ -8,8 +8,10 @@ import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import type { PaymentMethod, PaymentStatus } from '../types/database';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import {
+  isOverduePaymentPendency,
   normalizePendencyRow,
   summarizeAdminPendencies,
+  type AdminPendenciesCountsByType,
   type AdminPendenciesSummary,
   type AdminPendencyRecord,
 } from '../utils/adminPendencies';
@@ -21,6 +23,7 @@ import {
   getManausDateParts,
   type PreRegistrationContactChannel,
 } from '../utils/scheduling';
+import { triggerBotWorker } from './gmailPushBotService';
 
 export interface PaymentReceiptRecord {
   readonly id: string;
@@ -152,11 +155,15 @@ function ensurePreviewPendencies(): AdminPendencyRecord[] {
 
   previewPendenciesStore = [
     {
-      id: 'preview-pend-service-1',
-      pendencyType: 'service_closure',
+      id: 'preview-pend-past-1',
+      pendencyType: 'unresolved_past_appointment',
       status: 'open',
+      title: 'Atendimento passado sem conclusão',
+      description:
+        'O horário deste atendimento já encerrou. Conclua com pagamento, reagende ou registre falta.',
       appointmentId: 'preview-apt-2',
       paymentId: null,
+      renewalRequestId: null,
       clientId: 'preview-client-1',
       preRegisteredClientId: null,
       isPreRegistered: false,
@@ -179,11 +186,43 @@ function ensurePreviewPendencies(): AdminPendencyRecord[] {
       createdAt: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
     },
     {
-      id: 'preview-pend-deferred-ig',
-      pendencyType: 'deferred_payment_due',
+      id: 'preview-pend-overdue-reg',
+      pendencyType: 'overdue_deferred_payment',
       status: 'open',
+      title: 'Pagamento combinado vencido',
+      description: 'Data combinada atingida. Quite no caixa ou envie lembrete via Gmail e Push.',
+      appointmentId: 'preview-apt-6',
+      paymentId: 'preview-pay-deferred-reg',
+      renewalRequestId: null,
+      clientId: 'preview-client-2',
+      preRegisteredClientId: null,
+      isPreRegistered: false,
+      clientName: 'Beatriz Oliveira',
+      clientPhone: '(69) 99122-3344',
+      contactChannel: 'whatsapp',
+      serviceName: 'Spa dos Pés e Esmaltação em Gel',
+      serviceCategory: 'Pedicure',
+      scheduledDate: yesterdayIso,
+      startTime: '15:00',
+      endTime: '16:00',
+      bookingCode: 'MQ-261209-PED03',
+      totalPrice: 95,
+      amountPaid: 0,
+      amountPending: 95,
+      dueDate: todayIso,
+      snoozedUntil: null,
+      notes: 'Combinado pagamento para hoje via Pix.',
+      createdAt: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'preview-pend-deferred-ig',
+      pendencyType: 'overdue_deferred_payment',
+      status: 'open',
+      title: 'Pagamento combinado (Pré-cadastro)',
+      description: 'Cliente pré-cadastrada pelo Instagram com valor combinado para hoje.',
       appointmentId: 'preview-apt-5',
       paymentId: 'preview-pay-deferred-1',
+      renewalRequestId: null,
       clientId: null,
       preRegisteredClientId: 'preview-pre-2',
       isPreRegistered: true,
@@ -205,34 +244,110 @@ function ensurePreviewPendencies(): AdminPendencyRecord[] {
       createdAt: new Date(Date.now() - 18 * 60 * 60 * 1000).toISOString(),
     },
     {
-      id: 'preview-pend-upcoming-1',
-      pendencyType: 'deferred_payment_due',
+      id: 'preview-pend-renewal-1',
+      pendencyType: 'late_renewal_request',
       status: 'open',
-      appointmentId: 'preview-apt-1',
-      paymentId: 'preview-pay-deferred-2',
-      clientId: 'preview-client-2',
+      title: 'Solicitação de renovação após atraso',
+      description:
+        'A cliente teve o horário suspenso por atraso e pediu aprovação para encaixe em novo horário.',
+      appointmentId: 'preview-apt-4',
+      paymentId: null,
+      renewalRequestId: 'preview-ren-1',
+      clientId: 'preview-client-1',
       preRegisteredClientId: null,
       isPreRegistered: false,
-      clientName: 'Beatriz Oliveira',
-      clientPhone: '(69) 99122-3344',
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      contactChannel: 'whatsapp',
+      serviceName: 'Manutenção de Gel com Blindagem',
+      serviceCategory: 'Manicure',
+      scheduledDate: todayIso,
+      startTime: '09:00',
+      endTime: '10:30',
+      bookingCode: 'MQ-261208-SUSP001',
+      totalPrice: 130,
+      amountPaid: 0,
+      amountPending: 0,
+      dueDate: null,
+      snoozedUntil: null,
+      notes: 'Imprevisto no trânsito; gostaria de encaixe ainda esta semana.',
+      createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'preview-pend-resched-req-1',
+      pendencyType: 'client_reschedule_request',
+      status: 'open',
+      title: 'Cliente pediu reagendamento',
+      description:
+        'A cliente respondeu à confirmação de presença 24h informando que precisa remarcar o horário.',
+      appointmentId: 'preview-apt-2',
+      paymentId: null,
+      renewalRequestId: null,
+      clientId: 'preview-client-1',
+      preRegisteredClientId: null,
+      isPreRegistered: false,
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
       contactChannel: 'whatsapp',
       serviceName: 'Spa dos Pés e Esmaltação em Gel',
       serviceCategory: 'Pedicure',
-      scheduledDate: yesterdayIso,
-      startTime: '15:00',
-      endTime: '16:00',
-      bookingCode: 'MQ-261209-PED03',
+      scheduledDate: todayIso,
+      startTime: '16:00',
+      endTime: '17:00',
+      attendanceStatus: 'reschedule_requested',
+      bookingCode: 'MQ-261208-PRZ98765',
       totalPrice: 95,
       amountPaid: 0,
-      amountPending: 95,
-      dueDate: inThreeDaysIso,
+      amountPending: 0,
+      dueDate: null,
       snoozedUntil: null,
-      notes: 'Combinado pagamento para daqui a 3 dias.',
-      createdAt: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(),
+      notes: 'Solicitado via confirmação de presença 24h.',
+      createdAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'preview-pend-resched-review-1',
+      pendencyType: 'rescheduled_appointment_review',
+      status: 'open',
+      title: 'Agendamento reagendado para conferência',
+      description: 'Revise a alteração de horário na agenda e marque como ciente.',
+      appointmentId: 'preview-apt-1',
+      paymentId: null,
+      renewalRequestId: null,
+      clientId: 'preview-client-1',
+      preRegisteredClientId: null,
+      isPreRegistered: false,
+      clientName: 'Camila Ferreira',
+      clientPhone: '(69) 99111-2222',
+      contactChannel: 'whatsapp',
+      serviceName: 'Alongamento em Gel Moldado',
+      serviceCategory: 'Manicure',
+      scheduledDate: inThreeDaysIso,
+      startTime: '10:00',
+      endTime: '12:00',
+      previousAppointmentDate: yesterdayIso,
+      previousStartTime: '14:00',
+      newAppointmentDate: inThreeDaysIso,
+      newStartTime: '10:00',
+      bookingCode: 'MQ-261211-A1B2C3D4',
+      totalPrice: 180,
+      amountPaid: 0,
+      amountPending: 0,
+      dueDate: null,
+      snoozedUntil: null,
+      notes: 'Reagendado pela cliente dentro do prazo.',
+      createdAt: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
     },
   ];
   previewPendenciesInitialized = true;
   return previewPendenciesStore;
+}
+
+export function markPreviewPendencyResolved(pendencyId: string): void {
+  if (!previewPendenciesInitialized) return;
+  previewPendenciesStore = previewPendenciesStore.map((item) =>
+    item.id === pendencyId ? { ...item, status: 'resolved' } : item,
+  );
+  emitPendenciesUpdated();
 }
 
 export function getPreviewDeferredDueDatesByAppointment(): ReadonlyMap<
@@ -246,10 +361,10 @@ export function getPreviewDeferredDueDatesByAppointment(): ReadonlyMap<
   for (const item of ensurePreviewPendencies()) {
     if (
       item.status !== 'resolved' &&
+      item.status !== 'dismissed' &&
       item.status !== 'cancelled' &&
       item.appointmentId &&
-      (item.pendencyType === 'deferred_payment_due' ||
-        item.pendencyType === 'partial_payment_due') &&
+      isOverduePaymentPendency(item.pendencyType) &&
       item.dueDate &&
       item.amountPending > 0
     ) {
@@ -275,16 +390,18 @@ function parseRpcPendenciesSummary(
   raw: Record<string, unknown>,
   now: Date = new Date(),
 ): AdminPendenciesSummary {
-  const openRaw = Array.isArray(raw.all_open_pendencies)
-    ? (raw.all_open_pendencies as Record<string, unknown>[])
-    : Array.isArray(raw.due_alerts)
-      ? (raw.due_alerts as Record<string, unknown>[])
-      : [];
+  const rawItems = Array.isArray(raw.items)
+    ? (raw.items as Record<string, unknown>[])
+    : Array.isArray(raw.all_open_pendencies)
+      ? (raw.all_open_pendencies as Record<string, unknown>[])
+      : Array.isArray(raw.due_alerts)
+        ? (raw.due_alerts as Record<string, unknown>[])
+        : [];
   const upcomingRaw = Array.isArray(raw.upcoming_deferred_payments)
     ? (raw.upcoming_deferred_payments as Record<string, unknown>[])
     : [];
 
-  const normalizedOpen = openRaw.map((row) => normalizePendencyRow(row));
+  const normalizedOpen = rawItems.map((row) => normalizePendencyRow(row));
   const seenPaymentIds = new Set(
     normalizedOpen.map((item) => item.paymentId).filter(Boolean),
   );
@@ -313,37 +430,97 @@ function parseRpcPendenciesSummary(
       return true;
     });
 
+  const rawCounts =
+    raw.counts_by_type && typeof raw.counts_by_type === 'object'
+      ? (raw.counts_by_type as Record<string, unknown>)
+      : null;
+
+  const countsByTypeOverride: Partial<AdminPendenciesCountsByType> | undefined =
+    rawCounts
+      ? {
+          unresolved_past_appointment: Number(
+            rawCounts.unresolved_past_appointment ?? 0,
+          ),
+          overdue_deferred_payment: Number(
+            rawCounts.overdue_deferred_payment ?? 0,
+          ),
+          late_renewal_request: Number(rawCounts.late_renewal_request ?? 0),
+          client_reschedule_request: Number(
+            rawCounts.client_reschedule_request ?? 0,
+          ),
+          rescheduled_appointment_review: Number(
+            rawCounts.rescheduled_appointment_review ?? 0,
+          ),
+        }
+      : undefined;
+
   return summarizeAdminPendencies([...normalizedOpen, ...normalizedUpcoming], {
     nowMs: now.getTime(),
+    totalOpenOverride:
+      typeof raw.total_open === 'number' ? raw.total_open : undefined,
+    visibleNowCountOverride:
+      typeof raw.visible_now_count === 'number'
+        ? raw.visible_now_count
+        : undefined,
+    hasSnoozedOverride:
+      typeof raw.has_snoozed === 'boolean' ? raw.has_snoozed : undefined,
+    shouldOpenModalOverride:
+      typeof raw.should_open_modal === 'boolean'
+        ? raw.should_open_modal
+        : undefined,
+    hasQueuedBotEvents: Boolean(raw.has_queued_bot_events),
+    countsByTypeOverride,
   });
 }
 
 export async function syncAndGetAdminPendencies(
   sessionToken?: string | null,
+  options: { readonly includeSnoozed?: boolean } = {},
 ): Promise<AdminPendenciesSummary> {
+  const includeSnoozed = Boolean(options.includeSnoozed);
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (Boolean(import.meta.env.DEV) && !client && !sessionToken) {
-    return summarizeAdminPendencies(ensurePreviewPendencies(), {
+    const previewList = ensurePreviewPendencies();
+    return summarizeAdminPendencies(previewList, {
       nowMs: Date.now(),
     });
   }
 
-  // 1. Tenta RPC direta via Supabase Auth JWT quando sessão autenticada existe
+  // 1. Tenta a RPC completa restaurada `sync_and_list_admin_pendencies` via JWT
   if (client) {
     const { data: sess } = await client.auth.getSession();
     if (sess.session?.access_token) {
       try {
         const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
-          'sync_and_get_admin_pendencies',
-          {},
+          'sync_and_list_admin_pendencies',
+          { p_include_snoozed: includeSnoozed },
           { requireSession: true, emitSessionExpiredOnFail: false },
         );
         if (rpcData && typeof rpcData === 'object') {
-          return parseRpcPendenciesSummary(rpcData, new Date());
+          const parsed = parseRpcPendenciesSummary(rpcData, new Date());
+          if (parsed.hasQueuedBotEvents) {
+            triggerBotWorker(sessionToken ?? null, 15);
+          }
+          return parsed;
         }
       } catch (err) {
         if (err instanceof SafeSupabaseCallError && err.sessionExpired) {
           throw err;
+        }
+        // Fallback legado para `sync_and_get_admin_pendencies`
+        try {
+          const legacyData = await safeSupabaseRpc<Record<string, unknown>>(
+            'sync_and_get_admin_pendencies',
+            {},
+            { requireSession: true, emitSessionExpiredOnFail: false },
+          );
+          if (legacyData && typeof legacyData === 'object') {
+            return parseRpcPendenciesSummary(legacyData, new Date());
+          }
+        } catch (legacyErr) {
+          if (legacyErr instanceof SafeSupabaseCallError && legacyErr.sessionExpired) {
+            throw legacyErr;
+          }
         }
       }
     }
@@ -382,13 +559,227 @@ export async function syncAndGetAdminPendencies(
     );
   }
 
+  const normalizedAll = (data.allPendencies ?? []).map((row) =>
+    normalizePendencyRow(row as unknown as Record<string, unknown>),
+  );
+  return summarizeAdminPendencies(normalizedAll, { nowMs: Date.now() });
+}
+
+export async function snoozeAdminPendencies24h(
+  pendencyIds?: readonly string[] | null,
+  sessionToken?: string | null,
+): Promise<{
+  readonly ok: true;
+  readonly snoozedCount: number;
+  readonly snoozedUntil: string;
+}> {
+  const fallbackUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const idSet = pendencyIds && pendencyIds.length > 0 ? new Set(pendencyIds) : null;
+
+  if (isPreviewMode(sessionToken)) {
+    let count = 0;
+    previewPendenciesStore = ensurePreviewPendencies().map((item) => {
+      if (
+        item.status === 'resolved' ||
+        item.status === 'dismissed' ||
+        item.status === 'cancelled'
+      ) {
+        return item;
+      }
+      if (idSet && !idSet.has(item.id)) return item;
+      count += 1;
+      return {
+        ...item,
+        status: 'snoozed',
+        snoozedUntil: fallbackUntil,
+        snoozeCount: (item.snoozeCount ?? 0) + 1,
+      };
+    });
+    emitPendenciesUpdated();
+    return { ok: true, snoozedCount: count, snoozedUntil: fallbackUntil };
+  }
+
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (client) {
+    const { data: sess } = await client.auth.getSession();
+    if (sess.session?.access_token) {
+      try {
+        const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+          'admin_snooze_pendencies_24h',
+          {
+            p_pendency_ids:
+              pendencyIds && pendencyIds.length > 0 ? [...pendencyIds] : null,
+          },
+          { requireSession: true, emitSessionExpiredOnFail: false },
+        );
+        if (rpcData && typeof rpcData === 'object') {
+          emitPendenciesUpdated();
+          return {
+            ok: true,
+            snoozedCount: Number(rpcData.snoozed_count ?? 0),
+            snoozedUntil:
+              typeof rpcData.snoozed_until === 'string'
+                ? rpcData.snoozed_until
+                : fallbackUntil,
+          };
+        }
+      } catch (err) {
+        if (err instanceof SafeSupabaseCallError && err.sessionExpired) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  // Fallback individual via endpoint existente
+  if (pendencyIds && pendencyIds.length > 0) {
+    await Promise.all(
+      pendencyIds.map((id) => snoozeAdminPendency(id, 24, sessionToken)),
+    );
+    return {
+      ok: true,
+      snoozedCount: pendencyIds.length,
+      snoozedUntil: fallbackUntil,
+    };
+  }
+
+  emitPendenciesUpdated();
+  return { ok: true, snoozedCount: 0, snoozedUntil: fallbackUntil };
+}
+
+export async function dismissOrAckPendency(
+  pendencyId: string,
+  sessionToken?: string | null,
+): Promise<{ readonly ok: true; readonly pendencyId: string }> {
+  if (isPreviewMode(sessionToken)) {
+    previewPendenciesStore = ensurePreviewPendencies().map((item) =>
+      item.id === pendencyId ? { ...item, status: 'dismissed' } : item,
+    );
+    emitPendenciesUpdated();
+    return { ok: true, pendencyId };
+  }
+
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (client) {
+    const { data: sess } = await client.auth.getSession();
+    if (sess.session?.access_token) {
+      const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+        'admin_dismiss_or_ack_pendency',
+        { p_pendency_id: pendencyId },
+        { requireSession: true, emitSessionExpiredOnFail: true },
+      );
+      if (rpcData && typeof rpcData === 'object' && rpcData.ok === false) {
+        throw new Error(
+          typeof rpcData.message === 'string'
+            ? rpcData.message
+            : 'Não foi possível confirmar ciência desta pendência.',
+        );
+      }
+      invalidateAllRelatedCaches();
+      emitPendenciesUpdated();
+      return { ok: true, pendencyId };
+    }
+  }
+
+  // Fallback seguro: adia por 24h se RPC direta não disponível via cookie
+  await snoozeAdminPendency(pendencyId, 24, sessionToken);
+  return { ok: true, pendencyId };
+}
+
+export interface SendOverduePaymentReminderResult {
+  readonly ok: true;
+  readonly channel: 'gmail_push_bot' | 'whatsapp' | 'instagram';
+  readonly queued: boolean;
+  readonly clientName: string;
+  readonly clientPhone: string;
+  readonly amountPending: number;
+  readonly dueDate: string | null;
+  readonly paymentId: string;
+  readonly preClientId: string | null;
+}
+
+export async function sendOverduePaymentReminder(
+  paymentId: string,
+  fallbackPendency?: AdminPendencyRecord | null,
+  sessionToken?: string | null,
+): Promise<SendOverduePaymentReminderResult> {
+  if (isPreviewMode(sessionToken)) {
+    const target =
+      fallbackPendency ??
+      ensurePreviewPendencies().find((item) => item.paymentId === paymentId) ??
+      null;
+    const channel: 'gmail_push_bot' | 'whatsapp' | 'instagram' =
+      target?.isPreRegistered
+        ? target.contactChannel === 'instagram'
+          ? 'instagram'
+          : 'whatsapp'
+        : 'gmail_push_bot';
+    return {
+      ok: true,
+      channel,
+      queued: channel === 'gmail_push_bot',
+      clientName: target?.clientName ?? 'Cliente',
+      clientPhone: target?.clientPhone ?? '',
+      amountPending: target?.amountPending ?? 0,
+      dueDate: target?.dueDate ?? null,
+      paymentId,
+      preClientId: target?.preRegisteredClientId ?? null,
+    };
+  }
+
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!client) {
+    throw new Error('Conexão com o banco de dados indisponível.');
+  }
+
+  const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+    'admin_send_overdue_payment_reminder',
+    { p_payment_id: paymentId },
+    { requireSession: true, emitSessionExpiredOnFail: true },
+  );
+
+  if (!rpcData || typeof rpcData !== 'object' || rpcData.ok === false) {
+    throw new Error(
+      typeof rpcData?.message === 'string'
+        ? rpcData.message
+        : 'Não foi possível enviar o lembrete de pagamento.',
+    );
+  }
+
+  const rawChannel = String(rpcData.channel ?? 'gmail_push_bot').toLowerCase();
+  const channel: 'gmail_push_bot' | 'whatsapp' | 'instagram' =
+    rawChannel === 'instagram'
+      ? 'instagram'
+      : rawChannel === 'whatsapp'
+        ? 'whatsapp'
+        : 'gmail_push_bot';
+
+  if (channel === 'gmail_push_bot') {
+    triggerBotWorker(sessionToken ?? null, 15);
+  }
+
   return {
-    dueAlerts: data.dueAlerts ?? [],
-    allPendencies: data.allPendencies ?? [],
-    totalPendingAmount: Number(data.totalPendingAmount ?? 0),
-    overdueCount: Number(data.overdueCount ?? 0),
-    serviceClosureCount: Number(data.serviceClosureCount ?? 0),
-    deferredCount: Number(data.deferredCount ?? 0),
+    ok: true,
+    channel,
+    queued: Boolean(rpcData.queued ?? channel === 'gmail_push_bot'),
+    clientName: String(
+      rpcData.client_name ?? fallbackPendency?.clientName ?? 'Cliente',
+    ),
+    clientPhone: String(
+      rpcData.client_phone ?? fallbackPendency?.clientPhone ?? '',
+    ),
+    amountPending: Number(
+      rpcData.amount_pending ?? fallbackPendency?.amountPending ?? 0,
+    ),
+    dueDate:
+      typeof rpcData.due_date === 'string'
+        ? rpcData.due_date
+        : fallbackPendency?.dueDate ?? null,
+    paymentId: String(rpcData.payment_id ?? paymentId),
+    preClientId:
+      typeof rpcData.pre_client_id === 'string'
+        ? rpcData.pre_client_id
+        : fallbackPendency?.preRegisteredClientId ?? null,
   };
 }
 
@@ -756,6 +1147,7 @@ export async function resolveServicePendency(
                 })
               : null;
 
+          triggerBotWorker(sessionToken ?? null, 15);
           return {
             ok: true,
             appointmentId: String(d.appointment_id ?? input.appointmentId),
@@ -1162,6 +1554,7 @@ export async function settleDeferredPayment(
 
   invalidateAllRelatedCaches();
   emitPendenciesUpdated();
+  triggerBotWorker(sessionToken ?? null, 15);
 
   const receipt =
     input.action === 'pay'

@@ -193,8 +193,9 @@ export function NotificationCenterPanel({
       aria-modal="true"
       aria-label="Central de notificações"
       data-testid="notifications-full-screen"
-      className="fixed inset-0 z-[60] flex flex-col bg-mq-black text-mq-white"
+      className="fixed inset-0 z-[60] flex flex-col bg-mq-black pb-[var(--safe-bottom)] text-mq-white"
     >
+      <div aria-hidden="true" className="safe-top-strip" />
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           {detail ? (

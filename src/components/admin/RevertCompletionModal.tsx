@@ -86,15 +86,15 @@ export function RevertCompletionModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="revert-completion-modal-title"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-        isDesktop ? 'p-6' : 'p-3'
+      className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'lg:p-6' : ''
       }`}
     >
       <form
         onSubmit={(event) => {
           void handleSubmit(event);
         }}
-        className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-amber-400/55 bg-mq-charcoal shadow-2xl"
+        className="safe-modal-panel flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-amber-400/55 bg-mq-charcoal shadow-2xl"
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">

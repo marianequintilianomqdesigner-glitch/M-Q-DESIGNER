@@ -128,3 +128,97 @@ test('summarizeAdminPendencies totaliza valores e formatDeferredPaymentBadge for
   );
   assert.equal(formatDeferredPaymentBadge(null), null);
 });
+
+test('normalizePendencyRow e summarizeAdminPendencies suportam os 5 tipos restaurados', () => {
+  const rows: AdminPendencyRecord[] = [
+    normalizePendencyRow({
+      id: 'r-1',
+      pendency_type: 'unresolved_past_appointment',
+      status: 'open',
+      appointment_id: 'apt-1',
+      client_name: 'Ana Paula',
+      service_name: 'Alongamento em Gel',
+      appointment_date: '2026-12-08',
+      start_time: '10:00:00',
+      amount_due: 180,
+    }),
+    normalizePendencyRow({
+      id: 'r-2',
+      pendency_type: 'overdue_deferred_payment',
+      status: 'open',
+      appointment_id: 'apt-2',
+      payment_id: 'pay-2',
+      client_name: 'Camila',
+      service_name: 'Blindagem',
+      appointment_date: '2026-12-05',
+      start_time: '14:00:00',
+      due_date: '2026-12-09',
+      amount_due: 110,
+    }),
+    normalizePendencyRow({
+      id: 'r-3',
+      pendency_type: 'late_renewal_request',
+      status: 'open',
+      appointment_id: 'apt-3',
+      renewal_request_id: 'ren-3',
+      client_name: 'Fernanda',
+      service_name: 'Manutenção',
+      appointment_date: '2026-12-10',
+      start_time: '09:00:00',
+      reason: 'Atraso por trânsito',
+    }),
+    normalizePendencyRow({
+      id: 'r-4',
+      pendency_type: 'client_reschedule_request',
+      status: 'open',
+      appointment_id: 'apt-4',
+      client_name: 'Juliana',
+      service_name: 'Spa dos Pés',
+      appointment_date: '2026-12-12',
+      start_time: '15:00:00',
+    }),
+    normalizePendencyRow({
+      id: 'r-5',
+      pendency_type: 'rescheduled_appointment_review',
+      status: 'open',
+      appointment_id: 'apt-5',
+      client_name: 'Beatriz',
+      service_name: 'Alongamento',
+      appointment_date: '2026-12-13',
+      start_time: '16:30:00',
+      previous_appointment_date: '2026-12-11',
+      previous_start_time: '11:00:00',
+      rescheduled_by_role: 'client',
+    }),
+    normalizePendencyRow({
+      id: 'r-6-dismissed',
+      pendency_type: 'rescheduled_appointment_review',
+      status: 'dismissed',
+      appointment_id: 'apt-6',
+      client_name: 'Ignorada',
+      service_name: 'Serviço',
+      appointment_date: '2026-12-13',
+      start_time: '17:00:00',
+    }),
+  ];
+
+  assert.equal(rows[2].renewalRequestId, 'ren-3');
+  assert.equal(rows[4].previousAppointmentDate, '2026-12-11');
+  assert.equal(rows[4].previousStartTime, '11:00');
+  assert.equal(rows[4].rescheduledByRole, 'client');
+
+  const summary = summarizeAdminPendencies(rows, {
+    nowMs: Date.parse('2026-12-10T18:00:00.000Z'),
+    todayIso: '2026-12-10',
+  });
+
+  assert.equal(summary.allPendencies.length, 5);
+  assert.equal(summary.dueAlerts.length, 5);
+  assert.equal(summary.countsByType?.unresolved_past_appointment, 1);
+  assert.equal(summary.countsByType?.overdue_deferred_payment, 1);
+  assert.equal(summary.countsByType?.late_renewal_request, 1);
+  assert.equal(summary.countsByType?.client_reschedule_request, 1);
+  assert.equal(summary.countsByType?.rescheduled_appointment_review, 1);
+  assert.equal(summary.overdueCount, 1);
+});
+

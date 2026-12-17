@@ -143,8 +143,14 @@ export function MobileShell({
       data-user-role={user?.role ?? 'guest'}
       className="relative flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
+      {/* Faixa superior contínua #1C1C1C atrás do notch / câmera (Android e iPhone XR+) */}
+      <div aria-hidden="true" data-testid="mobile-safe-top-strip" className="safe-top-strip" />
+
       {/* Topbar fixa de 56px com botão de barra lateral, logo oficial e ícones adaptados ao papel */}
-      <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-charcoal px-3">
+      <header
+        data-testid="mobile-shell-header"
+        className="flex min-h-[56px] shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-charcoal py-1.5 pl-[calc(0.75rem+var(--safe-left))] pr-[calc(0.75rem+var(--safe-right))]"
+      >
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -238,7 +244,7 @@ export function MobileShell({
             className="flex h-dvh w-[84%] max-w-[332px] flex-col justify-between overflow-hidden border-r border-[#262626] bg-[#181818] shadow-2xl"
           >
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#262626] px-4 py-4">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#262626] pt-[calc(var(--safe-top)+14px)] pb-3.5 pl-[calc(1rem+var(--safe-left))] pr-4">
                 <div className="flex min-w-0 items-center gap-3">
                   <BrandLogo size="sm" />
                   <div className="min-w-0 flex flex-col">
@@ -325,7 +331,7 @@ export function MobileShell({
               </nav>
             </div>
 
-            <footer className="flex shrink-0 flex-col gap-2 border-t border-[#262626] px-4 py-3">
+            <footer className="flex shrink-0 flex-col gap-2 border-t border-[#262626] pt-3 pb-[calc(var(--safe-bottom)+12px)] pl-[calc(1rem+var(--safe-left))] pr-4">
               {user && (
                 <article className="flex flex-col gap-0.5 rounded-[12px] border border-[#303030] bg-[#222222] px-4 py-2.5">
                   <p className="truncate text-[14px] font-semibold leading-[20px] text-[#F5F5F5]">
@@ -386,10 +392,11 @@ export function MobileShell({
         {children}
       </main>
 
-      {/* Bottom Navigation Bar fixa de 64px com 4 alvos táteis adaptados ao perfil */}
+      {/* Bottom Navigation Bar adaptada com respiro seguro para barra de gestos / Home Indicator */}
       <nav
+        data-testid="mobile-bottom-nav"
         aria-label="Navegação inferior mobile"
-        className="grid h-[64px] shrink-0 grid-cols-4 items-center border-t border-mq-border bg-mq-charcoal px-2"
+        className="safe-bottom-bar grid min-h-[64px] shrink-0 grid-cols-4 items-center border-t border-mq-border bg-mq-charcoal"
       >
         {bottomSlots.map((slot) => {
           const Icon = NAV_ICON_MAP[slot.icon];

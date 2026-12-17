@@ -522,30 +522,39 @@ export async function handleBotWorker(
     typeof providedSecret === 'string' &&
     providedSecret.trim() === workerSecret;
 
+  let isStaffOrSecret = hasValidSecret;
+
   if (!hasValidSecret) {
     if (!isSameOriginMutation(req)) {
       res.status(403).json({ ok: false, error: 'Origem não autorizada.' });
       return;
     }
     const adminCheck = await requireAdminRole(req, ['owner', 'admin']);
-    if (!adminCheck.ok) {
+    if (adminCheck.ok) {
+      isStaffOrSecret = true;
+    } else {
       const caller = await verifyPushCaller(req, supabaseAdmin);
-      if (!caller || !caller.isStaff) {
-        res.status(403).json({
+      if (!caller) {
+        res.status(401).json({
           ok: false,
-          error:
-            'Apenas administradoras podem acionar o processamento manual.',
+          error: 'Autenticação obrigatória para acionar o robô de envio.',
         });
         return;
       }
+      isStaffOrSecret = caller.isStaff;
     }
   }
 
   const body = readJsonBody<{ limit?: number }>(req);
-  const limit =
+  const requestedLimit =
     typeof body?.limit === 'number' && Number.isFinite(body.limit)
       ? body.limit
-      : 15;
+      : isStaffOrSecret
+        ? 15
+        : 5;
+  const limit = isStaffOrSecret
+    ? Math.max(1, Math.min(25, Math.floor(requestedLimit)))
+    : Math.max(1, Math.min(5, Math.floor(requestedLimit)));
 
   const summary = await processGmailPushBotBatch(supabaseAdmin, limit);
   res.status(200).json({

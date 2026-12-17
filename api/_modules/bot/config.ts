@@ -223,7 +223,15 @@ export function isFlowEnabledInBotConfig(
     case 'direct_message':
       return cfg.send_direct_message_alerts;
     case 'payment_receipt':
+    case 'booking_completed_deferred':
       return cfg.send_payment_receipt_alerts;
+    case 'pendency_alert':
+    case 'client_reschedule_requested':
+    case 'payment_overdue_reminder':
+    case 'booking_rescheduled':
+    case 'renewal_requested':
+    case 'renewal_decided':
+      return true;
     default:
       return true;
   }

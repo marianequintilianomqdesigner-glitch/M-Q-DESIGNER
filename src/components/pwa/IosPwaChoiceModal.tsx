@@ -318,9 +318,9 @@ export function IosPwaChoiceModal({
       aria-modal="true"
       aria-labelledby="ios-pwa-modal-title"
       data-testid="ios-pwa-choice-modal"
-      className="fixed inset-0 z-50 flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-black/80 px-3 py-3 backdrop-blur-sm"
+      className="safe-modal-backdrop fixed inset-0 z-50 flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-black/80 backdrop-blur-sm"
     >
-      <div className="flex max-h-[calc(100dvh-24px)] w-full max-w-[390px] flex-col overflow-hidden rounded-2xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
+      <div className="safe-modal-panel flex w-full max-w-[390px] flex-col overflow-hidden rounded-2xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
         {/* Cabeçalho compacto */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">

@@ -1125,7 +1125,8 @@ export default function App() {
           data-testid="guest-vitrine-shell"
           className="flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
         >
-          <header className="flex h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal px-4 lg:h-[60px] lg:px-6">
+          <div aria-hidden="true" className="safe-top-strip" />
+          <header className="flex min-h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal py-1.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] lg:min-h-[60px] lg:px-6">
             <div className="flex min-w-0 items-center gap-2.5">
               <BrandLogo size="sm" />
               <span className="truncate font-display text-lg font-semibold tracking-wide text-mq-white">
@@ -1149,7 +1150,7 @@ export default function App() {
             <PublicServicesShowcase onBookService={handleBookService} />
           </main>
 
-          <footer className="flex shrink-0 items-center justify-center gap-4 border-t border-mq-border bg-mq-charcoal/95 px-4 py-2 text-[11px] text-mq-muted">
+          <footer className="flex shrink-0 items-center justify-center gap-4 border-t border-mq-border bg-mq-charcoal/95 px-4 pt-2 pb-[calc(var(--safe-bottom)+8px)] text-[11px] text-mq-muted">
             <button
               type="button"
               onClick={() => setGuestLegalModal({ open: true, tab: 'lgpd' })}
@@ -1213,6 +1214,12 @@ export default function App() {
         onOpenConversation={handleOpenConversation}
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={handleClearBookingIntent}
+        openPendenciesCount={isStaffSessionActive ? staffPendencies.totalOpenCount : 0}
+        onOpenPendencies={
+          isStaffSessionActive
+            ? () => staffPendencies.openModal(null, { includeSnoozed: true })
+            : undefined
+        }
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
       />
@@ -1278,6 +1285,7 @@ export default function App() {
             open={staffPendencies.modalOpen}
             summary={staffPendencies.summary}
             focusedPendencyId={staffPendencies.focusedPendencyId}
+            showSnoozed={staffPendencies.showSnoozedInModal}
             sessionToken={null}
             onClose={staffPendencies.closeModal}
             onSnoozed={(message) => staffPendencies.setSnoozeToast(message)}

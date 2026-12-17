@@ -304,15 +304,15 @@ export function CompleteAppointmentModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="complete-appointment-modal-title"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
-        isDesktop ? 'p-6' : 'p-3'
+      className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 ${
+        isDesktop ? 'lg:p-6' : ''
       }`}
     >
       <form
         onSubmit={(event) => {
           void handleSubmit(event);
         }}
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+        className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
           isDesktop ? 'max-w-lg' : 'max-w-md'
         }`}
       >

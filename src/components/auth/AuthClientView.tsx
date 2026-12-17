@@ -464,7 +464,7 @@ export function AuthClientView({
       className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
       {(onBack || iosPwa.isIosBrowser) && (
-        <header className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 sm:h-12 sm:px-5">
+        <header className="safe-header-bar flex min-h-11 shrink-0 items-center justify-between gap-2 sm:min-h-12 sm:px-5">
           {onBack ? (
             <button
               type="button"
@@ -493,7 +493,7 @@ export function AuthClientView({
       )}
 
       {/* Área central rigidamente enquadrada em 100dvh — ZERO rolagem vertical ou horizontal */}
-      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
+      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3 pt-2 pb-[calc(var(--safe-bottom)+12px)] sm:p-5">
         <div
           data-testid="client-auth-card"
           className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 shadow-2xl sm:p-6"

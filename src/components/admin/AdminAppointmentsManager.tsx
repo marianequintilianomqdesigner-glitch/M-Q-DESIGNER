@@ -131,6 +131,8 @@ type ManualBookingClientTab = 'registered' | 'pre_registered';
 
 interface AdminAppointmentsManagerProps {
   readonly sessionToken: string | null;
+  readonly openPendenciesCount?: number;
+  readonly onOpenPendencies?: () => void;
 }
 
 interface AppointmentFormState {
@@ -187,6 +189,8 @@ function isActionableStatus(status: AppointmentStatus): boolean {
 
 export function AdminAppointmentsManager({
   sessionToken,
+  openPendenciesCount = 0,
+  onOpenPendencies,
 }: AdminAppointmentsManagerProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
@@ -437,6 +441,16 @@ export function AdminAppointmentsManager({
     () => appointments.filter((item) => item.status !== 'completed').length,
     [appointments],
   );
+
+  const pendingRenewalByAppointmentId = useMemo(() => {
+    const map = new Map<string, AppointmentRenewalRequestRecord>();
+    for (const req of renewalRequests) {
+      if (req.status === 'pending') {
+        map.set(req.appointmentId, req);
+      }
+    }
+    return map;
+  }, [renewalRequests]);
 
   const filteredAppointments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1135,7 +1149,20 @@ export function AdminAppointmentsManager({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
+            {openPendenciesCount > 0 && onOpenPendencies && (
+              <button
+                type="button"
+                onClick={onOpenPendencies}
+                data-testid="agenda-pendencies-badge-btn"
+                aria-label={`Abrir ${openPendenciesCount} pendências do estúdio`}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/70 bg-mq-gold/15 px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+              >
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>Pendências ({openPendenciesCount})</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setPreRegModalOpen(true)}
@@ -1787,14 +1814,48 @@ export function AdminAppointmentsManager({
                                   <span>Presença Confirmada</span>
                                 </span>
                               )}
+                              {item.rescheduledFromId && (
+                                <div
+                                  data-testid={`agenda-rescheduled-badge-${item.id}`}
+                                  className="inline-flex flex-col items-start rounded border border-sky-400/45 bg-sky-950/40 px-1.5 py-0.5 text-[9px] text-sky-200"
+                                >
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <CalendarClock size={10} aria-hidden="true" />
+                                    <span>Reagendado</span>
+                                  </span>
+                                  {item.previousAppointmentDate &&
+                                    item.previousStartTime && (
+                                      <span className="font-mono text-[9px] text-sky-200/85 tabular-nums">
+                                        Antes:{' '}
+                                        {formatDateBR(item.previousAppointmentDate)} às{' '}
+                                        {item.previousStartTime.slice(0, 5)}
+                                      </span>
+                                    )}
+                                </div>
+                              )}
                               {item.attendanceStatus === 'reschedule_requested' && (
-                                <span
+                                <button
+                                  type="button"
                                   data-testid={`agenda-attendance-reschedule-${item.id}`}
-                                  className="inline-flex items-center gap-1 rounded border border-amber-400/50 bg-amber-950/45 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                                  onClick={() => setRescheduleTarget(item)}
+                                  title="Clique para reagendar este atendimento agora"
+                                  className="inline-flex items-center gap-1 rounded border border-amber-400/55 bg-amber-950/45 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 transition-colors hover:bg-amber-400 hover:text-mq-black"
                                 >
                                   <CalendarClock size={10} aria-hidden="true" />
-                                  <span>Reagendamento Solicitado</span>
-                                </span>
+                                  <span>Pediu Reagendamento</span>
+                                </button>
+                              )}
+                              {(item.renewalRequest?.status === 'pending' ||
+                                pendingRenewalByAppointmentId.has(item.id)) && (
+                                <button
+                                  type="button"
+                                  data-testid={`agenda-renewal-pending-badge-${item.id}`}
+                                  onClick={() => setViewMode('renewals')}
+                                  className="inline-flex items-center gap-1 rounded border border-mq-gold/60 bg-mq-gold/15 px-1.5 py-0.5 text-[9px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                                >
+                                  <AlertTriangle size={10} aria-hidden="true" />
+                                  <span>Renovação Pendente</span>
+                                </button>
                               )}
                               {(() => {
                                 const deferredDue =
@@ -2068,14 +2129,43 @@ export function AdminAppointmentsManager({
                                   <span>Presença Confirmada</span>
                                 </span>
                               )}
-                              {item.attendanceStatus === 'reschedule_requested' && (
+                              {item.rescheduledFromId && (
                                 <span
-                                  data-testid={`agenda-attendance-reschedule-${item.id}`}
-                                  className="inline-flex items-center gap-1 rounded border border-amber-400/50 bg-amber-950/45 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                                  data-testid={`agenda-rescheduled-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-sky-400/45 bg-sky-950/40 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200"
                                 >
                                   <CalendarClock size={10} aria-hidden="true" />
-                                  <span>Reagendamento Solicitado</span>
+                                  <span>
+                                    Reagendado
+                                    {item.previousAppointmentDate &&
+                                    item.previousStartTime
+                                      ? ` · Antes: ${formatDateBR(item.previousAppointmentDate)} às ${item.previousStartTime.slice(0, 5)}`
+                                      : ''}
+                                  </span>
                                 </span>
+                              )}
+                              {item.attendanceStatus === 'reschedule_requested' && (
+                                <button
+                                  type="button"
+                                  data-testid={`agenda-attendance-reschedule-${item.id}`}
+                                  onClick={() => setRescheduleTarget(item)}
+                                  className="inline-flex items-center gap-1 rounded border border-amber-400/55 bg-amber-950/45 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                                >
+                                  <CalendarClock size={10} aria-hidden="true" />
+                                  <span>Pediu Reagendamento</span>
+                                </button>
+                              )}
+                              {(item.renewalRequest?.status === 'pending' ||
+                                pendingRenewalByAppointmentId.has(item.id)) && (
+                                <button
+                                  type="button"
+                                  data-testid={`agenda-renewal-pending-badge-${item.id}`}
+                                  onClick={() => setViewMode('renewals')}
+                                  className="inline-flex items-center gap-1 rounded border border-mq-gold/60 bg-mq-gold/15 px-1.5 py-0.5 text-[9px] font-semibold text-mq-gold"
+                                >
+                                  <AlertTriangle size={10} aria-hidden="true" />
+                                  <span>Renovação Pendente</span>
+                                </button>
                               )}
                               {(() => {
                                 const deferredDue =

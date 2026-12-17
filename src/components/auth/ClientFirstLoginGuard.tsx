@@ -324,7 +324,7 @@ export function ClientFirstLoginGuard({
     return (
       <div
         data-testid="access-gate-checking"
-        className="flex h-[100dvh] w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black px-6 text-center text-mq-white"
+        className="safe-fullscreen flex h-[100dvh] w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-center text-mq-white"
       >
         <BrandLogo size="md" />
         <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
@@ -339,7 +339,7 @@ export function ClientFirstLoginGuard({
     return (
       <div
         data-testid="access-gate-error"
-        className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black p-4 text-mq-white"
+        className="safe-fullscreen flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black text-mq-white"
       >
         <div className="w-full max-w-sm rounded-xl border border-mq-gold/50 bg-mq-charcoal p-5 text-center shadow-2xl">
           <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/50 bg-amber-950/40 text-amber-300">
@@ -409,9 +409,10 @@ export function ClientFirstLoginGuard({
     return (
       <div
         data-testid="client-push-mandatory-gate"
-        className="flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
+        className="flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black pb-[var(--safe-bottom)] text-mq-white"
       >
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4">
+        <div aria-hidden="true" className="safe-top-strip" />
+        <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <BrandLogo size="sm" />
             <span className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
