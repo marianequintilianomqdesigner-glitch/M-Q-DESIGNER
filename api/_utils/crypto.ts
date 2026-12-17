@@ -28,9 +28,6 @@ function resolveRawEncryptionSecret(secretOverride?: string): string {
   const fallback = cleanSecret(process.env.ADMIN_LOGIN_CODE_SECRET);
   if (fallback) return fallback;
 
-  const secondary = cleanSecret(process.env.SUPABASE_SERVICE_ROLE_KEY);
-  if (secondary) return secondary;
-
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
       'Segredo criptográfico de servidor não configurado no ambiente de produção.',

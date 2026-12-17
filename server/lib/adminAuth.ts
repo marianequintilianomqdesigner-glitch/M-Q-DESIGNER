@@ -40,9 +40,8 @@ let ephemeralFallbackSecret: string | null = null;
  *
  * Importante: cada instância serverless tem memória própria, então um segredo
  * aleatório gerado em tempo de execução invalidaria tokens emitidos por outra
- * instância. Por isso o fallback é DERIVADO de uma credencial persistente do
- * ambiente (preferencialmente ADMIN_LOGIN_CODE_SECRET; na ausência dele, a
- * service_role ou o JWT secret do Supabase).
+ * instância. Use exclusivamente segredos dedicados do ambiente — nunca derive
+ * a partir da SUPABASE_SERVICE_ROLE_KEY.
  */
 function getLoginCodeSecret(): string {
   const configured = process.env.ADMIN_LOGIN_CODE_SECRET?.trim();
@@ -50,24 +49,23 @@ function getLoginCodeSecret(): string {
     return configured;
   }
 
-  const material = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ??
-    process.env.SUPABASE_JWT_SECRET ??
-    process.env.SUPABASE_SECRET_KEY ??
-    ''
-  ).trim();
-
-  if (material) {
-    return crypto
-      .createHash('sha256')
-      .update(`mq-designer-admin-session:${material}`, 'utf8')
-      .digest('hex');
-  }
-
   if (!ephemeralFallbackSecret) {
     ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
   }
   return ephemeralFallbackSecret;
+}
+
+/**
+ * Segredo dedicado para assinar cookies/ tokens de sessão administrativa.
+ * Usa ADMIN_SESSION_SECRET; mantém compatibilidade temporária apenas com
+ * ADMIN_LOGIN_CODE_SECRET (nunca com a service_role).
+ */
+function getAdminSessionSecret(): string {
+  const configured = process.env.ADMIN_SESSION_SECRET?.trim();
+  if (configured) {
+    return configured;
+  }
+  return getLoginCodeSecret();
 }
 
 function getInviteSecret(): string {
@@ -251,7 +249,7 @@ export function signAdminSession(input: {
     'base64url',
   );
   const signature = crypto
-    .createHmac('sha256', getLoginCodeSecret())
+    .createHmac('sha256', getAdminSessionSecret())
     .update(encodedPayload, 'utf8')
     .digest('base64url');
 
@@ -273,7 +271,7 @@ export function verifyAdminSession(token: string): AdminSessionPayload | null {
   }
 
   const expectedSig = crypto
-    .createHmac('sha256', getLoginCodeSecret())
+    .createHmac('sha256', getAdminSessionSecret())
     .update(encodedPayload, 'utf8')
     .digest('base64url');
 

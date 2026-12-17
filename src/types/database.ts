@@ -6,6 +6,9 @@
  * - 20261207020000_etapa2_catalogo_servicos_storage.sql (Etapa 2)
  * - 20261207030000_etapa3_agendamentos.sql (Etapa 3)
  * - 20261208000000_etapa4_motor_agendamentos.sql (Etapa 4 — motor transacional)
+ * - 20261217120000_seguranca_otp_caixa_exclusao_agendamento.sql
+ *   (rate limit/OTP/2FA atômicos, bloqueio de fila, exclusão de agendamento,
+ *    caixa blindado e cancelamentos)
  */
 
 export type Json =
@@ -500,6 +503,7 @@ export interface Database {
           user_id: string | null;
           code_hash: string;
           attempts: number;
+          max_attempts: number;
           expires_at: string;
           verified_at: string | null;
           created_at: string;
@@ -509,7 +513,18 @@ export interface Database {
           user_id?: string | null;
           code_hash: string;
           attempts?: number;
+          max_attempts?: number;
           expires_at: string;
+          verified_at?: string | null;
+          created_at?: string;
+        },
+        {
+          id?: string;
+          user_id?: string | null;
+          code_hash?: string;
+          attempts?: number;
+          max_attempts?: number;
+          expires_at?: string;
           verified_at?: string | null;
           created_at?: string;
         }
@@ -859,6 +874,7 @@ export interface Database {
             | 'appointment_completed'
             | 'appointment_cancelled'
             | 'appointment_deleted'
+            | 'deleted_appointment'
             | 'client_account_deleted'
             | 'payment_record'
             | 'system_record';
@@ -879,7 +895,14 @@ export interface Database {
         },
         {
           id?: string;
-          archive_category: string;
+          archive_category:
+            | 'appointment_completed'
+            | 'appointment_cancelled'
+            | 'appointment_deleted'
+            | 'deleted_appointment'
+            | 'client_account_deleted'
+            | 'payment_record'
+            | 'system_record';
           source_table: string;
           source_record_id?: string | null;
           owner_user_id?: string | null;
@@ -1511,6 +1534,35 @@ export interface Database {
           last_error_message?: string | null;
           alert_active?: boolean;
           last_owner_alert_at?: string | null;
+          updated_at?: string;
+        }
+      >;
+      security_rate_limits: TableSchema<
+        {
+          bucket_key: string;
+          action_name: string;
+          hit_count: number;
+          window_started_at: string;
+          locked_until: string | null;
+          consecutive_lockouts: number;
+          updated_at: string;
+        },
+        {
+          bucket_key: string;
+          action_name: string;
+          hit_count?: number;
+          window_started_at?: string;
+          locked_until?: string | null;
+          consecutive_lockouts?: number;
+          updated_at?: string;
+        },
+        {
+          bucket_key?: string;
+          action_name?: string;
+          hit_count?: number;
+          window_started_at?: string;
+          locked_until?: string | null;
+          consecutive_lockouts?: number;
           updated_at?: string;
         }
       >;
@@ -2281,6 +2333,58 @@ export interface Database {
       };
       admin_get_bot_health_alerts: {
         Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      check_and_increment_rate_limit: {
+        Args: {
+          p_bucket_key: string;
+          p_action_name: string;
+          p_max_hits: number;
+          p_window_seconds: number;
+          p_lock_seconds?: number;
+          p_progressive?: boolean;
+        };
+        Returns: Json;
+      };
+      reset_rate_limit_bucket: {
+        Args: { p_bucket_key: string };
+        Returns: void;
+      };
+      verify_client_access_code_atomic: {
+        Args: {
+          p_user_id: string;
+          p_purpose: 'first_login' | 'password_reset';
+          p_code_hash: string;
+        };
+        Returns: Json;
+      };
+      verify_admin_2fa_code_atomic: {
+        Args: {
+          p_verification_id: string;
+          p_user_id: string;
+          p_code_hash: string;
+        };
+        Returns: Json;
+      };
+      admin_delete_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_get_cash_overview: {
+        Args: {
+          p_start_date?: string | null;
+          p_end_date?: string | null;
+        };
+        Returns: Json;
+      };
+      client_cancel_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_reason?: string | null;
+        };
         Returns: Json;
       };
     };
