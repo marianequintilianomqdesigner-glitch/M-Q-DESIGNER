@@ -79,7 +79,10 @@ export async function buildAuthenticatedHeaders(
   explicitToken?: string | null,
   json = false,
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Requested-With': 'MQ-App',
+  };
   if (json) {
     headers['Content-Type'] = 'application/json';
   }

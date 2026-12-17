@@ -63,6 +63,26 @@ function createLazyApiHandler(
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+
+  // Encerramento imediato (410 Gone) para endpoints legados de WhatsApp sem processar payload
+  app.use((req, res, next) => {
+    if (
+      req.path === '/api/whatsapp' ||
+      req.path.startsWith('/api/whatsapp/') ||
+      req.path === '/api/whatsapp-auth' ||
+      req.path.startsWith('/api/whatsapp-auth/')
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(410).json({
+        ok: false,
+        error: 'Endpoint desativado.',
+      });
+      return;
+    }
+    next();
+  });
+
   app.use(
     express.json({
       limit: '6mb',

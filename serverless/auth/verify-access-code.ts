@@ -1,32 +1,33 @@
-import crypto from 'node:crypto';
 import {
   applyApiSecurityHeaders,
-  isSameOriginMutation,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
 import {
   extractBearerToken,
-  extractRequestIp,
   hashClientIp,
 } from '../../server/lib/adminAuth.ts';
-import { checkRateLimit } from '../../server/lib/rateLimit.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import { hashClientAccessCode } from './send-access-code.ts';
+import { enforceOriginAndCsrf } from '../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+  resetPersistentRateLimit,
+} from '../../api/_utils/rateLimit.ts';
 
 type ClientAccessPurpose = 'first_login' | 'password_reset';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CODE_PATTERN = /^\d{6}$/;
 
-function timingSafeHexEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'hex');
-  const bufB = Buffer.from(b, 'hex');
-  if (bufA.length === 0 || bufA.length !== bufB.length) {
-    return false;
-  }
-  return crypto.timingSafeEqual(bufA, bufB);
+interface AtomicClientOtpResult {
+  ok?: boolean;
+  reason?: 'not_found' | 'expired' | 'locked' | 'invalid_code' | string;
+  verification_id?: string;
+  attempts?: number;
+  remaining_attempts?: number;
 }
 
 export default async function verifyClientAccessCodeHandler(
@@ -41,22 +42,22 @@ export default async function verifyClientAccessCodeHandler(
     return;
   }
 
-  if (!isSameOriginMutation(req)) {
-    res.status(403).json({ ok: false, error: 'Origem não autorizada.' });
+  if (!enforceOriginAndCsrf(req, res)) {
     return;
   }
 
-  const clientIp = extractRequestIp(req.headers ?? {});
-  const ipLimit = checkRateLimit({
-    key: `client-verify-code-ip:${clientIp}`,
-    maxRequests: 25,
-    windowMs: 10 * 60 * 1000,
-  });
-  if (!ipLimit.allowed) {
-    res.status(429).json({
-      ok: false,
-      error: `Muitas tentativas de verificação. Aguarde ${ipLimit.retryAfterSeconds}s.`,
-    });
+  const clientIp = extractIpFromRequest(req);
+  const ipAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_otp_verify_ip',
+      identifier: clientIp,
+      maxHits: 15,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!ipAllowed) {
     return;
   }
 
@@ -84,11 +85,11 @@ export default async function verifyClientAccessCodeHandler(
   if (
     purpose === 'password_reset' &&
     newPassword.trim().length > 0 &&
-    newPassword.length < 6
+    newPassword.length < 8
   ) {
     res.status(400).json({
       ok: false,
-      error: 'A nova senha deve ter no mínimo 6 caracteres.',
+      error: 'A nova senha deve ter no mínimo 8 caracteres.',
     });
     return;
   }
@@ -103,7 +104,7 @@ export default async function verifyClientAccessCodeHandler(
   }
 
   try {
-    // 1. Resolve identidade via Bearer Token ou via e-mail informado
+    // 1. No 1º login exige estritamente Bearer Token autenticado (sem fallback por e-mail)
     const authHeader = req.headers?.authorization;
     const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
     const bearer = extractBearerToken(rawHeader);
@@ -122,8 +123,31 @@ export default async function verifyClientAccessCodeHandler(
       }
     }
 
-    if (!authUserId && !EMAIL_PATTERN.test(normalizedEmail)) {
+    if (purpose === 'first_login' && !authUserId) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sessão inválida ou ausente. Faça login novamente.',
+      });
+      return;
+    }
+
+    if (purpose === 'password_reset' && !authUserId && !EMAIL_PATTERN.test(normalizedEmail)) {
       res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
+      return;
+    }
+
+    const rateKey = authUserId ?? normalizedEmail;
+    const accountAllowed = await enforcePersistentRateLimits(res, [
+      {
+        actionName: 'client_otp_verify_acct',
+        identifier: `${rateKey}:${purpose}`,
+        maxHits: 6,
+        windowSeconds: 900,
+        lockSeconds: 900,
+        progressive: true,
+      },
+    ]);
+    if (!accountAllowed) {
       return;
     }
 
@@ -153,60 +177,64 @@ export default async function verifyClientAccessCodeHandler(
       return;
     }
 
-    const { data: codeRow, error: codeError } = await supabaseAdmin
-      .from('client_access_codes')
-      .select('id, code_hash, attempts, max_attempts, expires_at, verified_at')
-      .eq('user_id', profile.id)
-      .eq('purpose', purpose)
-      .is('verified_at', null)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (codeError || !codeRow) {
-      res.status(400).json({
-        ok: false,
-        error:
-          'Nenhum código ativo encontrado. Solicite um novo código ou tente entrar novamente com seu login e senha.',
-      });
-      return;
-    }
-
-    const nowMs = Date.now();
-    const expiresMs = new Date(codeRow.expires_at).getTime();
-    if (!Number.isFinite(expiresMs) || expiresMs < nowMs) {
-      res.status(400).json({
-        ok: false,
-        expired: true,
-        error:
-          'Este código expirou após 1 hora. Tente entrar novamente com seu e-mail e senha para receber um novo código.',
-      });
-      return;
-    }
-
-    const currentAttempts = Number(codeRow.attempts ?? 0);
-    const maxAttempts = Number(codeRow.max_attempts ?? 5);
-    if (currentAttempts >= maxAttempts) {
-      res.status(429).json({
-        ok: false,
-        error:
-          'Limite de tentativas excedido para este código. Solicite um novo código.',
-      });
-      return;
-    }
-
     const expectedHash = hashClientAccessCode(profile.id, purpose, normalizedCode);
-    const isMatch = timingSafeHexEqual(expectedHash, String(codeRow.code_hash ?? ''));
 
-    if (!isMatch) {
-      const nextAttempts = currentAttempts + 1;
-      await supabaseAdmin
-        .from('client_access_codes')
-        .update({ attempts: nextAttempts })
-        .eq('id', codeRow.id);
+    // 2. Validação atômica no banco (sem race condition em cliques simultâneos)
+    const { data: atomicRaw, error: atomicError } = await supabaseAdmin.rpc(
+      'verify_client_access_code_atomic',
+      {
+        p_user_id: profile.id,
+        p_purpose: purpose,
+        p_code_hash: expectedHash,
+      },
+    );
 
-      const remaining = Math.max(0, maxAttempts - nextAttempts);
-      res.status(400).json({
+    if (atomicError) {
+      console.error('[auth/verify-access-code] atomic rpc error:', atomicError);
+      res.status(500).json({
+        ok: false,
+        error: 'Erro interno ao validar código de acesso.',
+      });
+      return;
+    }
+
+    const atomic = (
+      Array.isArray(atomicRaw) ? atomicRaw[0] : atomicRaw
+    ) as AtomicClientOtpResult | null;
+
+    if (!atomic || atomic.ok !== true) {
+      const reason = atomic?.reason ?? 'invalid_code';
+      const remaining = Math.max(0, Number(atomic?.remaining_attempts ?? 0));
+
+      if (reason === 'not_found') {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Nenhum código ativo encontrado. Solicite um novo código ou tente entrar novamente com seu login e senha.',
+        });
+        return;
+      }
+
+      if (reason === 'expired') {
+        res.status(400).json({
+          ok: false,
+          expired: true,
+          error:
+            'Este código expirou após 1 hora. Tente entrar novamente com seu e-mail e senha para receber um novo código.',
+        });
+        return;
+      }
+
+      if (reason === 'locked') {
+        res.status(429).json({
+          ok: false,
+          error:
+            'Limite de tentativas excedido para este código. Solicite um novo código.',
+        });
+        return;
+      }
+
+      res.status(remaining === 0 ? 429 : 400).json({
         ok: false,
         error:
           remaining > 0
@@ -216,21 +244,7 @@ export default async function verifyClientAccessCodeHandler(
       return;
     }
 
-    const verifiedAtIso = new Date().toISOString();
-    await supabaseAdmin
-      .from('client_access_codes')
-      .update({ verified_at: verifiedAtIso })
-      .eq('id', codeRow.id);
-
     if (purpose === 'first_login') {
-      await supabaseAdmin
-        .from('profiles')
-        .update({
-          access_code_verified: true,
-          access_code_verified_at: verifiedAtIso,
-        })
-        .eq('id', profile.id);
-
       // Garante e-mail confirmado no Supabase Auth para contas antigas
       await supabaseAdmin.auth.admin
         .updateUserById(profile.id, { email_confirm: true })
@@ -238,7 +252,7 @@ export default async function verifyClientAccessCodeHandler(
     }
 
     let passwordUpdated = false;
-    if (purpose === 'password_reset' && newPassword.length >= 6) {
+    if (purpose === 'password_reset' && newPassword.length >= 8) {
       const { error: resetErr } = await supabaseAdmin.auth.admin.updateUserById(
         profile.id,
         { password: newPassword },
@@ -253,6 +267,11 @@ export default async function verifyClientAccessCodeHandler(
       }
       passwordUpdated = true;
     }
+
+    await Promise.all([
+      resetPersistentRateLimit('client_otp_verify_ip', clientIp),
+      resetPersistentRateLimit('client_otp_verify_acct', `${rateKey}:${purpose}`),
+    ]);
 
     const ipHash = hashClientIp(clientIp);
     await supabaseAdmin.from('audit_logs').insert({

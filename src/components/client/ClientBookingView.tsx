@@ -46,9 +46,9 @@ import {
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
-import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import {
   joinClientWaitlist,
+  triggerBotWorkerSilently,
   WAITLIST_PERIOD_LABELS,
 } from '../../services/studioRetentionService';
 import type {
@@ -312,27 +312,7 @@ export function ClientBookingView({
         notes: notes.trim(),
       });
 
-      void triggerGmailPushBotEvent({
-        botFlow: 'booking_confirmed',
-        targetScope: 'both',
-        targetUserId: created.clientId ?? null,
-        pushCategory: 'new_booking',
-        title: 'Agendamento confirmado · Mariane Quintiliano',
-        body: `${created.serviceName} em ${formatDateBR(created.scheduledDate)} às ${created.startTime} (${created.bookingCode ?? 'confirmado'}).`,
-        actionUrl: '/minhas-reservas',
-        templatePayload: {
-          clientName,
-          serviceName: created.serviceName,
-          scheduledDate: formatDateBR(created.scheduledDate),
-          startTime: created.startTime,
-          endTime: created.endTime,
-          periodLabel: SERVICE_PERIOD_LABELS[created.period ?? selectedSlot.period],
-          priceFormatted: formatPriceBRL(created.price),
-          bookingCode: created.bookingCode,
-          notes: created.notes,
-        },
-        relatedEntityId: created.id,
-      });
+      void triggerBotWorkerSilently();
 
       setConfirmedAppointment(created);
       setNotes('');

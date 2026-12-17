@@ -86,8 +86,9 @@ const brlFormatter = new Intl.NumberFormat('pt-BR', {
   maximumFractionDigits: 2,
 });
 
-export function formatPriceBRL(value: number): string {
-  const safe = Number.isFinite(value) && value >= 0 ? value : 0;
+export function formatPriceBRL(value: number | string | null | undefined): string {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  const safe = Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
   return brlFormatter.format(safe);
 }
 

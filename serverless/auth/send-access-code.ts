@@ -1,19 +1,16 @@
 import crypto from 'node:crypto';
 import {
   applyApiSecurityHeaders,
-  isSameOriginMutation,
   readJsonBody,
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
 import {
   extractBearerToken,
-  extractRequestIp,
   getAppBaseUrl,
   hashClientIp,
 } from '../../server/lib/adminAuth.ts';
 import { sendTransactionalEmail } from '../../server/lib/mailer.ts';
-import { checkRateLimit } from '../../server/lib/rateLimit.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import {
   buildGmailPushBotEmailHtml,
@@ -21,6 +18,14 @@ import {
   type GmailPushBotFlow,
 } from '../bot/gmailPushEmailTemplate.ts';
 import { dispatchPushInternal, isVapidConfigured } from '../push/dispatch.ts';
+import {
+  enforceOriginAndCsrf,
+  isProductionRuntime,
+} from '../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+} from '../../api/_utils/rateLimit.ts';
 
 type ClientAccessPurpose = 'first_login' | 'password_reset';
 
@@ -28,13 +33,27 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const ACCESS_CODE_TTL_MS = 60 * 60 * 1000; // Exatamente 1 hora
 export const ACCESS_CODE_TTL_SECONDS = 3600;
 
+const NEUTRAL_RESET_MESSAGE =
+  'Se os dados informados corresponderem a uma conta ativa, enviaremos as instruções em instantes.';
+
+let ephemeralAccessCodeSecret: string | null = null;
+
 function resolveAccessCodeSecret(): string {
   const secret =
-    process.env.WHATSAPP_OTP_ENCRYPTION_SECRET?.trim() ||
-    process.env.ADMIN_ACCESS_TOKEN_SECRET?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.TOKEN_ENCRYPTION_SECRET?.trim() ||
+    process.env.ADMIN_LOGIN_CODE_SECRET?.trim() ||
+    process.env.ADMIN_SESSION_SECRET?.trim() ||
     '';
-  return secret;
+  if (secret) {
+    return secret;
+  }
+  if (isProductionRuntime()) {
+    throw new Error('ACCESS_CODE_SECRET_MISSING');
+  }
+  if (!ephemeralAccessCodeSecret) {
+    ephemeralAccessCodeSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralAccessCodeSecret;
 }
 
 export function hashClientAccessCode(
@@ -61,22 +80,22 @@ export default async function sendClientAccessCodeHandler(
     return;
   }
 
-  if (!isSameOriginMutation(req)) {
-    res.status(403).json({ ok: false, error: 'Origem não autorizada.' });
+  if (!enforceOriginAndCsrf(req, res)) {
     return;
   }
 
-  const clientIp = extractRequestIp(req.headers ?? {});
-  const ipLimit = checkRateLimit({
-    key: `client-access-code-ip:${clientIp}`,
-    maxRequests: 15,
-    windowMs: 10 * 60 * 1000,
-  });
-  if (!ipLimit.allowed) {
-    res.status(429).json({
-      ok: false,
-      error: `Muitas tentativas de envio de código. Aguarde ${ipLimit.retryAfterSeconds}s.`,
-    });
+  const clientIp = extractIpFromRequest(req);
+  const ipAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_otp_send_ip',
+      identifier: clientIp,
+      maxHits: 12,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!ipAllowed) {
     return;
   }
 
@@ -108,7 +127,7 @@ export default async function sendClientAccessCodeHandler(
   }
 
   try {
-    // 1. Tenta resolver o usuário diretamente pelo Bearer Token (mais rápido e seguro no 1º login)
+    // 1. No 1º login, exige estritamente Bearer Token autenticado (sem fallback por e-mail)
     const authHeader = req.headers?.authorization;
     const rawHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
     const bearer = extractBearerToken(rawHeader);
@@ -127,7 +146,15 @@ export default async function sendClientAccessCodeHandler(
       }
     }
 
-    if (!authUserId && !EMAIL_PATTERN.test(resolvedEmail)) {
+    if (purpose === 'first_login' && !authUserId) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sessão inválida ou ausente. Faça login novamente.',
+      });
+      return;
+    }
+
+    if (purpose === 'password_reset' && !authUserId && !EMAIL_PATTERN.test(resolvedEmail)) {
       res.status(400).json({
         ok: false,
         error: 'Informe um endereço de e-mail válido.',
@@ -136,16 +163,17 @@ export default async function sendClientAccessCodeHandler(
     }
 
     const rateKey = authUserId ?? resolvedEmail;
-    const accountLimit = checkRateLimit({
-      key: `client-access-code-acct:${rateKey}:${purpose}`,
-      maxRequests: 6,
-      windowMs: 10 * 60 * 1000,
-    });
-    if (!accountLimit.allowed) {
-      res.status(429).json({
-        ok: false,
-        error: `Aguarde ${accountLimit.retryAfterSeconds}s antes de solicitar um novo código.`,
-      });
+    const accountAllowed = await enforcePersistentRateLimits(res, [
+      {
+        actionName: 'client_otp_send_acct',
+        identifier: `${rateKey}:${purpose}`,
+        maxHits: 5,
+        windowSeconds: 900,
+        lockSeconds: 900,
+        progressive: true,
+      },
+    ]);
+    if (!accountAllowed) {
       return;
     }
 
@@ -166,15 +194,35 @@ export default async function sendClientAccessCodeHandler(
     }
 
     if (!profile || !profile.is_active) {
-      res.status(404).json({
+      if (purpose === 'password_reset') {
+        res.status(200).json({
+          ok: true,
+          emailSent: true,
+          pushSent: 0,
+          expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+          message: NEUTRAL_RESET_MESSAGE,
+        });
+        return;
+      }
+      res.status(403).json({
         ok: false,
-        error: 'Não encontramos uma conta ativa com este e-mail.',
+        error: 'Conta inativa ou não autorizada.',
       });
       return;
     }
 
     const targetEmail = (profile.email ?? resolvedEmail).trim().toLowerCase();
     if (!EMAIL_PATTERN.test(targetEmail)) {
+      if (purpose === 'password_reset') {
+        res.status(200).json({
+          ok: true,
+          emailSent: true,
+          pushSent: 0,
+          expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+          message: NEUTRAL_RESET_MESSAGE,
+        });
+        return;
+      }
       res.status(400).json({
         ok: false,
         error: 'Sua conta não possui um e-mail válido cadastrado.',
@@ -406,11 +454,33 @@ export default async function sendClientAccessCodeHandler(
     });
 
     if (!mailResult.ok && pushSent === 0) {
+      if (purpose === 'password_reset') {
+        res.status(200).json({
+          ok: true,
+          emailSent: true,
+          pushSent: 0,
+          expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+          message: NEUTRAL_RESET_MESSAGE,
+        });
+        return;
+      }
       res.status(503).json({
         ok: false,
         error:
           mailResult.error ??
           'Não foi possível entregar o código de acesso via Gmail ou Push no momento.',
+      });
+      return;
+    }
+
+    if (purpose === 'password_reset') {
+      res.status(200).json({
+        ok: true,
+        emailSent: true,
+        pushSent: 0,
+        expiresInSeconds: ACCESS_CODE_TTL_SECONDS,
+        expiresAt,
+        message: NEUTRAL_RESET_MESSAGE,
       });
       return;
     }

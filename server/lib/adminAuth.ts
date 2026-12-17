@@ -34,19 +34,26 @@ const SESSION_DURATION_SECONDS = 2 * 60 * 60; // 2 horas
 
 let ephemeralFallbackSecret: string | null = null;
 
+function isProductionEnv(): boolean {
+  return (
+    process.env.VERCEL === '1' ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
 /**
- * Segredo usado para assinar sessões administrativas, hashes de código 2FA e
- * tokens de convite.
- *
- * Importante: cada instância serverless tem memória própria, então um segredo
- * aleatório gerado em tempo de execução invalidaria tokens emitidos por outra
- * instância. Use exclusivamente segredos dedicados do ambiente — nunca derive
- * a partir da SUPABASE_SERVICE_ROLE_KEY.
+ * Segredo dedicado para hashes de código 2FA administrativo.
+ * Em produção, falha fechado se ADMIN_LOGIN_CODE_SECRET estiver ausente —
+ * jamais deriva da SUPABASE_SERVICE_ROLE_KEY.
  */
 function getLoginCodeSecret(): string {
   const configured = process.env.ADMIN_LOGIN_CODE_SECRET?.trim();
   if (configured) {
     return configured;
+  }
+
+  if (isProductionEnv()) {
+    throw new Error('ADMIN_LOGIN_CODE_SECRET_MISSING');
   }
 
   if (!ephemeralFallbackSecret) {
@@ -56,16 +63,28 @@ function getLoginCodeSecret(): string {
 }
 
 /**
- * Segredo dedicado para assinar cookies/ tokens de sessão administrativa.
- * Usa ADMIN_SESSION_SECRET; mantém compatibilidade temporária apenas com
- * ADMIN_LOGIN_CODE_SECRET (nunca com a service_role).
+ * Segredo exclusivo para assinar cookies/tokens de sessão administrativa.
+ * Usa exclusivamente ADMIN_SESSION_SECRET (em produção falha fechado se ausente,
+ * sem fallback para ADMIN_LOGIN_CODE_SECRET nem SUPABASE_SERVICE_ROLE_KEY).
  */
 function getAdminSessionSecret(): string {
   const configured = process.env.ADMIN_SESSION_SECRET?.trim();
   if (configured) {
     return configured;
   }
-  return getLoginCodeSecret();
+
+  if (isProductionEnv()) {
+    throw new Error('ADMIN_SESSION_SECRET_MISSING');
+  }
+
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralFallbackSecret;
+}
+
+export function isAdminSessionSecretConfigured(): boolean {
+  return Boolean(process.env.ADMIN_SESSION_SECRET?.trim()) || !isProductionEnv();
 }
 
 function getInviteSecret(): string {
@@ -74,11 +93,28 @@ function getInviteSecret(): string {
 
 /**
  * Slug do Portal Administrativo Oculto lido estritamente no servidor.
- * Nunca exposto como variável VITE_* no bundle público.
+ * Em produção, falha fechado (retorna string vazia) se ADMIN_PORTAL_SLUG não estiver configurada.
+ * Jamais usa fallback previsível em produção.
  */
 export function getAdminPortalSlug(): string {
-  const raw = process.env.ADMIN_PORTAL_SLUG?.trim() || 'gestao-mq-privado';
-  return raw.replace(/^\/+|\/+$/g, '') || 'gestao-mq-privado';
+  const raw = process.env.ADMIN_PORTAL_SLUG?.trim();
+  if (raw) {
+    return raw.replace(/^\/+|\/+$/g, '');
+  }
+  if (isProductionEnv()) {
+    return '';
+  }
+  return 'gestao-mq-privado';
+}
+
+export function isAdminPortalSlugConfigured(): boolean {
+  return getAdminPortalSlug().length > 0;
+}
+
+function timingSafeStringMatch(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
 export function getAppBaseUrl(
@@ -124,71 +160,82 @@ export function resolveAdminPortalRoute(pathname: string): {
   readonly subroute: AdminSubroute | null;
 } {
   const slug = getAdminPortalSlug();
-  const normalized = pathname.trim().replace(/\/+$/, '') || '/';
-  const basePath = `/${slug}`;
+  if (!slug) {
+    return { isAdminPortal: false, subroute: null };
+  }
 
-  if (normalized === basePath) {
+  const normalized = pathname.trim().replace(/\/+$/, '') || '/';
+  const segments = normalized.split('/').filter(Boolean);
+  const firstSegment = segments[0] ?? '';
+
+  if (!firstSegment || !timingSafeStringMatch(firstSegment, slug)) {
+    return { isAdminPortal: false, subroute: null };
+  }
+
+  const restPath = segments.slice(1).join('/');
+
+  if (restPath === '') {
     return { isAdminPortal: true, subroute: 'login' };
   }
-  if (normalized === `${basePath}/dashboard`) {
+  if (restPath === 'dashboard') {
     return { isAdminPortal: true, subroute: 'dashboard' };
   }
-  if (normalized === `${basePath}/agenda`) {
+  if (restPath === 'agenda') {
     return { isAdminPortal: true, subroute: 'agenda' };
   }
   if (
-    normalized === `${basePath}/crm` ||
-    normalized === `${basePath}/clientes` ||
-    normalized === `${basePath}/verificacoes`
+    restPath === 'crm' ||
+    restPath === 'clientes' ||
+    restPath === 'verificacoes'
   ) {
     return { isAdminPortal: true, subroute: 'crm' };
   }
-  if (normalized === `${basePath}/caixa`) {
+  if (restPath === 'caixa') {
     return { isAdminPortal: true, subroute: 'caixa' };
   }
-  if (normalized === `${basePath}/relatorios`) {
+  if (restPath === 'relatorios') {
     return { isAdminPortal: true, subroute: 'relatorios' };
   }
-  if (normalized === `${basePath}/estoque`) {
+  if (restPath === 'estoque') {
     return { isAdminPortal: true, subroute: 'estoque' };
   }
-  if (normalized === `${basePath}/fidelizacao`) {
+  if (restPath === 'fidelizacao') {
     return { isAdminPortal: true, subroute: 'fidelizacao' };
   }
-  if (normalized === `${basePath}/avaliacoes`) {
+  if (restPath === 'avaliacoes') {
     return { isAdminPortal: true, subroute: 'avaliacoes' };
   }
-  if (normalized === `${basePath}/metas`) {
+  if (restPath === 'metas') {
     return { isAdminPortal: true, subroute: 'metas' };
   }
-  if (normalized === `${basePath}/servicos`) {
+  if (restPath === 'servicos') {
     return { isAdminPortal: true, subroute: 'servicos' };
   }
-  if (normalized === `${basePath}/horarios`) {
+  if (restPath === 'horarios') {
     return { isAdminPortal: true, subroute: 'horarios' };
   }
-  if (normalized === `${basePath}/arquivos`) {
+  if (restPath === 'arquivos') {
     return { isAdminPortal: true, subroute: 'arquivos' };
   }
   if (
-    normalized === `${basePath}/notificacoes` ||
-    normalized.startsWith(`${basePath}/notificacoes/`)
+    restPath === 'notificacoes' ||
+    restPath.startsWith('notificacoes/')
   ) {
     return { isAdminPortal: true, subroute: 'notificacoes' };
   }
   if (
-    normalized === `${basePath}/mensagens` ||
-    normalized.startsWith(`${basePath}/mensagens/`)
+    restPath === 'mensagens' ||
+    restPath.startsWith('mensagens/')
   ) {
     return { isAdminPortal: true, subroute: 'mensagens' };
   }
-  if (normalized === `${basePath}/moderacao`) {
+  if (restPath === 'moderacao') {
     return { isAdminPortal: true, subroute: 'moderacao' };
   }
-  if (normalized === `${basePath}/convites`) {
+  if (restPath === 'convites') {
     return { isAdminPortal: true, subroute: 'convites' };
   }
-  if (normalized === `${basePath}/aceitar-convite`) {
+  if (restPath === 'aceitar-convite') {
     return { isAdminPortal: true, subroute: 'aceitar-convite' };
   }
 
@@ -270,8 +317,15 @@ export function verifyAdminSession(token: string): AdminSessionPayload | null {
     return null;
   }
 
+  let sessionSecret: string;
+  try {
+    sessionSecret = getAdminSessionSecret();
+  } catch {
+    return null;
+  }
+
   const expectedSig = crypto
-    .createHmac('sha256', getAdminSessionSecret())
+    .createHmac('sha256', sessionSecret)
     .update(encodedPayload, 'utf8')
     .digest('base64url');
 

@@ -4,7 +4,13 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import { extractBearerToken } from '../../server/lib/adminAuth.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import { enforceOriginAndCsrf } from '../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+} from '../../api/_utils/rateLimit.ts';
 
 interface CheckIdentityBody {
   mode?: 'login' | 'signup';
@@ -16,9 +22,11 @@ interface CheckIdentityBody {
 /**
  * Serverless Function: POST /api/auth/check-identity
  *
- * Verifica de forma segura (via Service Role) se e-mail, CPF ou telefone
- * possui restrição de moderação (banimento por hash SHA-256, bloqueio temporário
- * ou indeterminado) ou duplicidade em cadastro.
+ * Protegida contra enumeração de contas:
+ * - Aplica rate limit persistente rígido por IP e validação Origin/CSRF.
+ * - Para chamadas não autenticadas, retorna resposta neutra sem revelar se
+ *   e-mail, CPF ou telefone já existem, nem expor sufixos de telefone ou
+ *   detalhes internos de moderação antes da autenticação.
  */
 export default async function handler(
   req: ApiRequest,
@@ -29,6 +37,25 @@ export default async function handler(
   if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  if (!enforceOriginAndCsrf(req, res)) {
+    return;
+  }
+
+  const clientIp = extractIpFromRequest(req);
+  const allowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'auth_check_identity_ip',
+      identifier: clientIp,
+      maxHits: 15,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!allowed) {
     return;
   }
 
@@ -58,6 +85,30 @@ export default async function handler(
     return;
   }
 
+  // Verifica se há sessão autenticada válida (ex.: usuária logada checando próprio status)
+  const rawAuth = req.headers?.authorization;
+  const bearer = extractBearerToken(Array.isArray(rawAuth) ? rawAuth[0] : rawAuth);
+  let isAuthenticatedCaller = false;
+  if (bearer) {
+    const { data: userData, error: userErr } =
+      await supabaseAdmin.auth.getUser(bearer);
+    if (!userErr && userData?.user?.id) {
+      isAuthenticatedCaller = true;
+    }
+  }
+
+  // Sem autenticação prévia, nunca vaza existência de conta, campos duplicados,
+  // telefone mascarado ou detalhes de moderação.
+  if (!isAuthenticatedCaller) {
+    res.status(200).json({
+      allowed: true,
+      status: 'ok',
+      message:
+        'Se os dados informados corresponderem a uma conta ativa, enviaremos as instruções em instantes.',
+    });
+    return;
+  }
+
   try {
     const { data, error } = await supabaseAdmin.rpc('check_identity_access', {
       p_mode: mode,
@@ -71,12 +122,15 @@ export default async function handler(
         '[api/auth/check-identity] Falha ao executar check_identity_access:',
         error?.message ?? 'empty',
       );
-      // Fail-open apenas quando RPC ainda não existe; nunca expõe stack interno
       res.status(200).json({ allowed: true, status: 'ok' });
       return;
     }
 
-    res.status(200).json(data);
+    const record = data as Record<string, unknown>;
+    res.status(200).json({
+      allowed: record.allowed !== false,
+      status: typeof record.status === 'string' ? record.status : 'ok',
+    });
   } catch (err) {
     console.error('[api/auth/check-identity] Erro interno:', err);
     res.status(500).json({

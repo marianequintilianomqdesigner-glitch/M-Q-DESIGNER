@@ -1,10 +1,17 @@
-import { resolveAdminPortalRoute } from '../../lib/adminAuth.ts';
+import {
+  isAdminPortalSlugConfigured,
+  resolveAdminPortalRoute,
+} from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   readQueryParam,
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+} from '../../../api/_utils/rateLimit.ts';
 
 /**
  * Serverless Function: GET /api/admin/portal-check?path=/...
@@ -20,6 +27,26 @@ export default async function handler(
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const clientIp = extractIpFromRequest(req);
+  const allowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'admin_portal_check',
+      identifier: clientIp,
+      maxHits: 15,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!allowed) {
+    return;
+  }
+
+  if (!isAdminPortalSlugConfigured()) {
+    res.status(404).json({ isAdminPortal: false, subroute: null });
     return;
   }
 

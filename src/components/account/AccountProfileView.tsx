@@ -424,8 +424,8 @@ export function AccountProfileView({
 
   const handleSavePassword = async (event: FormEvent) => {
     event.preventDefault();
-    if (newPasswordInput.length < 6) {
-      toast.error('A nova senha precisa ter pelo menos 6 caracteres.');
+    if (newPasswordInput.length < 8) {
+      toast.error('A nova senha precisa ter pelo menos 8 caracteres.');
       return;
     }
     if (newPasswordInput !== confirmPasswordInput) {
@@ -1525,7 +1525,7 @@ export function AccountProfileView({
                   htmlFor="account-new-password"
                   className="block text-[11px] font-medium text-mq-muted"
                 >
-                  Nova senha (mínimo 6 caracteres)
+                  Nova senha (mínimo 8 caracteres)
                 </label>
                 <div className="relative mt-1.5">
                   <input
@@ -1533,7 +1533,7 @@ export function AccountProfileView({
                     data-testid="change-password-new-input"
                     type={showNewPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={8}
                     autoComplete="new-password"
                     value={newPasswordInput}
                     onChange={(e) => setNewPasswordInput(e.target.value)}
@@ -1569,7 +1569,7 @@ export function AccountProfileView({
                   data-testid="change-password-confirm-input"
                   type={showNewPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
                   autoComplete="new-password"
                   value={confirmPasswordInput}
                   onChange={(e) => setConfirmPasswordInput(e.target.value)}

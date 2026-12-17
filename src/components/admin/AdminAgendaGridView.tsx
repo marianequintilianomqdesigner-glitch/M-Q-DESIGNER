@@ -25,7 +25,11 @@ import {
   formatOccupancyLabel,
   type AttendanceStatus,
 } from '../../utils/retentionAndClosing';
-import { formatDateBR, shiftIsoDateByDays } from '../../utils/scheduling';
+import {
+  formatDateBR,
+  shiftIsoDateByDays,
+  type AppointmentRecord,
+} from '../../utils/scheduling';
 
 export interface QuickBookSlotPayload {
   readonly date: string;
@@ -38,6 +42,7 @@ interface AdminAgendaGridViewProps {
   readonly todayIso: string;
   readonly isDesktop: boolean;
   readonly refreshKey: number;
+  readonly previewAppointments?: readonly AppointmentRecord[];
   readonly onChangeReferenceDate: (nextIso: string) => void;
   readonly onQuickBookSlot: (slot: QuickBookSlotPayload) => void;
   readonly onSelectAppointment: (item: AgendaGridAppointmentItem, dateIso: string) => void;
@@ -111,6 +116,7 @@ export function AdminAgendaGridView({
   todayIso,
   isDesktop,
   refreshKey,
+  previewAppointments,
   onChangeReferenceDate,
   onQuickBookSlot,
   onSelectAppointment,
@@ -135,7 +141,11 @@ export function AdminAgendaGridView({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const response = await fetchAdminAgendaGrid(startDate, endDate);
+      const response = await fetchAdminAgendaGrid(
+        startDate,
+        endDate,
+        previewAppointments,
+      );
       setGrid(response);
 
       const clientIds: string[] = [];
@@ -155,7 +165,7 @@ export function AdminAgendaGridView({
     } finally {
       setLoading(false);
     }
-  }, [startDate, endDate]);
+  }, [startDate, endDate, previewAppointments]);
 
   useEffect(() => {
     void loadGrid();

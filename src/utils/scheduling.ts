@@ -304,13 +304,16 @@ export function addMinutesToTime(startTime: string, minutesToAdd: number): strin
   return minutesToTimeHHMM(start + minutesToAdd);
 }
 
-export function formatTimeShort(value: string): string {
+export function formatTimeShort(value: string | null | undefined): string {
+  if (typeof value !== 'string' || !value.trim()) return '--:--';
   return normalizeTimeHHMM(value) ?? value.slice(0, 5);
 }
 
-export function formatDateBR(isoDate: string): string {
-  if (!DATE_PATTERN.test(isoDate)) return isoDate;
-  const [year, month, day] = isoDate.split('-');
+export function formatDateBR(isoDate: string | null | undefined): string {
+  if (typeof isoDate !== 'string' || !isoDate.trim()) return '—';
+  const normalized = isoDate.trim().slice(0, 10);
+  if (!DATE_PATTERN.test(normalized)) return isoDate;
+  const [year, month, day] = normalized.split('-');
   return `${day}/${month}/${year}`;
 }
 

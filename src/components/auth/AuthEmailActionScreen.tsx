@@ -605,7 +605,7 @@ export function AuthEmailActionScreen({
 
   const passwordStrengthChecks = useMemo(() => {
     return {
-      min4: newPassword.length >= 4 && newPassword.trim().length >= 4,
+      min4: newPassword.length >= 8 && newPassword.trim().length >= 8,
       length: newPassword.length >= 8,
       upper: /[A-Z]/.test(newPassword),
       lower: /[a-z]/.test(newPassword),
@@ -989,7 +989,7 @@ export function AuthEmailActionScreen({
               placeholder={
                 isAdminPasswordFlow
                   ? 'Mínimo 8 caracteres fortes'
-                  : 'Mínimo 4 caracteres (números ou letras)'
+                  : 'Mínimo 8 caracteres'
               }
               required
               className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pl-3 pr-10 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
@@ -1077,7 +1077,7 @@ export function AuthEmailActionScreen({
                 passwordStrengthChecks.min4 ? 'text-emerald-300' : 'text-mq-muted'
               }
             >
-              {passwordStrengthChecks.min4 ? '✓' : '•'} Mín. 4 caracteres (letras ou números)
+              {passwordStrengthChecks.min4 ? '✓' : '•'} Mín. 8 caracteres
             </span>
           </div>
         )}

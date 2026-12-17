@@ -30,12 +30,13 @@ let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 function notifyAllListeners(overview?: CashOverviewPayload | null): void {
   sharedVersion += 1;
-  if (overview) {
-    latestOverviewSnapshot = overview;
+  const safeOverview = overview ? normalizeCashOverview(overview) : null;
+  if (safeOverview) {
+    latestOverviewSnapshot = safeOverview;
   }
   for (const listener of listeners) {
     try {
-      listener(overview ?? null);
+      listener(safeOverview);
     } catch {
       // Isola falhas de assinantes individuais
     }
@@ -49,11 +50,14 @@ function notifyAllListeners(overview?: CashOverviewPayload | null): void {
 export function triggerFinancialRefresh(
   updatedOverview?: CashOverviewPayload | null,
 ): void {
-  if (updatedOverview) {
-    latestOverviewSnapshot = updatedOverview;
+  const safeOverview = updatedOverview
+    ? normalizeCashOverview(updatedOverview)
+    : null;
+  if (safeOverview) {
+    latestOverviewSnapshot = safeOverview;
   }
   invalidateFinanceCaches();
-  notifyAllListeners(updatedOverview ?? null);
+  notifyAllListeners(safeOverview);
 }
 
 export function subscribeFinancialRefresh(
@@ -66,7 +70,9 @@ export function subscribeFinancialRefresh(
 }
 
 export function peekLatestCashOverview(): CashOverviewPayload | null {
-  return latestOverviewSnapshot;
+  return latestOverviewSnapshot
+    ? normalizeCashOverview(latestOverviewSnapshot)
+    : null;
 }
 
 function scheduleRealtimeRefresh(): void {
@@ -100,6 +106,13 @@ function acquireFinancialRealtimeChannel(): () => void {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'cash_transactions' },
+          () => {
+            scheduleRealtimeRefresh();
+          },
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'appointments' },
           () => {
             scheduleRealtimeRefresh();
           },
@@ -152,13 +165,16 @@ export async function fetchCashOverviewRpc(options?: {
 
   if (isFinancePreviewMode(options?.sessionToken)) {
     const snap = getPreviewFinanceSnapshot();
-    const overview = buildCashOverviewFromRecords({
-      payments: snap.payments,
-      transactions: snap.transactions,
-      todayIso: getLocalIsoDate(new Date()),
-      startDate,
-      endDate,
-    });
+    const overview = normalizeCashOverview(
+      buildCashOverviewFromRecords({
+        payments: snap.payments,
+        transactions: snap.transactions,
+        appointments: snap.appointments,
+        todayIso: getLocalIsoDate(new Date()),
+        startDate,
+        endDate,
+      }),
+    );
     latestOverviewSnapshot = overview;
     return overview;
   }
@@ -214,13 +230,16 @@ export async function deleteFinancialEntryRpc(input: {
       input.entryId,
     );
     const snap = getPreviewFinanceSnapshot();
-    const updatedOverview = buildCashOverviewFromRecords({
-      payments: snap.payments,
-      transactions: snap.transactions,
-      todayIso: getLocalIsoDate(new Date()),
-      startDate: null,
-      endDate: null,
-    });
+    const updatedOverview = normalizeCashOverview(
+      buildCashOverviewFromRecords({
+        payments: snap.payments,
+        transactions: snap.transactions,
+        appointments: snap.appointments,
+        todayIso: getLocalIsoDate(new Date()),
+        startDate: null,
+        endDate: null,
+      }),
+    );
     const result: DeleteFinancialEntrySuccess = {
       deleted: true,
       entry_type: input.entryType,

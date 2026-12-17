@@ -59,10 +59,29 @@ function parseInitialYearMonth(iso?: string): { year: number; month: number } {
 function buildMonthlyClosingPdfSpec(
   report: MonthlyClosingReport,
 ): StudioPdfDocumentSpec {
+  const safeTotals = report.totals ?? {
+    total_services_income: 0,
+    total_manual_income: 0,
+    total_income: 0,
+    total_expenses: 0,
+    net_profit: 0,
+    total_pending: 0,
+    appointments_completed_count: 0,
+  };
+  const safePaymentMethods = Array.isArray(report.by_payment_method)
+    ? report.by_payment_method
+    : [];
+  const safeExpenseCategories = Array.isArray(report.expenses_by_category)
+    ? report.expenses_by_category
+    : [];
+  const safeLedgerRows = Array.isArray(report.ledger_rows)
+    ? report.ledger_rows
+    : [];
+
   const monthLabel =
     MONTH_OPTIONS.find((m) => m.value === report.month)?.label ??
-    String(report.month).padStart(2, '0');
-  const mm = String(report.month).padStart(2, '0');
+    String(report.month ?? 1).padStart(2, '0');
+  const mm = String(report.month ?? 1).padStart(2, '0');
   const filename = `Fechamento_Mariane_Quintiliano_${report.year}_${mm}.pdf`;
 
   return {
@@ -76,25 +95,25 @@ function buildMonthlyClosingPdfSpec(
     kpis: [
       {
         label: 'Total de Entradas',
-        value: formatPriceBRL(report.totals.total_income),
-        helper: `Serviços: ${formatPriceBRL(report.totals.total_services_income)} · Avulsas: ${formatPriceBRL(report.totals.total_manual_income)}`,
+        value: formatPriceBRL(safeTotals.total_income),
+        helper: `Serviços: ${formatPriceBRL(safeTotals.total_services_income)} · Avulsas: ${formatPriceBRL(safeTotals.total_manual_income)}`,
         tone: 'emerald',
       },
       {
         label: 'Total de Saídas',
-        value: formatPriceBRL(report.totals.total_expenses),
-        helper: `${report.expenses_by_category.length} categoria(s) de despesa`,
+        value: formatPriceBRL(safeTotals.total_expenses),
+        helper: `${safeExpenseCategories.length} categoria(s) de despesa`,
         tone: 'red',
       },
       {
         label: 'Lucro Líquido Estimado',
-        value: formatPriceBRL(report.totals.net_profit),
-        helper: `${report.totals.appointments_completed_count} atendimento(s) concluído(s)`,
+        value: formatPriceBRL(safeTotals.net_profit),
+        helper: `${safeTotals.appointments_completed_count} atendimento(s) concluído(s)`,
         tone: 'gold',
       },
       {
         label: 'Total Pendente',
-        value: formatPriceBRL(report.totals.total_pending),
+        value: formatPriceBRL(safeTotals.total_pending),
         helper: 'Valores em aberto no período',
         tone: 'amber',
       },
@@ -105,9 +124,9 @@ function buildMonthlyClosingPdfSpec(
         title: 'Resumo por Forma de Pagamento',
         subtitle: 'Recebimentos conciliados no período selecionado',
         columns: ['Forma de Pagamento', 'Quantidade', 'Total Recebido'],
-        rows: report.by_payment_method.map((item) => [
-          item.label,
-          String(item.count),
+        rows: safePaymentMethods.map((item) => [
+          item.label || 'Não informado',
+          String(item.count ?? 0),
           formatPriceBRL(item.total),
         ]),
         rightAlignedColumns: [1, 2],
@@ -118,9 +137,9 @@ function buildMonthlyClosingPdfSpec(
         title: 'Despesas por Categoria',
         subtitle: 'Saídas operacionais e insumos lançados no livro caixa',
         columns: ['Categoria', 'Quantidade', 'Total de Saídas'],
-        rows: report.expenses_by_category.map((item) => [
-          item.category,
-          String(item.count),
+        rows: safeExpenseCategories.map((item) => [
+          item.category || 'Outros',
+          String(item.count ?? 0),
           formatPriceBRL(item.total),
         ]),
         rightAlignedColumns: [1, 2],
@@ -129,14 +148,14 @@ function buildMonthlyClosingPdfSpec(
       {
         kind: 'table',
         title: 'Lançamentos Detalhados do Mês',
-        subtitle: `${report.ledger_rows.length} registro(s) contábeis no período`,
+        subtitle: `${safeLedgerRows.length} registro(s) contábeis no período`,
         columns: ['Data', 'Fluxo', 'Descrição', 'Cliente', 'Forma', 'Valor'],
-        rows: report.ledger_rows.map((row) => [
+        rows: safeLedgerRows.map((row) => [
           formatDateBR(row.date),
           row.flow === 'expense' ? 'Saída' : 'Entrada',
-          row.description,
+          row.description || 'Lançamento',
           row.client_name ?? '—',
-          row.method,
+          row.method || '—',
           `${row.flow === 'expense' ? '- ' : '+ '}${formatPriceBRL(row.amount)}`,
         ]),
         rightAlignedColumns: [5],
@@ -193,6 +212,25 @@ export function AdminMonthlyClosingPanel({
   const selectedMonthLabel =
     MONTH_OPTIONS.find((item) => item.value === month)?.label ??
     String(month).padStart(2, '0');
+
+  const safeTotals = report?.totals ?? {
+    total_services_income: 0,
+    total_manual_income: 0,
+    total_income: 0,
+    total_expenses: 0,
+    net_profit: 0,
+    total_pending: 0,
+    appointments_completed_count: 0,
+  };
+  const safePaymentMethods = Array.isArray(report?.by_payment_method)
+    ? report.by_payment_method
+    : [];
+  const safeExpenseCategories = Array.isArray(report?.expenses_by_category)
+    ? report.expenses_by_category
+    : [];
+  const safeLedgerRows = Array.isArray(report?.ledger_rows)
+    ? report.ledger_rows
+    : [];
 
   const handleExportCsv = () => {
     if (!report || exportingCsv) return;
@@ -391,11 +429,11 @@ export function AdminMonthlyClosingPanel({
                 data-testid="closing-total-income"
                 className="mt-1 font-mono text-base font-bold text-emerald-400 tabular-nums lg:text-lg"
               >
-                {formatPriceBRL(report.totals.total_income)}
+                {formatPriceBRL(safeTotals.total_income)}
               </p>
               <p className="mt-0.5 font-mono text-[10px] text-mq-muted tabular-nums">
-                Serv.: {formatPriceBRL(report.totals.total_services_income)} · Man.:{' '}
-                {formatPriceBRL(report.totals.total_manual_income)}
+                Serv.: {formatPriceBRL(safeTotals.total_services_income)} · Man.:{' '}
+                {formatPriceBRL(safeTotals.total_manual_income)}
               </p>
             </article>
 
@@ -408,10 +446,10 @@ export function AdminMonthlyClosingPanel({
                 data-testid="closing-total-expenses"
                 className="mt-1 font-mono text-base font-bold text-red-300 tabular-nums lg:text-lg"
               >
-                {formatPriceBRL(report.totals.total_expenses)}
+                {formatPriceBRL(safeTotals.total_expenses)}
               </p>
               <p className="mt-0.5 text-[10px] text-mq-muted">
-                {report.expenses_by_category.length} categoria(s) de despesa
+                {safeExpenseCategories.length} categoria(s) de despesa
               </p>
             </article>
 
@@ -424,10 +462,10 @@ export function AdminMonthlyClosingPanel({
                 data-testid="closing-net-profit"
                 className="mt-1 font-mono text-base font-bold text-mq-gold tabular-nums lg:text-lg"
               >
-                {formatPriceBRL(report.totals.net_profit)}
+                {formatPriceBRL(safeTotals.net_profit)}
               </p>
               <p className="mt-0.5 font-mono text-[10px] text-mq-muted tabular-nums">
-                {report.totals.appointments_completed_count} atendimento(s) concluído(s)
+                {safeTotals.appointments_completed_count} atendimento(s) concluído(s)
               </p>
             </article>
 
@@ -440,10 +478,10 @@ export function AdminMonthlyClosingPanel({
                 data-testid="closing-total-pending"
                 className="mt-1 font-mono text-base font-bold text-amber-300 tabular-nums lg:text-lg"
               >
-                {formatPriceBRL(report.totals.total_pending)}
+                {formatPriceBRL(safeTotals.total_pending)}
               </p>
               <p className="mt-0.5 text-[10px] text-mq-muted">
-                Período {report.period_label}
+                Período {report.period_label || `${selectedMonthLabel}/${year}`}
               </p>
             </article>
           </section>
@@ -458,13 +496,13 @@ export function AdminMonthlyClosingPanel({
                 <Landmark size={13} aria-hidden="true" />
                 <span>Resumo por Forma de Pagamento</span>
               </h3>
-              {report.by_payment_method.length === 0 ? (
+              {safePaymentMethods.length === 0 ? (
                 <p className="mt-2.5 text-xs text-mq-muted">
                   Nenhum recebimento conciliado neste período.
                 </p>
               ) : (
                 <div className="mt-2.5 divide-y divide-mq-border/60 text-xs">
-                  {report.by_payment_method.map((item) => (
+                  {safePaymentMethods.map((item) => (
                     <div
                       key={item.method}
                       className="flex items-center justify-between gap-2 py-2"
@@ -494,13 +532,13 @@ export function AdminMonthlyClosingPanel({
                 <FileText size={13} aria-hidden="true" />
                 <span>Despesas por Categoria</span>
               </h3>
-              {report.expenses_by_category.length === 0 ? (
+              {safeExpenseCategories.length === 0 ? (
                 <p className="mt-2.5 text-xs text-mq-muted">
                   Nenhuma despesa registrada neste mês.
                 </p>
               ) : (
                 <div className="mt-2.5 divide-y divide-mq-border/60 text-xs">
-                  {report.expenses_by_category.map((item) => (
+                  {safeExpenseCategories.map((item) => (
                     <div
                       key={item.category}
                       className="flex items-center justify-between gap-2 py-2"
@@ -530,14 +568,14 @@ export function AdminMonthlyClosingPanel({
           >
             <header className="flex items-center justify-between gap-2 border-b border-mq-border px-3.5 py-2.5">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-mq-gold">
-                Lançamentos Detalhados do Mês ({report.ledger_rows.length})
+                Lançamentos Detalhados do Mês ({safeLedgerRows.length})
               </h3>
               <span className="font-mono text-[10px] text-mq-muted tabular-nums">
                 {formatDateBR(report.period_start)} – {formatDateBR(report.period_end)}
               </span>
             </header>
 
-            {report.ledger_rows.length === 0 ? (
+            {safeLedgerRows.length === 0 ? (
               <p className="p-4 text-center text-xs text-mq-muted">
                 Nenhum lançamento financeiro encontrado em {selectedMonthLabel}/{report.year}.
               </p>
@@ -555,7 +593,7 @@ export function AdminMonthlyClosingPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-mq-border/60">
-                    {report.ledger_rows.map((row) => {
+                    {safeLedgerRows.map((row) => {
                       const isExpense = row.flow === 'expense';
                       return (
                         <tr
@@ -594,7 +632,7 @@ export function AdminMonthlyClosingPanel({
               </div>
             ) : (
               <div className="divide-y divide-mq-border/60">
-                {report.ledger_rows.map((row) => {
+                {safeLedgerRows.map((row) => {
                   const isExpense = row.flow === 'expense';
                   return (
                     <div

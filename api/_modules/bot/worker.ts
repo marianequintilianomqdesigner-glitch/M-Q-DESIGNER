@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import {
-  isSameOriginMutation,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
   type ApiResponse,
 } from '../../../server/lib/http.ts';
+import { enforceOriginAndCsrf } from '../../_utils/originGuard.ts';
+import { enforcePersistentRateLimits } from '../../_utils/rateLimit.ts';
 import {
   isMailerConfigured,
   sendTransactionalEmail,
@@ -376,6 +377,24 @@ export async function processGmailPushBotBatch(
   };
 }
 
+function hasValidBotWorkerSecret(req: ApiRequest): boolean {
+  const workerSecret = process.env.BOT_WORKER_SECRET?.trim();
+  const headerSecret = req.headers?.['x-bot-worker-secret'];
+  const providedSecret = Array.isArray(headerSecret)
+    ? headerSecret[0]
+    : headerSecret;
+
+  if (!workerSecret || typeof providedSecret !== 'string') {
+    return false;
+  }
+  const a = crypto.createHash('sha256').update(workerSecret, 'utf8').digest();
+  const b = crypto
+    .createHash('sha256')
+    .update(providedSecret.trim(), 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function handleBotEnqueue(
   req: ApiRequest,
   res: ApiResponse,
@@ -386,10 +405,8 @@ export async function handleBotEnqueue(
     return;
   }
 
-  if (!isSameOriginMutation(req)) {
-    res
-      .status(403)
-      .json({ ok: false, error: 'Origem da requisição não autorizada.' });
+  const hasValidSecret = hasValidBotWorkerSecret(req);
+  if (!enforceOriginAndCsrf(req, res, { hasValidServerSecret: hasValidSecret })) {
     return;
   }
 
@@ -399,10 +416,22 @@ export async function handleBotEnqueue(
     return;
   }
 
-  const caller = await verifyPushCaller(req, supabaseAdmin);
-  if (!caller) {
-    res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
-    return;
+  // RBAC estrito: somente owner/admin autenticada ou segredo interno do servidor
+  // pode enfileirar disparos arbitrários (nunca aceitar chamadas diretas de contas client).
+  if (!hasValidSecret) {
+    const caller = await verifyPushCaller(req, supabaseAdmin);
+    if (!caller) {
+      res.status(401).json({ ok: false, error: 'Autenticação obrigatória.' });
+      return;
+    }
+    if (!caller.isStaff) {
+      res.status(403).json({
+        ok: false,
+        error:
+          'Acesso restrito. Clientes não podem enfileirar disparos diretos no robô.',
+      });
+      return;
+    }
   }
 
   const body = readJsonBody<EnqueueBotBody>(req);
@@ -430,23 +459,7 @@ export async function handleBotEnqueue(
       ? body.recipient_user_id.trim()
       : null;
 
-  if (
-    !caller.isStaff &&
-    (scope === 'client_user' || scope === 'both') &&
-    rawUserId !== null &&
-    rawUserId !== caller.userId
-  ) {
-    res.status(403).json({
-      ok: false,
-      error: 'Sem permissão para disparar comunicação para outro cliente.',
-    });
-    return;
-  }
-
-  const effectiveUserId =
-    scope === 'admin_only'
-      ? null
-      : rawUserId ?? (caller.isStaff ? null : caller.userId);
+  const effectiveUserId = scope === 'admin_only' ? null : rawUserId;
 
   const { data: enqueueResult, error: enqueueError } = await supabaseAdmin.rpc(
     'enqueue_gmail_push_bot_event',
@@ -454,7 +467,7 @@ export async function handleBotEnqueue(
       p_bot_flow: flow,
       p_target_scope: scope,
       p_recipient_user_id: effectiveUserId,
-      p_recipient_email: caller.isStaff ? body.recipient_email ?? null : null,
+      p_recipient_email: body.recipient_email ?? null,
       p_recipient_name: body.recipient_name ?? null,
       p_subject: body.subject ?? 'Mariane Quintiliano — Nail Designer',
       p_email_body_text:
@@ -511,27 +524,18 @@ export async function handleBotWorker(
     return;
   }
 
-  const workerSecret = process.env.BOT_WORKER_SECRET?.trim();
-  const headerSecret = req.headers?.['x-bot-worker-secret'];
-  const providedSecret = Array.isArray(headerSecret)
-    ? headerSecret[0]
-    : headerSecret;
-
-  const hasValidSecret =
-    Boolean(workerSecret) &&
-    typeof providedSecret === 'string' &&
-    providedSecret.trim() === workerSecret;
-
+  const hasValidSecret = hasValidBotWorkerSecret(req);
   let isStaffOrSecret = hasValidSecret;
+  let rateLimitUserId: string | null = null;
 
   if (!hasValidSecret) {
-    if (!isSameOriginMutation(req)) {
-      res.status(403).json({ ok: false, error: 'Origem não autorizada.' });
+    if (!enforceOriginAndCsrf(req, res)) {
       return;
     }
     const adminCheck = await requireAdminRole(req, ['owner', 'admin']);
     if (adminCheck.ok) {
       isStaffOrSecret = true;
+      rateLimitUserId = adminCheck.context.profile.id;
     } else {
       const caller = await verifyPushCaller(req, supabaseAdmin);
       if (!caller) {
@@ -542,6 +546,23 @@ export async function handleBotWorker(
         return;
       }
       isStaffOrSecret = caller.isStaff;
+      rateLimitUserId = caller.userId;
+    }
+
+    if (rateLimitUserId) {
+      const allowed = await enforcePersistentRateLimits(res, [
+        {
+          actionName: 'bot_worker_trigger',
+          identifier: rateLimitUserId,
+          maxHits: isStaffOrSecret ? 40 : 15,
+          windowSeconds: 60,
+          lockSeconds: 60,
+          progressive: false,
+        },
+      ]);
+      if (!allowed) {
+        return;
+      }
     }
   }
 

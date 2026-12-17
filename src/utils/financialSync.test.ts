@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { formatPriceBRL } from './catalog.ts';
 import type { CashTransactionRecord, PaymentRecord } from './crmFinance.ts';
 import {
   buildCashOverviewFromRecords,
@@ -8,6 +9,11 @@ import {
   normalizeCashOverview,
   normalizeDeleteFinancialEntryResult,
 } from './financialSync.ts';
+import {
+  formatDateBR,
+  formatTimeShort,
+  type AppointmentRecord,
+} from './scheduling.ts';
 
 test('buildCashOverviewFromRecords deduplicates mirrored payment cash_transactions and computes accurate summary', () => {
   const payments: PaymentRecord[] = [
@@ -162,4 +168,111 @@ test('normalizeDeleteFinancialEntryResult parses RPC payload and updated_overvie
   // Invalid / error response returns null
   assert.equal(normalizeDeleteFinancialEntryResult({ deleted: false }), null);
   assert.equal(normalizeCashOverview(null).summary.net_balance, 0);
+});
+
+test('normalizeCashOverview never throws on null, empty, or malformed RPC shapes', () => {
+  const fromUndefined = normalizeCashOverview(undefined);
+  assert.equal(fromUndefined.summary.net_balance, 0);
+  assert.equal(fromUndefined.summary.forecast_appointments_total, 0);
+  assert.deepEqual(fromUndefined.entries, []);
+  assert.deepEqual(fromUndefined.forecast_appointments, []);
+
+  const fromMalformed = normalizeCashOverview({
+    summary: {
+      net_balance: 'NaN',
+      total_income: '150.5',
+      forecast_appointments_total: '290.00',
+    },
+    entries: null,
+    received_entries: [null, { entry_id: '', amount: 'abc' }, { entry_id: 'p1', amount: '90', date: null }],
+    forecast_appointments: [
+      null,
+      { id: 'apt-ok', scheduled_date: '2026-12-20', start_time: '10:00:00', status: 'confirmed', price: '180' },
+      { id: 'apt-cancelled', scheduled_date: '2026-12-20', start_time: '11:00:00', status: 'cancelled', price: '150' },
+    ],
+  });
+
+  assert.equal(fromMalformed.summary.net_balance, 0);
+  assert.equal(fromMalformed.summary.total_income, 150.5);
+  assert.equal(fromMalformed.summary.forecast_appointments_total, 290);
+  assert.equal(fromMalformed.entries.length, 1);
+  assert.equal(fromMalformed.entries[0]?.entry_id, 'p1');
+  assert.equal(fromMalformed.forecast_appointments.length, 1);
+  assert.equal(fromMalformed.forecast_appointments[0]?.id, 'apt-ok');
+});
+
+test('buildCashOverviewFromRecords counts only confirmed unpaid appointments in forecast', () => {
+  const appointments: AppointmentRecord[] = [
+    {
+      id: 'apt-confirmed',
+      clientId: 'cli-1',
+      clientName: 'Ana',
+      clientPhone: '',
+      serviceId: 'svc-1',
+      serviceName: 'Gel Moldado',
+      scheduledDate: '2026-12-20',
+      startTime: '09:00',
+      endTime: '11:00',
+      status: 'confirmed',
+      price: 180,
+      notes: '',
+      paymentStatus: 'unpaid',
+      createdAt: '2026-12-17T00:00:00Z',
+    },
+    {
+      id: 'apt-paid',
+      clientId: 'cli-2',
+      clientName: 'Bia',
+      clientPhone: '',
+      serviceId: 'svc-2',
+      serviceName: 'Blindagem',
+      scheduledDate: '2026-12-20',
+      startTime: '11:00',
+      endTime: '12:00',
+      status: 'confirmed',
+      price: 110,
+      notes: '',
+      paymentStatus: 'paid',
+      createdAt: '2026-12-17T00:00:00Z',
+    },
+    {
+      id: 'apt-cancelled',
+      clientId: 'cli-3',
+      clientName: 'Carla',
+      clientPhone: '',
+      serviceId: 'svc-3',
+      serviceName: 'Spa',
+      scheduledDate: '2026-12-20',
+      startTime: '14:00',
+      endTime: '15:00',
+      status: 'cancelled_by_admin',
+      price: 95,
+      notes: '',
+      paymentStatus: 'unpaid',
+      createdAt: '2026-12-17T00:00:00Z',
+    },
+  ];
+
+  const overview = buildCashOverviewFromRecords({
+    payments: [],
+    transactions: [],
+    appointments,
+    todayIso: '2026-12-17',
+  });
+
+  assert.equal(overview.summary.forecast_appointments_total, 180);
+  assert.equal(overview.summary.forecast_appointments_count, 1);
+  assert.equal(overview.forecast_appointments.length, 1);
+  assert.equal(overview.forecast_appointments[0]?.id, 'apt-confirmed');
+});
+
+test('formatters tolerate null, undefined, and NaN without throwing', () => {
+  assert.equal(formatDateBR(null), '—');
+  assert.equal(formatDateBR(undefined), '—');
+  assert.equal(formatDateBR('2026-12-17'), '17/12/2026');
+  assert.equal(formatTimeShort(null), '--:--');
+  assert.equal(formatTimeShort('09:30:00'), '09:30');
+  assert.match(formatPriceBRL(null), /0,00/);
+  assert.match(formatPriceBRL(Number.NaN), /0,00/);
+  assert.match(formatPriceBRL('180.50'), /180,50/);
 });

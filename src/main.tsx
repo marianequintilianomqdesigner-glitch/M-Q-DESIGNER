@@ -4,7 +4,11 @@ import App from './App.tsx';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary.tsx';
 import { ToastProvider } from './components/ui/ToastProvider.tsx';
 import { initGlobalPwaListeners } from './utils/pwaRuntime.ts';
+import { installGlobalApiCsrfInterceptor } from './lib/apiFetch.ts';
 import './index.css';
+
+// Garante cabeçalho anti-CSRF X-Requested-With: MQ-App em todas as chamadas /api/*
+installGlobalApiCsrfInterceptor();
 
 // Captura `beforeinstallprompt` e `appinstalled` antes da tela de abertura (Splash)
 initGlobalPwaListeners();

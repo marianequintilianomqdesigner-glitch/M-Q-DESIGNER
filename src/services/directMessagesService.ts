@@ -4,6 +4,7 @@ import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { validateDirectMessageContent } from '../utils/messaging';
 import { triggerGmailPushBotEvent } from './gmailPushBotService';
+import { triggerBotWorkerSilently } from './studioRetentionService';
 
 export interface SelectableClientItem {
   readonly id: string;
@@ -851,11 +852,13 @@ export async function sendDirectMessage(
           ? payload.recipient_user_id
           : null;
 
-    if (recipientUserId) {
+    if (recipientRole === 'admin') {
+      void triggerBotWorkerSilently();
+    } else if (recipientUserId) {
       void triggerGmailPushBotEvent({
         botFlow: 'direct_message',
-        targetScope: recipientRole === 'admin' ? 'admin_only' : 'client_user',
-        targetUserId: recipientRole === 'admin' ? null : recipientUserId,
+        targetScope: 'client_user',
+        targetUserId: recipientUserId,
         pushCategory: 'messages',
         title: String(pushPayload.title ?? 'Nova mensagem no portal'),
         body: String(pushPayload.body ?? check.normalized.slice(0, 140)),
@@ -864,7 +867,7 @@ export async function sendDirectMessage(
             `/mensagens?conversa=${String(payload.conversation_id ?? '')}`,
         ),
         templatePayload: {
-          senderName: recipientRole === 'admin' ? 'Cliente do estúdio' : 'Estúdio Mariane Quintiliano',
+          senderName: 'Estúdio Mariane Quintiliano',
           preview: check.normalized.slice(0, 240),
         },
         relatedEntityId: String(payload.message_id ?? payload.conversation_id ?? ''),

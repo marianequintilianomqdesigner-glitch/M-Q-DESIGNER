@@ -14,6 +14,7 @@ import type {
 import {
   getLocalIsoDate,
   shiftIsoDateByDays,
+  type AppointmentRecord,
 } from '../utils/scheduling';
 import type { Json } from '../types/database';
 
@@ -606,9 +607,19 @@ export async function fetchClientAllergyMap(
   return result;
 }
 
+const INACTIVE_AGENDA_GRID_STATUSES = new Set([
+  'cancelled',
+  'cancelled_in_time',
+  'cancelled_by_admin',
+  'missed_deadline',
+  'cancelled_after_suspension',
+  'no_show',
+]);
+
 function buildPreviewAgendaGrid(
   startDate: string,
   endDate: string,
+  livePreviewAppointments?: readonly AppointmentRecord[],
 ): AgendaGridResponse {
   const days: AgendaGridDay[] = [];
   const today = getLocalIsoDate();
@@ -630,68 +641,102 @@ function buildPreviewAgendaGrid(
             { period_name: 'night', start_time: '19:00', end_time: '21:00' },
           ];
 
-    const appointments: AgendaGridAppointmentItem[] = isToday
-      ? [
-          {
-            id: 'grid-apt-1',
-            client_id: 'preview-client-1',
-            pre_registered_client_id: null,
-            client_name: 'Camila Ferreira',
-            service_id: 'svc-alongamento-gel',
-            service_name: 'Alongamento em Gel Moldado',
-            start_time: '09:00',
-            end_time: '11:00',
-            duration_minutes: 120,
-            price: 180,
-            status: 'confirmed',
-            attendance_status: 'confirmed_by_client',
-            attendance_confirmed_at: new Date().toISOString(),
-            booking_code: 'MQ-2041',
-            notes: 'Formato amendoado com folha de ouro.',
-            rescheduled_from_id: 'grid-apt-prev-1',
-            previous_appointment_date: shiftIsoDateByDays(today, -1),
-            previous_start_time: '14:00',
-            rescheduled_by_role: 'client',
-          },
-          {
-            id: 'grid-apt-2',
-            client_id: 'preview-client-001',
-            pre_registered_client_id: null,
-            client_name: 'Beatriz Almeida',
-            service_id: 'svc-blindagem-nailart',
-            service_name: 'Blindagem com Francesinha Dourada',
-            start_time: '14:00',
-            end_time: '15:15',
-            duration_minutes: 75,
-            price: 110,
-            status: 'confirmed',
-            attendance_status: 'pending',
-            attendance_confirmed_at: null,
-            booking_code: 'MQ-2042',
-            notes: null,
-          },
-        ]
-      : isTomorrow
+    let appointments: AgendaGridAppointmentItem[];
+    if (Array.isArray(livePreviewAppointments)) {
+      appointments = livePreviewAppointments
+        .filter((apt) => {
+          const st = String(apt.status ?? '').toLowerCase();
+          return (
+            apt.scheduledDate === cursor &&
+            !INACTIVE_AGENDA_GRID_STATUSES.has(st)
+          );
+        })
+        .map((apt) => ({
+          id: apt.id,
+          client_id: apt.clientId ?? null,
+          pre_registered_client_id: apt.preRegisteredClientId ?? null,
+          client_name: apt.clientName?.trim() || 'Cliente',
+          service_id: apt.serviceId ?? null,
+          service_name: apt.serviceName || 'Atendimento',
+          start_time: String(apt.startTime ?? '09:00').slice(0, 5),
+          end_time: String(apt.endTime ?? '10:00').slice(0, 5),
+          duration_minutes: Math.max(15, Number(apt.durationMinutes) || 60),
+          price: Number(apt.price) || 0,
+          status: apt.status,
+          attendance_status: apt.attendanceStatus ?? 'pending',
+          attendance_confirmed_at: apt.attendanceConfirmedAt ?? null,
+          booking_code: apt.bookingCode ?? null,
+          notes: apt.notes || null,
+          rescheduled_from_id: apt.rescheduledFromId ?? null,
+          previous_appointment_date: apt.previousAppointmentDate ?? null,
+          previous_start_time: apt.previousStartTime ?? null,
+          rescheduled_by_role: apt.rescheduledByRole ?? null,
+        }))
+        .sort((a, b) => a.start_time.localeCompare(b.start_time));
+    } else {
+      appointments = isToday
         ? [
             {
-              id: 'grid-apt-3',
+              id: 'grid-apt-1',
               client_id: 'preview-client-1',
               pre_registered_client_id: null,
               client_name: 'Camila Ferreira',
-              service_id: 'svc-pedicure-spa',
-              service_name: 'Spa dos Pés e Esmaltação em Gel',
-              start_time: '10:00',
+              service_id: 'svc-alongamento-gel',
+              service_name: 'Alongamento em Gel Moldado',
+              start_time: '09:00',
               end_time: '11:00',
-              duration_minutes: 60,
-              price: 95,
+              duration_minutes: 120,
+              price: 180,
               status: 'confirmed',
-              attendance_status: 'reschedule_requested',
+              attendance_status: 'confirmed_by_client',
+              attendance_confirmed_at: new Date().toISOString(),
+              booking_code: 'MQ-2041',
+              notes: 'Formato amendoado com folha de ouro.',
+              rescheduled_from_id: 'grid-apt-prev-1',
+              previous_appointment_date: shiftIsoDateByDays(today, -1),
+              previous_start_time: '14:00',
+              rescheduled_by_role: 'client',
+            },
+            {
+              id: 'grid-apt-2',
+              client_id: 'preview-client-001',
+              pre_registered_client_id: null,
+              client_name: 'Beatriz Almeida',
+              service_id: 'svc-blindagem-nailart',
+              service_name: 'Blindagem com Francesinha Dourada',
+              start_time: '14:00',
+              end_time: '15:15',
+              duration_minutes: 75,
+              price: 110,
+              status: 'confirmed',
+              attendance_status: 'pending',
               attendance_confirmed_at: null,
-              booking_code: 'MQ-2048',
-              notes: 'Cliente solicitou reagendamento pelo lembrete 24h.',
+              booking_code: 'MQ-2042',
+              notes: null,
             },
           ]
-        : [];
+        : isTomorrow
+          ? [
+              {
+                id: 'grid-apt-3',
+                client_id: 'preview-client-1',
+                pre_registered_client_id: null,
+                client_name: 'Camila Ferreira',
+                service_id: 'svc-pedicure-spa',
+                service_name: 'Spa dos Pés e Esmaltação em Gel',
+                start_time: '10:00',
+                end_time: '11:00',
+                duration_minutes: 60,
+                price: 95,
+                status: 'confirmed',
+                attendance_status: 'reschedule_requested',
+                attendance_confirmed_at: null,
+                booking_code: 'MQ-2048',
+                notes: 'Cliente solicitou reagendamento pelo lembrete 24h.',
+              },
+            ]
+          : [];
+    }
 
     const blockedTimes: AgendaBlockedItem[] = isTomorrow
       ? [
@@ -744,10 +789,11 @@ function buildPreviewAgendaGrid(
 export async function fetchAdminAgendaGrid(
   startDate: string,
   endDate: string,
+  livePreviewAppointments?: readonly AppointmentRecord[],
 ): Promise<AgendaGridResponse> {
   const client = await resolveClient();
   if (!client) {
-    return buildPreviewAgendaGrid(startDate, endDate);
+    return buildPreviewAgendaGrid(startDate, endDate, livePreviewAppointments);
   }
 
   const { data, error } = await client.rpc('admin_get_agenda_grid', {
@@ -766,7 +812,24 @@ export async function fetchAdminAgendaGrid(
     throw new Error('Resposta inesperada ao consultar a grade da agenda.');
   }
 
-  return payload;
+  return {
+    ...payload,
+    days: payload.days.map((day) => {
+      const filteredApts: AgendaGridAppointmentItem[] = (
+        Array.isArray(day.appointments) ? day.appointments : []
+      ).filter(
+        (apt: AgendaGridAppointmentItem) =>
+          !INACTIVE_AGENDA_GRID_STATUSES.has(
+            String(apt.status ?? '').toLowerCase(),
+          ),
+      );
+      return {
+        ...day,
+        appointments: filteredApts,
+        appointments_count: filteredApts.length,
+      };
+    }),
+  };
 }
 
 function buildPreviewMonthlyClosing(
@@ -866,6 +929,164 @@ function buildPreviewMonthlyClosing(
   };
 }
 
+function normalizeMonthlyClosingReport(
+  raw: unknown,
+  year: number,
+  month: number,
+): MonthlyClosingReport {
+  const mm = String(month).padStart(2, '0');
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const ddLast = String(lastDay).padStart(2, '0');
+  const obj =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawTotals =
+    obj.totals && typeof obj.totals === 'object'
+      ? (obj.totals as Record<string, unknown>)
+      : {};
+  const toMoney = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  };
+  const toInt = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  };
+
+  const byMethod = Array.isArray(obj.by_payment_method)
+    ? obj.by_payment_method
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object'),
+        )
+        .map((item) => ({
+          method: typeof item.method === 'string' ? item.method : 'other',
+          label: typeof item.label === 'string' ? item.label : 'Outro',
+          total: toMoney(item.total),
+          count: toInt(item.count),
+        }))
+    : [];
+
+  const expensesByCategory = Array.isArray(obj.expenses_by_category)
+    ? obj.expenses_by_category
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object'),
+        )
+        .map((item) => ({
+          category:
+            typeof item.category === 'string' && item.category.trim()
+              ? item.category.trim()
+              : 'Geral',
+          total: toMoney(item.total),
+          count: toInt(item.count),
+        }))
+    : [];
+
+  const ledgerRows = Array.isArray(obj.ledger_rows)
+    ? obj.ledger_rows
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object'),
+        )
+        .map((row, idx) => ({
+          row_type: (
+            row.row_type === 'manual_transaction'
+              ? 'manual_transaction'
+              : 'service_payment'
+          ) as 'service_payment' | 'manual_transaction',
+          flow: (row.flow === 'expense' ? 'expense' : 'income') as
+            | 'income'
+            | 'expense',
+          entry_id:
+            typeof row.entry_id === 'string' && row.entry_id.trim()
+              ? row.entry_id.trim()
+              : `row-${idx}`,
+          date:
+            typeof row.date === 'string' && row.date.trim()
+              ? row.date.slice(0, 10)
+              : `${year}-${mm}-01`,
+          description:
+            typeof row.description === 'string' && row.description.trim()
+              ? row.description.trim()
+              : 'Lançamento',
+          client_name:
+            typeof row.client_name === 'string' && row.client_name.trim()
+              ? row.client_name.trim()
+              : null,
+          category:
+            typeof row.category === 'string' && row.category.trim()
+              ? row.category.trim()
+              : 'Geral',
+          method:
+            typeof row.method === 'string' && row.method.trim()
+              ? row.method.trim()
+              : 'Caixa',
+          receipt_code:
+            typeof row.receipt_code === 'string' && row.receipt_code.trim()
+              ? row.receipt_code.trim()
+              : null,
+          appointment_id:
+            typeof row.appointment_id === 'string' && row.appointment_id.trim()
+              ? row.appointment_id.trim()
+              : null,
+          payment_id:
+            typeof row.payment_id === 'string' && row.payment_id.trim()
+              ? row.payment_id.trim()
+              : null,
+          amount: toMoney(row.amount),
+        }))
+    : [];
+
+  const totalServicesIncome = toMoney(rawTotals.total_services_income);
+  const totalManualIncome = toMoney(rawTotals.total_manual_income);
+  const totalIncome =
+    rawTotals.total_income !== undefined && rawTotals.total_income !== null
+      ? toMoney(rawTotals.total_income)
+      : toMoney(totalServicesIncome + totalManualIncome);
+  const totalExpenses = toMoney(rawTotals.total_expenses);
+  const netProfit =
+    rawTotals.net_profit !== undefined && rawTotals.net_profit !== null
+      ? toMoney(rawTotals.net_profit)
+      : toMoney(totalIncome - totalExpenses);
+
+  return {
+    ok: true,
+    year: toInt(obj.year) || year,
+    month: toInt(obj.month) || month,
+    period_label:
+      typeof obj.period_label === 'string' && obj.period_label.trim()
+        ? obj.period_label.trim()
+        : `${mm}/${year}`,
+    period_start:
+      typeof obj.period_start === 'string' && obj.period_start.trim()
+        ? obj.period_start.slice(0, 10)
+        : `${year}-${mm}-01`,
+    period_end:
+      typeof obj.period_end === 'string' && obj.period_end.trim()
+        ? obj.period_end.slice(0, 10)
+        : `${year}-${mm}-${ddLast}`,
+    studio_name:
+      typeof obj.studio_name === 'string' && obj.studio_name.trim()
+        ? obj.studio_name.trim()
+        : 'Mariane Quintiliano - Nail Designer',
+    generated_at:
+      typeof obj.generated_at === 'string' && obj.generated_at.trim()
+        ? obj.generated_at
+        : new Date().toISOString(),
+    totals: {
+      total_income: totalIncome,
+      total_services_income: totalServicesIncome,
+      total_manual_income: totalManualIncome,
+      total_expenses: totalExpenses,
+      net_profit: netProfit,
+      total_pending: toMoney(rawTotals.total_pending),
+      appointments_completed_count: toInt(
+        rawTotals.appointments_completed_count,
+      ),
+    },
+    by_payment_method: byMethod,
+    expenses_by_category: expensesByCategory,
+    ledger_rows: ledgerRows,
+  };
+}
+
 export async function fetchAdminMonthlyClosing(
   year: number,
   month: number,
@@ -886,10 +1107,10 @@ export async function fetchAdminMonthlyClosing(
     );
   }
 
-  const payload = (data ?? {}) as unknown as MonthlyClosingReport;
-  if (!payload || payload.ok === false || !payload.totals) {
+  const rawPayload = (data ?? {}) as Record<string, unknown>;
+  if (rawPayload.ok === false) {
     throw new Error('Dados do fechamento mensal indisponíveis no momento.');
   }
 
-  return payload;
+  return normalizeMonthlyClosingReport(rawPayload, year, month);
 }

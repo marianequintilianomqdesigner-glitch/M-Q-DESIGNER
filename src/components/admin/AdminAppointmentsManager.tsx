@@ -37,15 +37,19 @@ import {
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
-import { useFinancialSync } from '../../hooks/useFinancialSync';
+import {
+  triggerFinancialRefresh,
+  useFinancialSync,
+} from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   createAdminAppointment,
   createAdminPreRegisteredClient,
   createAdminPreRegistrationToken,
   decideAdminRenewalRequest,
-  // exclusão lógica via RPC admin_soft_delete_appointment (arquiva em system_archives)
+  deleteAdminAppointmentStrict,
   fetchAdminAppointmentReminderPayload,
   fetchAdminAppointments,
   peekCachedAdminAppointments,
@@ -53,7 +57,6 @@ import {
   type AdminClientOption,
   type AdminServiceOption,
 } from '../../services/appointmentsService';
-import { softDeleteAppointment } from '../../services/archivesService';
 import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import {
@@ -184,6 +187,19 @@ function statusTextColor(status: AppointmentStatus): string {
   }
 }
 
+const INACTIVE_CANCELLED_STATUSES = new Set<string>([
+  'cancelled',
+  'cancelled_in_time',
+  'cancelled_by_admin',
+  'missed_deadline',
+  'cancelled_after_suspension',
+  'no_show',
+]);
+
+function isInactiveCancelledStatus(status: string | null | undefined): boolean {
+  return INACTIVE_CANCELLED_STATUSES.has(String(status ?? '').toLowerCase());
+}
+
 function isActionableStatus(status: AppointmentStatus): boolean {
   return (
     status === 'pending' ||
@@ -220,7 +236,12 @@ export function AdminAppointmentsManager({
   const [renewalRequests, setRenewalRequests] = useState<
     AppointmentRenewalRequestRecord[]
   >(() => initialCache?.renewalRequests ?? []);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AppointmentRecord | null>(
+    null,
+  );
+  const [deleteReason, setDeleteReason] = useState<string>('');
+  const [deletingAppointment, setDeletingAppointment] =
+    useState<boolean>(false);
   const [services, setServices] = useState<AdminServiceOption[]>(
     () => initialCache?.services ?? [],
   );
@@ -447,13 +468,19 @@ export function AdminAppointmentsManager({
     }
   }, [clock.todayIso, loadData]);
 
+  const activeAppointments = useMemo(
+    () =>
+      appointments.filter((item) => !isInactiveCancelledStatus(item.status)),
+    [appointments],
+  );
+
   const stats = useMemo(() => {
     const today = clock.todayIso;
     let pendingCount = 0;
     let confirmedCount = 0;
     let todayCount = 0;
 
-    for (const item of appointments) {
+    for (const item of activeAppointments) {
       if (item.status === 'pending') pendingCount += 1;
       if (item.status === 'confirmed') confirmedCount += 1;
       if (
@@ -464,7 +491,12 @@ export function AdminAppointmentsManager({
       }
     }
 
-    const forecast = computeForecastRevenueSummary(appointments);
+    const forecastCandidates = activeAppointments.filter(
+      (item) =>
+        item.status === 'confirmed' &&
+        String(item.paymentStatus ?? 'unpaid').toLowerCase() !== 'paid',
+    );
+    const forecast = computeForecastRevenueSummary(forecastCandidates);
 
     return {
       pendingCount,
@@ -473,11 +505,11 @@ export function AdminAppointmentsManager({
       activeRevenue: forecast.forecastRevenue,
       lastAppointmentDate: forecast.lastAppointmentDate,
     };
-  }, [appointments, clock.todayIso]);
+  }, [activeAppointments, clock.todayIso]);
 
   const activeAgendaCount = useMemo(
-    () => appointments.filter((item) => item.status !== 'completed').length,
-    [appointments],
+    () => activeAppointments.filter((item) => item.status !== 'completed').length,
+    [activeAppointments],
   );
 
   const pendingRenewalByAppointmentId = useMemo(() => {
@@ -492,7 +524,7 @@ export function AdminAppointmentsManager({
 
   const filteredAppointments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return appointments.filter((item) => {
+    return activeAppointments.filter((item) => {
       if (statusFilter === 'todos') {
         if (item.status === 'completed') return false;
       } else if (item.status !== statusFilter) {
@@ -513,7 +545,7 @@ export function AdminAppointmentsManager({
       }
       return true;
     });
-  }, [appointments, statusFilter, dateFilter, searchQuery, viewMode]);
+  }, [activeAppointments, statusFilter, dateFilter, searchQuery, viewMode]);
 
   const activeMobileFilterCount = useMemo(() => {
     let count = 0;
@@ -808,30 +840,59 @@ export function AdminAppointmentsManager({
     }
   };
 
-  const handleDelete = async (item: AppointmentRecord) => {
-    setBusyRowId(item.id);
+  const openDeleteAppointmentModal = (item: AppointmentRecord) => {
+    setDeleteTarget(item);
+    setDeleteReason('');
+  };
+
+  const handleConfirmDeleteAppointment = async () => {
+    if (!deleteTarget || deletingAppointment) return;
+    const target = deleteTarget;
+    setDeletingAppointment(true);
+    setBusyRowId(target.id);
     setFeedback(null);
     try {
-      const result = await softDeleteAppointment(
+      const result = await deleteAdminAppointmentStrict(
         sessionToken,
-        item.id,
-        'Excluído pelo painel da agenda',
+        target.id,
+        deleteReason.trim() || null,
       );
-      setConfirmDeleteId(null);
-      setAppointments((prev) => prev.filter((row) => row.id !== item.id));
-      setFeedback({
-        type: 'success',
-        message: result.slotReleased
-          ? `Agendamento "${item.serviceName}" excluído, arquivado e vaga liberada.`
-          : `Agendamento "${item.serviceName}" excluído e arquivado.`,
-      });
+
+      setAppointments((prev) => prev.filter((row) => row.id !== target.id));
+      setDeleteTarget(null);
+      setDeleteReason('');
+      if (editingAppointment?.id === target.id) {
+        setModalOpen(false);
+        setEditingAppointment(null);
+      }
+      setGridRefreshKey((prev) => prev + 1);
+
+      invalidateSmartCache(
+        [
+          'appointments',
+          'cash',
+          'dashboard',
+          'pendencies',
+          'admin:agenda',
+          'admin:cash',
+          'admin:dashboard',
+          'admin:pendencies',
+        ],
+        { backgroundRefresh: true },
+      );
+      triggerFinancialRefresh(result.updatedCashOverview ?? undefined);
+
+      toast.success('Agendamento excluído e previsão do caixa atualizada.');
+      void loadData({ forceRefresh: true, silent: true });
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error ? err.message : 'Falha ao excluir agendamento.',
-      });
+      // Nunca engole erro nem fecha o modal caso falhe no banco
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir o agendamento.',
+      );
     } finally {
+      setDeletingAppointment(false);
       setBusyRowId(null);
     }
   };
@@ -860,6 +921,18 @@ export function AdminAppointmentsManager({
           notes: form.notes.trim(),
           cancellationReason: form.cancellationReason.trim(),
         });
+        if (isInactiveCancelledStatus(form.status)) {
+          const cancelledId = editingAppointment.id;
+          setAppointments((prev) =>
+            prev.filter((row) => row.id !== cancelledId),
+          );
+          invalidateSmartCache(
+            ['appointments', 'cash', 'dashboard', 'pendencies'],
+            { backgroundRefresh: true },
+          );
+          triggerFinancialRefresh();
+        }
+        setGridRefreshKey((prev) => prev + 1);
         setFeedback({
           type: 'success',
           message: 'Agendamento atualizado com sucesso.',
@@ -1182,7 +1255,7 @@ export function AdminAppointmentsManager({
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
             <div className="min-w-0">
               <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
-                Gestão de Agenda e Reservas
+                Gestão de Agendamentos
               </h1>
               <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
                 Hoje: <strong className="text-mq-white">{stats.todayCount}</strong> · Pend:{' '}
@@ -1373,7 +1446,9 @@ export function AdminAppointmentsManager({
                 } font-medium`}
               >
                 <option value="todos">Ativos ({activeAgendaCount})</option>
-                {APPOINTMENT_STATUS_ORDER.map((status) => (
+                {APPOINTMENT_STATUS_ORDER.filter(
+                  (status) => !isInactiveCancelledStatus(status),
+                ).map((status) => (
                   <option key={status} value={status}>
                     {APPOINTMENT_STATUS_LABELS[status]}
                   </option>
@@ -1593,6 +1668,7 @@ export function AdminAppointmentsManager({
             todayIso={clock.todayIso}
             isDesktop={isDesktop}
             refreshKey={gridRefreshKey}
+            previewAppointments={activeAppointments}
             onChangeReferenceDate={setGridReferenceDate}
             onQuickBookSlot={handleQuickBookSlot}
             onSelectAppointment={handleSelectGridAppointment}
@@ -2073,41 +2149,17 @@ export function AdminAppointmentsManager({
                               >
                                 <Pencil size={12} aria-hidden="true" />
                               </button>
-                              {confirmDeleteId === item.id ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => {
-                                      void handleDelete(item);
-                                    }}
-                                    aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
-                                    title="Excluir da agenda e preservar em Arquivos"
-                                    className="inline-flex h-7 items-center rounded-md border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
-                                  >
-                                    Excluir e Arquivar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    aria-label={`Cancelar exclusão da reserva ${item.serviceName}`}
-                                    className="rounded-md border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  title="Excluir e Arquivar"
-                                  aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
-                                >
-                                  <Trash2 size={12} aria-hidden="true" />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                data-testid={`agenda-delete-btn-${item.id}`}
+                                onClick={() => openDeleteAppointmentModal(item)}
+                                title="Excluir agendamento"
+                                aria-label={`Excluir agendamento ${item.serviceName}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 transition-colors hover:border-red-400/70 hover:bg-red-950/60 disabled:opacity-50"
+                              >
+                                <Trash2 size={12} aria-hidden="true" />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -2371,41 +2423,18 @@ export function AdminAppointmentsManager({
                           >
                             <Pencil size={12} aria-hidden="true" />
                           </button>
-                          {confirmDeleteId === item.id ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  void handleDelete(item);
-                                }}
-                                aria-label={`Confirmar excluir e arquivar reserva ${item.serviceName}`}
-                                title="Excluir da agenda e preservar em Arquivos"
-                                className="inline-flex h-8 items-center rounded-lg border border-red-400/60 bg-red-950/60 px-2 text-[10px] font-semibold text-red-200 disabled:opacity-50 whitespace-nowrap"
-                              >
-                                Excluir e Arquivar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                aria-label={`Cancelar exclusão da reserva ${item.serviceName}`}
-                                className="rounded-lg border border-mq-border px-2 py-1.5 text-[10px] text-mq-muted"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              title="Excluir e Arquivar"
-                              aria-label={`Excluir e arquivar reserva ${item.serviceName}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/35 bg-mq-black text-red-300"
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`agenda-delete-btn-${item.id}`}
+                            onClick={() => openDeleteAppointmentModal(item)}
+                            title="Excluir agendamento"
+                            aria-label={`Excluir agendamento ${item.serviceName}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-400/40 bg-mq-black px-2 text-[11px] font-semibold text-red-300 hover:bg-red-950/60 disabled:opacity-50"
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                            <span>Excluir</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -2445,7 +2474,7 @@ export function AdminAppointmentsManager({
                 </p>
                 <h2 className="font-display text-lg font-semibold text-mq-white">
                   {editingAppointment
-                    ? 'Editar Reserva e Valores'
+                    ? 'Editar Agendamento e Valores'
                     : 'Novo Agendamento Manual'}
                 </h2>
               </div>
@@ -3098,6 +3127,18 @@ export function AdminAppointmentsManager({
                     <span>Reverter Conclusão</span>
                   </button>
                 )}
+                {editingAppointment && (
+                  <button
+                    type="button"
+                    disabled={saving || deletingAppointment}
+                    data-testid="edit-modal-delete-btn"
+                    onClick={() => openDeleteAppointmentModal(editingAppointment)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-400/50 bg-red-950/35 px-3 text-xs font-semibold text-red-200 transition-colors hover:bg-red-600/85 hover:text-mq-white disabled:opacity-50"
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>Excluir</span>
+                  </button>
+                )}
               </div>
 
               <div className="ml-auto flex items-center gap-2.5">
@@ -3178,16 +3219,184 @@ export function AdminAppointmentsManager({
           sessionToken={sessionToken}
           onClose={() => setCancelTarget(null)}
           onCancelled={(result) => {
-            setFeedback({
-              type: 'success',
-              message: result.slotReleased
-                ? 'Agendamento cancelado — vaga liberada imediatamente na agenda e lista de espera notificada!'
-                : 'Agendamento encerrado no histórico.',
-            });
+            const cancelledId = cancelTarget.id;
+            setAppointments((prev) =>
+              prev.filter((row) => row.id !== cancelledId),
+            );
+            setGridRefreshKey((prev) => prev + 1);
+            invalidateSmartCache(
+              [
+                'appointments',
+                'cash',
+                'dashboard',
+                'pendencies',
+                'admin:agenda',
+                'admin:cash',
+                'admin:dashboard',
+                'admin:pendencies',
+              ],
+              { backgroundRefresh: true },
+            );
+            triggerFinancialRefresh();
+            toast.success(
+              result.slotReleased
+                ? 'Agendamento cancelado, removido da agenda ativa e vaga liberada.'
+                : 'Agendamento cancelado e movido para Configurações > Arquivos.',
+            );
             void triggerBotWorkerSilently(sessionToken);
             void loadData({ forceRefresh: true, silent: true });
           }}
         />
+      )}
+
+      {/* Modal de Confirmação de Exclusão Definitiva de Agendamento (RPC admin_delete_appointment) */}
+      {deleteTarget && (
+        <div
+          data-testid="agenda-delete-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="agenda-delete-confirm-title"
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/85 p-3 sm:p-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !deletingAppointment) {
+              setDeleteTarget(null);
+              setDeleteReason('');
+            }
+          }}
+        >
+          <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-red-400/55 bg-mq-charcoal shadow-2xl">
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/45 bg-red-950/40 text-red-300">
+                  <Trash2 size={15} aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold tracking-wider text-red-300 uppercase">
+                    Confirmar Exclusão
+                  </p>
+                  <h2
+                    id="agenda-delete-confirm-title"
+                    className="truncate font-display text-base font-semibold text-mq-white"
+                  >
+                    Excluir agendamento
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingAppointment}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteReason('');
+                }}
+                aria-label="Fechar confirmação de exclusão"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white disabled:opacity-50"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 p-4">
+              <div className="rounded-lg border border-mq-border bg-mq-black p-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-semibold text-mq-white">
+                        {deleteTarget.clientName ?? 'Cliente'}
+                      </span>
+                      {deleteTarget.isPreRegistered && (
+                        <span className="rounded border border-mq-gold/45 bg-mq-gold/15 px-1.5 py-0.5 text-[10px] font-semibold text-mq-gold">
+                          Pré-cadastrado
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-mq-gold">
+                      {deleteTarget.serviceName}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                      {formatDateBR(deleteTarget.scheduledDate)} às{' '}
+                      {formatTimeShort(deleteTarget.startTime)}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-[10px] uppercase tracking-wider text-mq-muted">
+                      Valor
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-bold text-red-300 tabular-nums whitespace-nowrap">
+                      {formatPriceBRL(deleteTarget.price)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-mq-muted">
+                O agendamento será excluído permanentemente da agenda e o valor
+                previsto ou financeiro vinculado será removido automaticamente
+                do Caixa. Uma cópia de auditoria ficará preservada em
+                Configurações &gt; Arquivos.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="agenda-delete-reason"
+                  className="block text-[11px] font-medium text-mq-muted"
+                >
+                  Motivo da exclusão (opcional)
+                </label>
+                <input
+                  id="agenda-delete-reason"
+                  data-testid="agenda-delete-reason-input"
+                  type="text"
+                  maxLength={240}
+                  disabled={deletingAppointment}
+                  value={deleteReason}
+                  onChange={(event) => setDeleteReason(event.target.value)}
+                  placeholder="Ex.: Agendamento duplicado ou desistência confirmada"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            <footer className="flex shrink-0 flex-col-reverse gap-2 border-t border-mq-border bg-mq-black/70 px-4 py-3 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={deletingAppointment}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteReason('');
+                }}
+                className="min-h-[40px] w-full rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-muted hover:text-mq-white disabled:opacity-50 sm:w-auto"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="agenda-delete-confirm-btn"
+                disabled={deletingAppointment}
+                onClick={() => {
+                  void handleConfirmDeleteAppointment();
+                }}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-red-400/70 bg-red-600/85 px-4 text-xs font-semibold text-mq-white transition-colors hover:bg-red-600 disabled:opacity-60 sm:w-auto"
+              >
+                {deletingAppointment ? (
+                  <>
+                    <Loader2
+                      size={14}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>Excluindo...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>Confirmar Exclusão</span>
+                  </>
+                )}
+              </button>
+            </footer>
+          </div>
+        </div>
       )}
 
       {/* Modal de Reagendamento com Atraso para Solicitação de Renovação */}

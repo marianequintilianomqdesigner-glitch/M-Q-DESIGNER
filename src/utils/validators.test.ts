@@ -50,22 +50,18 @@ test('isValidEmail e validatePasswordStrength (admin) validam credenciais corret
   assert.equal(validatePasswordStrength('apenasletras').valid, false);
 });
 
-test('validateClientPassword aceita 4+ caracteres com só números, só letras ou misto', () => {
-  assert.equal(validateClientPassword('1234').valid, true);
-  assert.equal(validateClientPassword('0000').valid, true);
-  assert.equal(validateClientPassword('mari').valid, true);
-  assert.equal(validateClientPassword('MARI').valid, true);
-  assert.equal(validateClientPassword('ab12').valid, true);
+test('validateClientPassword exige 8+ caracteres para novos cadastros e redefinições', () => {
   assert.equal(validateClientPassword('12345678').valid, true);
   assert.equal(validateClientPassword('apenasletras').valid, true);
   assert.equal(validateClientPassword('Segura2026').valid, true);
-  assert.equal(validateClientPassword('!@12').valid, true);
+  assert.equal(validateClientPassword('!@12abcd').valid, true);
 
   assert.equal(validateClientPassword('').valid, false);
   assert.equal(validateClientPassword('123').valid, false);
-  assert.equal(validateClientPassword('abc').valid, false);
-  assert.equal(validateClientPassword('    ').valid, false);
-  assert.equal(validateClientPassword('  a ').valid, false);
+  assert.equal(validateClientPassword('1234').valid, false);
+  assert.equal(validateClientPassword('mari').valid, false);
+  assert.equal(validateClientPassword('1234567').valid, false);
+  assert.equal(validateClientPassword('        ').valid, false);
   assert.equal(validateClientPassword('a'.repeat(73)).valid, false);
 });
 

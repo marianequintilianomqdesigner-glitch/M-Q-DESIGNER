@@ -3,7 +3,6 @@ import {
   extractRequestIp,
   hashLoginCode,
   signAdminSession,
-  timingSafeEqualHex,
 } from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
@@ -13,6 +12,12 @@ import {
   type ApiResponse,
 } from '../../lib/http.ts';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
+import { enforceOriginAndCsrf } from '../../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+  resetPersistentRateLimit,
+} from '../../../api/_utils/rateLimit.ts';
 
 interface VerifyLoginCodeBody {
   email?: string;
@@ -20,12 +25,19 @@ interface VerifyLoginCodeBody {
   code?: string;
 }
 
-const MAX_ATTEMPTS = 3;
+interface AtomicAdmin2faResult {
+  ok?: boolean;
+  reason?: 'not_found' | 'expired' | 'locked' | 'invalid_code' | string;
+  verification_id?: string;
+  attempts?: number;
+  remaining_attempts?: number;
+}
 
 /**
  * Serverless Function: POST /api/admin/verify-login-code
- * Etapa 2 do 2FA administrativo: valida hash SHA-256, impõe limite de 3 tentativas
- * e expiração de 10 minutos, registra auditoria e emite token + cookie HttpOnly de sessão.
+ * Etapa 2 do 2FA administrativo: valida hash SHA-256 de forma atômica no banco
+ * (via verify_admin_2fa_code_atomic, sem race condition), aplica rate limit
+ * persistente progressivo, registra auditoria e emite token + cookie HttpOnly SameSite=Strict.
  */
 export default async function handler(
   req: ApiRequest,
@@ -39,6 +51,10 @@ export default async function handler(
     return;
   }
 
+  if (!enforceOriginAndCsrf(req, res)) {
+    return;
+  }
+
   const body = readJsonBody<VerifyLoginCodeBody>(req);
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const verificationId =
@@ -49,6 +65,29 @@ export default async function handler(
     res.status(400).json({
       error: 'Informe o código numérico de 6 dígitos recebido no seu e-mail.',
     });
+    return;
+  }
+
+  const clientIp = extractIpFromRequest(req);
+  const rateAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'admin_2fa_ip',
+      identifier: clientIp,
+      maxHits: 10,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+    {
+      actionName: 'admin_2fa_email',
+      identifier: email,
+      maxHits: 5,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!rateAllowed) {
     return;
   }
 
@@ -78,72 +117,86 @@ export default async function handler(
     return;
   }
 
-  const { data: verification, error: verifError } = await supabaseAdmin
-    .from('admin_login_verifications')
-    .select('id, user_id, code_hash, attempts, expires_at, verified_at')
-    .eq('id', verificationId)
-    .eq('user_id', profile.id)
-    .maybeSingle();
-
-  if (verifError || !verification) {
-    res.status(401).json({
-      error: 'Solicitação de verificação não encontrada. Solicite um novo código.',
+  let providedHash: string;
+  try {
+    providedHash = hashLoginCode(code);
+  } catch (err) {
+    console.error('[admin/verify-login-code] secret config error:', err);
+    res.status(500).json({
+      error: 'Configuração de segurança 2FA incompleta no servidor.',
     });
     return;
   }
 
-  if (verification.verified_at) {
-    res.status(401).json({
-      error: 'Este código já foi utilizado. Inicie um novo acesso.',
-    });
-    return;
-  }
-
-  const now = new Date();
-  if (now.getTime() >= new Date(verification.expires_at).getTime()) {
-    res.status(410).json({
-      error: 'Código expirado após 10 minutos. Solicite um novo código de acesso.',
-      expired: true,
-    });
-    return;
-  }
-
-  if (verification.attempts >= MAX_ATTEMPTS) {
-    res.status(429).json({
-      error: 'Limite máximo de 3 tentativas excedido. Solicite um novo código.',
-      locked: true,
-      attemptsRemaining: 0,
-    });
-    return;
-  }
-
-  const providedHash = hashLoginCode(code);
-  const isMatch = timingSafeEqualHex(providedHash, verification.code_hash);
   const ipAddress = extractRequestIp(req.headers ?? {});
 
-  if (!isMatch) {
-    const nextAttempts = verification.attempts + 1;
-    await supabaseAdmin
-      .from('admin_login_verifications')
-      .update({ attempts: nextAttempts })
-      .eq('id', verification.id);
+  const { data: atomicRaw, error: atomicError } = await supabaseAdmin.rpc(
+    'verify_admin_2fa_code_atomic',
+    {
+      p_verification_id: verificationId,
+      p_user_id: profile.id,
+      p_code_hash: providedHash,
+    },
+  );
 
-    const remaining = Math.max(0, MAX_ATTEMPTS - nextAttempts);
+  if (atomicError) {
+    console.error('[admin/verify-login-code] atomic rpc error:', atomicError);
+    res.status(500).json({
+      error: 'Erro interno ao validar o código de verificação.',
+    });
+    return;
+  }
+
+  const atomic = (
+    Array.isArray(atomicRaw) ? atomicRaw[0] : atomicRaw
+  ) as AtomicAdmin2faResult | null;
+
+  if (!atomic || atomic.ok !== true) {
+    const reason = atomic?.reason ?? 'invalid_code';
+    const remaining = Math.max(0, Number(atomic?.remaining_attempts ?? 0));
+    const attempts = Number(atomic?.attempts ?? 0);
+
+    if (reason === 'not_found') {
+      res.status(401).json({
+        error:
+          'Solicitação de verificação não encontrada ou já utilizada. Solicite um novo código.',
+      });
+      return;
+    }
+
+    if (reason === 'expired') {
+      res.status(410).json({
+        error:
+          'Código expirado após 10 minutos. Solicite um novo código de acesso.',
+        expired: true,
+      });
+      return;
+    }
+
+    if (reason === 'locked') {
+      res.status(429).json({
+        error: 'Limite máximo de 3 tentativas excedido. Solicite um novo código.',
+        locked: true,
+        attemptsRemaining: 0,
+      });
+      return;
+    }
 
     await supabaseAdmin.from('audit_logs').insert({
       user_id: profile.id,
       action: 'admin_2fa_failed',
       resource: 'admin_login_verifications',
       details: {
-        verification_id: verification.id,
-        attempts: nextAttempts,
+        verification_id: verificationId,
+        attempts,
       },
       ip_address: ipAddress,
     });
 
     if (remaining === 0) {
       res.status(429).json({
-        error: 'Código incorreto. Limite de 3 tentativas atingido; solicite um novo código.',
+        error:
+          'Código incorreto. Limite de 3 tentativas atingido; solicite um novo código.',
         locked: true,
         attemptsRemaining: 0,
       });
@@ -157,24 +210,36 @@ export default async function handler(
     return;
   }
 
-  await supabaseAdmin
-    .from('admin_login_verifications')
-    .update({ verified_at: now.toISOString() })
-    .eq('id', verification.id);
+  let session: ReturnType<typeof signAdminSession>;
+  try {
+    session = signAdminSession({
+      sub: profile.id,
+      role: profile.role,
+      email: profile.email,
+      fullName: profile.full_name,
+    });
+  } catch (err) {
+    console.error('[admin/verify-login-code] session secret missing:', err);
+    res.status(500).json({
+      error: 'Configuração de sessão administrativa incompleta no servidor.',
+    });
+    return;
+  }
 
-  const session = signAdminSession({
-    sub: profile.id,
-    role: profile.role,
-    email: profile.email,
-    fullName: profile.full_name,
-  });
+  // Limpa os buckets de lockout somente após 2FA bem-sucedido
+  await Promise.all([
+    resetPersistentRateLimit('admin_login_ip', clientIp),
+    resetPersistentRateLimit('admin_login_email', email),
+    resetPersistentRateLimit('admin_2fa_ip', clientIp),
+    resetPersistentRateLimit('admin_2fa_email', email),
+  ]);
 
   await supabaseAdmin.from('audit_logs').insert({
     user_id: profile.id,
     action: 'admin_login_verified',
     resource: 'admin_session',
     details: {
-      verification_id: verification.id,
+      verification_id: atomic.verification_id ?? verificationId,
       role: profile.role,
       expires_at: session.expiresAt,
     },

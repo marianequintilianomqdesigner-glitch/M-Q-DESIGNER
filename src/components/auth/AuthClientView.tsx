@@ -167,10 +167,10 @@ export function AuthClientView({
       setFeedback({ type: 'error', message: 'Informe um e-mail válido.' });
       return;
     }
-    if (loginPassword.length < CLIENT_PASSWORD_MIN_LENGTH) {
+    if (loginPassword.length < 4) {
       setFeedback({
         type: 'error',
-        message: `Informe sua senha de acesso (mínimo ${CLIENT_PASSWORD_MIN_LENGTH} caracteres).`,
+        message: 'Informe sua senha de acesso.',
       });
       return;
     }
@@ -874,7 +874,8 @@ export function AuthClientView({
                           onChange={(event) =>
                             setSignupPassword(event.target.value)
                           }
-                          placeholder="Mín. 4 caracteres"
+                          minLength={CLIENT_PASSWORD_MIN_LENGTH}
+                          placeholder={`Mín. ${CLIENT_PASSWORD_MIN_LENGTH} caracteres`}
                           className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
                         />
                         <button

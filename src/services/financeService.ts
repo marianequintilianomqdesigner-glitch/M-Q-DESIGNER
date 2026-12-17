@@ -1580,10 +1580,12 @@ export function getPreviewFinanceSnapshot(): {
   readonly appointments: readonly AppointmentRecord[];
 } {
   const st = ensurePreviewState();
+  const liveAppointments = getPreviewAppointmentsSnapshot();
   return {
     payments: st.payments,
     transactions: st.transactions,
-    appointments: st.appointments,
+    appointments:
+      liveAppointments.length > 0 ? liveAppointments : [...st.appointments],
   };
 }
 

@@ -304,7 +304,7 @@ export function PreRegistrationCompleteScreen({
     if (!passCheck.valid) {
       setErrorMsg(
         passCheck.reason ??
-          'A senha deve ter no mínimo 4 caracteres (pode ser só números, só letras ou combinados).',
+          'A senha deve ter no mínimo 8 caracteres.',
       );
       return;
     }

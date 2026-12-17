@@ -812,9 +812,6 @@ export function AdminCancelModal({
           relatedEntityId: appointment.id,
           sessionToken,
         });
-        toast.success(
-          'Cancelamento registrado! Cliente notificada automaticamente via Gmail e Push.',
-        );
       }
       onCancelled(result);
     } catch (err) {

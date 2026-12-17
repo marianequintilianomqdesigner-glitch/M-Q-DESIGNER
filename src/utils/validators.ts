@@ -124,15 +124,15 @@ export function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized);
 }
 
-export const CLIENT_PASSWORD_MIN_LENGTH = 4;
+export const CLIENT_PASSWORD_MIN_LENGTH = 8;
 export const CLIENT_PASSWORD_MAX_LENGTH = 64;
 
 const CLIENT_AUTH_COMPAT_PREFIX = 'Mq!9a:';
 
 /**
- * Validação simplificada para senhas de CLIENTES:
- * - Mínimo de 4 caracteres (máximo de 72 por limite do bcrypt);
- * - Permite apenas números (ex.: 1234), apenas letras (ex.: mari) ou qualquer combinação.
+ * Validação de senhas para novos cadastros e redefinições de CLIENTES:
+ * - Mínimo de 8 caracteres (máximo de 64);
+ * - Permite números, letras ou qualquer combinação.
  */
 export function validateClientPassword(password: string): {
   readonly valid: boolean;

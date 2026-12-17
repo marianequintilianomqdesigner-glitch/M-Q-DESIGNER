@@ -84,6 +84,11 @@ import {
 } from '../../server/lib/http.ts';
 import { sendSignupConfirmationEmail } from '../../server/lib/confirmEmail.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import { enforceOriginAndCsrf } from '../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+} from '../../api/_utils/rateLimit.ts';
 
 interface SignupBody {
   fullName?: string;
@@ -240,6 +245,13 @@ async function handleClientAction(
 ): Promise<void> {
   applyApiSecurityHeaders(res);
 
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    if (!enforceOriginAndCsrf(req, res)) {
+      return;
+    }
+  }
+
   const action = resolveAction(req);
 
   if (action === 'config') {
@@ -388,6 +400,21 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const signupIp = extractIpFromRequest(req);
+  const signupAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_signup_ip',
+      identifier: signupIp,
+      maxHits: 8,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!signupAllowed) {
     return;
   }
 
@@ -647,21 +674,35 @@ async function handleResendConfirmation(
     return;
   }
 
-  const result = await sendSignupConfirmationEmail(email);
-
-  if (!result.ok) {
-    res.status(503).json({
-      ok: false,
-      error:
-        'Não foi possível reenviar o e-mail de confirmação agora. Tente novamente em alguns instantes.',
-    });
+  const resendIp = extractIpFromRequest(req);
+  const resendAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_resend_confirmation_ip',
+      identifier: resendIp,
+      maxHits: 8,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+    {
+      actionName: 'client_resend_confirmation_email',
+      identifier: email,
+      maxHits: 4,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!resendAllowed) {
     return;
   }
+
+  await sendSignupConfirmationEmail(email).catch(() => undefined);
 
   res.status(200).json({
     ok: true,
     message:
-      'Se existir uma conta pendente para este e-mail, enviamos um novo código de confirmação.',
+      'Se os dados informados corresponderem a uma conta ativa, enviaremos as instruções em instantes.',
   });
 }
 
@@ -1951,6 +1992,21 @@ async function handleSecurityChallenge(
     return;
   }
 
+  const challengeIp = extractIpFromRequest(req);
+  const challengeAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_security_challenge_ip',
+      identifier: challengeIp,
+      maxHits: 15,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!challengeAllowed) {
+    return;
+  }
+
   const accessToken = extractBearerToken(req.headers?.authorization);
   if (!accessToken) {
     res.status(401).json({
@@ -2071,6 +2127,21 @@ async function handleCompleteAuthAction(
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Método não permitido.' });
+    return;
+  }
+
+  const actionIp = extractIpFromRequest(req);
+  const actionIpAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'client_complete_auth_action_ip',
+      identifier: actionIp,
+      maxHits: 10,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!actionIpAllowed) {
     return;
   }
 

@@ -34,7 +34,6 @@ import {
   rescheduleClientAppointment,
   SchedulingApiError,
 } from '../../services/appointmentsService';
-import { triggerGmailPushBotEvent } from '../../services/gmailPushBotService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
 import { toast } from '../../utils/toastBus';
 import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
@@ -120,7 +119,7 @@ function statusStyle(status: AppointmentStatus): string {
 }
 
 export function ClientAppointmentsView({
-  clientName = 'Cliente',
+  clientName: _clientName = 'Cliente',
   refreshKey,
   focusConfirmAppointmentId = null,
   onConsumeFocusConfirmAppointmentId,
@@ -409,24 +408,6 @@ export function ClientAppointmentsView({
 
       if (result.outcome === 'cancelled_in_time') {
         void triggerBotWorkerSilently();
-        void triggerGmailPushBotEvent({
-          botFlow: 'booking_cancelled',
-          targetScope: 'both',
-          targetUserId: result.appointment.clientId ?? null,
-          pushCategory: 'cancellations',
-          title: 'Agendamento cancelado no prazo',
-          body: `${result.appointment.serviceName} (${formatDateBR(result.appointment.scheduledDate)} às ${result.appointment.startTime}) foi cancelado dentro do prazo.`,
-          actionUrl: '/minhas-reservas',
-          templatePayload: {
-            clientName,
-            serviceName: result.appointment.serviceName,
-            scheduledDate: formatDateBR(result.appointment.scheduledDate),
-            startTime: result.appointment.startTime,
-            bookingCode: result.appointment.bookingCode,
-            reason: result.appointment.cancellationReason,
-          },
-          relatedEntityId: result.appointment.id,
-        });
         toast.success(
           `Reserva "${appointment.serviceName}" cancelada no prazo. Comprovante enviado via Gmail e Push.`,
         );
@@ -544,27 +525,6 @@ export function ClientAppointmentsView({
 
         void triggerBotWorkerSilently();
 
-        void triggerGmailPushBotEvent({
-          botFlow: 'booking_rescheduled',
-          targetScope: 'both',
-          targetUserId: res.appointment.clientId ?? null,
-          pushCategory: 'reschedules',
-          title: 'Agendamento reagendado',
-          body: `${res.appointment.serviceName} remarcado para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
-          actionUrl: '/minhas-reservas',
-          templatePayload: {
-            clientName,
-            serviceName: res.appointment.serviceName,
-            oldDate: formatDateBR(pickerMode.appointment.scheduledDate),
-            oldStartTime: pickerMode.appointment.startTime,
-            scheduledDate: formatDateBR(res.appointment.scheduledDate),
-            startTime: res.appointment.startTime,
-            endTime: res.appointment.endTime,
-            bookingCode: res.appointment.bookingCode,
-          },
-          relatedEntityId: res.appointment.id,
-        });
-
         setPickerMode(null);
         toast.success(
           `Reserva reagendada para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}. Confirmação enviada via Gmail e Push.`,
@@ -589,26 +549,7 @@ export function ClientAppointmentsView({
           ),
         ]);
 
-        void triggerGmailPushBotEvent({
-          botFlow: 'booking_missed_deadline',
-          targetScope: 'both',
-          targetUserId: res.appointment.clientId ?? null,
-          pushCategory: 'reschedules',
-          title: 'Nova marcação confirmada pela fila',
-          body: `${res.appointment.serviceName} agendado para ${formatDateBR(res.appointment.scheduledDate)} às ${res.appointment.startTime}.`,
-          actionUrl: '/minhas-reservas',
-          templatePayload: {
-            clientName,
-            serviceName: res.appointment.serviceName,
-            oldDate: formatDateBR(pickerMode.appointment.scheduledDate),
-            oldStartTime: pickerMode.appointment.startTime,
-            scheduledDate: formatDateBR(res.appointment.scheduledDate),
-            startTime: res.appointment.startTime,
-            endTime: res.appointment.endTime,
-            bookingCode: res.appointment.bookingCode,
-          },
-          relatedEntityId: res.appointment.id,
-        });
+        void triggerBotWorkerSilently();
 
         setPickerMode(null);
         toast.success(
@@ -654,24 +595,7 @@ export function ClientAppointmentsView({
         ),
       );
 
-      void triggerGmailPushBotEvent({
-        botFlow: 'renewal_requested',
-        targetScope: 'both',
-        targetUserId: renewalModalApt.clientId ?? null,
-        pushCategory: 'reschedules',
-        title: 'Solicitação de renovação por atraso',
-        body: `${clientName} solicitou renovação para ${renewalModalApt.serviceName} (${formatDateBR(renewalModalApt.scheduledDate)} às ${renewalModalApt.startTime}).`,
-        actionUrl: '/minhas-reservas',
-        templatePayload: {
-          clientName,
-          serviceName: renewalModalApt.serviceName,
-          scheduledDate: formatDateBR(renewalModalApt.scheduledDate),
-          startTime: renewalModalApt.startTime,
-          bookingCode: renewalModalApt.bookingCode,
-          justification: renewalJustification.trim(),
-        },
-        relatedEntityId: renewalModalApt.id,
-      });
+      void triggerBotWorkerSilently();
 
       setRenewalModalApt(null);
       setRenewalJustification('');

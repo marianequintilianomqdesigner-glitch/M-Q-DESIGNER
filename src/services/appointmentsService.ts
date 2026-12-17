@@ -36,7 +36,13 @@ import {
   notifyAdminSessionExpired,
   SafeSupabaseCallError,
   safeSupabaseRpc,
+  translateSupabaseError,
 } from '../lib/safeSupabaseCall';
+import { invalidateSmartCache } from '../store/smartDataCache';
+import {
+  normalizeCashOverview,
+  type CashOverviewPayload,
+} from '../utils/financialSync';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import {
   fetchWithCache,
@@ -90,6 +96,19 @@ function invalidateSchedulingCaches(): void {
   invalidateQueryCache('slots:');
   invalidateQueryCache('finance:');
   invalidateQueryCache('reports:');
+  invalidateSmartCache(
+    [
+      'appointments',
+      'cash',
+      'dashboard',
+      'pendencies',
+      'admin:agenda',
+      'admin:cash',
+      'admin:dashboard',
+      'admin:pendencies',
+    ],
+    { backgroundRefresh: true },
+  );
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
   }
@@ -2602,6 +2621,103 @@ export async function deleteAdminAppointment(
     );
   }
   invalidateSchedulingCaches();
+}
+
+export interface AdminDeleteAppointmentStrictResult {
+  readonly deleted: true;
+  readonly appointmentId: string;
+  readonly removedForecastAmount: number;
+  readonly updatedCashOverview: CashOverviewPayload | null;
+}
+
+/**
+ * Exclusão definitiva atômica de agendamento (cliente cadastrado ou pré-cadastrado):
+ * chama exclusivamente a RPC `admin_delete_appointment(p_appointment_id, p_reason)`,
+ * arquivando snapshot completo em `system_archives`, limpando dependências/caixa
+ * e retornando o `updated_cash_overview` recalculado.
+ */
+export async function deleteAdminAppointmentStrict(
+  sessionToken: string | null,
+  appointmentId: string,
+  reason?: string | null,
+): Promise<AdminDeleteAppointmentStrictResult> {
+  const trimmedReason =
+    typeof reason === 'string' && reason.trim().length > 0
+      ? reason.trim().slice(0, 300)
+      : 'Excluído pela administração em Gestão de Agendamentos';
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const target = previewAppointmentsStore.find(
+      (item) => item.id === appointmentId,
+    );
+    if (!target) {
+      throw new Error('Agendamento não encontrado.');
+    }
+    const removedAmount = Number.isFinite(Number(target.price))
+      ? Number(target.price)
+      : 0;
+    previewAppointmentsStore = previewAppointmentsStore.filter(
+      (item) => item.id !== appointmentId,
+    );
+    invalidateSchedulingCaches();
+    return {
+      deleted: true,
+      appointmentId,
+      removedForecastAmount: removedAmount,
+      updatedCashOverview: null,
+    };
+  }
+
+  if (!client) {
+    throw new Error('Conexão com o banco de dados indisponível no momento.');
+  }
+
+  const { data, error } = await (
+    client.rpc as unknown as (
+      fn: string,
+      args: Record<string, unknown>,
+    ) => Promise<{ data: unknown; error: { message?: string } | null }>
+  )('admin_delete_appointment', {
+    p_appointment_id: appointmentId,
+    p_reason: trimmedReason,
+  });
+
+  if (error) {
+    throw new Error(
+      translateSupabaseError(
+        error,
+        'Não foi possível excluir o agendamento.',
+      ),
+    );
+  }
+
+  const raw =
+    data && typeof data === 'object'
+      ? (data as Record<string, unknown>)
+      : null;
+
+  if (!raw || raw.deleted !== true) {
+    throw new Error(
+      'Não foi possível confirmar a exclusão do agendamento. Tente novamente.',
+    );
+  }
+
+  invalidateSchedulingCaches();
+
+  return {
+    deleted: true,
+    appointmentId:
+      typeof raw.appointment_id === 'string' && raw.appointment_id.trim()
+        ? raw.appointment_id.trim()
+        : appointmentId,
+    removedForecastAmount: Number.isFinite(Number(raw.removed_forecast_amount))
+      ? Number(raw.removed_forecast_amount)
+      : 0,
+    updatedCashOverview: raw.updated_cash_overview
+      ? normalizeCashOverview(raw.updated_cash_overview)
+      : null,
+  };
 }
 
 export interface AdminRescheduleResult {

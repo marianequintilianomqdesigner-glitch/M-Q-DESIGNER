@@ -20,6 +20,14 @@ import {
   sendTransactionalEmail,
 } from '../../lib/mailer.ts';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
+import {
+  enforceOriginAndCsrf,
+  isProductionRuntime,
+} from '../../../api/_utils/originGuard.ts';
+import {
+  enforcePersistentRateLimits,
+  extractIpFromRequest,
+} from '../../../api/_utils/rateLimit.ts';
 
 interface SendLoginCodeBody {
   email?: string;
@@ -44,6 +52,7 @@ function formatAccessTimestamp(date: Date): string {
  * Serverless Function: POST /api/admin/send-login-code
  * Etapa 1 do 2FA administrativo: valida credenciais, confirma perfil owner/admin ativo,
  * grava hash SHA-256 com validade de 10 minutos e envia código de 6 dígitos via Gmail SMTP.
+ * Em produção, 2FA é obrigatório (fail-closed: sem bypass caso SMTP falhe ou esteja ausente).
  */
 export default async function handler(
   req: ApiRequest,
@@ -57,6 +66,10 @@ export default async function handler(
     return;
   }
 
+  if (!enforceOriginAndCsrf(req, res)) {
+    return;
+  }
+
   const body = readJsonBody<SendLoginCodeBody>(req);
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const password = typeof body.password === 'string' ? body.password : '';
@@ -65,6 +78,29 @@ export default async function handler(
     res.status(400).json({
       error: 'Informe um e-mail válido e sua senha administrativa.',
     });
+    return;
+  }
+
+  const clientIp = extractIpFromRequest(req);
+  const rateAllowed = await enforcePersistentRateLimits(res, [
+    {
+      actionName: 'admin_login_ip',
+      identifier: clientIp,
+      maxHits: 10,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+    {
+      actionName: 'admin_login_email',
+      identifier: email,
+      maxHits: 5,
+      windowSeconds: 900,
+      lockSeconds: 900,
+      progressive: true,
+    },
+  ]);
+  if (!rateAllowed) {
     return;
   }
 
@@ -118,7 +154,17 @@ export default async function handler(
   }
 
   const code = generateNumericOtp6();
-  const codeHash = hashLoginCode(code);
+  let codeHash: string;
+  try {
+    codeHash = hashLoginCode(code);
+  } catch (err) {
+    console.error('[admin/send-login-code] secret config error:', err);
+    res.status(500).json({
+      error: 'Configuração de segurança 2FA incompleta no servidor.',
+    });
+    return;
+  }
+
   const now = new Date();
   const expiresAt = new Date(now.getTime() + CODE_TTL_MINUTES * 60 * 1000);
 
@@ -184,22 +230,34 @@ export default async function handler(
       .delete()
       .eq('id', verification.id);
 
-    // Sem SMTP configurado o código 2FA não pode ser entregue. Para não
-    // bloquear totalmente o acesso da proprietária, a sessão é liberada com a
-    // senha já validada e o perfil owner/admin confirmado, deixando registro
-    // explícito na auditoria. Assim que GMAIL_SMTP_APP_PASSWORD existir, o
-    // fluxo volta a exigir o código por e-mail.
-    if (!isMailerConfigured()) {
-      const fallbackSession = signAdminSession({
-        sub: profile.id,
-        role: profile.role,
-        email: profile.email,
-        fullName: profile.full_name,
-      });
+    // Bypass de 2FA estritamente PROIBIDO em produção (Vercel ou NODE_ENV=production).
+    // Permitido exclusivamente em desenvolvimento local quando SMTP não está configurado.
+    const canBypassInLocalDevOnly =
+      !isProductionRuntime() &&
+      process.env.NODE_ENV === 'development' &&
+      !process.env.VERCEL &&
+      !isMailerConfigured();
+
+    if (canBypassInLocalDevOnly) {
+      let fallbackSession: ReturnType<typeof signAdminSession>;
+      try {
+        fallbackSession = signAdminSession({
+          sub: profile.id,
+          role: profile.role,
+          email: profile.email,
+          fullName: profile.full_name,
+        });
+      } catch (err) {
+        console.error('[admin/send-login-code] session secret missing:', err);
+        res.status(500).json({
+          error: 'Configuração de sessão administrativa incompleta no servidor.',
+        });
+        return;
+      }
 
       await supabaseAdmin.from('audit_logs').insert({
         user_id: profile.id,
-        action: 'admin_login_2fa_skipped_smtp_unavailable',
+        action: 'admin_login_2fa_skipped_local_dev',
         resource: 'admin_session',
         details: {
           role: profile.role,
@@ -229,8 +287,7 @@ export default async function handler(
 
     res.status(503).json({
       error:
-        mailResult.error ??
-        'Não foi possível enviar o código 2FA por e-mail. Verifique as credenciais SMTP.',
+        'Serviço de verificação 2FA temporariamente indisponível. Verifique a configuração SMTP na Vercel.',
     });
     return;
   }

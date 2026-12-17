@@ -5,7 +5,6 @@ import {
 } from '../../server/lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
-  isSameOriginMutation,
   readJsonBody,
   requireAdminRole,
   type ApiRequest,
@@ -18,6 +17,8 @@ import {
   resolveVapidConfig,
 } from '../../api/_utils/webPush.ts';
 import { reportBotChannelOutcome } from '../../api/_utils/botHealth.ts';
+import { enforceOriginAndCsrf } from '../../api/_utils/originGuard.ts';
+import { enforcePersistentRateLimits } from '../../api/_utils/rateLimit.ts';
 
 export { cleanVapidKey, isVapidConfigured, resolveVapidConfig };
 
@@ -568,8 +569,7 @@ export default async function handler(
     return;
   }
 
-  if (!isSameOriginMutation(req)) {
-    res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+  if (!enforceOriginAndCsrf(req, res)) {
     return;
   }
 
@@ -625,24 +625,65 @@ export default async function handler(
       ? body.recipient_user_id.trim()
       : null;
 
-  // RBAC estrito: cliente comum só pode enviar para 'admin_only', ou para si mesma ('client_user'/'both' com seu próprio userId)
-  if (
-    !caller.isStaff &&
-    (resolvedScope === 'client_user' || resolvedScope === 'both') &&
-    rawRecipientUserId !== null &&
-    rawRecipientUserId !== caller.userId
-  ) {
-    res.status(403).json({
-      ok: false,
-      error: 'Sem permissão para enviar notificações para outro usuário.',
+  // RBAC estrito: clientes NUNCA podem disparar push livre, nem mirar admin_only,
+  // nem escolher texto/URL livres. A única exceção permitida para cliente é o
+  // autoteste do próprio aparelho (`event_type === 'device_push_test'`) com conteúdo fixo no servidor.
+  if (!caller.isStaff) {
+    const isSelfDeviceTest =
+      eventType === 'device_push_test' &&
+      resolvedScope === 'client_user' &&
+      (rawRecipientUserId === null || rawRecipientUserId === caller.userId);
+
+    if (!isSelfDeviceTest) {
+      res.status(403).json({
+        ok: false,
+        error:
+          'Acesso restrito. Apenas administradoras podem disparar notificações customizadas.',
+      });
+      return;
+    }
+
+    const selfTestAllowed = await enforcePersistentRateLimits(res, [
+      {
+        actionName: 'client_push_self_test',
+        identifier: caller.userId,
+        maxHits: 5,
+        windowSeconds: 300,
+        lockSeconds: 300,
+        progressive: false,
+      },
+    ]);
+    if (!selfTestAllowed) {
+      return;
+    }
+
+    const selfResult = await dispatchPushInternal(supabaseAdmin, {
+      event_type: 'device_push_test',
+      category: 'general',
+      target_scope: 'client_user',
+      recipient_user_id: caller.userId,
+      device_fingerprint: body.device_fingerprint ?? null,
+      notification_event_id: null,
+      title: 'Mariane Quintiliano — Notificação de teste',
+      body: 'As notificações Push PWA deste aparelho estão ativas e funcionando corretamente.',
+      url: '/notificacoes',
+      admin_url: null,
     });
+
+    if (!selfResult.ok) {
+      res.status(500).json({
+        ok: false,
+        error: selfResult.error ?? 'Falha ao testar notificação Web Push.',
+      });
+      return;
+    }
+
+    res.status(200).json(selfResult);
     return;
   }
 
   const effectiveRecipientUserId =
-    resolvedScope === 'admin_only'
-      ? null
-      : rawRecipientUserId ?? (caller.isStaff ? null : caller.userId);
+    resolvedScope === 'admin_only' ? null : rawRecipientUserId;
 
   const result = await dispatchPushInternal(supabaseAdmin, {
     event_type: eventType,

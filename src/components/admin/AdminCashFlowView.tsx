@@ -72,6 +72,7 @@ import {
   computeMethodBreakdownFromOverview,
   EMPTY_CASH_OVERVIEW,
   filterCashOverviewEntries,
+  normalizeCashOverview,
   type CashOverviewEntry,
   type CashOverviewEntryFlow,
   type CashOverviewPayload,
@@ -114,12 +115,7 @@ type ExpandedCashView =
 
 type StatementScope = 'all' | 'day';
 
-const FORECAST_STATUSES = new Set([
-  'pending',
-  'confirmed',
-  'in_progress',
-  'completed',
-]);
+const FORECAST_STATUSES = new Set(['confirmed']);
 
 const STATEMENT_FILTER_OPTIONS: readonly {
   readonly id: StatementFilterTab;
@@ -156,8 +152,8 @@ export function AdminCashFlowView({
   const initialAux = peekCachedAdminCashFlow(selectedDate);
 
   // Fonte única de verdade para totais do caixa e Extrato Geral: RPC admin_get_cash_overview
-  const [overview, setOverview] = useState<CashOverviewPayload>(
-    () => initialOverview ?? EMPTY_CASH_OVERVIEW,
+  const [overview, setOverview] = useState<CashOverviewPayload>(() =>
+    initialOverview ? normalizeCashOverview(initialOverview) : EMPTY_CASH_OVERVIEW,
   );
   const [auxPayload, setAuxPayload] = useState<AdminCashFlowPayload | null>(
     () => initialAux ?? null,
@@ -235,7 +231,7 @@ export function AdminCashFlowView({
         ]);
         hasLoadedOverviewRef.current = true;
         lastFetchAtRef.current = Date.now();
-        setOverview(nextOverview);
+        setOverview(normalizeCashOverview(nextOverview));
         if (auxResult) {
           setAuxPayload(auxResult);
         }
@@ -281,7 +277,7 @@ export function AdminCashFlowView({
     onRefresh: (updatedOverview) => {
       if (updatedOverview) {
         hasLoadedOverviewRef.current = true;
-        setOverview(updatedOverview);
+        setOverview(normalizeCashOverview(updatedOverview));
       }
       void loadCash(selectedDate, true);
     },
@@ -330,34 +326,101 @@ export function AdminCashFlowView({
     pendencies.modalOpen,
   ]);
 
-  // Receita Prevista sincronizada com Agenda (separada do saldo do caixa)
-  const forecastSummary = useMemo(
-    () =>
-      auxPayload?.forecastSummary ??
-      computeForecastRevenueSummary(auxPayload?.appointments ?? []),
-    [auxPayload?.forecastSummary, auxPayload?.appointments],
+  const safeOverview = useMemo(
+    () => normalizeCashOverview(overview),
+    [overview],
   );
+  const summary = safeOverview.summary;
+  const allEntries = safeOverview.entries;
 
+  // Receita Prevista sincronizada com Agenda (exclusivamente confirmados não pagos; cancelados/excluídos nunca entram)
   const forecastAppointments = useMemo<AppointmentRecord[]>(() => {
-    const list = (auxPayload?.appointments ?? []).filter((apt) =>
-      FORECAST_STATUSES.has(String(apt.status ?? '').toLowerCase()),
-    );
+    const rpcForecast = safeOverview.forecast_appointments;
+    const baseList: AppointmentRecord[] =
+      rpcForecast.length > 0 || summary.forecast_appointments_count === 0 && hasLoadedOverviewRef.current
+        ? rpcForecast.map((item) => ({
+            id: item.id,
+            clientId: null,
+            clientName: item.client_name,
+            clientPhone: '',
+            serviceId: '',
+            serviceName: item.service_name,
+            scheduledDate: item.scheduled_date,
+            startTime: item.start_time,
+            endTime: item.end_time,
+            durationMinutes: 60,
+            status: item.status as AppointmentRecord['status'],
+            price: item.price,
+            notes: '',
+            cancellationReason: '',
+            bookingCode: item.booking_code ?? undefined,
+            isPreRegistered: item.is_pre_registered,
+            paymentStatus: 'unpaid',
+            createdAt: '',
+          }))
+        : (auxPayload?.appointments ?? []).filter((apt) => {
+            const st = String(apt.status ?? '').toLowerCase();
+            const paySt = String(apt.paymentStatus ?? 'unpaid').toLowerCase();
+            return FORECAST_STATUSES.has(st) && paySt !== 'paid';
+          });
+
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
-      ? list.filter((apt) =>
-          `${apt.clientName ?? ''} ${apt.serviceName} ${apt.bookingCode ?? ''} ${apt.scheduledDate}`
+      ? baseList.filter((apt) =>
+          `${apt.clientName ?? ''} ${apt.serviceName ?? ''} ${apt.bookingCode ?? ''} ${apt.scheduledDate ?? ''}`
             .toLowerCase()
             .includes(q),
         )
-      : list;
+      : baseList;
     return [...filtered].sort((a, b) => {
-      const dateCmp = a.scheduledDate.localeCompare(b.scheduledDate);
-      return dateCmp !== 0 ? dateCmp : a.startTime.localeCompare(b.startTime);
+      const dateCmp = String(a.scheduledDate ?? '').localeCompare(
+        String(b.scheduledDate ?? ''),
+      );
+      return dateCmp !== 0
+        ? dateCmp
+        : String(a.startTime ?? '').localeCompare(String(b.startTime ?? ''));
     });
-  }, [auxPayload?.appointments, searchQuery]);
+  }, [
+    safeOverview.forecast_appointments,
+    summary.forecast_appointments_count,
+    auxPayload?.appointments,
+    searchQuery,
+  ]);
 
-  // Contagens derivadas diretamente de overview.entries (fonte única RPC)
-  const allEntries = overview.entries;
+  const forecastSummary = useMemo(() => {
+    const rpcForecast = safeOverview.forecast_appointments;
+    if (hasLoadedOverviewRef.current) {
+      let lastDate: string | null = null;
+      for (const item of rpcForecast) {
+        if (item.scheduled_date && (!lastDate || item.scheduled_date > lastDate)) {
+          lastDate = item.scheduled_date;
+        }
+      }
+      const total = summary.forecast_appointments_total;
+      const count =
+        summary.forecast_appointments_count > 0
+          ? summary.forecast_appointments_count
+          : rpcForecast.length;
+      return {
+        forecastRevenue: total,
+        lastAppointmentDate: lastDate,
+        appointmentsCount: count,
+      };
+    }
+    const confirmedUnpaid = (auxPayload?.appointments ?? []).filter((apt) => {
+      const st = String(apt.status ?? '').toLowerCase();
+      const paySt = String(apt.paymentStatus ?? 'unpaid').toLowerCase();
+      return FORECAST_STATUSES.has(st) && paySt !== 'paid';
+    });
+    return computeForecastRevenueSummary(confirmedUnpaid);
+  }, [
+    safeOverview.forecast_appointments,
+    summary.forecast_appointments_total,
+    summary.forecast_appointments_count,
+    auxPayload?.appointments,
+  ]);
+
+  // Contagens derivadas diretamente de safeOverview.entries (fonte única RPC)
   const receivedEntries = useMemo(
     () => allEntries.filter((item) => item.flow === 'received'),
     [allEntries],
@@ -418,7 +481,7 @@ export function AdminCashFlowView({
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
       ? list.filter((item) =>
-          `${item.clientName} ${item.serviceName} ${item.notes} ${item.bookingCode}`
+          `${item.clientName ?? ''} ${item.serviceName ?? ''} ${item.notes ?? ''} ${item.bookingCode ?? ''}`
             .toLowerCase()
             .includes(q),
         )
@@ -431,8 +494,8 @@ export function AdminCashFlowView({
         b.pendencyType === 'service_closure' ||
         isDeferredPaymentOverdue(b, clock.todayIso);
       if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
-      return (a.dueDate ?? a.scheduledDate).localeCompare(
-        b.dueDate ?? b.scheduledDate,
+      return String(a.dueDate ?? a.scheduledDate ?? '').localeCompare(
+        String(b.dueDate ?? b.scheduledDate ?? ''),
       );
     });
   }, [pendencies.summary?.allPendencies, searchQuery, clock.todayIso]);
@@ -442,8 +505,7 @@ export function AdminCashFlowView({
     [allEntries],
   );
 
-  const summary = overview.summary;
-  const pendCount = pendencies.summary?.allPendencies.length ?? 0;
+  const pendCount = pendencies.summary?.allPendencies?.length ?? 0;
   const pendTotal = Math.max(
     summary.total_pending,
     pendencies.summary?.totalPendingAmount ?? 0,
@@ -583,7 +645,7 @@ export function AdminCashFlowView({
       });
 
       // Atualiza IMEDIATAMENTE todos os cards e a lista do Extrato Geral usando updated_overview
-      setOverview(result.updated_overview);
+      setOverview(normalizeCashOverview(result.updated_overview));
       setDeleteTarget(null);
       setDeleteReason('');
 
