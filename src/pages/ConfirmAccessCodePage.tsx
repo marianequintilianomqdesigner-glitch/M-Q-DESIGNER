@@ -14,6 +14,11 @@ import { BrandLogo } from '../components/brand/BrandLogo';
 import { useMandatoryPushGate } from '../hooks/useMandatoryPushGate';
 import { getSupabaseClient } from '../lib/supabase';
 import {
+  silentlySyncDevicePushSubscription,
+  verifyDevicePushReady,
+} from '../services/pushService';
+import { getOrCreateDeviceFingerprint } from '../utils/pushNotifications';
+import {
   clearPendingAccessCode,
   extractOtpFromBroadcastPayload,
   extractOtpFromSearch,
@@ -276,9 +281,62 @@ export function ConfirmAccessCodePage({
         return;
       }
 
+      // Garante a inscrição Push deste aparelho antes de liberar novo código.
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        await silentlySyncDevicePushSubscription().catch(() => false);
+      }
+
+      const deviceFingerprint = getOrCreateDeviceFingerprint();
+      const pushCheck = await verifyDevicePushReady(deviceFingerprint);
+      if (!pushCheck.ok || !pushCheck.pushRegistered) {
+        const msg =
+          pushCheck.error ??
+          'Ative as notificações Push neste aparelho para solicitar um novo código.';
+        setErrorMessage(msg);
+        toast.error(msg);
+        return;
+      }
+
       const client = getSupabaseClient();
       const sessionRes = client ? await client.auth.getSession() : null;
       const accessToken = sessionRes?.data?.session?.access_token ?? null;
+
+      if (client) {
+        const { data: statusData, error: statusError } = await client.rpc(
+          'get_my_access_verification_status',
+          { p_device_fingerprint: deviceFingerprint },
+        );
+        const statusPayload =
+          !statusError && statusData && typeof statusData === 'object'
+            ? (statusData as {
+                ok?: boolean;
+                access_code_verified?: boolean;
+                can_proceed_to_code_confirmation?: boolean;
+              })
+            : null;
+        if (!statusPayload || statusPayload.ok !== true) {
+          const msg =
+            'Não foi possível validar a verificação do seu acesso agora. Tente novamente.';
+          setErrorMessage(msg);
+          toast.error(msg);
+          return;
+        }
+        if (statusPayload.access_code_verified === true) {
+          toast.success('Seu acesso já está confirmado! Bem-vinda!');
+          onVerified();
+          return;
+        }
+        if (statusPayload.can_proceed_to_code_confirmation !== true) {
+          const msg =
+            'Ative as notificações Push neste aparelho para solicitar um novo código.';
+          setErrorMessage(msg);
+          toast.error(msg);
+          return;
+        }
+      }
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -295,6 +353,7 @@ export function ConfirmAccessCodePage({
         body: JSON.stringify({
           email: userEmail,
           purpose: 'first_login',
+          device_fingerprint: deviceFingerprint,
         }),
       });
 

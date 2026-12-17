@@ -1109,6 +1109,7 @@ export interface Database {
           last_seen_at: string;
           last_push_success_at: string | null;
           last_push_error: string | null;
+          verified_at: string;
           created_at: string;
           updated_at: string;
         },
@@ -1128,6 +1129,7 @@ export interface Database {
           preferences?: Json;
           user_agent?: string | null;
           last_seen_at?: string;
+          verified_at?: string;
           last_push_success_at?: string | null;
           last_push_error?: string | null;
           created_at?: string;
@@ -1817,6 +1819,26 @@ export interface Database {
         Returns: boolean;
       };
       get_my_access_verification_status: {
+        Args: {
+          p_device_fingerprint?: string | null;
+        };
+        Returns: Json;
+      };
+      verify_device_push_ready: {
+        Args: {
+          p_device_fingerprint: string;
+          p_endpoint?: string | null;
+        };
+        Returns: Json;
+      };
+      server_check_user_device_push_ready: {
+        Args: {
+          p_user_id: string;
+          p_device_fingerprint: string;
+        };
+        Returns: boolean;
+      };
+      get_app_data_versions: {
         Args: Record<string, never>;
         Returns: Json;
       };

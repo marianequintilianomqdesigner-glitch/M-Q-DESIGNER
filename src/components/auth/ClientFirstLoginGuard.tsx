@@ -6,8 +6,12 @@ import {
   ConfirmAccessCodePage,
   type AccessCodeDeliveryMeta,
 } from '../../pages/ConfirmAccessCodePage';
-import { silentlySyncDevicePushSubscription } from '../../services/pushService';
+import {
+  silentlySyncDevicePushSubscription,
+  verifyDevicePushReady,
+} from '../../services/pushService';
 import type { UserRole } from '../../types/database';
+import { getOrCreateDeviceFingerprint } from '../../utils/pushNotifications';
 import {
   extractOtpFromSearch,
   peekPendingAccessCode,
@@ -38,6 +42,9 @@ interface AccessStatusRpcPayload {
   readonly role?: string;
   readonly access_code_verified?: boolean;
   readonly email?: string | null;
+  readonly device_push_registered?: boolean;
+  readonly can_proceed_to_code_confirmation?: boolean;
+  readonly device_fingerprint?: string | null;
 }
 
 function isPreviewAccessGateRequested(): boolean {
@@ -126,15 +133,62 @@ export function ClientFirstLoginGuard({
       setDispatchingCode(true);
       setDispatchError(null);
 
-      // Vincula Push em paralelo sem travar a exibição ou o envio do código
-      if (
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        void silentlySyncDevicePushSubscription().catch(() => false);
-      }
-
       try {
+        // Garante que a inscrição Push deste aparelho esteja gravada no banco antes da checagem.
+        if (
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          await silentlySyncDevicePushSubscription().catch(() => false);
+        }
+        if (isCancelled()) return;
+
+        const deviceFingerprint = getOrCreateDeviceFingerprint();
+        const pushCheck = await verifyDevicePushReady(deviceFingerprint);
+        if (isCancelled()) return;
+        if (!pushCheck.ok || !pushCheck.pushRegistered) {
+          autoDispatchedForUserRef.current = null;
+          setDispatchError(
+            pushCheck.error ??
+              'Ative as notificações Push neste aparelho para liberar o envio do código de acesso.',
+          );
+          return;
+        }
+
+        const { data: statusData, error: statusError } =
+          await activeClient.rpc('get_my_access_verification_status', {
+            p_device_fingerprint: deviceFingerprint,
+          });
+        if (isCancelled()) return;
+
+        const statusPayload =
+          !statusError && statusData && typeof statusData === 'object'
+            ? (statusData as AccessStatusRpcPayload)
+            : null;
+        if (!statusPayload || statusPayload.ok !== true) {
+          autoDispatchedForUserRef.current = null;
+          setDispatchError(
+            'Não foi possível validar a verificação do seu acesso agora. Tente novamente.',
+          );
+          return;
+        }
+        if (statusPayload.email && typeof statusPayload.email === 'string') {
+          setResolvedEmail(statusPayload.email);
+        }
+        if (statusPayload.access_code_verified === true) {
+          verifiedForUserRef.current = userId;
+          onAccessCodeVerified?.();
+          setGateState('verified');
+          return;
+        }
+        if (statusPayload.can_proceed_to_code_confirmation !== true) {
+          autoDispatchedForUserRef.current = null;
+          setDispatchError(
+            'Ative as notificações Push neste aparelho para liberar o envio do código de acesso.',
+          );
+          return;
+        }
+
         const { data: sessionData } = await activeClient.auth.getSession();
         const accessToken = sessionData.session?.access_token ?? null;
         const headers: Record<string, string> = {
@@ -152,6 +206,7 @@ export function ClientFirstLoginGuard({
           body: JSON.stringify({
             email: targetEmail || userEmail,
             purpose: 'first_login',
+            device_fingerprint: deviceFingerprint,
           }),
         });
 
@@ -163,6 +218,7 @@ export function ClientFirstLoginGuard({
           maskedEmail?: string;
           message?: string;
           error?: string;
+          code?: string;
         };
 
         if (isCancelled()) return;
@@ -254,8 +310,10 @@ export function ClientFirstLoginGuard({
 
     const runVerificationCheck = async () => {
       try {
+        const deviceFingerprint = getOrCreateDeviceFingerprint();
         const { data, error } = await activeClient.rpc(
           'get_my_access_verification_status',
+          { p_device_fingerprint: deviceFingerprint },
         );
 
         if (cancelled) return;

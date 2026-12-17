@@ -84,10 +84,15 @@ export default async function sendClientAccessCodeHandler(
     readJsonBody<{
       email?: string;
       purpose?: string;
+      device_fingerprint?: string;
     }>(req) ?? {};
 
   const purpose: ClientAccessPurpose =
     body.purpose === 'password_reset' ? 'password_reset' : 'first_login';
+  const deviceFingerprint =
+    typeof body.device_fingerprint === 'string'
+      ? body.device_fingerprint.trim().slice(0, 128)
+      : '';
 
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
@@ -185,6 +190,53 @@ export default async function sendClientAccessCodeHandler(
         message: 'Seu acesso já está confirmado.',
       });
       return;
+    }
+
+    // Trava de servidor: o código de 1º login só é emitido quando este aparelho
+    // já tem inscrição Push ativa gravada em push_subscriptions.
+    if (purpose === 'first_login') {
+      if (!deviceFingerprint) {
+        res.status(403).json({
+          ok: false,
+          code: 'device_fingerprint_required',
+          devicePushReady: false,
+          error:
+            'Este aparelho ainda não concluiu a validação de Push. Ative as notificações e tente novamente.',
+        });
+        return;
+      }
+
+      const { data: pushReadyData, error: pushReadyError } =
+        await supabaseAdmin.rpc('server_check_user_device_push_ready', {
+          p_user_id: profile.id,
+          p_device_fingerprint: deviceFingerprint,
+        });
+
+      if (pushReadyError) {
+        console.error(
+          '[auth/send-access-code] push readiness check error:',
+          pushReadyError,
+        );
+        res.status(503).json({
+          ok: false,
+          code: 'push_check_failed',
+          devicePushReady: false,
+          error:
+            'Não foi possível validar o Push deste aparelho agora. Tente novamente.',
+        });
+        return;
+      }
+
+      if (pushReadyData !== true) {
+        res.status(403).json({
+          ok: false,
+          code: 'device_push_not_ready',
+          devicePushReady: false,
+          error:
+            'Ative as notificações Push neste aparelho antes de solicitar o código de acesso.',
+        });
+        return;
+      }
     }
 
     // Carrega nome do remetente e assinatura do Robô Gmail e Push PWA

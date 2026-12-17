@@ -154,6 +154,77 @@ export async function ensureBrowserPushSubscription(
   return subscription;
 }
 
+export interface DevicePushReadyCheck {
+  readonly ok: boolean;
+  readonly ready: boolean;
+  readonly pushRegistered: boolean;
+  readonly gmailReady: boolean;
+  readonly deviceFingerprint: string;
+  readonly error?: string;
+}
+
+/**
+ * Chama a RPC `verify_device_push_ready` com o `device_fingerprint` deste aparelho
+ * antes de liberar o código de 1º login. Em erro ou resposta inválida, retorna
+ * `pushRegistered: false` (fail-closed).
+ */
+export async function verifyDevicePushReady(
+  deviceFingerprint?: string,
+): Promise<DevicePushReadyCheck> {
+  const fingerprint = (deviceFingerprint ?? getOrCreateDeviceFingerprint()).trim();
+  const blocked: DevicePushReadyCheck = {
+    ok: false,
+    ready: false,
+    pushRegistered: false,
+    gmailReady: false,
+    deviceFingerprint: fingerprint,
+  };
+  const client = getSupabaseClient();
+  if (!client || !fingerprint) {
+    return { ...blocked, error: 'Não foi possível validar o Push neste aparelho.' };
+  }
+
+  try {
+    const { data, error } = await client.rpc('verify_device_push_ready', {
+      p_device_fingerprint: fingerprint,
+    });
+    if (error || !data || typeof data !== 'object') {
+      return {
+        ...blocked,
+        error: 'Não foi possível validar o Push neste aparelho.',
+      };
+    }
+
+    const payload = data as {
+      ok?: boolean;
+      ready?: boolean;
+      push_registered?: boolean;
+      gmail_ready?: boolean;
+      device_fingerprint?: string | null;
+      message?: string;
+    };
+    if (payload.ok !== true) {
+      return {
+        ...blocked,
+        error: payload.message ?? 'Não foi possível validar o Push neste aparelho.',
+      };
+    }
+
+    return {
+      ok: true,
+      ready: payload.ready === true,
+      pushRegistered: payload.push_registered === true,
+      gmailReady: payload.gmail_ready === true,
+      deviceFingerprint: (payload.device_fingerprint ?? fingerprint).trim(),
+    };
+  } catch {
+    return {
+      ...blocked,
+      error: 'Falha de conexão ao validar o Push neste aparelho.',
+    };
+  }
+}
+
 /**
  * Sincroniza silenciosamente a inscrição Web Push deste dispositivo na conta logada
  * sempre que `Notification.permission === 'granted'`, sem exibir prompts intrusivos.
