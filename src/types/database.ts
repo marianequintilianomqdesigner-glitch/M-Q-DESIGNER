@@ -77,8 +77,38 @@ export type AppointmentPaymentStatus =
 export type AdminPendencyType =
   | 'service_closure'
   | 'deferred_payment_due'
-  | 'partial_payment_due';
-export type AdminPendencyStatus = 'open' | 'snoozed' | 'resolved' | 'cancelled';
+  | 'partial_payment_due'
+  | 'unresolved_past_appointment'
+  | 'overdue_deferred_payment'
+  | 'late_renewal_request'
+  | 'client_reschedule_request'
+  | 'rescheduled_appointment_review';
+export type AdminPendencyStatus = 'open' | 'resolved' | 'dismissed';
+export type AdminPendencyChannel = 'registered' | 'whatsapp' | 'instagram';
+export type BotFlow =
+  | 'first_login_code'
+  | 'admin_login_code'
+  | 'password_reset_code'
+  | 'booking_confirmed'
+  | 'booking_reminder'
+  | 'booking_cancelled'
+  | 'booking_rescheduled'
+  | 'booking_suspended_late'
+  | 'booking_deadline_cancelled'
+  | 'booking_missed_deadline'
+  | 'appointment_reminder'
+  | 'renewal_requested'
+  | 'renewal_decided'
+  | 'client_reschedule_requested'
+  | 'pendency_alert'
+  | 'payment_overdue_reminder'
+  | 'payment_receipt'
+  | 'booking_completed_deferred'
+  | 'maintenance_reminder'
+  | 'attendance_confirmation_24h'
+  | 'waitlist_slot_opened'
+  | 'direct_message'
+  | 'account_moderation';
 export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
@@ -98,9 +128,10 @@ export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
 export type PreRegistrationStatus = 'pending' | 'converted' | 'cancelled';
 export type RenewalRequestStatus =
   | 'pending'
-  | 'reschedule_late'
+  | 'approved_late_reschedule'
   | 'require_new_booking'
-  | 'resolved';
+  | 'resolved_by_new_booking';
+export type RescheduledByRole = 'client' | 'admin';
 
 export interface Database {
   public: {
@@ -562,13 +593,17 @@ export interface Database {
           period: ServicePeriod;
           booking_origin: AppointmentBookingOrigin;
           rescheduled_from_id: string | null;
+          previous_appointment_date: string | null;
+          previous_start_time: string | null;
+          rescheduled_at: string | null;
+          rescheduled_by_role: RescheduledByRole | null;
           booking_code: string;
           price_snapshot: number;
           suspended_at: string | null;
           replaced_by_appointment_id: string | null;
           payment_status?: AppointmentPaymentStatus | null;
           payment_due_date?: string | null;
-          attendance_status?: 'pending' | 'confirmed_by_client' | 'reschedule_requested' | null;
+          attendance_status: AttendanceStatus;
           attendance_confirmed_at?: string | null;
           attendance_token_hash?: string | null;
           reminder_24h_sent_at?: string | null;
@@ -598,13 +633,17 @@ export interface Database {
           period?: ServicePeriod;
           booking_origin?: AppointmentBookingOrigin;
           rescheduled_from_id?: string | null;
+          previous_appointment_date?: string | null;
+          previous_start_time?: string | null;
+          rescheduled_at?: string | null;
+          rescheduled_by_role?: RescheduledByRole | null;
           booking_code?: string;
           price_snapshot?: number;
           suspended_at?: string | null;
           replaced_by_appointment_id?: string | null;
           payment_status?: AppointmentPaymentStatus | null;
           payment_due_date?: string | null;
-          attendance_status?: 'pending' | 'confirmed_by_client' | 'reschedule_requested' | null;
+          attendance_status?: AttendanceStatus;
           attendance_confirmed_at?: string | null;
           attendance_token_hash?: string | null;
           reminder_24h_sent_at?: string | null;
@@ -675,26 +714,28 @@ export interface Database {
         {
           id: string;
           appointment_id: string;
-          client_id: string;
-          justification: string | null;
+          client_id: string | null;
+          pre_client_id: string | null;
+          client_note: string | null;
           status: RenewalRequestStatus;
-          admin_note: string | null;
-          decided_by: string | null;
-          decided_at: string | null;
+          admin_decision_by: string | null;
+          admin_decision_note: string | null;
+          new_appointment_id: string | null;
           created_at: string;
-          updated_at: string;
+          decided_at: string | null;
         },
         {
           id?: string;
           appointment_id: string;
-          client_id: string;
-          justification?: string | null;
+          client_id?: string | null;
+          pre_client_id?: string | null;
+          client_note?: string | null;
           status?: RenewalRequestStatus;
-          admin_note?: string | null;
-          decided_by?: string | null;
-          decided_at?: string | null;
+          admin_decision_by?: string | null;
+          admin_decision_note?: string | null;
+          new_appointment_id?: string | null;
           created_at?: string;
-          updated_at?: string;
+          decided_at?: string | null;
         }
       >;
       availability_periods: TableSchema<
@@ -913,12 +954,14 @@ export interface Database {
           pendency_type: AdminPendencyType;
           appointment_id: string | null;
           payment_id: string | null;
+          renewal_request_id: string | null;
           client_id: string | null;
           pre_client_id: string | null;
           title: string;
           description: string | null;
           amount_due: number;
           due_date: string | null;
+          metadata: Json;
           status: AdminPendencyStatus;
           snoozed_until: string | null;
           snooze_count: number;
@@ -933,12 +976,14 @@ export interface Database {
           pendency_type: AdminPendencyType;
           appointment_id?: string | null;
           payment_id?: string | null;
+          renewal_request_id?: string | null;
           client_id?: string | null;
           pre_client_id?: string | null;
           title: string;
           description?: string | null;
           amount_due?: number;
           due_date?: string | null;
+          metadata?: Json;
           status?: AdminPendencyStatus;
           snoozed_until?: string | null;
           snooze_count?: number;
@@ -1078,7 +1123,7 @@ export interface Database {
       gmail_push_bot_queue: TableSchema<
         {
           id: string;
-          bot_flow: string;
+          bot_flow: BotFlow;
           target_scope: 'client_user' | 'admin_only' | 'both';
           recipient_user_id: string | null;
           recipient_email: string | null;
@@ -1091,6 +1136,7 @@ export interface Database {
           push_category: string;
           action_url: string | null;
           payload: Json;
+          dedupe_key: string | null;
           status: 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled';
           attempts: number;
           max_attempts: number;
@@ -1101,7 +1147,7 @@ export interface Database {
         },
         {
           id?: string;
-          bot_flow: string;
+          bot_flow: BotFlow;
           target_scope?: 'client_user' | 'admin_only' | 'both';
           recipient_user_id?: string | null;
           recipient_email?: string | null;
@@ -1114,6 +1160,7 @@ export interface Database {
           push_category?: string;
           action_url?: string | null;
           payload?: Json;
+          dedupe_key?: string | null;
           status?: 'queued' | 'processing' | 'sent' | 'failed' | 'cancelled';
           attempts?: number;
           max_attempts?: number;
@@ -1594,7 +1641,7 @@ export interface Database {
       };
       sync_overdue_appointments: {
         Args: Record<PropertyKey, never>;
-        Returns: Json;
+        Returns: number;
       };
       admin_create_appointment: {
         Args: {
@@ -1630,11 +1677,38 @@ export interface Database {
       };
       client_book_replacing_suspended: {
         Args: {
-          p_client_id?: string | null;
+          p_suspended_appointment_id: string;
           p_service_id: string;
-          p_appointment_date: string;
-          p_start_time: string;
-          p_notes?: string | null;
+          p_new_date: string;
+          p_new_start_time: string;
+          p_new_period: string;
+        };
+        Returns: Json;
+      };
+      client_reschedule_appointment: {
+        Args: {
+          p_appointment_id: string;
+          p_new_date: string;
+          p_new_start_time: string;
+          p_new_period: string;
+        };
+        Returns: Json;
+      };
+      client_request_renewal: {
+        Args: {
+          p_appointment_id: string;
+          p_note?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_decide_renewal_request: {
+        Args: {
+          p_renewal_request_id: string;
+          p_decision: string;
+          p_new_date?: string | null;
+          p_new_start_time?: string | null;
+          p_new_period?: string | null;
+          p_admin_note?: string | null;
         };
         Returns: Json;
       };
@@ -1676,7 +1750,7 @@ export interface Database {
           p_appointment_id: string;
           p_new_date: string;
           p_new_start_time: string;
-          p_new_end_time?: string | null;
+          p_new_period: string;
           p_reason?: string | null;
         };
         Returns: Json;
@@ -1844,6 +1918,30 @@ export interface Database {
       };
       sync_and_get_admin_pendencies: {
         Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      sync_and_list_admin_pendencies: {
+        Args: {
+          p_include_snoozed?: boolean;
+        };
+        Returns: Json;
+      };
+      admin_snooze_pendencies_24h: {
+        Args: {
+          p_pendency_ids?: string[] | null;
+        };
+        Returns: Json;
+      };
+      admin_dismiss_or_ack_pendency: {
+        Args: {
+          p_pendency_id: string;
+        };
+        Returns: Json;
+      };
+      admin_send_overdue_payment_reminder: {
+        Args: {
+          p_payment_id: string;
+        };
         Returns: Json;
       };
       admin_snooze_pendency: {
@@ -2018,6 +2116,7 @@ export interface Database {
           p_push_category?: string;
           p_action_url?: string | null;
           p_payload?: Json;
+          p_dedupe_key?: string | null;
         };
         Returns: Json;
       };
