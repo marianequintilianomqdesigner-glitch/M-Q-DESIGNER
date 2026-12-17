@@ -65,17 +65,70 @@ export function apiFetch(
  * same-origin `/api/*`, garantindo que 100% das rotas da plataforma enviem
  * `X-Requested-With: MQ-App` sem quebrar chamadas de terceiros (Supabase, storage, etc.).
  */
-export function installGlobalApiCsrfInterceptor(): void {
-  if (typeof window === 'undefined' || fetchInterceptorInstalled) return;
-  if (typeof window.fetch !== 'function') return;
+export function installGlobalApiCsrfInterceptor(
+  target: Pick<typeof globalThis, 'fetch'> & Record<string, unknown> =
+    typeof window !== 'undefined' ? (window as unknown as Pick<typeof globalThis, 'fetch'> & Record<string, unknown>) : (globalThis as unknown as Pick<typeof globalThis, 'fetch'> & Record<string, unknown>),
+): boolean {
+  if (typeof target === 'undefined' || !target) return false;
+  if (target === (typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>) : null) && fetchInterceptorInstalled) {
+    return true;
+  }
+  if (typeof target.fetch !== 'function') return false;
 
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+  const nativeFetch = target.fetch.bind(target);
+  const wrappedFetch: typeof fetch = (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
     if (!isSameOriginApiRequest(input)) {
       return nativeFetch(input, init);
     }
     const [nextInput, nextInit] = attachCsrfHeader(input, init);
     return nativeFetch(nextInput, nextInit);
   };
-  fetchInterceptorInstalled = true;
+
+  let installed = false;
+  try {
+    const ownDesc = Object.getOwnPropertyDescriptor(target, 'fetch');
+    const canAssignDirectly =
+      !ownDesc || Boolean(ownDesc.writable) || typeof ownDesc.set === 'function';
+
+    if (canAssignDirectly) {
+      target.fetch = wrappedFetch;
+      installed = target.fetch === wrappedFetch;
+    } else if (ownDesc.configurable) {
+      Object.defineProperty(target, 'fetch', {
+        value: wrappedFetch,
+        writable: true,
+        configurable: true,
+        enumerable: ownDesc.enumerable ?? true,
+      });
+      installed = target.fetch === wrappedFetch;
+    }
+  } catch {
+    // Fallback para ambientes onde `window.fetch` é somente leitura (ex.: iframe sandbox ou extensão)
+    try {
+      const ownDesc = Object.getOwnPropertyDescriptor(target, 'fetch');
+      if (!ownDesc || ownDesc.configurable) {
+        Object.defineProperty(target, 'fetch', {
+          value: wrappedFetch,
+          writable: true,
+          configurable: true,
+          enumerable: ownDesc?.enumerable ?? true,
+        });
+        installed = target.fetch === wrappedFetch;
+      }
+    } catch {
+      installed = false;
+    }
+  }
+
+  if (
+    installed &&
+    typeof window !== 'undefined' &&
+    target === (window as unknown as Record<string, unknown>)
+  ) {
+    fetchInterceptorInstalled = true;
+  }
+  return installed;
 }
