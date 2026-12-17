@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ClientsCrmSkeleton,
   SmartScreenGate,
@@ -245,10 +245,15 @@ export function AdminCrmView({
   const [banReasonNote, setBanReasonNote] = useState<string>('');
   const [banConfirmChecked, setBanConfirmChecked] = useState<boolean>(false);
 
+  const hasCrmDataRef = useRef<boolean>(Boolean(crmPayload));
+  useEffect(() => {
+    hasCrmDataRef.current = Boolean(crmPayload);
+  }, [crmPayload]);
+
   const loadCrm = useCallback(
     async (force = false) => {
       if (force) setRefreshing(true);
-      else if (!crmPayload) setLoading(true);
+      else if (!hasCrmDataRef.current) setLoading(true);
       setErrorMsg(null);
       try {
         const [crmResult, preResult] = await Promise.allSettled([
@@ -279,11 +284,11 @@ export function AdminCrmView({
         setRefreshing(false);
       }
     },
-    [sessionToken, crmPayload],
+    [sessionToken],
   );
 
   useEffect(() => {
-    if (!crmPayload || !isCachedValueFresh('finance:crm')) {
+    if (!hasCrmDataRef.current || !isCachedValueFresh('finance:crm')) {
       void loadCrm(false);
     }
     void fetchLegalDocumentsBundle()
@@ -309,8 +314,7 @@ export function AdminCrmView({
     return () => {
       window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionToken]);
+  }, [sessionToken, loadCrm]);
 
   const openDossier = async (client: CrmClientSummary) => {
     setSelectedClient(client);

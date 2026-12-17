@@ -19,9 +19,23 @@ import {
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { roundMoney } from '../utils/crmFinance';
 import { invalidateQueryCache } from '../utils/queryCache';
+import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
+import {
+  computeSettlementForExistingPendingPayments,
+  computeStalePendencyIds,
+  OPEN_OR_SNOOZED_STATUSES,
+  PAST_APPOINTMENT_PENDENCY_TYPES,
+  PAYMENT_PENDENCY_TYPES,
+  type AppointmentStateSnapshot,
+  type PaymentStateSnapshot,
+  type PendencyRowSnapshot,
+  type RenewalRequestStateSnapshot,
+} from '../utils/pendencyReconciliation';
 import {
   getLocalIsoDate,
   getManausDateParts,
+  getManausMinutesNow,
+  minutesToTimeHHMM,
   type PreRegistrationContactChannel,
 } from '../utils/scheduling';
 import { triggerBotWorker } from './gmailPushBotService';
@@ -351,6 +365,162 @@ export function markPreviewPendencyResolved(pendencyId: string): void {
   emitPendenciesUpdated();
 }
 
+export function markPreviewPendencyResolvedByAppointment(
+  appointmentId: string,
+  options: {
+    readonly resolvePaymentPendencies?: boolean;
+    readonly resolvePastPendencies?: boolean;
+    readonly paymentId?: string | null;
+  } = {},
+): void {
+  if (!previewPendenciesInitialized) return;
+  const resolvePast = options.resolvePastPendencies ?? true;
+  const resolvePay = options.resolvePaymentPendencies ?? false;
+  let changed = false;
+  previewPendenciesStore = previewPendenciesStore.map((item) => {
+    if (item.status === 'resolved' || item.status === 'dismissed' || item.status === 'cancelled') {
+      return item;
+    }
+    const matchesPayment = Boolean(options.paymentId && item.paymentId === options.paymentId);
+    const matchesApt = item.appointmentId === appointmentId;
+    if (!matchesApt && !matchesPayment) return item;
+
+    const isPast =
+      item.pendencyType === 'unresolved_past_appointment' ||
+      item.pendencyType === 'service_closure';
+    const isPay = isOverduePaymentPendency(item.pendencyType);
+
+    if (matchesPayment || (matchesApt && ((isPast && resolvePast) || (isPay && resolvePay)))) {
+      changed = true;
+      return { ...item, status: 'resolved', amountPending: isPay ? 0 : item.amountPending };
+    }
+    return item;
+  });
+  if (changed) {
+    emitPendenciesUpdated();
+  }
+}
+
+/**
+ * Reconcilia no banco (via JWT do admin) quaisquer pendências legadas/modernas
+ * e `snoozed` após conclusão de atendimento, quitação ou lançamento no Caixa.
+ * Garante funcionamento imediato mesmo antes da execução da migration SQL.
+ */
+export async function reconcileResolvedPendenciesInDb(params: {
+  readonly appointmentId?: string | null;
+  readonly paymentId?: string | null;
+  readonly pendencyId?: string | null;
+  readonly settlePastPendencies?: boolean;
+  readonly settlePaymentPendencies?: boolean;
+  readonly amountPaidNow?: number;
+  readonly excludePaymentId?: string | null;
+}): Promise<void> {
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!client) return;
+  const { data: sess } = await client.auth.getSession();
+  if (!sess.session?.access_token) return;
+
+  const nowIso = new Date().toISOString();
+  const actorId = sess.session.user?.id ?? null;
+
+  try {
+    // 1. Se um novo pagamento foi pago agora para um agendamento, quita/abate
+    // registros antigos `pending` no mesmo agendamento para não sobrar pendência fantasma.
+    if (
+      params.appointmentId &&
+      params.settlePaymentPendencies &&
+      typeof params.amountPaidNow === 'number' &&
+      params.amountPaidNow > 0
+    ) {
+      const { data: priorPending } = await client
+        .from('payments')
+        .select('id, appointment_id, status, amount_paid, amount_pending, due_date')
+        .eq('appointment_id', params.appointmentId)
+        .eq('status', 'pending')
+        .gt('amount_pending', 0);
+
+      const snapshots: PaymentStateSnapshot[] = (
+        (priorPending ?? []) as Record<string, unknown>[]
+      ).map((row) => ({
+        id: String(row.id ?? ''),
+        appointment_id:
+          typeof row.appointment_id === 'string'
+            ? row.appointment_id
+            : params.appointmentId ?? null,
+        status: String(row.status ?? 'pending'),
+        amount_paid: Number(row.amount_paid ?? 0),
+        amount_pending: Number(row.amount_pending ?? 0),
+        due_date:
+          typeof row.due_date === 'string' ? row.due_date.slice(0, 10) : null,
+      }));
+
+      const patches = computeSettlementForExistingPendingPayments({
+        existingPendingPayments: snapshots,
+        newAmountPaid: params.amountPaidNow,
+        newPaymentIsFullSettlement: true,
+        excludePaymentId: params.excludePaymentId ?? null,
+      });
+
+      for (const patch of patches) {
+        await client
+          .from('payments')
+          .update({
+            status: patch.status,
+            payment_type: patch.payment_type,
+            amount_pending: patch.amount_pending,
+            due_date: patch.due_date,
+          } as never)
+          .eq('id', patch.id);
+      }
+    }
+
+    const basePatch: Record<string, unknown> = {
+      status: 'resolved',
+      resolved_at: nowIso,
+      updated_at: nowIso,
+    };
+    if (actorId) {
+      basePatch.resolved_by = actorId;
+    }
+
+    if (params.pendencyId) {
+      await client
+        .from('admin_pendencies')
+        .update(basePatch as never)
+        .eq('id', params.pendencyId)
+        .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+    }
+
+    if (params.paymentId && params.settlePaymentPendencies) {
+      await client
+        .from('admin_pendencies')
+        .update({ ...basePatch, amount_due: 0 } as never)
+        .eq('payment_id', params.paymentId)
+        .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+    }
+
+    if (params.appointmentId && (params.settlePastPendencies ?? true)) {
+      await client
+        .from('admin_pendencies')
+        .update(basePatch as never)
+        .eq('appointment_id', params.appointmentId)
+        .in('pendency_type', [...PAST_APPOINTMENT_PENDENCY_TYPES])
+        .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+    }
+
+    if (params.appointmentId && params.settlePaymentPendencies) {
+      await client
+        .from('admin_pendencies')
+        .update({ ...basePatch, amount_due: 0 } as never)
+        .eq('appointment_id', params.appointmentId)
+        .in('pendency_type', [...PAYMENT_PENDENCY_TYPES])
+        .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+    }
+  } catch {
+    // Reconciliação defensiva não bloqueante
+  }
+}
+
 export function getPreviewDeferredDueDatesByAppointment(): ReadonlyMap<
   string,
   { readonly dueDate: string; readonly amountPending: number }
@@ -498,7 +668,196 @@ export async function syncAndGetAdminPendencies(
           { requireSession: true, emitSessionExpiredOnFail: false },
         );
         if (rpcData && typeof rpcData === 'object') {
-          const parsed = parseRpcPendenciesSummary(rpcData, new Date());
+          let parsed = parseRpcPendenciesSummary(rpcData, new Date());
+
+          // Reconciliação defensiva: se a RPC antiga no banco ainda não auto-encerrou
+          // pendências legadas (`service_closure`, `deferred_payment_due`, `partial_payment_due`)
+          // ou itens `snoozed` já quitados/concluídos, verifica o estado real e encerra agora.
+          if (parsed.allPendencies.length > 0) {
+            try {
+              const aptIds = Array.from(
+                new Set(
+                  parsed.allPendencies
+                    .map((item) => item.appointmentId)
+                    .filter((id): id is string => Boolean(id)),
+                ),
+              );
+              const payIds = Array.from(
+                new Set(
+                  parsed.allPendencies
+                    .map((item) => item.paymentId)
+                    .filter((id): id is string => Boolean(id)),
+                ),
+              );
+              const renewalIds = Array.from(
+                new Set(
+                  parsed.allPendencies
+                    .map((item) => item.renewalRequestId)
+                    .filter((id): id is string => Boolean(id)),
+                ),
+              );
+
+              const [aptsRes, paysRes, aptPaysRes, renRes] = await Promise.all([
+                aptIds.length > 0
+                  ? client
+                      .from('appointments')
+                      .select(
+                        'id, status, scheduled_date, start_time, end_time, payment_status, attendance_status, deleted_at',
+                      )
+                      .in('id', aptIds)
+                  : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+                payIds.length > 0
+                  ? client
+                      .from('payments')
+                      .select(
+                        'id, appointment_id, status, amount_paid, amount_pending, due_date',
+                      )
+                      .in('id', payIds)
+                  : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+                aptIds.length > 0
+                  ? client
+                      .from('payments')
+                      .select(
+                        'id, appointment_id, status, amount_paid, amount_pending, due_date',
+                      )
+                      .in('appointment_id', aptIds)
+                      .eq('status', 'pending')
+                      .gt('amount_pending', 0)
+                  : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+                renewalIds.length > 0
+                  ? client
+                      .from('appointment_renewal_requests')
+                      .select('id, status')
+                      .in('id', renewalIds)
+                  : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+              ]);
+
+              const aptMap = new Map<string, AppointmentStateSnapshot>();
+              for (const row of ((aptsRes.data ?? []) as Record<string, unknown>[])) {
+                const id = String(row.id ?? '');
+                if (!id) continue;
+                aptMap.set(id, {
+                  id,
+                  status: String(row.status ?? ''),
+                  scheduled_date:
+                    typeof row.scheduled_date === 'string'
+                      ? row.scheduled_date.slice(0, 10)
+                      : null,
+                  start_time:
+                    typeof row.start_time === 'string'
+                      ? row.start_time.slice(0, 5)
+                      : null,
+                  end_time:
+                    typeof row.end_time === 'string'
+                      ? row.end_time.slice(0, 5)
+                      : null,
+                  payment_status:
+                    typeof row.payment_status === 'string'
+                      ? row.payment_status
+                      : null,
+                  attendance_status:
+                    typeof row.attendance_status === 'string'
+                      ? row.attendance_status
+                      : null,
+                  deleted_at:
+                    typeof row.deleted_at === 'string' ? row.deleted_at : null,
+                });
+              }
+
+              const payMap = new Map<string, PaymentStateSnapshot>();
+              const pendingByAptMap = new Map<string, PaymentStateSnapshot[]>();
+              for (const row of [
+                ...((paysRes.data ?? []) as Record<string, unknown>[]),
+                ...((aptPaysRes.data ?? []) as Record<string, unknown>[]),
+              ]) {
+                const id = String(row.id ?? '');
+                if (!id) continue;
+                const snap: PaymentStateSnapshot = {
+                  id,
+                  appointment_id:
+                    typeof row.appointment_id === 'string'
+                      ? row.appointment_id
+                      : null,
+                  status: String(row.status ?? ''),
+                  amount_paid: Number(row.amount_paid ?? 0),
+                  amount_pending: Number(row.amount_pending ?? 0),
+                  due_date:
+                    typeof row.due_date === 'string'
+                      ? row.due_date.slice(0, 10)
+                      : null,
+                };
+                payMap.set(id, snap);
+                if (snap.appointment_id && snap.status === 'pending' && snap.amount_pending > 0) {
+                  const list = pendingByAptMap.get(snap.appointment_id) ?? [];
+                  if (!list.some((existing) => existing.id === snap.id)) {
+                    list.push(snap);
+                    pendingByAptMap.set(snap.appointment_id, list);
+                  }
+                }
+              }
+
+              const renMap =
+                renewalIds.length > 0
+                  ? new Map<string, RenewalRequestStateSnapshot>(
+                      ((renRes.data ?? []) as Record<string, unknown>[]).map((r) => [
+                        String(r.id ?? ''),
+                        { id: String(r.id ?? ''), status: String(r.status ?? '') },
+                      ]),
+                    )
+                  : undefined;
+
+              const now = new Date();
+              const todayIso = getLocalIsoDate(now);
+              const nowTimeHHMM = minutesToTimeHHMM(getManausMinutesNow(now));
+
+              const staleIds = computeStalePendencyIds({
+                pendencies: parsed.allPendencies
+                  .filter((p) => !p.id.startsWith('upcoming-'))
+                  .map(
+                    (p): PendencyRowSnapshot => ({
+                      id: p.id,
+                      pendency_type: p.pendencyType,
+                      status: p.status,
+                      appointment_id: p.appointmentId || null,
+                      payment_id: p.paymentId ?? null,
+                      renewal_request_id: p.renewalRequestId ?? null,
+                      due_date: p.dueDate ?? null,
+                    }),
+                  ),
+                appointmentsById: aptMap,
+                paymentsById: payMap,
+                pendingPaymentsByAppointmentId: pendingByAptMap,
+                renewalsById: renMap,
+                todayIso,
+                nowTimeHHMM,
+              });
+
+              if (staleIds.length > 0) {
+                const nowIso = now.toISOString();
+                await client
+                  .from('admin_pendencies')
+                  .update({
+                    status: 'resolved',
+                    resolved_at: nowIso,
+                    updated_at: nowIso,
+                  } as never)
+                  .in('id', staleIds)
+                  .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+
+                const staleSet = new Set(staleIds);
+                const remaining = parsed.allPendencies.filter(
+                  (item) => !staleSet.has(item.id),
+                );
+                parsed = summarizeAdminPendencies(remaining, {
+                  nowMs: now.getTime(),
+                  hasQueuedBotEvents: parsed.hasQueuedBotEvents,
+                });
+              }
+            } catch {
+              // Se a verificação auxiliar falhar, mantém o resumo retornado pela RPC
+            }
+          }
+
           if (parsed.hasQueuedBotEvents) {
             triggerBotWorker(sessionToken ?? null, 15);
           }
@@ -1112,7 +1471,23 @@ export async function resolveServicePendency(
         );
 
         if (d && typeof d === 'object') {
+          const amountPendingAfter = roundMoney(Number(d.amount_pending ?? 0));
+          const amountPaidAfter = roundMoney(Number(d.amount_paid ?? 0));
+          await reconcileResolvedPendenciesInDb({
+            pendencyId: input.pendencyId,
+            appointmentId: input.appointmentId,
+            settlePastPendencies: true,
+            settlePaymentPendencies:
+              input.finalStatus !== 'completed' ||
+              (input.paymentMode !== 'pay_later' && amountPendingAfter === 0),
+            amountPaidNow:
+              input.finalStatus === 'completed' && input.paymentMode !== 'pay_later'
+                ? amountPaidAfter
+                : 0,
+            excludePaymentId: typeof d.payment_id === 'string' ? d.payment_id : null,
+          });
           invalidateAllRelatedCaches();
+          triggerFinancialRefresh();
           emitPendenciesUpdated();
           const paymentId =
             typeof d.payment_id === 'string' ? d.payment_id : null;
@@ -1430,7 +1805,26 @@ export async function settleDeferredPayment(
         );
 
         if (d && typeof d === 'object') {
+          const amountPendingAfter = roundMoney(Number(d.amount_pending ?? 0));
+          const dueDateAfter = typeof d.due_date === 'string' ? d.due_date.slice(0, 10) : null;
+          const todayIsoNow = getLocalIsoDate(new Date());
+          const shouldClosePaymentPendency =
+            (input.action === 'pay' && amountPendingAfter === 0) ||
+            (Boolean(dueDateAfter) && dueDateAfter! > todayIsoNow);
+
+          if (shouldClosePaymentPendency) {
+            await reconcileResolvedPendenciesInDb({
+              pendencyId: input.pendencyId,
+              paymentId: input.paymentId,
+              appointmentId:
+                typeof d.appointment_id === 'string' ? d.appointment_id : null,
+              settlePastPendencies: input.action === 'pay',
+              settlePaymentPendencies: true,
+            });
+          }
+
           invalidateAllRelatedCaches();
+          triggerFinancialRefresh();
           emitPendenciesUpdated();
           const amountPaid = roundMoney(Number(d.amount_paid ?? 0));
           const amountPending = roundMoney(Number(d.amount_pending ?? 0));

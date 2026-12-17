@@ -48,6 +48,11 @@ import {
   markPreviewAppointmentCompleted,
 } from './appointmentsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
+import {
+  emitPendenciesUpdated,
+  markPreviewPendencyResolvedByAppointment,
+} from './pendenciesService';
+import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 
 const CACHE_DASHBOARD = 'finance:dashboard';
 const CACHE_CRM = 'finance:crm';
@@ -1359,10 +1364,16 @@ export async function createAdminPayment(
           notes: input.notes?.trim() ?? '',
         });
       }
+      markPreviewPendencyResolvedByAppointment(input.appointmentId, {
+        resolvePastPendencies: true,
+        resolvePaymentPendencies: !isDeferred && calc.amountPending === 0,
+      });
     }
 
     invalidateFinanceCaches();
     invalidateQueryCache('appointments:');
+    triggerFinancialRefresh();
+    emitPendenciesUpdated();
     return created;
   }
 
@@ -1402,6 +1413,8 @@ export async function createAdminPayment(
   }
   invalidateFinanceCaches();
   invalidateQueryCache('appointments:');
+  triggerFinancialRefresh();
+  emitPendenciesUpdated();
   return {
     ...data.payment,
     clientName: input.clientName ?? data.payment.clientName ?? 'Cliente',

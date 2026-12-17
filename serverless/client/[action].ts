@@ -492,10 +492,14 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     return;
   }
 
+  const cpfDigitsOnly = stripDigits(normalizedCpf);
+  const phoneDigitsOnly = stripDigits(normalizedPhone);
+
   const { data: cpfOwner } = await supabaseAdmin
     .from('profiles')
     .select('id')
-    .eq('cpf', normalizedCpf)
+    .or(`cpf.eq.${normalizedCpf},cpf.eq.${cpfDigitsOnly}`)
+    .limit(1)
     .maybeSingle();
 
   if (cpfOwner) {
@@ -509,7 +513,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const { data: phoneOwner } = await supabaseAdmin
     .from('profiles')
     .select('id')
-    .eq('phone', normalizedPhone)
+    .or(`phone.eq.${normalizedPhone},phone.eq.${phoneDigitsOnly}`)
+    .limit(1)
     .maybeSingle();
 
   if (phoneOwner) {
@@ -556,20 +561,54 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const userId = createdAuth.user.id;
 
   // Garante a linha de perfil com access_code_verified = false para ativar o 1º login inteligente
-  await supabaseAdmin.from('profiles').upsert(
-    {
-      id: userId,
-      role: 'client',
-      full_name: fullName,
-      cpf: normalizedCpf,
-      phone: normalizedPhone,
-      email,
-      is_active: true,
-      access_code_verified: false,
-      access_code_verified_at: null,
-    },
-    { onConflict: 'id' },
-  );
+  let profileUpsertErr = (
+    await supabaseAdmin.from('profiles').upsert(
+      {
+        id: userId,
+        role: 'client',
+        full_name: fullName,
+        cpf: normalizedCpf,
+        phone: normalizedPhone,
+        email,
+        is_active: true,
+        access_code_verified: false,
+        access_code_verified_at: null,
+      },
+      { onConflict: 'id' },
+    )
+  ).error;
+
+  if (profileUpsertErr && String(profileUpsertErr.code ?? '') === '42703') {
+    profileUpsertErr = (
+      await supabaseAdmin.from('profiles').upsert(
+        {
+          id: userId,
+          role: 'client',
+          full_name: fullName,
+          cpf: normalizedCpf,
+          phone: normalizedPhone,
+          email,
+          is_active: true,
+        },
+        { onConflict: 'id' },
+      )
+    ).error;
+  }
+
+  if (profileUpsertErr) {
+    await supabaseAdmin.auth.admin.deleteUser(userId).catch(() => undefined);
+    const errMsg = String(profileUpsertErr.message ?? '').toLowerCase();
+    const isDuplicate =
+      errMsg.includes('duplicate') ||
+      errMsg.includes('unique') ||
+      String(profileUpsertErr.code ?? '') === '23505';
+    res.status(isDuplicate ? 409 : 500).json({
+      error: isDuplicate
+        ? 'CPF, telefone ou e-mail já possui cadastro. Use a opção Entrar ou recupere sua senha.'
+        : 'Não foi possível salvar seu perfil de cliente. Tente novamente.',
+    });
+    return;
+  }
 
   let termsVersionId: string | null = null;
   if (

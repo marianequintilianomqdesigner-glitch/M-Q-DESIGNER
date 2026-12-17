@@ -6,6 +6,7 @@ import {
   normalizeAppointmentDbRow,
   normalizePreRegisteredClientDbRow,
 } from '../../server/lib/dbMappers.ts';
+import { fetchAllProfilesWithAuthBackfill } from '../../server/lib/clientProfiles.ts';
 import {
   applyApiSecurityHeaders,
   isSameOriginMutation,
@@ -54,6 +55,19 @@ import {
   summarizeAdminPendencies,
   type AdminPendencyRecord,
 } from '../../src/utils/adminPendencies.ts';
+import {
+  computeSettlementForExistingPendingPayments,
+  computeStalePendencyIds,
+  isPastAppointmentPendencyType,
+  isPaymentPendencyType,
+  OPEN_OR_SNOOZED_STATUSES,
+  PAST_APPOINTMENT_PENDENCY_TYPES,
+  PAYMENT_PENDENCY_TYPES,
+  type AppointmentStateSnapshot,
+  type PaymentStateSnapshot,
+  type PendencyRowSnapshot,
+  type RenewalRequestStateSnapshot,
+} from '../../src/utils/pendencyReconciliation.ts';
 import {
   loadAllAdminReviewsMerged,
   loadBusinessGoals,
@@ -509,44 +523,26 @@ async function handleAdminFinance(
 
     // 2. Lista de CRM de Clientes (com status 30 dias e total gasto acumulado)
     if (resource === 'crm') {
-      const [profilesRes, allAppointments, paymentsRes, notesRes, preRegRes] =
+      const [profilesBundle, allAppointments, paymentsRes, notesRes, preRegRes] =
         await Promise.all([
-          supabaseAdmin
-            .from('profiles')
-            .select(
-              'id, full_name, email, phone, cpf, role, is_active, account_status, blocked_until, blocked_clause_code, blocked_reason_note, created_at',
-            )
-            .eq('role', 'client')
-            .order('full_name', { ascending: true })
-            .limit(500),
-          fetchAppointmentsResilient(supabaseAdmin, { limit: 1500 }),
+          fetchAllProfilesWithAuthBackfill(supabaseAdmin),
+          fetchAppointmentsResilient(supabaseAdmin, { limit: 2000 }),
           supabaseAdmin
             .from('payments')
             .select('id, client_id, status, amount_paid, amount_pending')
             .not('client_id', 'is', null)
-            .limit(1200),
+            .limit(2000),
           supabaseAdmin
             .from('client_notes')
             .select('id, client_id')
-            .limit(1200),
+            .limit(2000),
           supabaseAdmin
             .from('pre_registered_clients')
-            .select(
-              'id, first_name, phone, contact_channel, status, claimed_user_id, claimed_at, created_at, updated_at',
-            )
+            .select('*')
             .is('claimed_user_id', null)
             .order('created_at', { ascending: false })
-            .limit(200),
+            .limit(500),
         ]);
-
-      if (profilesRes.error) {
-        res.status(500).json({
-          error:
-            profilesRes.error.message ||
-            'Falha ao carregar lista de clientes.',
-        });
-        return;
-      }
 
       const appointmentsByClient = new Map<
         string,
@@ -593,14 +589,10 @@ async function handleAdminFinance(
         'no_show',
       ]);
 
-      const rawProfiles = (profilesRes.data ?? []) as Record<string, unknown>[];
-      const clientProfiles = rawProfiles.filter((p) => {
-        const role = safeProfileString(p, 'role').toLowerCase();
-        return role === 'client';
-      });
+      const clientProfiles = profilesBundle.crmClients;
 
       const clients = clientProfiles.map((p) => {
-        const id = safeProfileString(p, 'id');
+        const id = p.id;
         const apts = appointmentsByClient.get(id) ?? [];
         const completedDates = apts
           .filter((a) => a.status === 'completed' || a.status === 'confirmed')
@@ -611,29 +603,23 @@ async function handleAdminFinance(
 
         const spend = spendByClient.get(id) ?? { paid: 0, pending: 0 };
         const active = isClientActiveLast30Days(apts, todayDate);
-        const rawAccountStatus = safeProfileString(p, 'account_status');
-        const accountStatus =
-          rawAccountStatus === 'blocked_temporary' ||
-          rawAccountStatus === 'blocked_indefinite'
-            ? rawAccountStatus
-            : 'active';
 
         return {
           id,
-          fullName: safeProfileString(p, 'full_name') || 'Cliente',
-          cpf: safeProfileString(p, 'cpf'),
-          phone: safeProfileString(p, 'phone'),
-          email: safeProfileString(p, 'email'),
-          isActiveAccount: p.is_active !== false,
-          accountStatus,
-          blockedUntil: safeProfileString(p, 'blocked_until') || null,
-          blockedClauseCode: safeProfileString(p, 'blocked_clause_code') || null,
-          blockedReasonNote: safeProfileString(p, 'blocked_reason_note') || null,
-          blockedAt: safeProfileString(p, 'blocked_at') || null,
-          whatsappVerified: p.whatsapp_verified === true,
-          whatsappVerifiedAt: safeProfileString(p, 'whatsapp_verified_at') || null,
-          whatsappVerifiedPhone: safeProfileString(p, 'whatsapp_verified_phone') || null,
-          createdAt: safeProfileString(p, 'created_at') || new Date().toISOString(),
+          fullName: p.full_name || 'Cliente',
+          cpf: p.cpf,
+          phone: p.phone,
+          email: p.email,
+          isActiveAccount: p.is_active,
+          accountStatus: p.account_status,
+          blockedUntil: p.blocked_until,
+          blockedClauseCode: p.blocked_clause_code,
+          blockedReasonNote: p.blocked_reason_note,
+          blockedAt: p.blocked_at,
+          whatsappVerified: p.whatsapp_verified,
+          whatsappVerifiedAt: p.whatsapp_verified_at,
+          whatsappVerifiedPhone: p.whatsapp_verified_phone,
+          createdAt: p.created_at,
           totalAppointments: apts.length,
           completedAppointments: apts.filter((a) => a.status === 'completed').length,
           cancelledAppointments: apts.filter((a) => cancelledStatuses.has(a.status)).length,
@@ -1209,13 +1195,13 @@ async function handleAdminFinance(
         return false;
       });
 
-      const [existingPendRes, pendingPaymentsRes, profilesRes, preRegRes, servicesRes, categoriesRes] =
+      const [existingPendRes, pendingPaymentsRes, renewalsRes, profilesRes, preRegRes, servicesRes, categoriesRes] =
         await Promise.all([
           supabaseAdmin
             .from('admin_pendencies')
             .select('*')
             .in('status', ['open', 'snoozed'])
-            .limit(300),
+            .limit(400),
           supabaseAdmin
             .from('payments')
             .select(
@@ -1223,15 +1209,23 @@ async function handleAdminFinance(
             )
             .eq('status', 'pending')
             .gt('amount_pending', 0)
-            .limit(300),
+            .limit(400),
+          supabaseAdmin
+            .from('appointment_renewal_requests')
+            .select('id, status')
+            .limit(300)
+            .then(
+              (r) => r,
+              () => ({ data: null, error: null }),
+            ),
           supabaseAdmin
             .from('profiles')
             .select('id, full_name, phone')
-            .limit(500),
+            .limit(1000),
           supabaseAdmin
             .from('pre_registered_clients')
             .select('*')
-            .limit(250),
+            .limit(500),
           supabaseAdmin
             .from('services')
             .select('id, name, category_id')
@@ -1260,27 +1254,180 @@ async function handleAdminFinance(
       }
 
       const existingOpen = (existingPendRes.data ?? []) as Record<string, unknown>[];
+      const pendingPayments = (pendingPaymentsRes.data ?? []) as Record<string, unknown>[];
+      const aptById = new Map(activeApts.map((a) => [a.id, a]));
+
+      // Garante que qualquer agendamento referenciado em pendência aberta esteja no mapa
+      // (mesmo além do limite inicial de 400 agendamentos).
+      const referencedAptIds = Array.from(
+        new Set(
+          existingOpen
+            .map((p) => (typeof p.appointment_id === 'string' ? p.appointment_id : null))
+            .filter((id): id is string => typeof id === 'string' && id.length > 0 && !aptById.has(id)),
+        ),
+      );
+      if (referencedAptIds.length > 0) {
+        const { data: extraApts } = await supabaseAdmin
+          .from('appointments')
+          .select('*')
+          .in('id', referencedAptIds);
+        for (const rawExtra of (extraApts ?? []) as Record<string, unknown>[]) {
+          const normExtra = normalizeAppointmentDbRow(rawExtra);
+          aptById.set(normExtra.id, normExtra);
+        }
+      }
+
+      // Garante que qualquer pagamento referenciado em pendência aberta esteja no mapa
+      const paymentStateById = new Map<string, PaymentStateSnapshot>();
+      const pendingPaymentsByAptId = new Map<string, PaymentStateSnapshot[]>();
+      for (const pay of pendingPayments) {
+        const id = String(pay.id ?? '');
+        if (!id) continue;
+        const snap: PaymentStateSnapshot = {
+          id,
+          appointment_id:
+            typeof pay.appointment_id === 'string' ? pay.appointment_id : null,
+          status: String(pay.status ?? 'pending'),
+          amount_paid: Number(pay.amount_paid ?? 0),
+          amount_pending: Number(pay.amount_pending ?? 0),
+          due_date: typeof pay.due_date === 'string' ? pay.due_date.slice(0, 10) : null,
+        };
+        paymentStateById.set(id, snap);
+        if (snap.appointment_id) {
+          const list = pendingPaymentsByAptId.get(snap.appointment_id) ?? [];
+          list.push(snap);
+          pendingPaymentsByAptId.set(snap.appointment_id, list);
+        }
+      }
+
+      const missingReferencedPayIds = Array.from(
+        new Set(
+          existingOpen
+            .map((p) => (typeof p.payment_id === 'string' ? p.payment_id : null))
+            .filter(
+              (id): id is string =>
+                typeof id === 'string' && id.length > 0 && !paymentStateById.has(id),
+            ),
+        ),
+      );
+      if (missingReferencedPayIds.length > 0) {
+        const { data: extraPays } = await supabaseAdmin
+          .from('payments')
+          .select('id, appointment_id, status, amount_paid, amount_pending, due_date')
+          .in('id', missingReferencedPayIds);
+        for (const pay of (extraPays ?? []) as Record<string, unknown>[]) {
+          const id = String(pay.id ?? '');
+          if (!id) continue;
+          paymentStateById.set(id, {
+            id,
+            appointment_id:
+              typeof pay.appointment_id === 'string' ? pay.appointment_id : null,
+            status: String(pay.status ?? 'paid'),
+            amount_paid: Number(pay.amount_paid ?? 0),
+            amount_pending: Number(pay.amount_pending ?? 0),
+            due_date: typeof pay.due_date === 'string' ? pay.due_date.slice(0, 10) : null,
+          });
+        }
+      }
+
+      const appointmentStateById = new Map<string, AppointmentStateSnapshot>();
+      for (const [id, apt] of aptById.entries()) {
+        appointmentStateById.set(id, {
+          id,
+          status: apt.status,
+          scheduled_date: apt.scheduled_date,
+          start_time: apt.start_time,
+          end_time: apt.end_time,
+          payment_status: apt.payment_status ?? null,
+          attendance_status:
+            typeof (apt as unknown as Record<string, unknown>).attendance_status === 'string'
+              ? String((apt as unknown as Record<string, unknown>).attendance_status)
+              : null,
+          deleted_at:
+            typeof (apt as unknown as Record<string, unknown>).deleted_at === 'string'
+              ? String((apt as unknown as Record<string, unknown>).deleted_at)
+              : null,
+        });
+      }
+
+      const renewalsById =
+        renewalsRes.data && Array.isArray(renewalsRes.data)
+          ? new Map<string, RenewalRequestStateSnapshot>(
+              (renewalsRes.data as Record<string, unknown>[]).map((r) => [
+                String(r.id ?? ''),
+                { id: String(r.id ?? ''), status: String(r.status ?? '') },
+              ]),
+            )
+          : undefined;
+
+      // Auto-encerra pendências `open` E `snoozed` (legadas e modernas) que já foram resolvidas
+      const stalePendencyIds = computeStalePendencyIds({
+        pendencies: existingOpen.map(
+          (p): PendencyRowSnapshot => ({
+            id: String(p.id ?? ''),
+            pendency_type: String(p.pendency_type ?? ''),
+            status: String(p.status ?? 'open'),
+            appointment_id:
+              typeof p.appointment_id === 'string' ? p.appointment_id : null,
+            payment_id: typeof p.payment_id === 'string' ? p.payment_id : null,
+            renewal_request_id:
+              typeof p.renewal_request_id === 'string' ? p.renewal_request_id : null,
+            due_date: typeof p.due_date === 'string' ? p.due_date.slice(0, 10) : null,
+          }),
+        ),
+        appointmentsById: appointmentStateById,
+        paymentsById: paymentStateById,
+        pendingPaymentsByAppointmentId: pendingPaymentsByAptId,
+        renewalsById,
+        todayIso,
+        nowTimeHHMM,
+      });
+
+      const staleSet = new Set(stalePendencyIds);
+      if (stalePendencyIds.length > 0) {
+        const nowIso = new Date().toISOString();
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
+          .in('id', stalePendencyIds)
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+          .then(undefined, () => undefined);
+      }
+
+      const activeExistingOpen = existingOpen.filter(
+        (p) => !staleSet.has(String(p.id ?? '')),
+      );
+
+      // Deduplica considerando TANTO tipos legados quanto modernos
       const existingServiceAptIds = new Set(
-        existingOpen
-          .filter((p) => p.pendency_type === 'service_closure' && typeof p.appointment_id === 'string')
+        activeExistingOpen
+          .filter(
+            (p) =>
+              isPastAppointmentPendencyType(String(p.pendency_type ?? '')) &&
+              typeof p.appointment_id === 'string',
+          )
           .map((p) => String(p.appointment_id)),
       );
       const existingPaymentIds = new Set(
-        existingOpen
+        activeExistingOpen
           .filter(
             (p) =>
-              (p.pendency_type === 'deferred_payment_due' ||
-                p.pendency_type === 'partial_payment_due') &&
+              isPaymentPendencyType(String(p.pendency_type ?? '')) &&
               typeof p.payment_id === 'string',
           )
           .map((p) => String(p.payment_id)),
       );
 
-      // Cria pendências faltantes de baixa de atendimento
+      // Cria pendências faltantes de baixa de atendimento (usando tipo canônico moderno)
       const missingServiceInserts = overdueServiceApts
         .filter((a) => !existingServiceAptIds.has(a.id))
         .map((a) => ({
-          pendency_type: 'service_closure' as const,
+          pendency_type: 'unresolved_past_appointment' as const,
           appointment_id: a.id,
           client_id: a.client_id,
           pre_client_id: a.pre_registered_client_id,
@@ -1292,8 +1439,6 @@ async function handleAdminFinance(
         }));
 
       // Cria pendências faltantes de pagamentos vencidos ou vencendo hoje
-      const pendingPayments = (pendingPaymentsRes.data ?? []) as Record<string, unknown>[];
-      const aptById = new Map(activeApts.map((a) => [a.id, a]));
       const missingPaymentInserts = pendingPayments
         .filter((pay) => {
           const id = String(pay.id ?? '');
@@ -1306,9 +1451,7 @@ async function handleAdminFinance(
           const isPartial =
             pay.payment_type === 'partial' || Number(pay.amount_paid ?? 0) > 0;
           return {
-            pendency_type: isPartial
-              ? ('partial_payment_due' as const)
-              : ('deferred_payment_due' as const),
+            pendency_type: 'overdue_deferred_payment' as const,
             appointment_id: aptId,
             payment_id: String(pay.id),
             client_id: typeof pay.client_id === 'string' ? pay.client_id : apt?.client_id ?? null,
@@ -1343,14 +1486,16 @@ async function handleAdminFinance(
       }
 
       const freshPendRes =
-        missingServiceInserts.length > 0 || missingPaymentInserts.length > 0
+        missingServiceInserts.length > 0 ||
+        missingPaymentInserts.length > 0 ||
+        stalePendencyIds.length > 0
           ? await supabaseAdmin
               .from('admin_pendencies')
               .select('*')
               .in('status', ['open', 'snoozed'])
               .order('due_date', { ascending: true })
-              .limit(300)
-          : existingPendRes;
+              .limit(400)
+          : { data: activeExistingOpen, error: null };
 
       const profileMap = new Map(
         ((profilesRes.data ?? []) as Record<string, unknown>[]).map((p) => [
@@ -1907,14 +2052,105 @@ async function handleAdminFinance(
             .then(undefined, () => undefined);
         }
 
-        // Marca pendência de baixa do atendimento como resolvida se existir
+        // Se houve pagamento efetivo no Caixa para este agendamento, abate/quita
+        // automaticamente registros antigos com status = 'pending' do mesmo atendimento
+        // para não deixar pendências financeiras fantasma em aberto.
+        let hasRemainingPendingPayment = calc.amountPending > 0;
+        if (!isDeferred && calc.amountPaid > 0) {
+          const { data: priorPendingRows } = await supabaseAdmin
+            .from('payments')
+            .select('id, appointment_id, status, amount_paid, amount_pending, due_date')
+            .eq('appointment_id', appointmentId)
+            .eq('status', 'pending')
+            .gt('amount_pending', 0)
+            .neq('id', created.id);
+
+          const priorSnapshots: PaymentStateSnapshot[] = (
+            (priorPendingRows ?? []) as Record<string, unknown>[]
+          ).map((row) => ({
+            id: String(row.id ?? ''),
+            appointment_id:
+              typeof row.appointment_id === 'string' ? row.appointment_id : appointmentId,
+            status: String(row.status ?? 'pending'),
+            amount_paid: Number(row.amount_paid ?? 0),
+            amount_pending: Number(row.amount_pending ?? 0),
+            due_date:
+              typeof row.due_date === 'string' ? row.due_date.slice(0, 10) : null,
+          }));
+
+          const settlementPatches = computeSettlementForExistingPendingPayments({
+            existingPendingPayments: priorSnapshots,
+            newAmountPaid: calc.amountPaid,
+            newPaymentIsFullSettlement: calc.amountPending === 0,
+            excludePaymentId: created.id,
+          });
+
+          for (const patch of settlementPatches) {
+            await supabaseAdmin
+              .from('payments')
+              .update({
+                status: patch.status,
+                payment_type: patch.payment_type,
+                amount_pending: patch.amount_pending,
+                due_date: patch.due_date,
+              })
+              .eq('id', patch.id)
+              .then(undefined, () => undefined);
+
+            if (patch.status === 'paid' && patch.amount_pending === 0) {
+              await supabaseAdmin
+                .from('admin_pendencies')
+                .update({
+                  amount_due: 0,
+                  status: 'resolved',
+                  resolved_at: nowIso,
+                  resolved_by: actorId,
+                  updated_at: nowIso,
+                })
+                .eq('payment_id', patch.id)
+                .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+                .then(undefined, () => undefined);
+            }
+          }
+
+          const stillPendingAfterPatches = priorSnapshots.some((snap) => {
+            const matched = settlementPatches.find((p) => p.id === snap.id);
+            return matched ? matched.amount_pending > 0 : snap.amount_pending > 0;
+          });
+          hasRemainingPendingPayment =
+            calc.amountPending > 0 || stillPendingAfterPatches;
+        }
+
+        // Marca pendências de baixa de atendimento (legadas e modernas, open e snoozed) como resolvidas
         await supabaseAdmin
           .from('admin_pendencies')
-          .update({ status: 'resolved', resolved_at: nowIso })
+          .update({
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
           .eq('appointment_id', appointmentId)
-          .eq('pendency_type', 'service_closure')
-          .in('status', ['open', 'snoozed'])
+          .in('pendency_type', [...PAST_APPOINTMENT_PENDENCY_TYPES])
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES])
           .then(undefined, () => undefined);
+
+        // Se o pagamento foi quitado sem saldo pendente restante, encerra também todas as pendências financeiras do atendimento
+        if (!isDeferred && !hasRemainingPendingPayment) {
+          await supabaseAdmin
+            .from('admin_pendencies')
+            .update({
+              amount_due: 0,
+              status: 'resolved',
+              resolved_at: nowIso,
+              resolved_by: actorId,
+              updated_at: nowIso,
+            })
+            .eq('appointment_id', appointmentId)
+            .in('pendency_type', [...PAYMENT_PENDENCY_TYPES])
+            .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+            .then(undefined, () => undefined);
+        }
       }
 
       // Se houver saldo pendente com vencimento <= hoje, já registra pendência financeira
@@ -2543,6 +2779,18 @@ async function handleAdminFinance(
           return;
         }
 
+        // Estorna/zera eventuais pagamentos pendentes vinculados ao agendamento que virou falta/cancelado
+        await supabaseAdmin
+          .from('payments')
+          .update({
+            status: 'refunded',
+            amount_pending: 0,
+            due_date: null,
+          })
+          .eq('appointment_id', appointmentId)
+          .eq('status', 'pending')
+          .then(undefined, () => undefined);
+
         await supabaseAdmin
           .from('admin_pendencies')
           .update({
@@ -2552,7 +2800,7 @@ async function handleAdminFinance(
             updated_at: nowIso,
           })
           .eq('appointment_id', appointmentId)
-          .eq('status', 'open');
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
 
         await supabaseAdmin.from('audit_logs').insert({
           user_id: actorId,
@@ -2638,8 +2886,8 @@ async function handleAdminFinance(
             updated_at: nowIso,
           })
           .eq('appointment_id', appointmentId)
-          .eq('pendency_type', 'service_closure')
-          .eq('status', 'open');
+          .in('pendency_type', [...PAST_APPOINTMENT_PENDENCY_TYPES])
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
 
         if (dueDate <= todayIso) {
           await supabaseAdmin
@@ -2780,8 +3028,37 @@ async function handleAdminFinance(
           updated_at: nowIso,
         })
         .eq('appointment_id', appointmentId)
-        .eq('pendency_type', 'service_closure')
-        .eq('status', 'open');
+        .in('pendency_type', [...PAST_APPOINTMENT_PENDENCY_TYPES])
+        .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+
+      if (calc.amountPending === 0) {
+        await supabaseAdmin
+          .from('payments')
+          .update({
+            status: 'paid',
+            payment_type: 'full',
+            amount_pending: 0,
+            due_date: null,
+          })
+          .eq('appointment_id', appointmentId)
+          .eq('status', 'pending')
+          .neq('id', createdPay.id)
+          .then(undefined, () => undefined);
+
+        await supabaseAdmin
+          .from('admin_pendencies')
+          .update({
+            amount_due: 0,
+            status: 'resolved',
+            resolved_at: nowIso,
+            resolved_by: actorId,
+            updated_at: nowIso,
+          })
+          .eq('appointment_id', appointmentId)
+          .in('pendency_type', [...PAYMENT_PENDENCY_TYPES])
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+          .then(undefined, () => undefined);
+      }
 
       if (calc.amountPending > 0 && dueDate && dueDate <= todayIso) {
         await supabaseAdmin
@@ -2989,17 +3266,18 @@ async function handleAdminFinance(
               updated_at: nowIso,
             })
             .eq('payment_id', paymentId)
-            .eq('status', 'open');
+            .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
         } else {
           await supabaseAdmin
             .from('admin_pendencies')
             .update({
               due_date: newDueDate,
+              status: 'open',
               snoozed_until: null,
               updated_at: nowIso,
             })
             .eq('payment_id', paymentId)
-            .eq('status', 'open');
+            .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
         }
 
         res.status(200).json({
@@ -3111,7 +3389,48 @@ async function handleAdminFinance(
             updated_at: nowIso,
           })
           .eq('payment_id', paymentId)
-          .eq('status', 'open');
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
+
+        if (normApt) {
+          // Fecha também pendências de baixa ou duplicadas do mesmo agendamento caso não reste saldo pendente
+          const { data: otherPending } = await supabaseAdmin
+            .from('payments')
+            .select('id')
+            .eq('appointment_id', normApt.id)
+            .eq('status', 'pending')
+            .gt('amount_pending', 0)
+            .neq('id', paymentId)
+            .limit(1);
+
+          await supabaseAdmin
+            .from('admin_pendencies')
+            .update({
+              status: 'resolved',
+              resolved_at: nowIso,
+              resolved_by: actorId,
+              updated_at: nowIso,
+            })
+            .eq('appointment_id', normApt.id)
+            .in('pendency_type', [...PAST_APPOINTMENT_PENDENCY_TYPES])
+            .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+            .then(undefined, () => undefined);
+
+          if (!otherPending || otherPending.length === 0) {
+            await supabaseAdmin
+              .from('admin_pendencies')
+              .update({
+                amount_due: 0,
+                status: 'resolved',
+                resolved_at: nowIso,
+                resolved_by: actorId,
+                updated_at: nowIso,
+              })
+              .eq('appointment_id', normApt.id)
+              .in('pendency_type', [...PAYMENT_PENDENCY_TYPES])
+              .in('status', [...OPEN_OR_SNOOZED_STATUSES])
+              .then(undefined, () => undefined);
+          }
+        }
       } else {
         await supabaseAdmin
           .from('admin_pendencies')
@@ -3125,7 +3444,7 @@ async function handleAdminFinance(
             updated_at: nowIso,
           })
           .eq('payment_id', paymentId)
-          .eq('status', 'open');
+          .in('status', [...OPEN_OR_SNOOZED_STATUSES]);
       }
 
       let receiptPayload: Record<string, unknown> | null = null;

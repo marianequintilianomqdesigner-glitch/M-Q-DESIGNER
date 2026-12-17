@@ -9,6 +9,11 @@ import {
 } from './appointmentsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 import { triggerBotWorker } from './gmailPushBotService';
+import {
+  emitPendenciesUpdated,
+  markPreviewPendencyResolvedByAppointment,
+  reconcileResolvedPendenciesInDb,
+} from './pendenciesService';
 
 export interface CompleteAppointmentStrictInput {
   readonly appointmentId: string;
@@ -71,6 +76,7 @@ function invalidateAllAppointmentAndFinanceCaches(): void {
   invalidateQueryCache('pendencies:');
   invalidateQueryCache('archives:');
   triggerFinancialRefresh();
+  emitPendenciesUpdated();
 }
 
 export async function completeAppointmentStrict(
@@ -116,6 +122,10 @@ export async function completeAppointmentStrict(
       });
     }
 
+    markPreviewPendencyResolvedByAppointment(input.appointmentId, {
+      resolvePastPendencies: true,
+      resolvePaymentPendencies: input.paymentMethod !== 'deferred' && pending === 0,
+    });
     invalidateAllAppointmentAndFinanceCaches();
 
     return {
@@ -168,6 +178,20 @@ export async function completeAppointmentStrict(
   }
 
   const row = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const resolvedAmountPaid = Number(row.amount_paid ?? 0);
+  const resolvedAmountPending = Number(row.amount_pending ?? 0);
+  const resolvedPaymentId = typeof row.payment_id === 'string' ? row.payment_id : null;
+
+  await reconcileResolvedPendenciesInDb({
+    appointmentId: input.appointmentId,
+    paymentId: resolvedPaymentId,
+    settlePastPendencies: true,
+    settlePaymentPendencies:
+      input.paymentMethod !== 'deferred' && resolvedAmountPending === 0,
+    amountPaidNow: input.paymentMethod !== 'deferred' ? resolvedAmountPaid : 0,
+    excludePaymentId: resolvedPaymentId,
+  });
+
   invalidateAllAppointmentAndFinanceCaches();
   triggerBotWorker(input.sessionToken ?? null, 15);
 

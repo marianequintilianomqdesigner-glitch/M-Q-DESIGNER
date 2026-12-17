@@ -1,4 +1,5 @@
 import { PREVIEW_SERVICES } from '../data/previewCatalog';
+import { apiFetch } from '../lib/apiFetch';
 import {
   bootstrapSupabaseClient,
   getSupabaseClient,
@@ -1619,7 +1620,7 @@ export async function fetchAdminAppointments(
     CACHE_ADMIN_APPOINTMENTS,
     async () => {
       const headers = await buildAuthHeaders(sessionToken);
-      const response = await fetch('/api/admin/services?resource=appointments', {
+      const response = await apiFetch('/api/admin/services?resource=appointments', {
         method: 'GET',
         credentials: 'same-origin',
         headers,
@@ -1652,13 +1653,16 @@ export async function fetchAdminAppointments(
       return {
         appointments: (data.appointments ?? []).map(mapAppointment),
         clients: (data.clients ?? [])
-          .filter((c) => String(c.role ?? '').toLowerCase() === 'client')
+          .filter((c) => {
+            const role = String(c.role ?? '').trim().toLowerCase();
+            return role !== 'owner' && role !== 'admin';
+          })
           .map((c) => ({
             id: c.id,
-            fullName: c.full_name,
-            email: c.email,
-            phone: c.phone,
-            role: c.role,
+            fullName: c.full_name || 'Cliente',
+            email: c.email || '',
+            phone: c.phone || '',
+            role: c.role || 'client',
           })),
         preRegisteredClients: (data.preRegisteredClients ?? []).map(
           mapPreRegisteredClient,
@@ -1691,7 +1695,7 @@ export async function fetchAdminPreRegisteredClients(
   }
 
   const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch('/api/admin/services?resource=clients', {
+  const response = await apiFetch('/api/admin/services?resource=clients', {
     method: 'GET',
     credentials: 'same-origin',
     headers,

@@ -253,6 +253,7 @@ export function AdminAppointmentsManager({
   const [viewMode, setViewMode] = useState<AgendaViewMode>('day');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [dateFilter, setDateFilter] = useState<string>('');
+  const [clientModalSearch, setClientModalSearch] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [gridReferenceDate, setGridReferenceDate] = useState<string>(() =>
     getLocalIsoDate(),
@@ -422,7 +423,11 @@ export function AdminAppointmentsManager({
       if (
         !detail?.keys ||
         detail.keys.some(
-          (k) => k.startsWith('admin:agenda') || k.startsWith('appointments:'),
+          (k) =>
+            k.startsWith('admin:agenda') ||
+            k.startsWith('appointments:') ||
+            k.startsWith('admin:crm') ||
+            k.startsWith('finance:crm'),
         )
       ) {
         void loadData({ forceRefresh: true, silent: true });
@@ -598,6 +603,7 @@ export function AdminAppointmentsManager({
     const initialStart = presetStartTime || '09:00';
     setEditingAppointment(null);
     setFormError(null);
+    setClientModalSearch('');
     setForm({
       clientTab: presetPreRegisteredId ? 'pre_registered' : 'registered',
       clientId: firstClient?.id ?? '',
@@ -617,6 +623,8 @@ export function AdminAppointmentsManager({
       cancellationReason: '',
     });
     setModalOpen(true);
+    // Atualiza clientes/pré-cadastros em segundo plano para garantir que recém-cadastrados apareçam
+    void loadData({ forceRefresh: true, silent: true });
   };
 
   const handleQuickBookSlot = (slot: QuickBookSlotPayload) => {
@@ -2548,31 +2556,85 @@ export function AdminAppointmentsManager({
                   </div>
 
                   {form.clientTab === 'registered' ? (
-                    <div>
-                      <label
-                        htmlFor="adm-apt-client"
-                        className="block text-xs font-medium text-mq-white"
-                      >
-                        Selecionar cliente cadastrada
-                      </label>
-                      <select
-                        id="adm-apt-client"
-                        required
-                        value={form.clientId}
-                        onChange={(event) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            clientId: event.target.value,
-                          }))
-                        }
-                        className="mt-1.5 h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
-                      >
-                        {clients.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.fullName} ({c.email})
-                          </option>
-                        ))}
-                      </select>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="adm-apt-client"
+                          className="block text-xs font-medium text-mq-white"
+                        >
+                          Selecionar cliente cadastrada ({clients.length})
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void loadData({ forceRefresh: true, silent: true })}
+                          className="text-[11px] font-medium text-mq-gold hover:underline"
+                        >
+                          Atualizar lista
+                        </button>
+                      </div>
+                      <input
+                        type="search"
+                        aria-label="Filtrar cliente cadastrada por nome, telefone ou e-mail"
+                        value={clientModalSearch}
+                        onChange={(event) => {
+                          const q = event.target.value;
+                          setClientModalSearch(q);
+                          const normQ = q.trim().toLowerCase();
+                          if (normQ) {
+                            const matched = clients.find((c) =>
+                              `${c.fullName} ${c.phone} ${c.email}`
+                                .toLowerCase()
+                                .includes(normQ),
+                            );
+                            if (matched) {
+                              setForm((prev) => ({
+                                ...prev,
+                                clientId: matched.id,
+                              }));
+                            }
+                          }
+                        }}
+                        placeholder="Filtrar por nome, telefone ou e-mail..."
+                        className="h-9 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted focus:border-mq-gold focus:outline-none"
+                      />
+                      {(() => {
+                        const normQ = clientModalSearch.trim().toLowerCase();
+                        const filteredModalClients = normQ
+                          ? clients.filter((c) =>
+                              `${c.fullName} ${c.phone} ${c.email}`
+                                .toLowerCase()
+                                .includes(normQ),
+                            )
+                          : clients;
+                        return (
+                          <select
+                            id="adm-apt-client"
+                            required
+                            value={form.clientId}
+                            onChange={(event) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                clientId: event.target.value,
+                              }))
+                            }
+                            className="h-11 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none"
+                          >
+                            {filteredModalClients.length === 0 ? (
+                              <option value="">
+                                Nenhuma cliente encontrada com esse filtro
+                              </option>
+                            ) : (
+                              filteredModalClients.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.fullName}
+                                  {c.phone ? ` · ${c.phone}` : ''}
+                                  {c.email ? ` (${c.email})` : ''}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="space-y-3">

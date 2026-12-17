@@ -222,27 +222,59 @@ export function AdminPendenciesModal({
     readonly link: string | null;
   } | null>(null);
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
+  const [optimisticallyResolvedIds, setOptimisticallyResolvedIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+
+  const markOptimisticallyResolved = (pendencyId: string) => {
+    setOptimisticallyResolvedIds((prev) => {
+      const next = new Set(prev);
+      next.add(pendencyId);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    // Limpa IDs otimistas apenas quando o servidor já removeu esses itens do resumo
+    if (!summary) return;
+    const activeIds = new Set(summary.allPendencies.map((item) => item.id));
+    setOptimisticallyResolvedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (activeIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [summary]);
 
   const visibleItems = useMemo(() => {
     if (!summary) return [];
-    const base =
+    const baseRaw =
       showSnoozed || Boolean(focusedPendencyId)
         ? summary.allPendencies
         : summary.dueAlerts.length > 0
           ? summary.dueAlerts
           : summary.allPendencies;
+    const base = baseRaw.filter((item) => !optimisticallyResolvedIds.has(item.id));
 
     if (!focusedPendencyId) return base;
     const focused = base.find((item) => item.id === focusedPendencyId);
     if (!focused) return base;
     return [focused, ...base.filter((item) => item.id !== focusedPendencyId)];
-  }, [summary, showSnoozed, focusedPendencyId]);
+  }, [summary, showSnoozed, focusedPendencyId, optimisticallyResolvedIds]);
 
   useEffect(() => {
     if (!open) {
       setInlineAction(null);
       setErrorMsg(null);
       setBusyId(null);
+      setOptimisticallyResolvedIds(new Set());
     }
   }, [open]);
 
@@ -317,6 +349,7 @@ export function AdminPendenciesModal({
     setErrorMsg(null);
     try {
       await dismissOrAckPendency(item.id, sessionToken);
+      markOptimisticallyResolved(item.id);
       toast.success('Pendência confirmada como ciente.');
       onResolved();
     } catch (err) {
@@ -349,6 +382,7 @@ export function AdminPendenciesModal({
         },
         sessionToken,
       );
+      markOptimisticallyResolved(item.id);
       triggerBotWorker(sessionToken, 15);
       toast.success(
         finalStatus === 'no_show'
@@ -381,6 +415,7 @@ export function AdminPendenciesModal({
         newStartTime: newTime,
         reason: actionNote.trim() || 'Reagendado pela administração',
       });
+      markOptimisticallyResolved(item.id);
       markPreviewPendencyResolved(item.id);
       triggerBotWorker(sessionToken, 15);
       setInlineAction(null);
@@ -499,6 +534,13 @@ export function AdminPendenciesModal({
         },
         sessionToken,
       );
+      const todayIso = getLocalIsoDate(new Date());
+      const settledFully =
+        (action === 'pay' && res.amountPending <= 0) ||
+        (action === 'reschedule_date' && Boolean(settleNewDueDate) && settleNewDueDate > todayIso);
+      if (settledFully) {
+        markOptimisticallyResolved(item.id);
+      }
       triggerBotWorker(sessionToken, 15);
       setInlineAction(null);
 
@@ -556,6 +598,7 @@ export function AdminPendenciesModal({
             ? 'Sem encaixe imediato; solicitamos novo agendamento pelo aplicativo.'
             : 'Renovação aprovada com novo horário pela administração.'),
       });
+      markOptimisticallyResolved(item.id);
       markPreviewPendencyResolved(item.id);
       triggerBotWorker(sessionToken, 15);
       setInlineAction(null);
@@ -588,7 +631,11 @@ export function AdminPendenciesModal({
     }
   };
 
-  const totalOpen = summary?.totalOpen ?? summary?.allPendencies.length ?? visibleItems.length;
+  const rawTotalOpen = summary?.totalOpen ?? summary?.allPendencies.length ?? visibleItems.length;
+  const totalOpen = Math.max(
+    visibleItems.length,
+    rawTotalOpen - optimisticallyResolvedIds.size,
+  );
 
   return (
     <>
@@ -1167,6 +1214,7 @@ export function AdminPendenciesModal({
           sessionToken={sessionToken}
           onClose={() => setCompleteTarget(null)}
           onCompleted={() => {
+            markOptimisticallyResolved(completeTarget.pendencyId);
             markPreviewPendencyResolved(completeTarget.pendencyId);
             setCompleteTarget(null);
             onResolved();

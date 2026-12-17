@@ -38,6 +38,7 @@ import {
   normalizePreRegisteredClientDbRow,
   normalizeRenewalDbRow,
 } from '../../server/lib/dbMappers.ts';
+import { fetchAllProfilesWithAuthBackfill } from '../../server/lib/clientProfiles.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import type { Database } from '../../src/types/database.ts';
 import {
@@ -268,36 +269,19 @@ async function handleAdminServices(
     }
 
     if (resource === 'clients') {
-      const [{ data: profiles }, { data: preRegistered }] = await Promise.all([
-        supabaseAdmin
-          .from('profiles')
-          .select('id, full_name, phone, email, cpf, role, is_active, account_status')
-          .eq('role', 'client')
-          .eq('is_active', true)
-          .order('full_name', { ascending: true })
-          .limit(300),
+      const [profilesBundle, { data: preRegistered }] = await Promise.all([
+        fetchAllProfilesWithAuthBackfill(supabaseAdmin),
         supabaseAdmin
           .from('pre_registered_clients')
           .select('*')
           .is('claimed_user_id', null)
           .order('created_at', { ascending: false })
-          .limit(200),
+          .limit(500),
       ]);
-
-      const selectableClients = (profiles ?? []).filter((p) => {
-        const row = p as Record<string, unknown>;
-        const role = String(row.role ?? '').toLowerCase();
-        const status = String(row.account_status ?? 'active').toLowerCase();
-        return (
-          role === 'client' &&
-          row.is_active !== false &&
-          status === 'active'
-        );
-      });
 
       res.status(200).json({
         ok: true,
-        clients: selectableClients,
+        clients: profilesBundle.selectableClients,
         preRegisteredClients: (preRegistered ?? []).map((row) =>
           normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
         ),
@@ -774,7 +758,7 @@ async function handleAdminServices(
 
       const [
         appointmentsRes,
-        profilesRes,
+        profilesBundle,
         preRegRes,
         renewalsRes,
         servicesRes,
@@ -783,18 +767,12 @@ async function handleAdminServices(
         pendingPaymentsRes,
       ] = await Promise.all([
         fetchAppointmentsResilient(),
-        supabaseAdmin
-          .from('profiles')
-          .select('id, full_name, phone, email, role, is_active, account_status')
-          .order('full_name', { ascending: true })
-          .limit(300),
+        fetchAllProfilesWithAuthBackfill(supabaseAdmin),
         supabaseAdmin
           .from('pre_registered_clients')
-          .select(
-            'id, first_name, phone, contact_channel, status, claimed_user_id, claimed_at, created_at, updated_at',
-          )
+          .select('*')
           .order('created_at', { ascending: false })
-          .limit(200),
+          .limit(500),
         supabaseAdmin
           .from('appointment_renewal_requests')
           .select(
@@ -839,7 +817,7 @@ async function handleAdminServices(
       const normalizedAppointments = (appointmentsRes.data ?? [])
         .filter((row) => !(row as Record<string, unknown>).deleted_at)
         .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
-      const profiles = profilesRes.data ?? [];
+      const profiles = profilesBundle.allProfiles;
       const normalizedPreClients = preRegRes.error
         ? []
         : (preRegRes.data ?? []).map((row) =>
@@ -920,16 +898,7 @@ async function handleAdminServices(
         };
       });
 
-      const selectableClients = profiles.filter((p) => {
-        const row = p as Record<string, unknown>;
-        const role = String(row.role ?? '').toLowerCase();
-        const status = String(row.account_status ?? 'active').toLowerCase();
-        return (
-          role === 'client' &&
-          row.is_active !== false &&
-          status === 'active'
-        );
-      });
+      const selectableClients = profilesBundle.selectableClients;
 
       res.status(200).json({
         ok: true,

@@ -54,6 +54,10 @@ export function useAdminPendencies({
 
   const dismissedAlertSignatureRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefreshRef = useRef<{
+    readonly silent?: boolean;
+    readonly includeSnoozed?: boolean;
+  } | null>(null);
   const showSnoozedRef = useRef<boolean>(false);
 
   useAutoDismiss(snoozeToast, () => setSnoozeToast(null), 5000);
@@ -66,7 +70,18 @@ export function useAdminPendencies({
         readonly includeSnoozed?: boolean;
       } = {},
     ) => {
-      if (!enabled || inFlightRef.current) return;
+      if (!enabled) return;
+      if (inFlightRef.current) {
+        // Não descartar o refresh: enfileira uma nova busca logo após a atual terminar
+        // para garantir que a resolução recém-gravada no banco reflita imediatamente na tela.
+        const prev = pendingRefreshRef.current;
+        pendingRefreshRef.current = {
+          silent: prev ? Boolean(prev.silent && options.silent) : options.silent,
+          includeSnoozed:
+            options.includeSnoozed ?? prev?.includeSnoozed ?? showSnoozedRef.current,
+        };
+        return;
+      }
       inFlightRef.current = true;
       if (!options.silent) setLoading(true);
       const includeSnoozed =
@@ -85,6 +100,9 @@ export function useAdminPendencies({
 
         const visibleCount = next.visibleNowCount ?? next.dueAlerts.length;
         const shouldOpen = next.shouldOpenModal ?? visibleCount > 0;
+        if (visibleCount === 0) {
+          dismissedAlertSignatureRef.current = null;
+        }
         if (autoOpenModal && shouldOpen && visibleCount > 0) {
           const signature = next.dueAlerts
             .map((item) => item.id)
@@ -108,6 +126,11 @@ export function useAdminPendencies({
       } finally {
         inFlightRef.current = false;
         setLoading(false);
+        const queued = pendingRefreshRef.current;
+        if (queued) {
+          pendingRefreshRef.current = null;
+          void refresh(queued);
+        }
       }
     },
     [enabled, sessionToken, autoOpenModal],

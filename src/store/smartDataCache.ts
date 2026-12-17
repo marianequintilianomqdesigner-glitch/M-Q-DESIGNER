@@ -107,10 +107,12 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
   ],
   profiles: [
     'admin:crm',
+    'admin:agenda',
     'admin:dashboard',
     'admin:team',
     'client:profile',
     'client:dashboard',
+    'appointments:',
     'finance:crm',
   ],
   pre_registered_clients: [
@@ -174,7 +176,14 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
     'admin:agenda',
     'pendencies:',
   ],
-  clients: ['admin:crm', 'admin:dashboard', 'admin:team', 'finance:crm'],
+  clients: [
+    'admin:crm',
+    'admin:agenda',
+    'admin:dashboard',
+    'admin:team',
+    'appointments:',
+    'finance:crm',
+  ],
   services: ['public:catalog', 'admin:services', 'client:booking', 'catalog:'],
   cash: [
     'admin:cash',

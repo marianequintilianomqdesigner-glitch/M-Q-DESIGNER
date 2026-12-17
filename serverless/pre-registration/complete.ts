@@ -194,20 +194,26 @@ export default async function handler(
     return;
   }
 
-  // Verifica duplicidade de CPF ou e-mail antes de criar
+  // Verifica duplicidade de e-mail, CPF ou telefone antes de criar
   const { data: existingProfile } = await supabaseAdmin
     .from('profiles')
-    .select('id, email, cpf')
-    .or(`email.eq.${email},cpf.eq.${formattedCpf},cpf.eq.${cpfDigits}`)
+    .select('id, email, cpf, phone')
+    .or(
+      `email.eq.${email},cpf.eq.${formattedCpf},cpf.eq.${cpfDigits},phone.eq.${formattedPhone},phone.eq.${phoneDigits}`,
+    )
     .limit(1)
     .maybeSingle();
 
   if (existingProfile) {
+    const matchedEmail = existingProfile.email === email;
+    const matchedCpf =
+      existingProfile.cpf === formattedCpf || existingProfile.cpf === cpfDigits;
     res.status(409).json({
-      error:
-        existingProfile.email === email
-          ? 'Já existe uma conta cadastrada com este e-mail. Tente fazer login.'
-          : 'Já existe uma conta cadastrada com este CPF.',
+      error: matchedEmail
+        ? 'Já existe uma conta cadastrada com este e-mail. Tente fazer login.'
+        : matchedCpf
+          ? 'Já existe uma conta cadastrada com este CPF.'
+          : 'Já existe uma conta cadastrada com este telefone/WhatsApp. Tente fazer login.',
     });
     return;
   }
@@ -246,24 +252,52 @@ export default async function handler(
   const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
 
   // Garante perfil definitivo criado com access_code_verified = false para o 1º login inteligente
-  const { error: profileErr } = await supabaseAdmin.from('profiles').upsert(
-    {
-      id: newUserId,
-      role: 'client',
-      full_name: fullName,
-      cpf: formattedCpf,
-      phone: formattedPhone,
-      email,
-      is_active: true,
-      access_code_verified: false,
-      access_code_verified_at: null,
-    },
-    { onConflict: 'id' },
-  );
+  let profileErr = (
+    await supabaseAdmin.from('profiles').upsert(
+      {
+        id: newUserId,
+        role: 'client',
+        full_name: fullName,
+        cpf: formattedCpf,
+        phone: formattedPhone,
+        email,
+        is_active: true,
+        access_code_verified: false,
+        access_code_verified_at: null,
+      },
+      { onConflict: 'id' },
+    )
+  ).error;
+
+  if (profileErr && String(profileErr.code ?? '') === '42703') {
+    profileErr = (
+      await supabaseAdmin.from('profiles').upsert(
+        {
+          id: newUserId,
+          role: 'client',
+          full_name: fullName,
+          cpf: formattedCpf,
+          phone: formattedPhone,
+          email,
+          is_active: true,
+        },
+        { onConflict: 'id' },
+      )
+    ).error;
+  }
 
   if (profileErr) {
     await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => undefined);
-    res.status(500).json({ error: 'Falha ao salvar seu perfil de cliente.' });
+    const errMsg = String(profileErr.message ?? '').toLowerCase();
+    const isDuplicate =
+      errMsg.includes('duplicate') ||
+      errMsg.includes('unique') ||
+      String(profileErr.code ?? '') === '23505';
+    res.status(isDuplicate ? 409 : 500).json({
+      error: isDuplicate
+        ? 'Já existe uma conta cadastrada com este CPF, telefone ou e-mail.'
+        : 'Falha ao salvar seu perfil de cliente.',
+    });
     return;
   }
 

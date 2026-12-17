@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { apiFetch } from '../../lib/apiFetch';
 import { getSupabaseClient } from '../../lib/supabase';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
@@ -174,7 +175,7 @@ export function PreRegistrationCompleteScreen({
       }
 
       try {
-        const response = await fetch(
+        const response = await apiFetch(
           `/api/pre-registration/validate?token=${encodeURIComponent(token)}`,
           {
             method: 'GET',
@@ -342,7 +343,7 @@ export function PreRegistrationCompleteScreen({
         return;
       }
 
-      const response = await fetch('/api/pre-registration/complete', {
+      const response = await apiFetch('/api/pre-registration/complete', {
         method: 'POST',
         headers: {
           Accept: 'application/json',

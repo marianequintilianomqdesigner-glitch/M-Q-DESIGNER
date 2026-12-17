@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useIosPwaDetector } from '../../hooks/useIosPwaDetector';
+import { apiFetch } from '../../lib/apiFetch';
 import { supabase } from '../../lib/supabase';
 import {
   fetchLegalDocumentsBundle,
@@ -368,7 +369,7 @@ export function AuthClientView({
         return;
       }
 
-      const signupResponse = await fetch('/api/client/signup', {
+      const signupResponse = await apiFetch('/api/client/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
