@@ -23,6 +23,11 @@ const REALTIME_MONITORED_TABLES = [
   'waitlist_entries',
   'bot_health_state',
   'gmail_push_bot_queue',
+  'client_experience_config',
+  'loyalty_transactions',
+  'reviews',
+  'inventory_items',
+  'business_goals',
 ] as const;
 
 const VISIBILITY_REVALIDATE_THRESHOLD_MS = 60_000;

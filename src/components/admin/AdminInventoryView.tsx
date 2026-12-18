@@ -14,9 +14,10 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
+import { triggerAdminInventoryAlertsRpc } from '../../services/clientExperienceService';
 import {
   adjustInventoryItem,
-  checkInventoryAlerts,
   createInventoryItem,
   deleteInventoryItem,
   fetchInventory,
@@ -89,7 +90,6 @@ export function AdminInventoryView({
   const [isLocalFallback, setIsLocalFallback] = useState<boolean>(
     () => initialCached?.data.isLocalFallback ?? false,
   );
-  const [lowStockAlertsCount, setLowStockAlertsCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeTab, setActiveTab] = useState<InventoryTab>('all');
   const [search, setSearch] = useState<string>('');
@@ -123,8 +123,6 @@ export function AdminInventoryView({
       setItems(res.items);
       setMovements(res.movements);
       setIsLocalFallback(res.isLocalFallback);
-      const alerts = await checkInventoryAlerts().catch(() => null);
-      if (alerts) setLowStockAlertsCount(alerts.lowStockCount);
       setSmartCache<CachedInventoryState>(INVENTORY_CACHE_KEY, {
         items: res.items,
         movements: res.movements,
@@ -147,9 +145,23 @@ export function AdminInventoryView({
     const cached = getSmartCacheEntry<CachedInventoryState>(INVENTORY_CACHE_KEY);
     if (cached && !cached.stale) {
       setLoading(false);
-      return;
+    } else {
+      void loadInventory(Boolean(cached));
     }
-    void loadInventory(Boolean(cached));
+
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some((k) => k.startsWith('admin:inventory'))
+      ) {
+        void loadInventory(true);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
   }, [loadInventory]);
 
   const summary = useMemo(() => computeInventorySummary(items), [items]);
@@ -194,9 +206,15 @@ export function AdminInventoryView({
         if (result.movement) {
           setMovements((prev) => [result.movement!, ...prev]);
         }
+        if (result.item.quantity <= result.item.minQuantity) {
+          void triggerAdminInventoryAlertsRpc();
+        }
         setFeedback({
           type: 'success',
-          message: `${item.name}: ${delta > 0 ? `+${delta}` : delta} ${item.unit} (saldo atual: ${result.item.quantity}). Movimentação registrada.`,
+          message:
+            result.item.quantity <= result.item.minQuantity
+              ? `${item.name}: saldo em nível crítico (${result.item.quantity} ${item.unit}). Alerta acionado no Robô Gmail e Push.`
+              : `${item.name}: ${delta > 0 ? `+${delta}` : delta} ${item.unit} (saldo atual: ${result.item.quantity}). Movimentação registrada.`,
         });
       }
     } catch (err) {
@@ -259,6 +277,9 @@ export function AdminInventoryView({
       setNewQuantity('5');
       setNewMinQuantity('2');
       setNewUnitCost('35,00');
+      if (created.item.quantity <= created.item.minQuantity) {
+        void triggerAdminInventoryAlertsRpc();
+      }
       setFeedback({
         type: 'success',
         message: `Produto "${created.item.name}" adicionado ao estoque.`,
@@ -327,11 +348,6 @@ export function AdminInventoryView({
                   {summary.criticalCount === 1
                     ? 'item em nível crítico'
                     : 'itens em nível crítico'}
-                </span>
-              )}
-              {lowStockAlertsCount > 0 && (
-                <span className="ml-2 font-semibold text-amber-300">
-                  · {lowStockAlertsCount} alerta(s) enviado(s) ao robô
                 </span>
               )}
             </p>

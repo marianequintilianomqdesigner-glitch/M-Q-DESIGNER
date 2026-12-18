@@ -99,8 +99,98 @@ export function resolvePushCategory(raw: string | undefined): PushCategory {
     'verifications',
     'access_codes',
   ];
-  const candidate = (raw ?? 'general').trim().toLowerCase() as PushCategory;
-  return valid.includes(candidate) ? candidate : 'general';
+  const candidate = (raw ?? 'general').trim().toLowerCase();
+  if (valid.includes(candidate as PushCategory)) {
+    return candidate as PushCategory;
+  }
+  switch (candidate) {
+    case 'booking':
+    case 'manual_booking':
+      return 'new_booking';
+    case 'missed_deadline':
+    case 'queue':
+      return 'reschedules';
+    case 'loyalty':
+    case 'reactivation':
+    case 'reviews':
+      return 'reminders';
+    case 'inventory':
+    case 'goals':
+    case 'lgpd':
+    case 'team':
+      return 'accounts';
+    default:
+      return 'general';
+  }
+}
+
+export interface BotClientExperienceTexts {
+  readonly loyaltyNotifyOnEarn: boolean;
+  readonly loyaltyNotifyOnReward: boolean;
+  readonly missedDeadlineCustomMessage: string | null;
+  readonly manualBookingCustomIntro: string | null;
+  readonly reactivationDefaultSubject: string | null;
+  readonly reactivationDefaultMessage: string | null;
+}
+
+export async function loadBotClientExperienceTexts(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+): Promise<BotClientExperienceTexts> {
+  const fallback: BotClientExperienceTexts = {
+    loyaltyNotifyOnEarn: true,
+    loyaltyNotifyOnReward: true,
+    missedDeadlineCustomMessage: null,
+    manualBookingCustomIntro: null,
+    reactivationDefaultSubject: null,
+    reactivationDefaultMessage: null,
+  };
+  try {
+    const { data } = await supabaseAdmin
+      .from('client_experience_config')
+      .select('loyalty_config, retention_and_booking_config')
+      .eq('singleton_key', 'default')
+      .maybeSingle();
+    if (!data) return fallback;
+    const loyalty =
+      data.loyalty_config && typeof data.loyalty_config === 'object'
+        ? (data.loyalty_config as Record<string, unknown>)
+        : {};
+    const retention =
+      data.retention_and_booking_config &&
+      typeof data.retention_and_booking_config === 'object'
+        ? (data.retention_and_booking_config as Record<string, unknown>)
+        : {};
+    const missed =
+      retention.missed_deadline_queue &&
+      typeof retention.missed_deadline_queue === 'object'
+        ? (retention.missed_deadline_queue as Record<string, unknown>)
+        : {};
+    const manual =
+      retention.manual_booking_display &&
+      typeof retention.manual_booking_display === 'object'
+        ? (retention.manual_booking_display as Record<string, unknown>)
+        : {};
+    const reactivation =
+      retention.reactivation && typeof retention.reactivation === 'object'
+        ? (retention.reactivation as Record<string, unknown>)
+        : {};
+
+    const cleanText = (v: unknown): string | null =>
+      typeof v === 'string' && v.trim()
+        ? v.replace(/\s*&\s*/g, ' e ').trim()
+        : null;
+
+    return {
+      loyaltyNotifyOnEarn: loyalty.auto_notify_bot_on_earn !== false,
+      loyaltyNotifyOnReward: loyalty.auto_notify_bot_on_reward !== false,
+      missedDeadlineCustomMessage: cleanText(missed.custom_bot_message),
+      manualBookingCustomIntro: cleanText(manual.custom_bot_intro),
+      reactivationDefaultSubject: cleanText(reactivation.default_bot_subject),
+      reactivationDefaultMessage: cleanText(reactivation.default_bot_message),
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export async function writeBotLog(
@@ -208,12 +298,15 @@ export function isFlowEnabledInBotConfig(
     case 'password_reset_code':
       return cfg.send_access_codes;
     case 'booking_confirmed':
+    case 'admin_manual_booking':
+    case 'missed_deadline_queue_booked':
       return cfg.send_booking_confirmations;
     case 'booking_reminder':
     case 'appointment_reminder':
     case 'maintenance_reminder':
     case 'attendance_confirmation_24h':
     case 'waitlist_slot_opened':
+    case 'review_invitation':
       return cfg.send_booking_reminders;
     case 'booking_suspended_late':
       return cfg.send_late_suspension_alerts;
@@ -231,6 +324,14 @@ export function isFlowEnabledInBotConfig(
     case 'booking_rescheduled':
     case 'renewal_requested':
     case 'renewal_decided':
+    case 'client_reactivation':
+    case 'loyalty_point_earned':
+    case 'loyalty_reward_unlocked':
+    case 'review_received':
+    case 'inventory_low_stock':
+    case 'monthly_goal_reached':
+    case 'admin_invite_accepted':
+    case 'account_anonymized':
       return true;
     default:
       return true;

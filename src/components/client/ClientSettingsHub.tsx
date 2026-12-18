@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  Award,
   BellRing,
   Lock,
   Smartphone,
@@ -8,20 +9,27 @@ import {
   User,
   type LucideIcon,
 } from 'lucide-react';
+import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useIosPwaDetector } from '../../hooks/useIosPwaDetector';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
+import { useSmartQuery } from '../../hooks/useSmartQuery';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { ArchivesPage } from '../../pages/ArchivesPage';
+import { fetchMyLoyaltySummaryRpc } from '../../services/clientExperienceService';
+import { isLoyaltyVisibleInClientSettings } from '../../utils/clientExperienceConfig';
+import type { LoyaltyProgressSummary } from '../../utils/loyaltyPrivacy';
 import { AccountProfileView } from '../account/AccountProfileView';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
+import { LoyaltyStampCard } from './LoyaltyStampCard';
 
 export type ClientSettingsTabId =
   | 'conta'
   | 'alertas'
+  | 'fidelidade'
   | 'privacidade'
   | 'arquivos'
   | 'aplicativo';
@@ -44,7 +52,7 @@ interface ClientSettingsTabOption {
   readonly icon: LucideIcon;
 }
 
-const CLIENT_SETTINGS_TABS: readonly ClientSettingsTabOption[] = [
+const BASE_CLIENT_SETTINGS_TABS: readonly ClientSettingsTabOption[] = [
   { id: 'conta', label: 'Minha Conta', shortLabel: 'Conta', icon: User },
   {
     id: 'alertas',
@@ -85,10 +93,87 @@ export function ClientSettingsHub({
   const [activeTab, setActiveTab] = useState<ClientSettingsTabId>(initialTab);
   const { isInstalled, isIOS } = usePWAInstall();
   const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: false });
+  const { config: experienceConfig } = useClientExperienceConfig();
+
+  const loyaltyQuery = useSmartQuery(
+    `client:loyalty:${user.id}`,
+    fetchMyLoyaltySummaryRpc,
+    {
+      enabled: experienceConfig.loyalty_config.is_authorized_for_clients,
+      realtimeTables: ['loyalty_transactions', 'client_experience_config'],
+    },
+  );
+
+  const canShowLoyaltyTab = isLoyaltyVisibleInClientSettings(
+    experienceConfig,
+    loyaltyQuery.data?.authorized,
+  );
+
+  const visibleTabs = useMemo(() => {
+    if (!canShowLoyaltyTab) return BASE_CLIENT_SETTINGS_TABS;
+    return [
+      BASE_CLIENT_SETTINGS_TABS[0],
+      BASE_CLIENT_SETTINGS_TABS[1],
+      {
+        id: 'fidelidade' as const,
+        label: 'Fidelidade',
+        shortLabel: 'Fidelidade',
+        icon: Award,
+      },
+      ...BASE_CLIENT_SETTINGS_TABS.slice(2),
+    ];
+  }, [canShowLoyaltyTab]);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (activeTab === 'fidelidade' && !canShowLoyaltyTab) {
+      setActiveTab('conta');
+    }
+  }, [activeTab, canShowLoyaltyTab]);
+
+  const settingsLoyaltyProgress = useMemo<LoyaltyProgressSummary>(() => {
+    const target = Math.max(
+      2,
+      loyaltyQuery.data?.targetAppointments ??
+        experienceConfig.loyalty_config.target_appointments,
+    );
+    const current = Math.max(0, loyaltyQuery.data?.currentCyclePoints ?? 0);
+    const availableRewards = Math.max(0, loyaltyQuery.data?.availableRewards ?? 0);
+    const hasReward = availableRewards > 0 || current >= target;
+    const remaining = Math.max(0, target - current);
+    const historyEntries = loyaltyQuery.data?.history ?? [];
+
+    return {
+      completedCount: loyaltyQuery.data?.totalPoints ?? current,
+      rewardsUnlocked: availableRewards,
+      stampsRequired: target,
+      currentStamps: Math.min(target, current),
+      remainingForNextReward: hasReward ? 0 : remaining,
+      hasAvailableReward: hasReward,
+      rewardTitle: experienceConfig.loyalty_config.reward_description,
+      rewardVoucherCode: hasReward
+        ? `MQ-VIP-${user.id.slice(0, 6).toUpperCase()}`
+        : null,
+      slots: Array.from({ length: target }).map((_, idx) => {
+        const slotIndex = idx + 1;
+        const filled = slotIndex <= Math.min(target, current);
+        const hist = historyEntries[idx];
+        return {
+          index: slotIndex,
+          filled,
+          appointmentId: null,
+          earnedDate:
+            filled && hist?.createdAt ? hist.createdAt.slice(0, 10) : null,
+          serviceName: filled
+            ? hist?.notes || 'Atendimento concluído'
+            : null,
+        };
+      }),
+    };
+  }, [experienceConfig.loyalty_config, loyaltyQuery.data, user.id]);
 
   return (
     <div
@@ -111,7 +196,7 @@ export function ClientSettingsHub({
           aria-label="Seções de configurações da cliente"
           className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
         >
-          {CLIENT_SETTINGS_TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
             return (
@@ -153,6 +238,16 @@ export function ClientSettingsHub({
         {activeTab === 'alertas' && (
           <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
             <DeviceNotificationsCard userId={user.id} isStaff={false} />
+          </div>
+        )}
+
+        {activeTab === 'fidelidade' && canShowLoyaltyTab && (
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
+            <LoyaltyStampCard
+              progress={settingsLoyaltyProgress}
+              experienceConfig={experienceConfig.loyalty_config}
+              history={loyaltyQuery.data?.history ?? []}
+            />
           </div>
         )}
 

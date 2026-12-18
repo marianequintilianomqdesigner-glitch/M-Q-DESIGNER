@@ -8,10 +8,13 @@ import { isCachedValueFresh } from '../../utils/queryCache';
 import {
   AlertCircle,
   AlertTriangle,
+  Award,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
   FileText,
+  Gift,
+  HeartHandshake,
   Loader2,
   Lock,
   Mail,
@@ -35,11 +38,19 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useFinancialSync } from '../../hooks/useFinancialSync';
+import {
+  redeemAdminClientLoyaltyReward,
+  sendAdminClientReactivation,
+} from '../../services/clientExperienceService';
+import {
+  formatReactivationTemplate,
+  isClientInactiveByThreshold,
+} from '../../utils/clientExperienceConfig';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
-import { sendClientReactivation } from '../../services/clientExperienceService';
 import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
 import {
@@ -222,7 +233,6 @@ export function AdminCrmView({
   // Mensagem direta para o Portal da Cliente (sincronizada com Central de Mensagens)
   const [portalMessageText, setPortalMessageText] = useState<string>('');
   const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
-  const [sendingReactivation, setSendingReactivation] = useState<boolean>(false);
   const [lastConversationId, setLastConversationId] = useState<string | null>(null);
   const {
     typingMap: crmTypingMap,
@@ -246,6 +256,18 @@ export function AdminCrmView({
   const [banClauseCode, setBanClauseCode] = useState<string>('CL-05');
   const [banReasonNote, setBanReasonNote] = useState<string>('');
   const [banConfirmChecked, setBanConfirmChecked] = useState<boolean>(false);
+
+  // Controle Admin: Limite de inatividade, Resgate Fidelidade e Reativação via Robô
+  const { config: experienceConfig } = useClientExperienceConfig();
+  const reactivationCfg =
+    experienceConfig.retention_and_booking_config.reactivation;
+  const inactivityThresholdDays = reactivationCfg.inactivity_days_threshold;
+  const [loyaltyRedeemNote, setLoyaltyRedeemNote] = useState<string>('');
+  const [loyaltyRedeemBusy, setLoyaltyRedeemBusy] = useState<boolean>(false);
+  const [reactivationOpen, setReactivationOpen] = useState<boolean>(false);
+  const [reactivationSubject, setReactivationSubject] = useState<string>('');
+  const [reactivationMessage, setReactivationMessage] = useState<string>('');
+  const [reactivationBusy, setReactivationBusy] = useState<boolean>(false);
 
   const hasCrmDataRef = useRef<boolean>(Boolean(crmPayload));
   useEffect(() => {
@@ -329,6 +351,15 @@ export function AdminCrmView({
     setBanModalStep(0);
     setBanConfirmChecked(false);
     setBanReasonNote('');
+    setLoyaltyRedeemNote('');
+    setReactivationOpen(false);
+    setReactivationSubject(reactivationCfg.default_bot_subject);
+    setReactivationMessage(
+      formatReactivationTemplate(
+        reactivationCfg.default_bot_message,
+        client.fullName,
+      ),
+    );
     setBlockReasonNote(client.blockedReasonNote ?? '');
     if (client.blockedClauseCode) {
       setBlockClauseCode(client.blockedClauseCode);
@@ -424,9 +455,28 @@ export function AdminCrmView({
     },
   });
 
-  const filteredClients = useMemo(() => {
+  const clientsWithDynamicActivity = useMemo(() => {
     const base = crmPayload?.clients ?? [];
-    const byQuery = filterClientsPredictive(base, searchQuery);
+    return base.map((client) => {
+      if (!client.lastVisitDate) return client;
+      const inactiveByRule = isClientInactiveByThreshold(
+        client.lastVisitDate,
+        inactivityThresholdDays,
+      );
+      return {
+        ...client,
+        activityStatus: (inactiveByRule ? 'inactive' : 'active') as
+          | 'active'
+          | 'inactive',
+      };
+    });
+  }, [crmPayload?.clients, inactivityThresholdDays]);
+
+  const filteredClients = useMemo(() => {
+    const byQuery = filterClientsPredictive(
+      clientsWithDynamicActivity,
+      searchQuery,
+    );
     if (statusFilter === 'all' || statusFilter === 'prereg') return byQuery;
     if (statusFilter === 'blocked') {
       return byQuery.filter(
@@ -436,7 +486,7 @@ export function AdminCrmView({
       );
     }
     return byQuery.filter((c) => c.activityStatus === statusFilter);
-  }, [crmPayload?.clients, searchQuery, statusFilter]);
+  }, [clientsWithDynamicActivity, searchQuery, statusFilter]);
 
   const pendingPreRegistered = useMemo(
     () => preRegisteredClients.filter((p) => !p.claimedUserId),
@@ -455,24 +505,24 @@ export function AdminCrmView({
 
   const activeCount = useMemo(
     () =>
-      (crmPayload?.clients ?? []).filter((c) => c.activityStatus === 'active')
+      clientsWithDynamicActivity.filter((c) => c.activityStatus === 'active')
         .length,
-    [crmPayload?.clients],
+    [clientsWithDynamicActivity],
   );
   const inactiveCount = useMemo(
     () =>
-      (crmPayload?.clients ?? []).filter((c) => c.activityStatus === 'inactive')
+      clientsWithDynamicActivity.filter((c) => c.activityStatus === 'inactive')
         .length,
-    [crmPayload?.clients],
+    [clientsWithDynamicActivity],
   );
   const blockedCount = useMemo(
     () =>
-      (crmPayload?.clients ?? []).filter(
+      clientsWithDynamicActivity.filter(
         (c) =>
           c.accountStatus === 'blocked_temporary' ||
           c.accountStatus === 'blocked_indefinite',
       ).length,
-    [crmPayload?.clients],
+    [clientsWithDynamicActivity],
   );
 
   const detailAppointments = detail?.appointments ?? [];
@@ -1173,8 +1223,8 @@ export function AdminCrmView({
                   Carregando ficha completa...
                 </div>
               ) : dossierTab === 'dados' ? (
-                /* ABA 1: DADOS CADASTRAIS + TOTAL GASTO ACUMULADO */
-                <div className="flex flex-col gap-3">
+                /* ABA 1: DADOS CADASTRAIS + TOTAL GASTO ACUMULADO + FIDELIDADE E REATIVAÇÃO */
+                <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3 pr-0.5">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="rounded-lg border border-mq-gold/45 bg-mq-black p-3">
                       <p className="text-[11px] text-mq-muted">
@@ -1229,7 +1279,7 @@ export function AdminCrmView({
                       <span className="text-mq-muted">Comunicação</span>
                       <span className="inline-flex items-center gap-1.5 font-medium text-mq-gold">
                         <Mail size={13} aria-hidden="true" />
-                        <span>Gmail + Push Inteligente</span>
+                        <span>Gmail e Push Inteligente</span>
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
@@ -1238,6 +1288,157 @@ export function AdminCrmView({
                         {selectedClient.completedAppointments} concluídos ·{' '}
                         {selectedClient.cancelledAppointments} cancelamentos
                       </span>
+                    </div>
+                  </div>
+
+                  {/* Ações de Fidelidade e Reativação via Robô Gmail e Push */}
+                  <div className="space-y-3 rounded-xl border border-mq-gold/40 bg-mq-black p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-mq-gold">
+                        <Award size={14} aria-hidden="true" />
+                        <span>Fidelidade e Reativação</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-mq-muted">
+                        Inatividade: {inactivityThresholdDays} dias
+                      </span>
+                    </div>
+
+                    {/* Resgatar Prêmio Fidelidade */}
+                    <div className="space-y-2 rounded-lg border border-mq-border bg-mq-charcoal/60 p-2.5">
+                      <p className="text-[11px] font-semibold text-mq-white">
+                        Resgatar Prêmio Fidelidade
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          value={loyaltyRedeemNote}
+                          onChange={(e) => setLoyaltyRedeemNote(e.target.value)}
+                          placeholder="Observação do resgate (opcional)"
+                          className="h-9 flex-1 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid="crm-redeem-loyalty-btn"
+                          disabled={loyaltyRedeemBusy}
+                          onClick={async () => {
+                            setLoyaltyRedeemBusy(true);
+                            setDetailError(null);
+                            try {
+                              await redeemAdminClientLoyaltyReward(
+                                selectedClient.id,
+                                loyaltyRedeemNote.trim() || undefined,
+                              );
+                              setLoyaltyRedeemNote('');
+                              toast.success(
+                                'Prêmio fidelidade resgatado e confirmação enviada via Robô Gmail e Push.',
+                              );
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Não foi possível resgatar o prêmio desta cliente.';
+                              setDetailError(msg);
+                              toast.error(msg);
+                            } finally {
+                              setLoyaltyRedeemBusy(false);
+                            }
+                          }}
+                          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/15 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
+                        >
+                          {loyaltyRedeemBusy ? (
+                            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Gift size={13} aria-hidden="true" />
+                          )}
+                          <span>Resgatar Prêmio</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Enviar Reativação (Gmail e Push) */}
+                    <div className="space-y-2 rounded-lg border border-mq-border bg-mq-charcoal/60 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-mq-white">
+                          <HeartHandshake
+                            size={13}
+                            className="text-mq-gold"
+                            aria-hidden="true"
+                          />
+                          <span>Enviar Reativação (Gmail e Push)</span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="crm-toggle-reactivation-btn"
+                          onClick={() => setReactivationOpen((prev) => !prev)}
+                          className="text-[11px] font-semibold text-mq-gold hover:underline"
+                        >
+                          {reactivationOpen ? 'Fechar' : 'Preparar envio'}
+                        </button>
+                      </div>
+
+                      {reactivationOpen && (
+                        <div className="space-y-2 pt-1">
+                          <input
+                            type="text"
+                            data-testid="crm-reactivation-subject"
+                            value={reactivationSubject}
+                            onChange={(e) => setReactivationSubject(e.target.value)}
+                            placeholder="Assunto do e-mail e título do Push"
+                            className="h-9 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                          />
+                          <textarea
+                            rows={3}
+                            data-testid="crm-reactivation-message"
+                            value={reactivationMessage}
+                            onChange={(e) => setReactivationMessage(e.target.value)}
+                            placeholder="Mensagem personalizada de retorno ao estúdio..."
+                            className="w-full rounded-lg border border-mq-border bg-mq-black px-2.5 py-2 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              data-testid="crm-send-reactivation-btn"
+                              disabled={
+                                reactivationBusy ||
+                                !reactivationSubject.trim() ||
+                                !reactivationMessage.trim()
+                              }
+                              onClick={async () => {
+                                setReactivationBusy(true);
+                                setDetailError(null);
+                                try {
+                                  await sendAdminClientReactivation({
+                                    clientId: selectedClient.id,
+                                    customSubject: reactivationSubject.trim(),
+                                    customMessage: reactivationMessage.trim(),
+                                  });
+                                  setReactivationOpen(false);
+                                  toast.success(
+                                    'Convite de reativação enviado via Robô Gmail e Push!',
+                                  );
+                                } catch (err) {
+                                  const msg =
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Não foi possível enviar a reativação.';
+                                  setDetailError(msg);
+                                  toast.error(msg);
+                                } finally {
+                                  setReactivationBusy(false);
+                                }
+                              }}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black hover:opacity-90 disabled:opacity-50"
+                            >
+                              {reactivationBusy ? (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Send size={13} aria-hidden="true" />
+                              )}
+                              <span>Disparar Reativação</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1913,61 +2114,6 @@ export function AdminCrmView({
                         Telefone não informado
                       </span>
                     )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black p-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-mq-white">
-                        Reativação por Gmail e Push
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-mq-muted">
-                        Envia o convite de retorno pelo robô conforme os dias de inatividade configurados.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="crm-send-reactivation-btn"
-                      disabled={sendingReactivation}
-                      onClick={() => {
-                        setSendingReactivation(true);
-                        setDetailError(null);
-                        // eslint-disable-next-line @typescript-eslint/no-floating-promises
-                        Promise.resolve()
-                          .then(() => sendClientReactivation(selectedClient.id))
-                          .then((res) => {
-                            if (res.deduplicated) {
-                              toast.success('Reativação já estava registrada nesta semana.');
-                            } else if (res.queued) {
-                              toast.success(
-                                `Reativação enfileirada no robô Gmail e Push (${res.inactiveDays ?? 'sem histórico'} dias sem retorno).`,
-                              );
-                            } else {
-                              toast.success(
-                                `Reativação registrada (${res.inactiveDays ?? 'sem histórico'} dias sem retorno).`,
-                              );
-                            }
-                          })
-                          .catch((err) => {
-                            const msg =
-                              err instanceof Error
-                                ? err.message
-                                : 'Não foi possível enviar a reativação.';
-                            setDetailError(msg);
-                            toast.error(msg);
-                          })
-                          .finally(() => {
-                            setSendingReactivation(false);
-                          });
-                      }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {sendingReactivation ? (
-                        <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Send size={13} aria-hidden="true" />
-                      )}
-                      <span>{sendingReactivation ? 'Enviando...' : 'Enviar reativação'}</span>
-                    </button>
                   </div>
 
                   <div className="rounded-xl border border-mq-gold/35 bg-mq-black p-3.5 text-xs leading-relaxed text-mq-white/90">

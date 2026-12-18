@@ -28,6 +28,7 @@ import {
 } from '../../../serverless/bot/gmailPushEmailTemplate.ts';
 import {
   isFlowEnabledInBotConfig,
+  loadBotClientExperienceTexts,
   loadBotRuntimeConfig,
   resolveAdminEmails,
   resolveAppBaseUrl,
@@ -50,7 +51,10 @@ export async function processGmailPushBotBatch(
   limit = 10,
 ): Promise<ProcessBotBatchResult> {
   const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
-  const botConfig = await loadBotRuntimeConfig(supabaseAdmin);
+  const [botConfig, experienceTexts] = await Promise.all([
+    loadBotRuntimeConfig(supabaseAdmin),
+    loadBotClientExperienceTexts(supabaseAdmin),
+  ]);
 
   const { data: claimedRows, error: claimError } = await supabaseAdmin.rpc(
     'claim_gmail_push_bot_batch',
@@ -94,7 +98,17 @@ export async function processGmailPushBotBatch(
         ? payloadObj.highlight_code
         : null;
 
-    if (!isFlowEnabledInBotConfig(rawRow.bot_flow, botConfig, isManualTest)) {
+    const blockedByLoyaltyToggle =
+      !isManualTest &&
+      ((rawRow.bot_flow === 'loyalty_point_earned' &&
+        !experienceTexts.loyaltyNotifyOnEarn) ||
+        (rawRow.bot_flow === 'loyalty_reward_unlocked' &&
+          !experienceTexts.loyaltyNotifyOnReward));
+
+    if (
+      !isFlowEnabledInBotConfig(rawRow.bot_flow, botConfig, isManualTest) ||
+      blockedByLoyaltyToggle
+    ) {
       await writeBotLog(supabaseAdmin, {
         queue_id: rawRow.id,
         bot_flow: rawRow.bot_flow,
@@ -102,9 +116,11 @@ export async function processGmailPushBotBatch(
         target_scope: rawRow.target_scope,
         recipient_label: rawRow.recipient_name || rawRow.target_scope,
         status: 'skipped',
-        detail: !botConfig.bot_enabled
-          ? 'Robô pausado nas configurações de automação.'
-          : `Fluxo "${rawRow.bot_flow}" desativado nas configurações do robô.`,
+        detail: blockedByLoyaltyToggle
+          ? `Notificação automática de fidelidade desativada nas configurações do Admin.`
+          : !botConfig.bot_enabled
+            ? 'Robô pausado nas configurações de automação.'
+            : `Fluxo "${rawRow.bot_flow}" desativado nas configurações do robô.`,
       });
       await supabaseAdmin.rpc('mark_gmail_push_bot_result', {
         p_queue_id: rawRow.id,
@@ -113,6 +129,34 @@ export async function processGmailPushBotBatch(
       });
       continue;
     }
+
+    const sanitizeCopy = (text: string) => text.replace(/\s*&\s*/g, ' e ');
+    const effectiveSubject = sanitizeCopy(
+      rawRow.subject?.trim() ||
+        (rawRow.bot_flow === 'client_reactivation' &&
+        experienceTexts.reactivationDefaultSubject
+          ? experienceTexts.reactivationDefaultSubject
+          : 'Mariane Quintiliano — Nail Designer'),
+    );
+    const effectiveEmailBodyText = sanitizeCopy(
+      rawRow.email_body_text?.trim() ||
+        (rawRow.bot_flow === 'missed_deadline_queue_booked' &&
+        experienceTexts.missedDeadlineCustomMessage
+          ? experienceTexts.missedDeadlineCustomMessage
+          : rawRow.bot_flow === 'admin_manual_booking' &&
+              experienceTexts.manualBookingCustomIntro
+            ? experienceTexts.manualBookingCustomIntro
+            : rawRow.bot_flow === 'client_reactivation' &&
+                experienceTexts.reactivationDefaultMessage
+              ? experienceTexts.reactivationDefaultMessage
+              : 'Você recebeu uma atualização do estúdio Mariane Quintiliano.'),
+    );
+    const effectivePushTitle = sanitizeCopy(
+      rawRow.push_title?.trim() || effectiveSubject,
+    );
+    const effectivePushBody = sanitizeCopy(
+      rawRow.push_body?.trim() || effectiveEmailBodyText,
+    );
 
     // 1. CANAL GMAIL SMTP
     const emailTargets: Array<{ email: string; name: string; label: string }> =
@@ -206,8 +250,8 @@ export async function processGmailPushBotBatch(
           buildGmailPushBotEmailHtml({
             botFlow: rawRow.bot_flow,
             recipientName: target.name,
-            subject: rawRow.subject,
-            bodyText: rawRow.email_body_text,
+            subject: effectiveSubject,
+            bodyText: effectiveEmailBodyText,
             actionUrl: primaryActionUrl,
             ctaLabel: primaryCtaLabel,
             secondaryActionUrl,
@@ -218,12 +262,12 @@ export async function processGmailPushBotBatch(
           });
 
         const textBody = botConfig.email_signature
-          ? `${rawRow.email_body_text}\n\n— ${botConfig.email_signature}`
-          : rawRow.email_body_text;
+          ? `${effectiveEmailBodyText}\n\n— ${botConfig.email_signature}`
+          : effectiveEmailBodyText;
 
         const mailResult = await sendTransactionalEmail({
           to: target.email,
-          subject: rawRow.subject,
+          subject: effectiveSubject,
           html,
           text: textBody,
           senderName: botConfig.sender_name,
@@ -275,8 +319,8 @@ export async function processGmailPushBotBatch(
         category: resolvePushCategory(rawRow.push_category),
         target_scope: rawRow.target_scope,
         recipient_user_id: rawRow.recipient_user_id,
-        title: rawRow.push_title,
-        body: rawRow.push_body,
+        title: effectivePushTitle,
+        body: effectivePushBody,
         url: rawRow.action_url,
         payload_type:
           typeof payloadObj.payload_type === 'string'

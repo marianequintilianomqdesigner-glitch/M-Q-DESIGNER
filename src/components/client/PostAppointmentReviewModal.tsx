@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, Sparkles, Star, X } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { submitClientReviewRpc } from '../../services/clientExperienceService';
 import { submitClientAppointmentReview } from '../../services/loyaltyPrivacyService';
 import {
   validateClientReviewInput,
@@ -64,13 +65,31 @@ export function PostAppointmentReviewModal({
 
     setSubmitting(true);
     try {
-      const saved = await submitClientAppointmentReview({
-        appointmentId: appointment.id,
-        serviceName: appointment.serviceName,
-        scheduledDate: appointment.scheduledDate,
-        rating: check.rating,
-        testimonial: check.testimonial,
-      });
+      let saved: ClientReviewRecord;
+      try {
+        const rpcRes = await submitClientReviewRpc({
+          appointmentId: appointment.id,
+          rating: check.rating,
+          comment: check.testimonial,
+        });
+        saved = {
+          id: rpcRes.id ?? `rev-${appointment.id}`,
+          appointmentId: appointment.id,
+          serviceName: appointment.serviceName,
+          scheduledDate: appointment.scheduledDate,
+          rating: check.rating,
+          testimonial: check.testimonial,
+          createdAt: new Date().toISOString(),
+        };
+      } catch {
+        saved = await submitClientAppointmentReview({
+          appointmentId: appointment.id,
+          serviceName: appointment.serviceName,
+          scheduledDate: appointment.scheduledDate,
+          rating: check.rating,
+          testimonial: check.testimonial,
+        });
+      }
       setDone(true);
       onSubmitted(saved);
     } catch (err) {

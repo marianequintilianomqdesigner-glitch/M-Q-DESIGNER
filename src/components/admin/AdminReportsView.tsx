@@ -28,7 +28,10 @@ import {
   fetchAdminLoyaltyAndPromotions,
   fetchAdminMonthlyGoals,
   fetchAdminReviews,
+  saveAdminMonthlyGoal,
+  toggleAdminReviewVisibility,
 } from '../../services/loyaltyAdminService';
+import { upsertAdminGoalRpc } from '../../services/clientExperienceService';
 import {
   fetchAdminReportsData,
   peekCachedReportsData,
@@ -124,6 +127,10 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [focusedBucketKey, setFocusedBucketKey] = useState<string | null>(null);
+  const [quickRevGoal, setQuickRevGoal] = useState<string>('');
+  const [quickAptGoal, setQuickAptGoal] = useState<string>('');
+  const [savingQuickGoal, setSavingQuickGoal] = useState<boolean>(false);
+  const [togglingReviewId, setTogglingReviewId] = useState<string | null>(null);
 
   useAutoDismiss(exportNotice, () => setExportNotice(null), 5000);
   useAutoDismiss(error, () => setError(null), 6000);
@@ -242,6 +249,16 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
         } else if (moduleId === 'goals') {
           const monthKey = clock.todayIso.slice(0, 7);
           const goalsPayload = await fetchAdminMonthlyGoals(monthKey, sessionToken);
+          setQuickRevGoal(
+            goalsPayload.goal && goalsPayload.goal.revenueGoal > 0
+              ? String(goalsPayload.goal.revenueGoal)
+              : '',
+          );
+          setQuickAptGoal(
+            goalsPayload.goal && goalsPayload.goal.appointmentsGoal > 0
+              ? String(goalsPayload.goal.appointmentsGoal)
+              : '',
+          );
           patch = {
             goals: {
               monthKey: goalsPayload.monthKey,
@@ -777,11 +794,186 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
       {/* Área principal com rolagem isolada dentro de 100dvh */}
       <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-3.5 pr-0.5">
         {activeModule !== 'consolidated' ? (
-          <ReportModulePanel
-            moduleId={activeModule}
-            datasets={datasets}
-            isDesktop={isDesktop}
-          />
+          <>
+            {activeModule === 'goals' && (
+              <section
+                data-testid="reports-quick-goal-card"
+                aria-label="Definir meta do mês"
+                className="shrink-0 rounded-xl border border-mq-gold/40 bg-mq-charcoal p-3.5"
+              >
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="min-w-[160px] flex-1">
+                    <label
+                      htmlFor="reports-goal-rev-input"
+                      className="block text-[10px] font-semibold tracking-wider text-mq-muted uppercase"
+                    >
+                      Meta de Faturamento (R$) — {clock.todayIso.slice(0, 7)}
+                    </label>
+                    <input
+                      id="reports-goal-rev-input"
+                      type="number"
+                      min={0}
+                      step="50"
+                      value={quickRevGoal}
+                      onChange={(e) => setQuickRevGoal(e.target.value)}
+                      placeholder="Ex.: 8500"
+                      className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                  <div className="min-w-[140px] flex-1">
+                    <label
+                      htmlFor="reports-goal-apt-input"
+                      className="block text-[10px] font-semibold tracking-wider text-mq-muted uppercase"
+                    >
+                      Meta de Atendimentos
+                    </label>
+                    <input
+                      id="reports-goal-apt-input"
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={quickAptGoal}
+                      onChange={(e) => setQuickAptGoal(e.target.value)}
+                      placeholder="Ex.: 55"
+                      className="mt-1 h-9 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="reports-save-quick-goal-btn"
+                    disabled={savingQuickGoal}
+                    onClick={async () => {
+                      const monthKey = clock.todayIso.slice(0, 7);
+                      const [yStr, mStr] = monthKey.split('-');
+                      const revenueGoal = Math.max(
+                        0,
+                        Number(quickRevGoal.replace(',', '.')) || 0,
+                      );
+                      const appointmentsGoal = Math.max(
+                        0,
+                        Math.trunc(Number(quickAptGoal) || 0),
+                      );
+                      setSavingQuickGoal(true);
+                      setError(null);
+                      try {
+                        await Promise.allSettled([
+                          saveAdminMonthlyGoal(
+                            {
+                              monthKey,
+                              revenueGoal,
+                              appointmentsGoal,
+                              notes: '',
+                            },
+                            sessionToken,
+                          ),
+                          upsertAdminGoalRpc({
+                            year: Number(yStr) || new Date().getFullYear(),
+                            month: Number(mStr) || new Date().getMonth() + 1,
+                            revenueGoal,
+                            appointmentsGoal,
+                          }),
+                        ]);
+                        await loadModuleDataset('goals', true);
+                        setExportNotice('Meta do mês salva e sincronizada.');
+                      } catch (err) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Não foi possível salvar a meta do mês.',
+                        );
+                      } finally {
+                        setSavingQuickGoal(false);
+                      }
+                    }}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black hover:opacity-90 disabled:opacity-50"
+                  >
+                    <span>
+                      {savingQuickGoal ? 'Salvando...' : 'Salvar Meta do Mês'}
+                    </span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {activeModule === 'reviews' &&
+              (datasets.reviews?.reviews.length ?? 0) > 0 && (
+                <section
+                  data-testid="reports-reviews-moderation"
+                  aria-label="Moderação de avaliações para vitrine pública"
+                  className="shrink-0 space-y-2 rounded-xl border border-mq-gold/35 bg-mq-charcoal p-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-semibold tracking-wider text-mq-gold uppercase">
+                      Moderação da Vitrine Pública
+                    </h2>
+                    <span className="text-[11px] text-mq-muted">
+                      Escolha quais avaliações ficam visíveis na vitrine
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {datasets.reviews!.reviews.slice(0, 6).map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-mq-white">
+                            {rev.clientName} · {rev.rating}/5
+                          </p>
+                          <p className="truncate text-[11px] text-mq-muted">
+                            {rev.testimonial || rev.serviceName}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={togglingReviewId === rev.id}
+                          onClick={async () => {
+                            setTogglingReviewId(rev.id);
+                            try {
+                              await toggleAdminReviewVisibility(
+                                {
+                                  reviewId: rev.id,
+                                  appointmentId: rev.appointmentId,
+                                  isPublished: !rev.isPublished,
+                                },
+                                sessionToken,
+                              );
+                              await loadModuleDataset('reviews', true);
+                              setExportNotice(
+                                !rev.isPublished
+                                  ? 'Avaliação publicada na vitrine.'
+                                  : 'Avaliação ocultada da vitrine.',
+                              );
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Falha ao alterar visibilidade da avaliação.',
+                              );
+                            } finally {
+                              setTogglingReviewId(null);
+                            }
+                          }}
+                          className={`inline-flex h-8 shrink-0 items-center rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                            rev.isPublished
+                              ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
+                              : 'border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
+                          }`}
+                        >
+                          {rev.isPublished ? 'Publicada' : 'Oculta'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+            <ReportModulePanel
+              moduleId={activeModule}
+              datasets={datasets}
+              isDesktop={isDesktop}
+            />
+          </>
         ) : (
           <>
             {/* 4 Cartões KPI Consolidados */}

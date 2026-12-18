@@ -1,17 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarCheck,
   CalendarPlus,
   Check,
   Copy,
+  CreditCard,
+  HeartHandshake,
   Mail,
   ReceiptText,
+  ShieldCheck,
   Sparkles,
   Star,
   Tag,
   Timer,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
+import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
 import { isCachedValueFresh } from '../../utils/queryCache';
 import { DashboardSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
@@ -20,6 +24,10 @@ import {
   peekCachedClientAppointments,
 } from '../../services/appointmentsService';
 import {
+  fetchMyLoyaltySummaryRpc,
+  type ClientLoyaltyRpcSummary,
+} from '../../services/clientExperienceService';
+import {
   fetchClientPaymentsOverview,
   peekCachedClientPaymentsOverview,
   type ClientPaidReceipt,
@@ -27,14 +35,15 @@ import {
 } from '../../services/financeService';
 import { LOYALTY_CONFIG_UPDATED_EVENT } from '../../services/loyaltyAdminService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
-import {
-  DEFAULT_CLIENT_EXPERIENCE_CONFIG,
-  fetchPublicClientExperienceConfig,
-  type ClientExperienceConfig,
-} from '../../services/clientExperienceService';
 import { getLiveWhatsappConfig } from '../../services/whatsappService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
+import {
+  formatWelcomeTitleTemplate,
+  isClientInactiveByThreshold,
+  isLoyaltyVisibleOnClientDashboard,
+  type ClientDashboardSectionId,
+} from '../../utils/clientExperienceConfig';
 import {
   formatCountdownParts,
   formatPaymentMethodLabel,
@@ -70,6 +79,12 @@ export function ClientDashboardView({
 }: ClientDashboardViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
+  const { config: experienceConfig } = useClientExperienceConfig();
+  const clientDashCfg =
+    experienceConfig.showcase_and_dashboard_config.client_dashboard;
+  const reactivationCfg =
+    experienceConfig.retention_and_booking_config.reactivation;
+  const loyaltyExpCfg = experienceConfig.loyalty_config;
 
   const cachedApts = peekCachedClientAppointments();
   const cachedPayments = peekCachedClientPaymentsOverview();
@@ -83,14 +98,15 @@ export function ClientDashboardView({
   const [pendingPayments, setPendingPayments] = useState<ClientPendingPayment[]>(
     () => cachedPayments?.pendingPayments ?? [],
   );
-  const [experienceConfig, setExperienceConfig] =
-    useState<ClientExperienceConfig>(DEFAULT_CLIENT_EXPERIENCE_CONFIG);
   const [loyaltyAuthorized, setLoyaltyAuthorized] = useState<boolean>(false);
   const [loyaltyProgramTitle, setLoyaltyProgramTitle] = useState<string | null>(
     null,
   );
   const [loyaltyProgress, setLoyaltyProgress] =
     useState<LoyaltyProgressSummary | null>(null);
+  const [rpcLoyalty, setRpcLoyalty] = useState<ClientLoyaltyRpcSummary | null>(
+    null,
+  );
   const [promotions, setPromotions] = useState<readonly PublicClientPromotion[]>(
     [],
   );
@@ -124,33 +140,32 @@ export function ClientDashboardView({
     let active = true;
     const loadAll = async () => {
       try {
-        const [aptRes, payOverview] = await Promise.all([
+        const [aptRes, payOverview, rpcSummary] = await Promise.all([
           fetchClientAppointments(),
           fetchClientPaymentsOverview(),
+          fetchMyLoyaltySummaryRpc().catch(() => null),
         ]);
-        const [loyaltyRes, loadedConfig] = await Promise.all([
-          fetchClientLoyaltyAndReviews(aptRes.appointments),
-          fetchPublicClientExperienceConfig().catch(() => null),
-        ]);
+        const loyaltyRes = await fetchClientLoyaltyAndReviews(
+          aptRes.appointments,
+        );
         if (!active) return;
-        if (loadedConfig) setExperienceConfig(loadedConfig);
         setAppointments(aptRes.appointments);
         setReceipts(payOverview.receipts);
         setPendingPayments(payOverview.pendingPayments);
         setLoyaltyAuthorized(loyaltyRes.loyaltyAuthorized);
         setLoyaltyProgramTitle(loyaltyRes.programTitle);
         setLoyaltyProgress(loyaltyRes.progress);
+        setRpcLoyalty(rpcSummary);
         setPromotions(loyaltyRes.promotions);
         setReviews(loyaltyRes.reviews);
         if (aptRes.settings.phoneWhatsapp) {
           setStudioPhone(aptRes.settings.phoneWhatsapp);
         }
 
-        // Dispara automaticamente o modal pós-atendimento se houver atendimento concluído ainda não avaliado
+        // Dispara automaticamente o modal pós-atendimento somente se habilitado pelo Admin
         if (
           !autoPromptedRef.current &&
-          (loadedConfig?.showcaseAndDashboardConfig.clientDashboard
-            .showPendingReviewsPrompt ?? true)
+          clientDashCfg.show_pending_reviews_prompt
         ) {
           const pendingReview = findNextPendingReviewAppointment(
             aptRes.appointments,
@@ -190,8 +205,10 @@ export function ClientDashboardView({
         detail.keys.some(
           (k) =>
             k.startsWith('client:dashboard') ||
+            k.startsWith('client:loyalty') ||
             k.startsWith('appointments:client') ||
-            k.startsWith('finance:client'),
+            k.startsWith('finance:client') ||
+            k.startsWith('public:client-experience'),
         )
       ) {
         void loadAll();
@@ -205,7 +222,7 @@ export function ClientDashboardView({
       window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clientDashCfg.show_pending_reviews_prompt]);
 
   // Atualiza contagem regressiva a cada 30 segundos
   useEffect(() => {
@@ -232,6 +249,30 @@ export function ClientDashboardView({
     return upcoming[0] ?? null;
   }, [appointments, todayIso]);
 
+  const lastCompletedDate = useMemo(() => {
+    const completed = appointments
+      .filter((a) => a.status === 'completed')
+      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate));
+    return completed[0]?.scheduledDate ?? null;
+  }, [appointments]);
+
+  const isClientInactiveForWelcomeBack = useMemo(() => {
+    if (!reactivationCfg.show_welcome_back_banner_to_client) return false;
+    if (nextAppointment) return false;
+    if (!lastCompletedDate) return false;
+    return isClientInactiveByThreshold(
+      lastCompletedDate,
+      reactivationCfg.inactivity_days_threshold,
+      nowMs,
+    );
+  }, [
+    lastCompletedDate,
+    nextAppointment,
+    nowMs,
+    reactivationCfg.inactivity_days_threshold,
+    reactivationCfg.show_welcome_back_banner_to_client,
+  ]);
+
   const countdown = useMemo(() => {
     if (!nextAppointment) return null;
     return formatCountdownParts(
@@ -252,7 +293,72 @@ export function ClientDashboardView({
     [reviews],
   );
 
-  const firstName = clientName.trim().split(/\s+/)[0] || 'Cliente';
+  // Combina progresso da fidelidade respeitando target_appointments configurado pelo Admin
+  const effectiveLoyaltyProgress = useMemo<LoyaltyProgressSummary | null>(() => {
+    const target = Math.max(
+      2,
+      rpcLoyalty?.targetAppointments ?? loyaltyExpCfg.target_appointments,
+    );
+    const currentFromRpc = rpcLoyalty?.currentCyclePoints;
+    if (typeof currentFromRpc === 'number') {
+      const clamped = Math.min(target, Math.max(0, currentFromRpc));
+      const availableRewards = Math.max(0, rpcLoyalty?.availableRewards ?? 0);
+      const hasReward = availableRewards > 0 || currentFromRpc >= target;
+      const historyListRpc = rpcLoyalty?.history ?? [];
+      return {
+        completedCount: rpcLoyalty?.totalPoints ?? currentFromRpc,
+        rewardsUnlocked: availableRewards,
+        stampsRequired: target,
+        currentStamps: clamped,
+        remainingForNextReward: hasReward ? 0 : Math.max(0, target - clamped),
+        hasAvailableReward: hasReward,
+        rewardTitle: loyaltyExpCfg.reward_description,
+        rewardVoucherCode: loyaltyProgress?.rewardVoucherCode ?? null,
+        slots: Array.from({ length: target }).map((_, idx) => {
+          const slotIndex = idx + 1;
+          const filled = slotIndex <= clamped;
+          const hist = historyListRpc[idx];
+          return {
+            index: slotIndex,
+            filled,
+            appointmentId: null,
+            earnedDate:
+              filled && hist?.createdAt ? hist.createdAt.slice(0, 10) : null,
+            serviceName: filled
+              ? hist?.notes || 'Atendimento concluído'
+              : null,
+          };
+        }),
+      };
+    }
+    if (!loyaltyProgress) return null;
+    return {
+      ...loyaltyProgress,
+      rewardTitle:
+        loyaltyExpCfg.reward_description || loyaltyProgress.rewardTitle,
+    };
+  }, [loyaltyExpCfg, loyaltyProgress, rpcLoyalty]);
+
+  // Trava rigorosa: somente exibe Fidelidade se is_authorized_for_clients=true + show_on_client_dashboard + show_loyalty_card
+  const canShowLoyalty =
+    isLoyaltyVisibleOnClientDashboard(
+      experienceConfig,
+      rpcLoyalty?.authorized ?? (loyaltyAuthorized ? true : undefined),
+    ) && Boolean(effectiveLoyaltyProgress);
+
+  const hasAuthorizedBenefits = canShowLoyalty || promotions.length > 0;
+  const effectiveMobileTab =
+    mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
+
+  const welcomeTitle = formatWelcomeTitleTemplate(
+    clientDashCfg.welcome_title_template,
+    clientName,
+  );
+  const welcomeSubtitle =
+    clientDashCfg.welcome_subtitle?.trim() ||
+    (hasAuthorizedBenefits
+      ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
+      : 'Acompanhe seu próximo horário, avaliações e recibos.');
 
   const handleCloseReviewModal = () => {
     if (reviewTarget) {
@@ -264,32 +370,6 @@ export function ClientDashboardView({
     }
     setReviewTarget(null);
   };
-
-  const dashboardConfig =
-    experienceConfig.showcaseAndDashboardConfig.clientDashboard;
-  const loyaltyCardVisible = dashboardConfig.showLoyaltyCard;
-  const hasAuthorizedBenefits =
-    (loyaltyAuthorized && Boolean(loyaltyProgress) && loyaltyCardVisible) ||
-    promotions.length > 0;
-
-  const reactivationBanner = useMemo(() => {
-    const cfg = experienceConfig.retentionAndBookingConfig.reactivation;
-    if (!cfg.showWelcomeBackBannerToClient) return null;
-    const completedDates = appointments
-      .filter((a) => a.status === 'completed')
-      .map((a) => a.scheduledDate)
-      .sort();
-    const lastDate = completedDates[completedDates.length - 1];
-    if (!lastDate) return null;
-    const lastMs = Date.parse(lastDate);
-    const todayMs = Date.parse(todayIso);
-    if (Number.isNaN(lastMs) || Number.isNaN(todayMs)) return null;
-    const inactiveDays = Math.floor((todayMs - lastMs) / 86_400_000);
-    if (inactiveDays < Math.max(1, cfg.inactivityDaysThreshold)) return null;
-    return cfg;
-  }, [appointments, experienceConfig, todayIso]);
-  const effectiveMobileTab =
-    mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
 
   const handleCopyCoupon = (code: string) => {
     if (!code) return;
@@ -389,70 +469,68 @@ export function ClientDashboardView({
     );
   }
 
-  return (
-    <div
-      data-testid="client-dashboard-view"
-      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-6 lg:py-4"
-    >
-      {/* Saudação compacta */}
-      <header className="flex shrink-0 items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-2xl">
-            Olá, {firstName}
-          </h1>
-          <p className="truncate text-[11px] text-mq-muted">
-            {dashboardConfig.welcomeSubtitle ||
-              (hasAuthorizedBenefits
-                ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
-                : 'Acompanhe seu próximo horário, avaliações e recibos.')}
-          </p>
-        </div>
+  // Atalhos habilitados individualmente pelo Admin
+  const enabledShortcuts = [
+    clientDashCfg.shortcuts_enabled.book
+      ? {
+          id: 'book',
+          label: 'Novo horário',
+          icon: CalendarPlus,
+          slot: 'agendar' as AppNavId,
+          highlight: false,
+          testId: 'client-shortcut-book',
+        }
+      : null,
+    clientDashCfg.shortcuts_enabled.appointments
+      ? {
+          id: 'appointments',
+          label: 'Minhas reservas',
+          icon: CalendarCheck,
+          slot: 'reservas' as AppNavId,
+          highlight: false,
+          testId: 'client-shortcut-appointments',
+        }
+      : null,
+    clientDashCfg.shortcuts_enabled.payments
+      ? {
+          id: 'payments',
+          label: 'Meus pagamentos',
+          icon: CreditCard,
+          slot: 'pagamentos' as AppNavId,
+          highlight: false,
+          testId: 'client-shortcut-payments',
+        }
+      : null,
+    clientDashCfg.shortcuts_enabled.messages
+      ? {
+          id: 'messages',
+          label: 'Mensagens e Recibos',
+          icon: Mail,
+          slot: 'mensagens' as AppNavId,
+          highlight: true,
+          testId: 'client-dashboard-open-messages',
+        }
+      : null,
+  ].filter(Boolean) as Array<{
+    readonly id: string;
+    readonly label: string;
+    readonly icon: typeof CalendarPlus;
+    readonly slot: AppNavId;
+    readonly highlight: boolean;
+    readonly testId: string;
+  }>;
 
-        <button
-          type="button"
-          onClick={() => onNavigateSlot('agendar')}
-          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-        >
-          <CalendarPlus size={15} aria-hidden="true" />
-          <span>Agendar</span>
-        </button>
-      </header>
-
-      {reactivationBanner && (
+  const renderConfigurableSection = (
+    sectionKey: ClientDashboardSectionId,
+  ): ReactNode => {
+    if (sectionKey === 'countdown') {
+      if (!clientDashCfg.show_next_appointment_countdown) return null;
+      return (
         <section
-          aria-label="Convite de retorno"
-          data-testid="client-reactivation-banner"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-charcoal px-3.5 py-2.5"
-        >
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-mq-gold">
-              {reactivationBanner.bannerTitle}
-            </p>
-            <p className="mt-0.5 text-[11px] text-mq-muted">
-              {reactivationBanner.bannerMessage}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateSlot('agendar')}
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
-          >
-            <CalendarPlus size={14} aria-hidden="true" />
-            <span>{reactivationBanner.ctaButtonLabel}</span>
-          </button>
-        </section>
-      )}
-
-      {/* Linha Hero: Próximo Agendamento + Benefícios autorizados (lado a lado no Desktop) */}
-      <div className="grid shrink-0 grid-cols-1 gap-2.5 lg:grid-cols-12 lg:gap-3">
-        <section
+          key="section-countdown"
           aria-label="Próximo agendamento"
           data-testid="client-next-appointment-card"
-          className={`flex flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:p-4 ${
-            !isMobile && hasAuthorizedBenefits
-              ? 'lg:col-span-6'
-              : 'lg:col-span-12'
-          }`}
+          className="flex shrink-0 flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:p-4"
         >
           {loading ? (
             <p className="text-xs text-mq-muted">
@@ -529,73 +607,177 @@ export function ClientDashboardView({
             </div>
           )}
         </section>
+      );
+    }
 
-        {/* Cartão Fidelidade Digital OU Promoções no Desktop — SOMENTE quando autorizado pelo Admin */}
-        {!isMobile && loyaltyAuthorized && loyaltyProgress && loyaltyCardVisible && (
-          <div className="lg:col-span-6">
+    if (sectionKey === 'reactivation') {
+      if (!isClientInactiveForWelcomeBack) return null;
+      return (
+        <section
+          key="section-reactivation"
+          data-testid="client-reactivation-banner"
+          aria-label="Retorno ao estúdio"
+          className="flex shrink-0 flex-col items-start justify-between gap-2.5 rounded-xl border border-mq-gold/50 bg-gradient-to-r from-mq-charcoal via-mq-charcoal to-mq-gold/10 px-3.5 py-3 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-2.5">
+            <HeartHandshake
+              size={18}
+              className="mt-0.5 shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-mq-gold">
+                {reactivationCfg.banner_title}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-mq-muted">
+                {reactivationCfg.banner_message}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateSlot('agendar')}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            <span>{reactivationCfg.cta_button_label}</span>
+          </button>
+        </section>
+      );
+    }
+
+    if (sectionKey === 'loyalty') {
+      if (isMobile) return null;
+      if (!canShowLoyalty && promotions.length === 0) return null;
+      return (
+        <div key="section-loyalty" className="shrink-0 space-y-2.5">
+          {canShowLoyalty && effectiveLoyaltyProgress && (
             <LoyaltyStampCard
-              progress={loyaltyProgress}
+              progress={effectiveLoyaltyProgress}
               title={loyaltyProgramTitle}
+              experienceConfig={loyaltyExpCfg}
+              history={rpcLoyalty?.history ?? []}
               compact
             />
-          </div>
-        )}
-        {!isMobile && !(loyaltyAuthorized && loyaltyCardVisible) && promotions.length > 0 && (
-          <div className="lg:col-span-6">
-            {renderAuthorizedPromotionsSection(true)}
-          </div>
-        )}
-      </div>
+          )}
+          {promotions.length > 0 && renderAuthorizedPromotionsSection(true)}
+        </div>
+      );
+    }
 
-      {/* Desktop: Promoções autorizadas quando o Cartão Fidelidade também está ativo */}
-      {!isMobile &&
-        loyaltyAuthorized &&
-        loyaltyProgress &&
-        promotions.length > 0 &&
-        renderAuthorizedPromotionsSection(true)}
+    if (sectionKey === 'shortcuts') {
+      if (!clientDashCfg.show_quick_shortcuts || enabledShortcuts.length === 0) {
+        return null;
+      }
+      const gridCols =
+        enabledShortcuts.length === 1
+          ? 'grid-cols-1'
+          : enabledShortcuts.length === 2
+            ? 'grid-cols-2'
+            : enabledShortcuts.length === 3
+              ? 'grid-cols-2 sm:grid-cols-3'
+              : 'grid-cols-2 sm:grid-cols-4';
+      return (
+        <section
+          key="section-shortcuts"
+          aria-label="Atalhos rápidos"
+          className={`grid shrink-0 gap-2 ${gridCols}`}
+        >
+          {enabledShortcuts.map((shortcut) => {
+            const Icon = shortcut.icon;
+            return (
+              <button
+                key={shortcut.id}
+                type="button"
+                data-testid={shortcut.testId}
+                onClick={() => onNavigateSlot(shortcut.slot)}
+                className={`flex min-h-[42px] items-center gap-2 rounded-lg border px-3 text-left text-xs font-semibold transition-colors ${
+                  shortcut.highlight
+                    ? 'border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
+                    : 'border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
+                }`}
+              >
+                <Icon
+                  size={15}
+                  className={shortcut.highlight ? 'shrink-0' : 'shrink-0 text-mq-gold'}
+                />
+                <span className="truncate">{shortcut.label}</span>
+              </button>
+            );
+          })}
+        </section>
+      );
+    }
 
-      {/* Atalhos Rápidos */}
-      <section
-        aria-label="Atalhos rápidos"
-        className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4"
-      >
+    if (sectionKey === 'rules') {
+      if (
+        !clientDashCfg.show_studio_rules_card ||
+        !clientDashCfg.studio_rules_custom_text.trim()
+      ) {
+        return null;
+      }
+      return (
+        <section
+          key="section-rules"
+          data-testid="client-studio-rules-card"
+          aria-label="Regras do estúdio"
+          className="flex shrink-0 items-start gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2.5 text-xs text-mq-muted"
+        >
+          <ShieldCheck
+            size={16}
+            className="mt-0.5 shrink-0 text-mq-gold"
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold tracking-wide text-mq-gold uppercase">
+              Boas Práticas do Estúdio
+            </p>
+            <p className="mt-0.5 leading-relaxed text-mq-white/85">
+              {clientDashCfg.studio_rules_custom_text}
+            </p>
+          </div>
+        </section>
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div
+      data-testid="client-dashboard-view"
+      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-6 lg:py-4"
+    >
+      {/* Saudação dinâmica configurável pelo Admin */}
+      <header className="flex shrink-0 items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1
+            data-testid="client-dashboard-welcome-title"
+            className="truncate font-display text-lg font-semibold text-mq-white lg:text-2xl"
+          >
+            {welcomeTitle}
+          </h1>
+          <p className="truncate text-[11px] text-mq-muted">
+            {welcomeSubtitle}
+          </p>
+        </div>
+
         <button
           type="button"
           onClick={() => onNavigateSlot('agendar')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
         >
-          <CalendarPlus size={15} className="shrink-0 text-mq-gold" />
-          <span className="truncate">Novo horário</span>
+          <CalendarPlus size={15} aria-hidden="true" />
+          <span>Agendar</span>
         </button>
+      </header>
 
-        <button
-          type="button"
-          onClick={() => onNavigateSlot('reservas')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
-        >
-          <CalendarCheck size={15} className="shrink-0 text-mq-gold" />
-          <span className="truncate">Minhas reservas</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="client-dashboard-open-messages"
-          onClick={() => onNavigateSlot('mensagens')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
-        >
-          <Mail size={15} className="shrink-0" />
-          <span className="truncate">Mensagens e Recibos</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigateSlot('servicos')}
-          className="flex min-h-[42px] items-center gap-2 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-left text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
-        >
-          <Sparkles size={15} className="shrink-0 text-mq-gold" />
-          <span className="truncate">Ver serviços</span>
-        </button>
-      </section>
+      {/* Seções ordenadas dinamicamente conforme sections_order do Admin */}
+      <div className="flex shrink-0 flex-col gap-2.5">
+        {clientDashCfg.sections_order.map((sectionKey) =>
+          renderConfigurableSection(sectionKey),
+        )}
+      </div>
 
       {/* Alternador Mobile: Benefícios (somente quando autorizado) vs Histórico vs Recibos Pagos */}
       {isMobile && (
@@ -650,10 +832,12 @@ export function ClientDashboardView({
         effectiveMobileTab === 'loyalty' &&
         hasAuthorizedBenefits && (
           <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pb-1">
-            {loyaltyAuthorized && loyaltyProgress && (
+            {canShowLoyalty && effectiveLoyaltyProgress && (
               <LoyaltyStampCard
-                progress={loyaltyProgress}
+                progress={effectiveLoyaltyProgress}
                 title={loyaltyProgramTitle}
+                experienceConfig={loyaltyExpCfg}
+                history={rpcLoyalty?.history ?? []}
               />
             )}
             {renderAuthorizedPromotionsSection(false)}
@@ -717,37 +901,39 @@ export function ClientDashboardView({
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2">
-                          {isCompleted && (
-                            <button
-                              type="button"
-                              data-testid={`client-rate-btn-${item.id}`}
-                              onClick={() =>
-                                setReviewTarget({
-                                  id: item.id,
-                                  serviceName: item.serviceName,
-                                  scheduledDate: item.scheduledDate,
-                                })
-                              }
-                              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                existingReview
-                                  ? 'border-mq-gold/40 bg-mq-gold/10 text-mq-gold'
-                                  : 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
-                              }`}
-                            >
-                              <Star
-                                size={12}
-                                className={
-                                  existingReview ? 'fill-mq-gold' : ''
+                          {isCompleted &&
+                            (clientDashCfg.show_pending_reviews_prompt ||
+                              Boolean(existingReview)) && (
+                              <button
+                                type="button"
+                                data-testid={`client-rate-btn-${item.id}`}
+                                onClick={() =>
+                                  setReviewTarget({
+                                    id: item.id,
+                                    serviceName: item.serviceName,
+                                    scheduledDate: item.scheduledDate,
+                                  })
                                 }
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {existingReview
-                                  ? `${existingReview.rating}/5`
-                                  : 'Avaliar'}
-                              </span>
-                            </button>
-                          )}
+                                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  existingReview
+                                    ? 'border-mq-gold/40 bg-mq-gold/10 text-mq-gold'
+                                    : 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
+                                }`}
+                              >
+                                <Star
+                                  size={12}
+                                  className={
+                                    existingReview ? 'fill-mq-gold' : ''
+                                  }
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {existingReview
+                                    ? `${existingReview.rating}/5`
+                                    : 'Avaliar'}
+                                </span>
+                              </button>
+                            )}
 
                           <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
                             {formatPriceBRL(item.price)}

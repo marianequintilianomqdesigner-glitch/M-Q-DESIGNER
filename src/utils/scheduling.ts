@@ -45,6 +45,7 @@ export type AppointmentBookingOrigin =
   | 'rescheduled'
   | 'missed_deadline_queue'
   | 'admin_manual'
+  | 'admin_manual_booking'
   | 'admin_pre_registered'
   | 'admin_for_registered'
   | 'admin_for_preregistered'
@@ -233,6 +234,7 @@ export const BOOKING_ORIGIN_LABELS: Record<AppointmentBookingOrigin, string> = {
   rescheduled: 'Reagendado',
   missed_deadline_queue: 'Fila de prazo perdido',
   admin_manual: 'Agendado pelo estúdio',
+  admin_manual_booking: 'Agendado pelo estúdio',
   admin_pre_registered: 'Pré-cadastro manual',
   admin_for_registered: 'Agendado pelo estúdio',
   admin_for_preregistered: 'Pré-cadastro manual',

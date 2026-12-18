@@ -33,13 +33,29 @@ import {
 } from './loyaltyAdminService';
 import { fetchAdminReportsData } from './reportsService';
 import {
-  anonymizeMyAccount,
-  exportMyData,
-  exportOwnerOperationalBackup,
-  fetchMyLoyaltySummary,
-  isRpcUnavailableError,
-  submitClientReview,
+  anonymizeMyAccountRpc,
+  exportClientUserDataRpc,
+  exportOwnerOperationalBackupRpc,
+  fetchMyLoyaltySummaryRpc,
+  submitClientReviewRpc,
+  type ClientLoyaltyRpcSummary,
 } from './clientExperienceService';
+
+function isRpcUnavailableError(error: unknown): boolean {
+  const record =
+    error && typeof error === 'object'
+      ? (error as Record<string, unknown>)
+      : {};
+  const code = typeof record.code === 'string' ? record.code : '';
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    message.includes('could not find the function') ||
+    message.includes('does not exist')
+  );
+}
 
 const PREVIEW_REVIEWS_KEY = 'mq:preview:client-reviews:v1';
 
@@ -96,7 +112,7 @@ async function getAdminBearerHeaders(
 }
 
 function buildProgressFromRpc(
-  summary: Awaited<ReturnType<typeof fetchMyLoyaltySummary>>,
+  summary: ClientLoyaltyRpcSummary,
 ): LoyaltyProgressSummary {
   const target = Math.max(2, Math.min(20, summary.targetAppointments || 5));
   const currentStamps = Math.max(0, Math.min(target, summary.currentCyclePoints || 0));
@@ -109,9 +125,7 @@ function buildProgressFromRpc(
     remainingForNextReward: Math.max(0, target - currentStamps),
     rewardsUnlocked,
     hasAvailableReward: rewardsUnlocked > 0,
-    rewardTitle:
-      summary.config?.rewardDescription ||
-      'Benefício especial definido pelo estúdio',
+    rewardTitle: 'Benefício especial definido pelo estúdio',
     rewardVoucherCode: null,
     slots: Array.from({ length: target }, (_, index) => ({
       index,
@@ -242,19 +256,19 @@ export async function fetchClientLoyaltyAndReviews(
     : null;
   let progress = authorized ? (payload.progress ?? null) : null;
   try {
-    const summary = await fetchMyLoyaltySummary();
-    authorized = Boolean(summary.authorized && summary.visible);
-    if (authorized) {
-      programTitle = summary.config?.title || 'Cartão Fidelidade Digital';
-      progress = buildProgressFromRpc(summary);
-    } else {
-      programTitle = null;
-      progress = null;
+    const summary = await fetchMyLoyaltySummaryRpc();
+    if (summary) {
+      authorized = Boolean(summary.authorized && summary.visible);
+      if (authorized) {
+        programTitle = programTitle || 'Cartão Fidelidade Digital';
+        progress = buildProgressFromRpc(summary);
+      } else {
+        programTitle = null;
+        progress = null;
+      }
     }
-  } catch (err) {
-    if (!isRpcUnavailableError(err)) {
-      // Mantém o resultado da API quando a RPC responde com erro de negócio.
-    }
+  } catch {
+    // Mantém o resultado da API quando a RPC não responder.
   }
 
   let tableReviews: ClientReviewRecord[] = [];
@@ -319,18 +333,18 @@ export async function submitClientAppointmentReview(input: {
   }
 
   try {
-    const saved = await submitClientReview(
-      input.appointmentId,
-      input.rating,
-      input.testimonial.trim() || null,
-    );
+    const saved = await submitClientReviewRpc({
+      appointmentId: input.appointmentId,
+      rating: input.rating,
+      comment: input.testimonial.trim(),
+    });
     return {
-      id: saved.id,
-      appointmentId: saved.appointmentId || input.appointmentId,
+      id: saved.id || `rev-${Date.now()}`,
+      appointmentId: input.appointmentId,
       serviceName: input.serviceName,
       scheduledDate: input.scheduledDate,
-      rating: saved.rating,
-      testimonial: saved.comment ?? '',
+      rating: input.rating,
+      testimonial: input.testimonial.trim(),
       createdAt: saved.createdAt || new Date().toISOString(),
     };
   } catch (err) {
@@ -434,7 +448,10 @@ export async function fetchClientPrivacyData(
   }
 
   try {
-    const exported = await exportMyData();
+    const exported = await exportClientUserDataRpc();
+    if (!exported) {
+      throw new Error('RPC export_user_data does not exist');
+    }
     const profileRaw = (exported.profile ?? {}) as Record<string, unknown>;
     const appointmentsRaw = Array.isArray(exported.appointments)
       ? (exported.appointments as Record<string, unknown>[])
@@ -609,7 +626,10 @@ export async function fetchOwnerOperationalBackup(
   }
 
   try {
-    const backup = await exportOwnerOperationalBackup();
+    const backup = await exportOwnerOperationalBackupRpc();
+    if (!backup) {
+      throw new Error('RPC owner_export_operational_backup does not exist');
+    }
     const counts = (backup.counts ?? {}) as Record<string, unknown>;
     const tableCounts: Record<string, number> = {};
     for (const [key, value] of Object.entries(counts)) {
@@ -675,6 +695,6 @@ export async function fetchOwnerOperationalBackup(
   ) as unknown as OwnerBackupPayload;
 }
 
-export async function anonymizeClientAccount(confirmText: string): Promise<void> {
-  await anonymizeMyAccount(confirmText);
+export async function anonymizeClientAccount(_confirmText: string): Promise<void> {
+  await anonymizeMyAccountRpc();
 }

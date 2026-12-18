@@ -5,7 +5,7 @@ import {
   Bot,
   DatabaseBackup,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -18,7 +18,7 @@ import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 export type AdminSettingsTabId =
   | 'conta'
-  | 'experiencia'
+  | 'personalizacao'
   | 'robo'
   | 'arquivos'
   | 'alertas'
@@ -47,10 +47,10 @@ interface SettingsTabOption {
 const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
   { id: 'conta', label: 'Conta', shortLabel: 'Conta', icon: ShieldCheck },
   {
-    id: 'experiencia',
-    label: 'Experiência da Cliente',
-    shortLabel: 'Experiência',
-    icon: Sparkles,
+    id: 'personalizacao',
+    label: 'Personalização do Cliente',
+    shortLabel: 'Personalização',
+    icon: SlidersHorizontal,
   },
   {
     id: 'robo',
@@ -108,8 +108,8 @@ export function AdminSettingsHub({
           </h1>
           <p className="mt-0.5 truncate text-[11px] text-mq-muted">
             {isOwner
-              ? 'Conta, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
-              : 'Conta, Robô Gmail e Push PWA, Arquivos e Alertas.'}
+              ? 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
+              : 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos e Alertas.'}
           </p>
         </div>
 
@@ -170,9 +170,7 @@ export function AdminSettingsHub({
           />
         )}
 
-        {activeTab === 'experiencia' && (
-          <AdminClientExperiencePanel sessionToken={adminSessionToken} />
-        )}
+        {activeTab === 'personalizacao' && <AdminClientExperiencePanel />}
 
         {activeTab === 'robo' && (
           <AdminGmailPushBotPanel

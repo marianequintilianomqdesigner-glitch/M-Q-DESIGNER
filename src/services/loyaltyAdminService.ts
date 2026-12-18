@@ -28,12 +28,49 @@ import {
 import { getManausIsoDate } from '../utils/scheduling';
 import { fetchAdminReportsData } from './reportsService';
 import {
-  adminManageLoyaltyProgram,
-  adminRedeemClientLoyaltyReward,
-  fetchBusinessGoalProgress,
-  isRpcUnavailableError,
-  saveBusinessGoal,
+  fetchAdminGoalProgressRpc,
+  redeemAdminClientLoyaltyReward,
+  upsertAdminGoalRpc,
 } from './clientExperienceService';
+
+function isRpcUnavailableError(error: unknown): boolean {
+  const record =
+    error && typeof error === 'object'
+      ? (error as Record<string, unknown>)
+      : {};
+  const code = typeof record.code === 'string' ? record.code : '';
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    message.includes('could not find the function') ||
+    message.includes('does not exist')
+  );
+}
+
+async function syncAdminLoyaltyProgramRpc(config: LoyaltyProgramConfig): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  const { data, error } = await client.rpc('admin_manage_loyalty_program', {
+    p_config: {
+      is_authorized_for_clients: config.isEnabled,
+      title: config.title,
+      target_appointments: config.stampsRequired,
+      reward_description: config.rewardDescription,
+    },
+  });
+  if (error) throw new Error(error.message);
+  const record =
+    data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  if (record.ok === false) {
+    throw new Error(
+      typeof record.message === 'string' && record.message.trim()
+        ? record.message
+        : 'Não foi possível sincronizar a fidelidade.',
+    );
+  }
+}
 
 export const PREVIEW_LOYALTY_CONFIG_KEY = 'mq:preview:loyalty-config:v1';
 export const PREVIEW_PROMOTIONS_KEY = 'mq:preview:promotions:v1';
@@ -433,12 +470,7 @@ export async function saveAdminLoyaltyConfig(
 
   const clean = payload.config;
   try {
-    await adminManageLoyaltyProgram({
-      is_authorized_for_clients: clean.isEnabled,
-      title: clean.title,
-      target_appointments: clean.stampsRequired,
-      reward_description: clean.rewardDescription,
-    });
+    await syncAdminLoyaltyProgramRpc(clean);
   } catch (err) {
     if (!isRpcUnavailableError(err)) {
       throw err;
@@ -659,11 +691,11 @@ export async function registerAdminLoyaltyRedemption(
 
   let rpcTransactionId: string | null = null;
   try {
-    const rpcRes = await adminRedeemClientLoyaltyReward(
+    const rpcRes = await redeemAdminClientLoyaltyReward(
       input.clientId,
-      input.notes ?? null,
+      input.notes ?? undefined,
     );
-    rpcTransactionId = rpcRes.transactionId;
+    rpcTransactionId = rpcRes.ok ? `red-${Date.now()}` : null;
   } catch (err) {
     if (!isRpcUnavailableError(err)) {
       throw err;
@@ -958,7 +990,8 @@ export async function fetchAdminMonthlyGoals(
   const month = Number(monthStr);
   let rpcProgress: MonthlyGoalProgressSummary | null = null;
   try {
-    const progress = await fetchBusinessGoalProgress(year, month);
+    const progress = await fetchAdminGoalProgressRpc(year, month);
+    if (!progress) throw new Error('RPC de progresso de metas indisponível.');
     const prevDate = new Date(Date.UTC(year, month - 2, 1));
     rpcProgress = {
       monthKey: progress.monthKey || resolvedMonth,
@@ -987,7 +1020,7 @@ export async function fetchAdminMonthlyGoals(
     };
   } catch (err) {
     if (!isRpcUnavailableError(err)) {
-      throw err;
+      rpcProgress = null;
     }
   }
 
@@ -1101,19 +1134,27 @@ export async function saveAdminMonthlyGoal(
   const month = Number(monthStr);
   let savedGoal: BusinessGoalRecord | null = null;
   try {
-    const rpcGoal = await saveBusinessGoal(
+    const ok = await upsertAdminGoalRpc({
       year,
       month,
-      Math.max(0, Number(input.revenueGoal) || 0),
-      Math.max(0, Math.trunc(Number(input.appointmentsGoal) || 0)),
-    );
-    savedGoal = {
-      monthKey: rpcGoal.monthKey || input.monthKey,
-      revenueGoal: rpcGoal.revenueGoal,
-      appointmentsGoal: rpcGoal.appointmentsGoal,
-      notes: rpcGoal.notes || input.notes.trim().slice(0, 400),
-      updatedAt: rpcGoal.updatedAt || new Date().toISOString(),
-    };
+      revenueGoal: Math.max(0, Number(input.revenueGoal) || 0),
+      appointmentsGoal: Math.max(
+        0,
+        Math.trunc(Number(input.appointmentsGoal) || 0),
+      ),
+    });
+    if (ok) {
+      savedGoal = {
+        monthKey: input.monthKey,
+        revenueGoal: Math.max(0, Number(input.revenueGoal) || 0),
+        appointmentsGoal: Math.max(
+          0,
+          Math.trunc(Number(input.appointmentsGoal) || 0),
+        ),
+        notes: input.notes.trim().slice(0, 400),
+        updatedAt: new Date().toISOString(),
+      };
+    }
   } catch (err) {
     if (!isRpcUnavailableError(err)) {
       throw err;

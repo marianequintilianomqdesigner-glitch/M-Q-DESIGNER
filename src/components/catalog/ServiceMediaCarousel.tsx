@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { ChevronLeft, ChevronRight, Film, Sparkles } from 'lucide-react';
 import type { ServiceMediaItem } from '../../utils/catalog';
 
@@ -7,6 +7,10 @@ interface ServiceMediaCarouselProps {
   readonly serviceName: string;
   readonly aspectClass?: string;
   readonly interactiveVideo?: boolean;
+  readonly allowVideo?: boolean;
+  readonly maxItems?: number;
+  readonly autoplay?: boolean;
+  readonly showCaptions?: boolean;
   readonly onOpenDetail?: () => void;
 }
 
@@ -15,15 +19,37 @@ export function ServiceMediaCarousel({
   serviceName,
   aspectClass = 'aspect-[4/3]',
   interactiveVideo = false,
+  allowVideo = true,
+  maxItems,
+  autoplay = false,
+  showCaptions = false,
   onOpenDetail,
 }: ServiceMediaCarouselProps) {
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
 
-  const total = media.length;
+  const visibleMedia = useMemo(() => {
+    const filtered = allowVideo
+      ? media
+      : media.filter((item) => item.mediaType !== 'video');
+    if (typeof maxItems === 'number' && maxItems > 0) {
+      return filtered.slice(0, maxItems);
+    }
+    return filtered;
+  }, [media, allowVideo, maxItems]);
+
+  const total = visibleMedia.length;
   const safeIndex = total > 0 ? Math.min(activeIndex, total - 1) : 0;
-  const current = total > 0 ? media[safeIndex] : null;
+  const current = total > 0 ? visibleMedia[safeIndex] : null;
   const hasFailed = current ? Boolean(failedIds[current.id]) : false;
+
+  useEffect(() => {
+    if (!autoplay || interactiveVideo || total <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % total);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [autoplay, interactiveVideo, total]);
 
   const handlePrev = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -91,6 +117,15 @@ export function ServiceMediaCarousel({
         </div>
       )}
 
+      {/* Legenda opcional controlada pelo Admin */}
+      {showCaptions && current && !hasFailed && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-7 px-3 text-center">
+          <span className="inline-block max-w-full truncate rounded bg-mq-black/80 px-2 py-0.5 text-[10px] font-medium text-mq-white/90">
+            {serviceName} · {current.mediaType === 'video' ? 'Vídeo' : `Foto ${safeIndex + 1} de ${total}`}
+          </span>
+        </div>
+      )}
+
       {/* Gradiente sutil inferior para legibilidade dos indicadores */}
       {total > 1 && (
         <div
@@ -124,7 +159,7 @@ export function ServiceMediaCarousel({
             aria-label="Indicadores do carrossel"
             className="absolute inset-x-0 bottom-2.5 flex items-center justify-center gap-1.5"
           >
-            {media.map((item, idx) => (
+            {visibleMedia.map((item, idx) => (
               <button
                 key={item.id}
                 type="button"
