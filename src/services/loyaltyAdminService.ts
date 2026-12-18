@@ -27,6 +27,13 @@ import {
 } from '../utils/loyaltyCampaigns';
 import { getManausIsoDate } from '../utils/scheduling';
 import { fetchAdminReportsData } from './reportsService';
+import {
+  adminManageLoyaltyProgram,
+  adminRedeemClientLoyaltyReward,
+  fetchBusinessGoalProgress,
+  isRpcUnavailableError,
+  saveBusinessGoal,
+} from './clientExperienceService';
 
 export const PREVIEW_LOYALTY_CONFIG_KEY = 'mq:preview:loyalty-config:v1';
 export const PREVIEW_PROMOTIONS_KEY = 'mq:preview:promotions:v1';
@@ -424,8 +431,22 @@ export async function saveAdminLoyaltyConfig(
     );
   }
 
+  const clean = payload.config;
+  try {
+    await adminManageLoyaltyProgram({
+      is_authorized_for_clients: clean.isEnabled,
+      title: clean.title,
+      target_appointments: clean.stampsRequired,
+      reward_description: clean.rewardDescription,
+    });
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   dispatchLoyaltyUpdated();
-  return payload.config;
+  return clean;
 }
 
 export async function saveAdminPromotionalCampaign(
@@ -636,6 +657,19 @@ export async function registerAdminLoyaltyRedemption(
     return { redemption: record, redemptions: next };
   }
 
+  let rpcTransactionId: string | null = null;
+  try {
+    const rpcRes = await adminRedeemClientLoyaltyReward(
+      input.clientId,
+      input.notes ?? null,
+    );
+    rpcTransactionId = rpcRes.transactionId;
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   const headers = await getAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
@@ -659,6 +693,21 @@ export async function registerAdminLoyaltyRedemption(
   }>(response);
 
   if (!response.ok || !payload?.ok || !payload.redemption) {
+    if (rpcTransactionId) {
+      const config = loadPreviewLoyaltyConfig();
+      const record: LoyaltyRedemptionRecord = {
+        id: rpcTransactionId,
+        clientId: input.clientId,
+        clientName: input.clientName || 'Cliente',
+        voucherCode: `MQ-FID-${rpcTransactionId.slice(0, 6).toUpperCase()}`,
+        rewardDescription: input.rewardDescription || config.rewardDescription,
+        stampsConsumed: config.stampsRequired,
+        notes: input.notes?.trim() ?? '',
+        redeemedAt: new Date().toISOString(),
+      };
+      dispatchLoyaltyUpdated();
+      return { redemption: record, redemptions: [record] };
+    }
     throw new Error(
       translateSupabaseError(
         extractApiErrorMessage(payload, 'Não foi possível registrar o resgate.'),
@@ -673,6 +722,68 @@ export async function registerAdminLoyaltyRedemption(
   };
 }
 
+async function fetchReviewsFromTable(): Promise<AdminReviewItem[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data: rows, error } = await client
+    .from('reviews')
+    .select('id, appointment_id, client_id, rating, comment, is_published, created_at')
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error || !Array.isArray(rows) || rows.length === 0) return [];
+
+  const appointmentIds = Array.from(
+    new Set(rows.map((r) => r.appointment_id).filter((id): id is string => Boolean(id))),
+  );
+  const clientIds = Array.from(
+    new Set(rows.map((r) => r.client_id).filter((id): id is string => Boolean(id))),
+  );
+
+  const appointmentInfo = new Map<
+    string,
+    { serviceName: string; scheduledDate: string }
+  >();
+  if (appointmentIds.length > 0) {
+    const { data: aptRows } = await client
+      .from('appointments')
+      .select('id, service_name, appointment_date')
+      .in('id', appointmentIds);
+    for (const apt of aptRows ?? []) {
+      appointmentInfo.set(apt.id, {
+        serviceName: apt.service_name || 'Atendimento',
+        scheduledDate: apt.appointment_date ?? '',
+      });
+    }
+  }
+
+  const clientNames = new Map<string, string>();
+  if (clientIds.length > 0) {
+    const { data: profileRows } = await client
+      .from('profiles')
+      .select('id, full_name')
+      .in('id', clientIds);
+    for (const profile of profileRows ?? []) {
+      clientNames.set(profile.id, profile.full_name || 'Cliente');
+    }
+  }
+
+  return rows.map((row) => {
+    const apt = appointmentInfo.get(row.appointment_id);
+    return {
+      id: row.id,
+      appointmentId: row.appointment_id,
+      clientId: row.client_id ?? '',
+      clientName: (row.client_id && clientNames.get(row.client_id)) || 'Cliente',
+      serviceName: apt?.serviceName || 'Atendimento',
+      scheduledDate: apt?.scheduledDate || '',
+      rating: Math.max(1, Math.min(5, Number(row.rating) || 5)),
+      testimonial: row.comment ?? '',
+      isPublished: Boolean(row.is_published),
+      createdAt: row.created_at,
+    };
+  });
+}
+
 export async function fetchAdminReviews(
   sessionToken?: string | null,
 ): Promise<AdminReviewsPayload> {
@@ -683,6 +794,13 @@ export async function fetchAdminReviews(
       reviews,
       summary: computeAdminReviewsSummary(reviews),
     };
+  }
+
+  let tableReviews: AdminReviewItem[] = [];
+  try {
+    tableReviews = await fetchReviewsFromTable();
+  } catch {
+    tableReviews = [];
   }
 
   const headers = await getAdminHeaders(sessionToken);
@@ -700,6 +818,12 @@ export async function fetchAdminReviews(
   }>(response);
 
   if (!response.ok || !payload?.ok || !payload.summary) {
+    if (tableReviews.length > 0) {
+      return {
+        reviews: tableReviews,
+        summary: computeAdminReviewsSummary(tableReviews),
+      };
+    }
     throw new Error(
       translateSupabaseError(
         extractApiErrorMessage(payload, 'Não foi possível carregar as avaliações.'),
@@ -707,9 +831,20 @@ export async function fetchAdminReviews(
     );
   }
 
+  const legacyReviews = payload.reviews ?? [];
+  const merged = [
+    ...tableReviews,
+    ...legacyReviews.filter(
+      (legacy) =>
+        !tableReviews.some(
+          (row) =>
+            row.id === legacy.id || row.appointmentId === legacy.appointmentId,
+        ),
+    ),
+  ];
   return {
-    reviews: payload.reviews ?? [],
-    summary: payload.summary,
+    reviews: merged,
+    summary: computeAdminReviewsSummary(merged),
   };
 }
 
@@ -728,6 +863,18 @@ export async function toggleAdminReviewVisibility(
     if (input.appointmentId) map[input.appointmentId] = input.isPublished;
     savePreviewReviewVisibility(map);
     return;
+  }
+
+  const supabaseClient = getSupabaseClient();
+  if (supabaseClient && input.reviewId) {
+    try {
+      await supabaseClient
+        .from('reviews')
+        .update({ is_published: input.isPublished })
+        .eq('id', input.reviewId);
+    } catch {
+      // A rota legada abaixo continua sendo a fonte de verdade de fallback.
+    }
   }
 
   const headers = await getAdminHeaders(sessionToken, true);
@@ -806,6 +953,44 @@ export async function fetchAdminMonthlyGoals(
     };
   }
 
+  const [yearStr, monthStr] = resolvedMonth.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  let rpcProgress: MonthlyGoalProgressSummary | null = null;
+  try {
+    const progress = await fetchBusinessGoalProgress(year, month);
+    const prevDate = new Date(Date.UTC(year, month - 2, 1));
+    rpcProgress = {
+      monthKey: progress.monthKey || resolvedMonth,
+      revenueGoal: progress.revenueGoal,
+      appointmentsGoal: progress.appointmentsGoal,
+      realizedRevenue: progress.revenueAchieved,
+      forecastedUpcomingRevenue: 0,
+      projectedTotalRevenue: progress.revenueAchieved,
+      revenueProgressPct: progress.revenuePercent,
+      projectedRevenuePct: progress.revenuePercent,
+      remainingRevenueToGoal: Math.max(0, progress.revenueGoal - progress.revenueAchieved),
+      completedAppointments: progress.appointmentsAchieved,
+      upcomingConfirmedAppointments: 0,
+      projectedTotalAppointments: progress.appointmentsAchieved,
+      appointmentsProgressPct: progress.appointmentsPercent,
+      projectedAppointmentsPct: progress.appointmentsPercent,
+      remainingAppointmentsToGoal: Math.max(
+        0,
+        progress.appointmentsGoal - progress.appointmentsAchieved,
+      ),
+      previousMonthKey: `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`,
+      previousMonthRevenue: 0,
+      previousMonthCompletedAppointments: 0,
+      revenueDeltaVsPreviousPct: null,
+      appointmentsDeltaVsPreviousPct: null,
+    };
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   const headers = await getAdminHeaders(sessionToken);
   const response = await fetch(
     `/api/admin/finance?resource=goals&month=${encodeURIComponent(resolvedMonth)}`,
@@ -826,6 +1011,21 @@ export async function fetchAdminMonthlyGoals(
   }>(response);
 
   if (!response.ok || !payload?.ok || !payload.progress) {
+    if (rpcProgress) {
+      const goal: BusinessGoalRecord = {
+        monthKey: resolvedMonth,
+        revenueGoal: rpcProgress.revenueGoal,
+        appointmentsGoal: rpcProgress.appointmentsGoal,
+        notes: '',
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        monthKey: resolvedMonth,
+        goal: rpcProgress.revenueGoal > 0 || rpcProgress.appointmentsGoal > 0 ? goal : null,
+        goals: rpcProgress.revenueGoal > 0 || rpcProgress.appointmentsGoal > 0 ? [goal] : [],
+        progress: rpcProgress,
+      };
+    }
     throw new Error(
       translateSupabaseError(
         extractApiErrorMessage(
@@ -836,11 +1036,25 @@ export async function fetchAdminMonthlyGoals(
     );
   }
 
+  const progress = rpcProgress
+    ? {
+        ...payload.progress,
+        revenueGoal: rpcProgress.revenueGoal,
+        appointmentsGoal: rpcProgress.appointmentsGoal,
+        realizedRevenue: rpcProgress.realizedRevenue,
+        completedAppointments: rpcProgress.completedAppointments,
+        revenueProgressPct: rpcProgress.revenueProgressPct,
+        appointmentsProgressPct: rpcProgress.appointmentsProgressPct,
+        remainingRevenueToGoal: rpcProgress.remainingRevenueToGoal,
+        remainingAppointmentsToGoal: rpcProgress.remainingAppointmentsToGoal,
+      }
+    : payload.progress;
+
   return {
     monthKey: payload.monthKey ?? resolvedMonth,
     goal: payload.goal ?? null,
     goals: payload.goals ?? [],
-    progress: payload.progress,
+    progress,
   };
 }
 
@@ -882,6 +1096,30 @@ export async function saveAdminMonthlyGoal(
     throw new Error(sessionCheck.error ?? 'Sessão administrativa expirada.');
   }
 
+  const [yearStr, monthStr] = input.monthKey.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  let savedGoal: BusinessGoalRecord | null = null;
+  try {
+    const rpcGoal = await saveBusinessGoal(
+      year,
+      month,
+      Math.max(0, Number(input.revenueGoal) || 0),
+      Math.max(0, Math.trunc(Number(input.appointmentsGoal) || 0)),
+    );
+    savedGoal = {
+      monthKey: rpcGoal.monthKey || input.monthKey,
+      revenueGoal: rpcGoal.revenueGoal,
+      appointmentsGoal: rpcGoal.appointmentsGoal,
+      notes: rpcGoal.notes || input.notes.trim().slice(0, 400),
+      updatedAt: rpcGoal.updatedAt || new Date().toISOString(),
+    };
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   const headers = await getAdminHeaders(sessionToken, true);
   const response = await fetch('/api/admin/finance', {
     method: 'POST',
@@ -906,6 +1144,9 @@ export async function saveAdminMonthlyGoal(
   }>(response);
 
   if (!response.ok || !payload?.ok || !payload.goal) {
+    if (savedGoal) {
+      return { goal: savedGoal, goals: [savedGoal] };
+    }
     throw new Error(
       translateSupabaseError(
         extractApiErrorMessage(payload, 'Não foi possível salvar a meta mensal.'),
@@ -914,7 +1155,7 @@ export async function saveAdminMonthlyGoal(
   }
 
   return {
-    goal: payload.goal,
+    goal: savedGoal ? { ...payload.goal, ...savedGoal, notes: payload.goal.notes } : payload.goal,
     goals: payload.goals ?? [],
   };
 }

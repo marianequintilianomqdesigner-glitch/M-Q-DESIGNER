@@ -5,6 +5,7 @@ import {
   Bot,
   DatabaseBackup,
   ShieldCheck,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -12,10 +13,12 @@ import { ArchivesPage } from '../../pages/ArchivesPage';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import { AdminClientExperiencePanel } from './AdminClientExperiencePanel';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 export type AdminSettingsTabId =
   | 'conta'
+  | 'experiencia'
   | 'robo'
   | 'arquivos'
   | 'alertas'
@@ -43,6 +46,12 @@ interface SettingsTabOption {
 
 const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
   { id: 'conta', label: 'Conta', shortLabel: 'Conta', icon: ShieldCheck },
+  {
+    id: 'experiencia',
+    label: 'Experiência da Cliente',
+    shortLabel: 'Experiência',
+    icon: Sparkles,
+  },
   {
     id: 'robo',
     label: 'Robô Gmail e Push PWA',
@@ -159,6 +168,10 @@ export function AdminSettingsHub({
             embeddedSection="privacy"
             onSignOut={onSignOut}
           />
+        )}
+
+        {activeTab === 'experiencia' && (
+          <AdminClientExperiencePanel sessionToken={adminSessionToken} />
         )}
 
         {activeTab === 'robo' && (

@@ -32,6 +32,14 @@ import {
   loadPreviewRedemptions,
 } from './loyaltyAdminService';
 import { fetchAdminReportsData } from './reportsService';
+import {
+  anonymizeMyAccount,
+  exportMyData,
+  exportOwnerOperationalBackup,
+  fetchMyLoyaltySummary,
+  isRpcUnavailableError,
+  submitClientReview,
+} from './clientExperienceService';
 
 const PREVIEW_REVIEWS_KEY = 'mq:preview:client-reviews:v1';
 
@@ -85,6 +93,60 @@ async function getAdminBearerHeaders(
   sessionToken?: string | null,
 ): Promise<Record<string, string>> {
   return buildAuthenticatedHeaders(sessionToken, false);
+}
+
+function buildProgressFromRpc(
+  summary: Awaited<ReturnType<typeof fetchMyLoyaltySummary>>,
+): LoyaltyProgressSummary {
+  const target = Math.max(2, Math.min(20, summary.targetAppointments || 5));
+  const currentStamps = Math.max(0, Math.min(target, summary.currentCyclePoints || 0));
+  const rewardsUnlocked = Math.max(0, summary.availableRewards || 0);
+  const completedCount = Math.max(0, summary.totalPoints) + rewardsUnlocked * target;
+  return {
+    stampsRequired: target,
+    completedCount,
+    currentStamps,
+    remainingForNextReward: Math.max(0, target - currentStamps),
+    rewardsUnlocked,
+    hasAvailableReward: rewardsUnlocked > 0,
+    rewardTitle:
+      summary.config?.rewardDescription ||
+      'Benefício especial definido pelo estúdio',
+    rewardVoucherCode: null,
+    slots: Array.from({ length: target }, (_, index) => ({
+      index,
+      filled: index < currentStamps,
+      earnedDate: null,
+      serviceName: null,
+      appointmentId: null,
+    })),
+  };
+}
+
+async function fetchClientReviewsFromTable(
+  knownAppointments?: readonly AppointmentRecord[],
+): Promise<ClientReviewRecord[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data: rows, error } = await client
+    .from('reviews')
+    .select('id, appointment_id, rating, comment, created_at')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error || !Array.isArray(rows) || rows.length === 0) return [];
+  const aptById = new Map((knownAppointments ?? []).map((a) => [a.id, a]));
+  return rows.map((row) => {
+    const apt = aptById.get(row.appointment_id);
+    return {
+      id: row.id,
+      appointmentId: row.appointment_id,
+      serviceName: apt?.serviceName || 'Atendimento',
+      scheduledDate: apt?.scheduledDate || '',
+      rating: Math.max(1, Math.min(5, Number(row.rating) || 5)),
+      testimonial: row.comment ?? '',
+      createdAt: row.created_at,
+    };
+  });
 }
 
 export async function fetchClientLoyaltyAndReviews(
@@ -174,13 +236,51 @@ export async function fetchClientLoyaltyAndReviews(
     );
   }
 
-  const authorized = Boolean(payload.loyaltyAuthorized && payload.progress);
+  let authorized = Boolean(payload.loyaltyAuthorized && payload.progress);
+  let programTitle = authorized
+    ? (payload.programTitle ?? 'Cartão Fidelidade Digital')
+    : null;
+  let progress = authorized ? (payload.progress ?? null) : null;
+  try {
+    const summary = await fetchMyLoyaltySummary();
+    authorized = Boolean(summary.authorized && summary.visible);
+    if (authorized) {
+      programTitle = summary.config?.title || 'Cartão Fidelidade Digital';
+      progress = buildProgressFromRpc(summary);
+    } else {
+      programTitle = null;
+      progress = null;
+    }
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      // Mantém o resultado da API quando a RPC responde com erro de negócio.
+    }
+  }
+
+  let tableReviews: ClientReviewRecord[] = [];
+  try {
+    tableReviews = await fetchClientReviewsFromTable(knownAppointments);
+  } catch {
+    tableReviews = [];
+  }
+  const legacyReviews = payload.reviews ?? [];
+  const reviews = [
+    ...tableReviews,
+    ...legacyReviews.filter(
+      (legacy) =>
+        !tableReviews.some(
+          (row) =>
+            row.appointmentId === legacy.appointmentId || row.id === legacy.id,
+        ),
+    ),
+  ];
+
   return {
     loyaltyAuthorized: authorized,
-    programTitle: authorized ? (payload.programTitle ?? 'Cartão Fidelidade Digital') : null,
-    progress: authorized ? (payload.progress ?? null) : null,
+    programTitle,
+    progress,
     promotions: Array.isArray(payload.promotions) ? payload.promotions : [],
-    reviews: payload.reviews ?? [],
+    reviews,
   };
 }
 
@@ -216,6 +316,27 @@ export async function submitClientAppointmentReview(input: {
     throw new Error(
       sessionCheck.error ?? 'Sua sessão expirou. Faça login novamente.',
     );
+  }
+
+  try {
+    const saved = await submitClientReview(
+      input.appointmentId,
+      input.rating,
+      input.testimonial.trim() || null,
+    );
+    return {
+      id: saved.id,
+      appointmentId: saved.appointmentId || input.appointmentId,
+      serviceName: input.serviceName,
+      scheduledDate: input.scheduledDate,
+      rating: saved.rating,
+      testimonial: saved.comment ?? '',
+      createdAt: saved.createdAt || new Date().toISOString(),
+    };
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
   }
 
   const headers = await getClientBearerHeaders(true);
@@ -312,6 +433,104 @@ export async function fetchClientPrivacyData(
     };
   }
 
+  try {
+    const exported = await exportMyData();
+    const profileRaw = (exported.profile ?? {}) as Record<string, unknown>;
+    const appointmentsRaw = Array.isArray(exported.appointments)
+      ? (exported.appointments as Record<string, unknown>[])
+      : [];
+    const paymentsRaw = Array.isArray(exported.payments)
+      ? (exported.payments as Record<string, unknown>[])
+      : [];
+    const reviewsRaw = Array.isArray(exported.reviews)
+      ? (exported.reviews as Record<string, unknown>[])
+      : [];
+    const loyaltyRaw = Array.isArray(exported.loyalty_transactions)
+      ? (exported.loyalty_transactions as Record<string, unknown>[])
+      : [];
+    const consentsRaw = Array.isArray(exported.consent_records)
+      ? (exported.consent_records as Record<string, unknown>[])
+      : [];
+    const earned = loyaltyRaw.reduce(
+      (sum, row) =>
+        row.transaction_type === 'earn' || row.transaction_type === 'reversal'
+          ? sum + (Number(row.points_earned) || 0)
+          : sum,
+      0,
+    );
+    const redeemed = loyaltyRaw.filter(
+      (row) => row.transaction_type === 'redeem',
+    ).length;
+    const target = 5;
+    const apptById = new Map(
+      appointmentsRaw.map((a) => [String(a.id), a]),
+    );
+    const mappedReviews: ClientReviewRecord[] = reviewsRaw.map((r) => {
+      const apt = apptById.get(String(r.appointment_id));
+      return {
+        id: String(r.id),
+        appointmentId: String(r.appointment_id ?? ''),
+        serviceName: String(apt?.service_name ?? 'Atendimento'),
+        scheduledDate: String(apt?.appointment_date ?? ''),
+        rating: Number(r.rating) || 5,
+        testimonial: String(r.comment ?? ''),
+        createdAt: String(r.created_at ?? ''),
+      };
+    });
+    return {
+      exportedAt: String(exported.generated_at ?? new Date().toISOString()),
+      platform: 'Mariane Quintiliano — Nail Designer',
+      profile: {
+        id: String(profileRaw.id ?? user.id),
+        fullName: String(profileRaw.full_name ?? user.fullName),
+        email: String(profileRaw.email ?? user.email ?? ''),
+        phone: String(profileRaw.phone ?? user.phone ?? ''),
+        cpf: String(profileRaw.cpf ?? user.cpf ?? ''),
+        role: String(profileRaw.role ?? user.role),
+        createdAt: profileRaw.created_at
+          ? String(profileRaw.created_at)
+          : undefined,
+      },
+      consents: consentsRaw.map((c) => ({
+        id: String(c.id),
+        termsVersion: activeTerms.version || '1.0.0',
+        termsTitle: activeTerms.title || String(c.doc_type || 'Termos LGPD'),
+        consentedAt: String(c.consented_at ?? ''),
+        consentGiven: Boolean(c.consent_given),
+      })),
+      appointments: appointmentsRaw.map((a) => ({
+        id: String(a.id),
+        scheduledDate: String(a.appointment_date ?? ''),
+        startTime: String(a.start_time ?? ''),
+        serviceName: String(a.service_name ?? 'Atendimento'),
+        status: String(a.status ?? ''),
+        price: Number(a.price) || 0,
+        bookingCode: String(a.booking_code ?? ''),
+      })),
+      receipts: paymentsRaw.map((p) => ({
+        id: String(p.id),
+        paidAt: p.paid_at ? String(p.paid_at) : null,
+        serviceName: String(
+          apptById.get(String(p.appointment_id))?.service_name ?? 'Atendimento',
+        ),
+        method: p.method ? String(p.method) : null,
+        amountPaid: Number(p.amount_paid) || 0,
+        amountPending: Number(p.amount_pending) || 0,
+      })),
+      reviews: mappedReviews,
+      loyaltySummary: {
+        completedAppointments: Math.max(0, earned),
+        currentStamps: Math.max(0, earned % target),
+        stampsRequired: target,
+        rewardsUnlocked: Math.max(0, Math.floor(earned / target) - redeemed),
+      },
+    };
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   const headers = await getClientBearerHeaders();
   const response = await fetch('/api/client/privacy-export', {
     method: 'GET',
@@ -389,6 +608,44 @@ export async function fetchOwnerOperationalBackup(
     );
   }
 
+  try {
+    const backup = await exportOwnerOperationalBackup();
+    const counts = (backup.counts ?? {}) as Record<string, unknown>;
+    const tableCounts: Record<string, number> = {};
+    for (const [key, value] of Object.entries(counts)) {
+      tableCounts[key] = Number(value) || 0;
+    }
+    const tables: Record<string, unknown> = {
+      client_experience_config: backup.client_experience_config ?? {},
+      services: backup.services ?? [],
+      profiles: backup.profiles ?? [],
+      appointments: backup.appointments ?? [],
+      payments: backup.payments ?? [],
+      cash_transactions: backup.cash_transactions ?? [],
+      reviews: backup.reviews ?? [],
+      loyalty_transactions: backup.loyalty_transactions ?? [],
+      inventory_items: backup.inventory_items ?? [],
+      inventory_movements: [],
+      business_goals: backup.business_goals ?? [],
+    };
+    return sanitizeOwnerBackupPayload({
+      schemaVersion: '1.0.0',
+      platform: 'Mariane Quintiliano — Nail Designer',
+      exportedAt: String(backup.generated_at ?? new Date().toISOString()),
+      exportedBy: {
+        id: owner.id,
+        fullName: owner.fullName,
+        role: owner.role,
+      },
+      tableCounts,
+      tables,
+    }) as unknown as OwnerBackupPayload;
+  } catch (err) {
+    if (!isRpcUnavailableError(err)) {
+      throw err;
+    }
+  }
+
   const headers = await getAdminBearerHeaders(sessionToken);
   const response = await fetch('/api/admin/finance?resource=backup', {
     method: 'GET',
@@ -416,4 +673,8 @@ export async function fetchOwnerOperationalBackup(
   return sanitizeOwnerBackupPayload(
     payload.backup as unknown as Record<string, unknown>,
   ) as unknown as OwnerBackupPayload;
+}
+
+export async function anonymizeClientAccount(confirmText: string): Promise<void> {
+  await anonymizeMyAccount(confirmText);
 }

@@ -14,6 +14,16 @@ import {
   type InventoryItemRecord,
   type InventoryMovementRecord,
 } from '../utils/inventoryLogic';
+import {
+  fetchInventoryAlerts,
+  type InventoryAlertsPayload,
+} from './clientExperienceService';
+
+export type { InventoryAlertsPayload } from './clientExperienceService';
+
+export async function checkInventoryAlerts(): Promise<InventoryAlertsPayload> {
+  return fetchInventoryAlerts();
+}
 
 const PREVIEW_STORAGE_KEY = 'mq:preview:inventory:v1';
 

@@ -27,6 +27,11 @@ import {
 } from '../../services/financeService';
 import { LOYALTY_CONFIG_UPDATED_EVENT } from '../../services/loyaltyAdminService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import {
+  DEFAULT_CLIENT_EXPERIENCE_CONFIG,
+  fetchPublicClientExperienceConfig,
+  type ClientExperienceConfig,
+} from '../../services/clientExperienceService';
 import { getLiveWhatsappConfig } from '../../services/whatsappService';
 import type { AppNavId } from '../../types/layout';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
@@ -78,6 +83,8 @@ export function ClientDashboardView({
   const [pendingPayments, setPendingPayments] = useState<ClientPendingPayment[]>(
     () => cachedPayments?.pendingPayments ?? [],
   );
+  const [experienceConfig, setExperienceConfig] =
+    useState<ClientExperienceConfig>(DEFAULT_CLIENT_EXPERIENCE_CONFIG);
   const [loyaltyAuthorized, setLoyaltyAuthorized] = useState<boolean>(false);
   const [loyaltyProgramTitle, setLoyaltyProgramTitle] = useState<string | null>(
     null,
@@ -121,10 +128,12 @@ export function ClientDashboardView({
           fetchClientAppointments(),
           fetchClientPaymentsOverview(),
         ]);
-        const loyaltyRes = await fetchClientLoyaltyAndReviews(
-          aptRes.appointments,
-        );
+        const [loyaltyRes, loadedConfig] = await Promise.all([
+          fetchClientLoyaltyAndReviews(aptRes.appointments),
+          fetchPublicClientExperienceConfig().catch(() => null),
+        ]);
         if (!active) return;
+        if (loadedConfig) setExperienceConfig(loadedConfig);
         setAppointments(aptRes.appointments);
         setReceipts(payOverview.receipts);
         setPendingPayments(payOverview.pendingPayments);
@@ -138,7 +147,11 @@ export function ClientDashboardView({
         }
 
         // Dispara automaticamente o modal pós-atendimento se houver atendimento concluído ainda não avaliado
-        if (!autoPromptedRef.current) {
+        if (
+          !autoPromptedRef.current &&
+          (loadedConfig?.showcaseAndDashboardConfig.clientDashboard
+            .showPendingReviewsPrompt ?? true)
+        ) {
           const pendingReview = findNextPendingReviewAppointment(
             aptRes.appointments,
             loyaltyRes.reviews,
@@ -252,8 +265,29 @@ export function ClientDashboardView({
     setReviewTarget(null);
   };
 
+  const dashboardConfig =
+    experienceConfig.showcaseAndDashboardConfig.clientDashboard;
+  const loyaltyCardVisible = dashboardConfig.showLoyaltyCard;
   const hasAuthorizedBenefits =
-    (loyaltyAuthorized && Boolean(loyaltyProgress)) || promotions.length > 0;
+    (loyaltyAuthorized && Boolean(loyaltyProgress) && loyaltyCardVisible) ||
+    promotions.length > 0;
+
+  const reactivationBanner = useMemo(() => {
+    const cfg = experienceConfig.retentionAndBookingConfig.reactivation;
+    if (!cfg.showWelcomeBackBannerToClient) return null;
+    const completedDates = appointments
+      .filter((a) => a.status === 'completed')
+      .map((a) => a.scheduledDate)
+      .sort();
+    const lastDate = completedDates[completedDates.length - 1];
+    if (!lastDate) return null;
+    const lastMs = Date.parse(lastDate);
+    const todayMs = Date.parse(todayIso);
+    if (Number.isNaN(lastMs) || Number.isNaN(todayMs)) return null;
+    const inactiveDays = Math.floor((todayMs - lastMs) / 86_400_000);
+    if (inactiveDays < Math.max(1, cfg.inactivityDaysThreshold)) return null;
+    return cfg;
+  }, [appointments, experienceConfig, todayIso]);
   const effectiveMobileTab =
     mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
 
@@ -367,9 +401,10 @@ export function ClientDashboardView({
             Olá, {firstName}
           </h1>
           <p className="truncate text-[11px] text-mq-muted">
-            {hasAuthorizedBenefits
-              ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
-              : 'Acompanhe seu próximo horário, avaliações e recibos.'}
+            {dashboardConfig.welcomeSubtitle ||
+              (hasAuthorizedBenefits
+                ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
+                : 'Acompanhe seu próximo horário, avaliações e recibos.')}
           </p>
         </div>
 
@@ -382,6 +417,31 @@ export function ClientDashboardView({
           <span>Agendar</span>
         </button>
       </header>
+
+      {reactivationBanner && (
+        <section
+          aria-label="Convite de retorno"
+          data-testid="client-reactivation-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-charcoal px-3.5 py-2.5"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-mq-gold">
+              {reactivationBanner.bannerTitle}
+            </p>
+            <p className="mt-0.5 text-[11px] text-mq-muted">
+              {reactivationBanner.bannerMessage}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateSlot('agendar')}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
+          >
+            <CalendarPlus size={14} aria-hidden="true" />
+            <span>{reactivationBanner.ctaButtonLabel}</span>
+          </button>
+        </section>
+      )}
 
       {/* Linha Hero: Próximo Agendamento + Benefícios autorizados (lado a lado no Desktop) */}
       <div className="grid shrink-0 grid-cols-1 gap-2.5 lg:grid-cols-12 lg:gap-3">
@@ -471,7 +531,7 @@ export function ClientDashboardView({
         </section>
 
         {/* Cartão Fidelidade Digital OU Promoções no Desktop — SOMENTE quando autorizado pelo Admin */}
-        {!isMobile && loyaltyAuthorized && loyaltyProgress && (
+        {!isMobile && loyaltyAuthorized && loyaltyProgress && loyaltyCardVisible && (
           <div className="lg:col-span-6">
             <LoyaltyStampCard
               progress={loyaltyProgress}
@@ -480,7 +540,7 @@ export function ClientDashboardView({
             />
           </div>
         )}
-        {!isMobile && !loyaltyAuthorized && promotions.length > 0 && (
+        {!isMobile && !(loyaltyAuthorized && loyaltyCardVisible) && promotions.length > 0 && (
           <div className="lg:col-span-6">
             {renderAuthorizedPromotionsSection(true)}
           </div>

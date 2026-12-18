@@ -39,6 +39,7 @@ import { useFinancialSync } from '../../hooks/useFinancialSync';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
+import { sendClientReactivation } from '../../services/clientExperienceService';
 import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
 import {
@@ -221,6 +222,7 @@ export function AdminCrmView({
   // Mensagem direta para o Portal da Cliente (sincronizada com Central de Mensagens)
   const [portalMessageText, setPortalMessageText] = useState<string>('');
   const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
+  const [sendingReactivation, setSendingReactivation] = useState<boolean>(false);
   const [lastConversationId, setLastConversationId] = useState<string | null>(null);
   const {
     typingMap: crmTypingMap,
@@ -1911,6 +1913,61 @@ export function AdminCrmView({
                         Telefone não informado
                       </span>
                     )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black p-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-mq-white">
+                        Reativação por Gmail e Push
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-mq-muted">
+                        Envia o convite de retorno pelo robô conforme os dias de inatividade configurados.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="crm-send-reactivation-btn"
+                      disabled={sendingReactivation}
+                      onClick={() => {
+                        setSendingReactivation(true);
+                        setDetailError(null);
+                        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                        Promise.resolve()
+                          .then(() => sendClientReactivation(selectedClient.id))
+                          .then((res) => {
+                            if (res.deduplicated) {
+                              toast.success('Reativação já estava registrada nesta semana.');
+                            } else if (res.queued) {
+                              toast.success(
+                                `Reativação enfileirada no robô Gmail e Push (${res.inactiveDays ?? 'sem histórico'} dias sem retorno).`,
+                              );
+                            } else {
+                              toast.success(
+                                `Reativação registrada (${res.inactiveDays ?? 'sem histórico'} dias sem retorno).`,
+                              );
+                            }
+                          })
+                          .catch((err) => {
+                            const msg =
+                              err instanceof Error
+                                ? err.message
+                                : 'Não foi possível enviar a reativação.';
+                            setDetailError(msg);
+                            toast.error(msg);
+                          })
+                          .finally(() => {
+                            setSendingReactivation(false);
+                          });
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {sendingReactivation ? (
+                        <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Send size={13} aria-hidden="true" />
+                      )}
+                      <span>{sendingReactivation ? 'Enviando...' : 'Enviar reativação'}</span>
+                    </button>
                   </div>
 
                   <div className="rounded-xl border border-mq-gold/35 bg-mq-black p-3.5 text-xs leading-relaxed text-mq-white/90">

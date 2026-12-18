@@ -16,6 +16,7 @@ import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import {
   adjustInventoryItem,
+  checkInventoryAlerts,
   createInventoryItem,
   deleteInventoryItem,
   fetchInventory,
@@ -88,6 +89,7 @@ export function AdminInventoryView({
   const [isLocalFallback, setIsLocalFallback] = useState<boolean>(
     () => initialCached?.data.isLocalFallback ?? false,
   );
+  const [lowStockAlertsCount, setLowStockAlertsCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [activeTab, setActiveTab] = useState<InventoryTab>('all');
   const [search, setSearch] = useState<string>('');
@@ -121,6 +123,8 @@ export function AdminInventoryView({
       setItems(res.items);
       setMovements(res.movements);
       setIsLocalFallback(res.isLocalFallback);
+      const alerts = await checkInventoryAlerts().catch(() => null);
+      if (alerts) setLowStockAlertsCount(alerts.lowStockCount);
       setSmartCache<CachedInventoryState>(INVENTORY_CACHE_KEY, {
         items: res.items,
         movements: res.movements,
@@ -323,6 +327,11 @@ export function AdminInventoryView({
                   {summary.criticalCount === 1
                     ? 'item em nível crítico'
                     : 'itens em nível crítico'}
+                </span>
+              )}
+              {lowStockAlertsCount > 0 && (
+                <span className="ml-2 font-semibold text-amber-300">
+                  · {lowStockAlertsCount} alerta(s) enviado(s) ao robô
                 </span>
               )}
             </p>

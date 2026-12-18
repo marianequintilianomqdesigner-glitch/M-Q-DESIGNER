@@ -1,7 +1,13 @@
-import { useMemo, useState } from 'react';
-import { Calendar, Clock, Expand } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Calendar, Clock, Expand, Megaphone, Star } from 'lucide-react';
 import { useSmartQuery } from '../../hooks/useSmartQuery';
 import { fetchPublicCatalog } from '../../services/catalogService';
+import {
+  DEFAULT_CLIENT_EXPERIENCE_CONFIG,
+  fetchPublicClientExperienceConfig,
+  fetchPublicReviews,
+  type PublicReviewItem,
+} from '../../services/clientExperienceService';
 import {
   filterServicesByCategory,
   formatDuration,
@@ -38,6 +44,40 @@ export function PublicServicesShowcase({
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
   const [selectedService, setSelectedService] =
     useState<CatalogServiceItem | null>(null);
+  const [experienceConfig, setExperienceConfig] = useState(
+    DEFAULT_CLIENT_EXPERIENCE_CONFIG,
+  );
+  const [publicReviews, setPublicReviews] = useState<PublicReviewItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicClientExperienceConfig()
+      .then((config) => {
+        if (active) setExperienceConfig(config);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const showcaseConfig = experienceConfig.showcaseAndDashboardConfig.showcase;
+
+  useEffect(() => {
+    if (!showcaseConfig.showPublicReviews) {
+      setPublicReviews([]);
+      return undefined;
+    }
+    let active = true;
+    fetchPublicReviews(6)
+      .then((res) => {
+        if (active && res.enabled) setPublicReviews([...res.reviews]);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [showcaseConfig.showPublicReviews]);
 
   const filteredServices = useMemo(
     () => filterServicesByCategory(services, activeCategorySlug),
@@ -131,6 +171,22 @@ export function PublicServicesShowcase({
         className="mq-scroll-isolated min-h-0 flex-1 px-3 py-3 lg:px-6 lg:py-4"
       >
         <div className="mx-auto w-full max-w-6xl">
+          <div className="mb-3 rounded-xl border border-mq-gold/35 bg-mq-charcoal px-4 py-3">
+            <h1 className="font-display text-xl font-semibold text-mq-white lg:text-2xl">
+              {showcaseConfig.heroTitle}
+            </h1>
+            <p className="mt-0.5 text-xs text-mq-muted lg:text-sm">
+              {showcaseConfig.heroSubtitle}
+            </p>
+            {showcaseConfig.announcementEnabled &&
+              showcaseConfig.announcementText.trim().length > 0 && (
+                <p className="mt-2 flex items-start gap-2 rounded-lg border border-mq-gold/40 bg-mq-black/70 px-3 py-2 text-xs text-mq-gold">
+                  <Megaphone size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{showcaseConfig.announcementText}</span>
+                </p>
+              )}
+          </div>
+
           {filteredServices.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-10 text-center">
               <p className="font-display text-lg font-semibold text-mq-white">
@@ -182,10 +238,12 @@ export function PublicServicesShowcase({
                         {service.categoryName}
                         {service.isFeatured ? ' · Destaque' : ''}
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
-                        <Clock size={12} aria-hidden="true" />
-                        {formatDuration(service.durationMinutes)}
-                      </span>
+                      {showcaseConfig.showDuration && (
+                        <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+                          <Clock size={12} aria-hidden="true" />
+                          {formatDuration(service.durationMinutes)}
+                        </span>
+                      )}
                     </div>
 
                     <h2 className="mt-1 line-clamp-1 font-display text-lg font-semibold text-mq-white lg:text-xl">
@@ -198,14 +256,20 @@ export function PublicServicesShowcase({
                       </button>
                     </h2>
 
-                    <p className="mt-1 line-clamp-2 flex-1 text-xs leading-relaxed text-mq-muted">
-                      {service.description}
-                    </p>
+                    {showcaseConfig.showServiceDescription && (
+                      <p className="mt-1 line-clamp-2 flex-1 text-xs leading-relaxed text-mq-muted">
+                        {service.description}
+                      </p>
+                    )}
 
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border pt-3">
-                      <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap lg:text-lg">
-                        {formatPriceBRL(service.price)}
-                      </span>
+                      {showcaseConfig.showPrices ? (
+                        <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap lg:text-lg">
+                          {formatPriceBRL(service.price)}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
 
                       <button
                         type="button"
@@ -213,13 +277,53 @@ export function PublicServicesShowcase({
                         className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0"
                       >
                         <Calendar size={14} aria-hidden="true" />
-                        <span>Agendar Atendimento</span>
+                        <span>{showcaseConfig.ctaButtonLabel}</span>
                       </button>
                     </div>
                   </div>
                 </article>
               ))}
             </div>
+          )}
+
+          {showcaseConfig.showPublicReviews && publicReviews.length > 0 && (
+            <section
+              aria-label="Avaliações das clientes"
+              data-testid="public-reviews-section"
+              className="mt-5 rounded-xl border border-mq-border bg-mq-charcoal p-4"
+            >
+              <h2 className="flex items-center gap-2 font-display text-base font-semibold text-mq-white">
+                <Star size={15} className="fill-mq-gold text-mq-gold" aria-hidden="true" />
+                <span>O que as clientes dizem</span>
+              </h2>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {publicReviews.map((review) => (
+                  <article
+                    key={review.id}
+                    className="rounded-lg border border-mq-border bg-mq-black/70 p-3"
+                  >
+                    <div className="flex items-center gap-1" aria-label={`${review.rating} de 5 estrelas`}>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <Star
+                          key={n}
+                          size={12}
+                          className={n <= review.rating ? 'fill-mq-gold text-mq-gold' : 'text-mq-border'}
+                          aria-hidden="true"
+                        />
+                      ))}
+                    </div>
+                    {review.comment && (
+                      <p className="mt-2 text-xs leading-relaxed text-mq-white/90">
+                        “{review.comment}”
+                      </p>
+                    )}
+                    <p className="mt-2 text-[11px] text-mq-muted">
+                      {review.clientName} · {review.serviceName}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            </section>
           )}
         </div>
       </div>
