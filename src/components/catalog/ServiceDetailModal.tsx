@@ -7,16 +7,24 @@ import {
   PERIOD_LABELS,
   type CatalogServiceItem,
 } from '../../utils/catalog';
+import type {
+  MediaExperienceConfig,
+  ShowcaseExperienceConfig,
+} from '../../utils/clientExperienceConfig';
 import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
 interface ServiceDetailModalProps {
   readonly service: CatalogServiceItem | null;
+  readonly showcaseConfig?: ShowcaseExperienceConfig;
+  readonly mediaConfig?: MediaExperienceConfig;
   readonly onClose: () => void;
   readonly onBookService: (service: CatalogServiceItem) => void;
 }
 
 export function ServiceDetailModal({
   service,
+  showcaseConfig,
+  mediaConfig,
   onClose,
   onBookService,
 }: ServiceDetailModalProps) {
@@ -43,6 +51,21 @@ export function ServiceDetailModal({
   const periodsText = service.allowedPeriods
     .map((period) => PERIOD_LABELS[period])
     .join(' · ');
+
+  const showPrices = showcaseConfig ? showcaseConfig.show_prices : true;
+  const showDuration = showcaseConfig ? showcaseConfig.show_duration : true;
+  const showDescription = showcaseConfig
+    ? showcaseConfig.show_service_description
+    : true;
+  const showCarousel = showcaseConfig
+    ? showcaseConfig.show_media_carousel
+    : true;
+  const ctaLabel =
+    showcaseConfig?.cta_button_label?.trim() || 'Agendar Atendimento';
+  const allowVideo = showcaseConfig ? showcaseConfig.show_video_media : true;
+  const maxItems = mediaConfig?.max_photos_per_service_display;
+  const autoplay = mediaConfig ? mediaConfig.allow_carousel_autoplay : false;
+  const showCaptions = mediaConfig ? mediaConfig.show_media_captions : false;
 
   return (
     <div
@@ -91,20 +114,91 @@ export function ServiceDetailModal({
         {/* Corpo: 2 colunas no desktop | vertical empilhado no mobile */}
         {isDesktop ? (
           <div className="grid min-h-0 flex-1 grid-cols-12 overflow-hidden">
-            <div className="col-span-6 flex items-center bg-mq-black">
-              <div className="w-full">
-                <ServiceMediaCarousel
-                  media={service.media}
-                  serviceName={service.name}
-                  aspectClass="aspect-[4/3]"
-                  interactiveVideo
-                />
+            {showCarousel && (
+              <div className="col-span-6 flex items-center bg-mq-black">
+                <div className="w-full">
+                  <ServiceMediaCarousel
+                    media={service.media}
+                    serviceName={service.name}
+                    aspectClass="aspect-[4/3]"
+                    interactiveVideo
+                    allowVideo={allowVideo}
+                    maxItems={maxItems}
+                    autoplay={autoplay}
+                    showCaptions={showCaptions}
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className="mq-scroll-isolated col-span-6 flex min-h-0 flex-col justify-between gap-5 border-l border-mq-border p-6">
+            <div
+              className={`mq-scroll-isolated flex min-h-0 flex-col justify-between gap-5 p-6 ${
+                showCarousel
+                  ? 'col-span-6 border-l border-mq-border'
+                  : 'col-span-12'
+              }`}
+            >
               <div className="space-y-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-mq-border pb-4">
+                  {showPrices && (
+                    <div>
+                      <span className="block text-xs text-mq-muted">
+                        Investimento
+                      </span>
+                      <span className="font-mono text-2xl font-semibold text-mq-gold tabular-nums">
+                        {formatPriceBRL(service.price)}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-3 text-xs text-mq-white/90">
+                    {showDuration && (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                          <Clock size={14} className="text-mq-gold" aria-hidden="true" />
+                          {formatDuration(service.durationMinutes)}
+                        </span>
+                        <span aria-hidden="true" className="text-mq-border">
+                          |
+                        </span>
+                      </>
+                    )}
+                    <span className="text-mq-muted">{periodsText}</span>
+                  </div>
+                </div>
+
+                {showDescription && (
+                  <div>
+                    <h3 className="text-xs font-semibold text-mq-white">
+                      Sobre o atendimento
+                    </h3>
+                    <p className="mt-2 text-sm leading-relaxed text-mq-white/85">
+                      {service.description ||
+                        'Atendimento exclusivo realizado com protocolos de biossegurança e materiais de alta performance do estúdio Mariane Quintiliano.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mq-scroll-isolated min-h-0 flex-1">
+            {showCarousel && (
+              <ServiceMediaCarousel
+                media={service.media}
+                serviceName={service.name}
+                aspectClass="aspect-[4/3]"
+                interactiveVideo
+                allowVideo={allowVideo}
+                maxItems={maxItems}
+                autoplay={autoplay}
+                showCaptions={showCaptions}
+              />
+            )}
+
+            <div className="space-y-4 px-5 py-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-mq-border pb-4">
+                {showPrices && (
                   <div>
                     <span className="block text-xs text-mq-muted">
                       Investimento
@@ -113,72 +207,35 @@ export function ServiceDetailModal({
                       {formatPriceBRL(service.price)}
                     </span>
                   </div>
-
-                  <div className="flex items-center gap-3 text-xs text-mq-white/90">
-                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                      <Clock size={14} className="text-mq-gold" aria-hidden="true" />
-                      {formatDuration(service.durationMinutes)}
-                    </span>
-                    <span aria-hidden="true" className="text-mq-border">
-                      |
-                    </span>
-                    <span className="text-mq-muted">{periodsText}</span>
-                  </div>
-                </div>
-
-                <div>
-                  <h3 className="text-xs font-semibold text-mq-white">
-                    Sobre o atendimento
-                  </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-mq-white/85">
-                    {service.description ||
-                      'Atendimento exclusivo realizado com protocolos de biossegurança e materiais de alta performance do estúdio Mariane Quintiliano.'}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="mq-scroll-isolated min-h-0 flex-1">
-            <ServiceMediaCarousel
-              media={service.media}
-              serviceName={service.name}
-              aspectClass="aspect-[4/3]"
-              interactiveVideo
-            />
-
-            <div className="space-y-4 px-5 py-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-mq-border pb-4">
-                <div>
-                  <span className="block text-xs text-mq-muted">
-                    Investimento
-                  </span>
-                  <span className="font-mono text-2xl font-semibold text-mq-gold tabular-nums">
-                    {formatPriceBRL(service.price)}
-                  </span>
-                </div>
+                )}
 
                 <div className="flex items-center gap-4 text-xs text-mq-white/90">
-                  <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                    <Clock size={14} className="text-mq-gold" aria-hidden="true" />
-                    {formatDuration(service.durationMinutes)}
-                  </span>
-                  <span aria-hidden="true" className="text-mq-border">
-                    |
-                  </span>
+                  {showDuration && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                        <Clock size={14} className="text-mq-gold" aria-hidden="true" />
+                        {formatDuration(service.durationMinutes)}
+                      </span>
+                      <span aria-hidden="true" className="text-mq-border">
+                        |
+                      </span>
+                    </>
+                  )}
                   <span className="text-mq-muted">{periodsText}</span>
                 </div>
               </div>
 
-              <div>
-                <h3 className="text-xs font-semibold text-mq-white">
-                  Sobre o atendimento
-                </h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-mq-white/85">
-                  {service.description ||
-                    'Atendimento exclusivo realizado com protocolos de biossegurança e materiais de alta performance do estúdio Mariane Quintiliano.'}
-                </p>
-              </div>
+              {showDescription && (
+                <div>
+                  <h3 className="text-xs font-semibold text-mq-white">
+                    Sobre o atendimento
+                  </h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-mq-white/85">
+                    {service.description ||
+                      'Atendimento exclusivo realizado com protocolos de biossegurança e materiais de alta performance do estúdio Mariane Quintiliano.'}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -202,7 +259,7 @@ export function ServiceDetailModal({
             className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:flex-none"
           >
             <Calendar size={16} aria-hidden="true" />
-            <span>Agendar Atendimento</span>
+            <span>{ctaLabel}</span>
           </button>
         </footer>
       </div>

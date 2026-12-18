@@ -28,7 +28,18 @@ export type GmailPushBotFlow =
   | 'account_moderation'
   | 'maintenance_reminder'
   | 'attendance_confirmation_24h'
-  | 'waitlist_slot_opened';
+  | 'waitlist_slot_opened'
+  | 'missed_deadline_queue_booked'
+  | 'admin_manual_booking'
+  | 'client_reactivation'
+  | 'loyalty_point_earned'
+  | 'loyalty_reward_unlocked'
+  | 'review_invitation'
+  | 'review_received'
+  | 'inventory_low_stock'
+  | 'monthly_goal_reached'
+  | 'admin_invite_accepted'
+  | 'account_anonymized';
 
 export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'first_login_code',
@@ -54,6 +65,17 @@ export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'maintenance_reminder',
   'attendance_confirmation_24h',
   'waitlist_slot_opened',
+  'missed_deadline_queue_booked',
+  'admin_manual_booking',
+  'client_reactivation',
+  'loyalty_point_earned',
+  'loyalty_reward_unlocked',
+  'review_invitation',
+  'review_received',
+  'inventory_low_stock',
+  'monthly_goal_reached',
+  'admin_invite_accepted',
+  'account_anonymized',
 ];
 
 const FLOW_CATEGORY_META: Record<
@@ -151,6 +173,50 @@ const FLOW_CATEGORY_META: Record<
   waitlist_slot_opened: {
     categoryLabel: 'AGENDA · VAGA LIBERADA',
     ctaLabel: 'Garantir Meu Horário',
+  },
+  missed_deadline_queue_booked: {
+    categoryLabel: 'AGENDA · FILA DE PERDA DE PRAZO',
+    ctaLabel: 'Ver Meu Novo Horário',
+  },
+  admin_manual_booking: {
+    categoryLabel: 'AGENDA · AGENDADO PELO ESTÚDIO',
+    ctaLabel: 'Ver Detalhes do Agendamento',
+  },
+  client_reactivation: {
+    categoryLabel: 'ATENDIMENTO · CONVITE DE RETORNO',
+    ctaLabel: 'Agendar Meu Retorno',
+  },
+  loyalty_point_earned: {
+    categoryLabel: 'FIDELIDADE · CARIMBO ACUMULADO',
+    ctaLabel: 'Ver Meu Cartão Fidelidade',
+  },
+  loyalty_reward_unlocked: {
+    categoryLabel: 'FIDELIDADE · PRÊMIO LIBERADO',
+    ctaLabel: 'Ver Meu Prêmio no Portal',
+  },
+  review_invitation: {
+    categoryLabel: 'AVALIAÇÃO · SUA OPINIÃO IMPORTA',
+    ctaLabel: 'Avaliar Meu Atendimento',
+  },
+  review_received: {
+    categoryLabel: 'GESTÃO · NOVA AVALIAÇÃO RECEBIDA',
+    ctaLabel: 'Ver Avaliações no Painel',
+  },
+  inventory_low_stock: {
+    categoryLabel: 'GESTÃO · ALERTA DE ESTOQUE CRÍTICO',
+    ctaLabel: 'Abrir Controle de Estoque',
+  },
+  monthly_goal_reached: {
+    categoryLabel: 'GESTÃO · META MENSAL ATINGIDA',
+    ctaLabel: 'Abrir Relatórios e Metas',
+  },
+  admin_invite_accepted: {
+    categoryLabel: 'EQUIPE · CONVITE ADMINISTRATIVO ACEITO',
+    ctaLabel: 'Gerenciar Equipe no Painel',
+  },
+  account_anonymized: {
+    categoryLabel: 'PRIVACIDADE · CONFIRMAÇÃO LGPD',
+    ctaLabel: 'Acessar Vitrine do Estúdio',
   },
 };
 

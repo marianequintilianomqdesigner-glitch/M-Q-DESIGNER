@@ -2377,7 +2377,7 @@ export async function createAdminAppointment(
       cancellationReason: '',
       bookingCode: makePreviewCode(payload.scheduledDate),
       period: derivePeriodFromTime(payload.startTime),
-      bookingOrigin: 'standard',
+      bookingOrigin: 'admin_manual_booking',
       rescheduledFromId: null,
     };
     previewAppointmentsStore = [created, ...previewAppointmentsStore];
@@ -2415,6 +2415,9 @@ export async function createAdminAppointment(
   }
 
   invalidateSchedulingCaches();
+  if (payload.clientId) {
+    void triggerBotWorker(sessionToken, 15);
+  }
   return mapAppointment(data.appointment);
 }
 

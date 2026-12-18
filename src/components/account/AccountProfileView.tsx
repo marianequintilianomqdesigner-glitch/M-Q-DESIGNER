@@ -25,6 +25,11 @@ import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { bootstrapSupabaseClient } from '../../lib/supabase';
 import { deleteMyAccount } from '../../services/archivesService';
 import {
+  anonymizeMyAccountRpc,
+  exportClientUserDataRpc,
+  exportOwnerOperationalBackupRpc,
+} from '../../services/clientExperienceService';
+import {
   fetchClientPrivacyData,
   fetchOwnerOperationalBackup,
 } from '../../services/loyaltyPrivacyService';
@@ -32,6 +37,7 @@ import {
   getAccountInitials,
   resolveAccountDisplayName,
 } from '../../utils/accountDisplay';
+import { buildClientUserDataCsv } from '../../utils/clientExperienceConfig';
 import type { ClientPrivacyExportPayload } from '../../utils/loyaltyPrivacy';
 import {
   buildClientLgpdPdfSpec,
@@ -149,6 +155,7 @@ export function AccountProfileView({
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [deleteReason, setDeleteReason] = useState('');
   const [deleteConfirmedCheck, setDeleteConfirmedCheck] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(
     null,
@@ -159,9 +166,12 @@ export function AccountProfileView({
     useState<ClientPrivacyExportPayload | null>(null);
   const [privacyLoading, setPrivacyLoading] = useState(false);
   const [downloadingLgpdPdf, setDownloadingLgpdPdf] = useState(false);
+  const [downloadingLgpdJson, setDownloadingLgpdJson] = useState(false);
+  const [downloadingLgpdCsv, setDownloadingLgpdCsv] = useState(false);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [downloadingBackupJson, setDownloadingBackupJson] = useState(false);
   const [lastBackupInfo, setLastBackupInfo] = useState<{
     readonly exportedAt: string;
     readonly totalRecords: number;
@@ -468,14 +478,26 @@ export function AccountProfileView({
     setDeletingAccount(true);
     setDeleteAccountError(null);
     try {
-      const result = await deleteMyAccount(
-        user.id,
-        deleteReason.trim() || 'Solicitação da própria cliente (LGPD)',
-      );
-      if (!result.ok) {
-        setDeleteAccountError(
-          result.message ?? 'Não foi possível excluir a conta agora.',
+      let succeeded = false;
+      try {
+        const rpcRes = await anonymizeMyAccountRpc();
+        succeeded = Boolean(rpcRes.ok);
+      } catch {
+        const result = await deleteMyAccount(
+          user.id,
+          deleteReason.trim() || 'Solicitação da própria cliente (LGPD)',
         );
+        if (!result.ok) {
+          setDeleteAccountError(
+            result.message ?? 'Não foi possível excluir a conta agora.',
+          );
+          setDeletingAccount(false);
+          return;
+        }
+        succeeded = true;
+      }
+      if (!succeeded) {
+        setDeleteAccountError('Não foi possível concluir a anonimização agora.');
         setDeletingAccount(false);
         return;
       }
@@ -489,10 +511,128 @@ export function AccountProfileView({
     }
   };
 
+  const triggerTextDownload = (
+    content: string,
+    filename: string,
+    mimeType: string,
+  ) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
+  const handleDownloadClientDataJson = async () => {
+    setDownloadingLgpdJson(true);
+    setPrivacyError(null);
+    try {
+      const rpcData = await exportClientUserDataRpc();
+      const payload =
+        rpcData ??
+        privacyData ?? {
+          exported_at: new Date().toISOString(),
+          profile: {
+            id: user.id,
+            full_name: displayName,
+            email: user.email,
+            cpf: effectiveCpf,
+            phone: effectivePhone,
+          },
+        };
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerTextDownload(
+        JSON.stringify(payload, null, 2),
+        `meus-dados-lgpd-${stamp}.json`,
+        'application/json;charset=utf-8;',
+      );
+      toast.success('Cópia dos seus dados baixada em JSON (LGPD).');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível exportar seus dados em JSON.';
+      setPrivacyError(msg);
+      toast.error(msg);
+    } finally {
+      setDownloadingLgpdJson(false);
+    }
+  };
+
+  const handleDownloadClientDataCsv = async () => {
+    setDownloadingLgpdCsv(true);
+    setPrivacyError(null);
+    try {
+      const rpcData = await exportClientUserDataRpc();
+      const source =
+        rpcData ??
+        ({
+          profile: {
+            full_name: displayName,
+            email: user.email,
+            phone: effectivePhone,
+          },
+          appointments: privacyData?.appointments ?? [],
+          payments: privacyData?.receipts ?? [],
+          reviews: privacyData?.reviews ?? [],
+          consents: privacyData?.consents ?? [],
+        } as Record<string, unknown>);
+      const csv = buildClientUserDataCsv(source);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerTextDownload(
+        `\uFEFF${csv}`,
+        `meus-dados-lgpd-${stamp}.csv`,
+        'text/csv;charset=utf-8;',
+      );
+      toast.success('Cópia dos seus dados baixada em CSV (LGPD).');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível exportar seus dados em CSV.';
+      setPrivacyError(msg);
+      toast.error(msg);
+    } finally {
+      setDownloadingLgpdCsv(false);
+    }
+  };
+
+  const handleDownloadOwnerBackupJson = async () => {
+    setDownloadingBackupJson(true);
+    setPrivacyError(null);
+    try {
+      const payload = await exportOwnerOperationalBackupRpc();
+      if (!payload) {
+        throw new Error('Não foi possível montar o backup operacional JSON.');
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerTextDownload(
+        JSON.stringify(payload, null, 2),
+        `backup-operacional-mq-${stamp}.json`,
+        'application/json;charset=utf-8;',
+      );
+      toast.success('Backup operacional completo baixado em JSON.');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o backup operacional em JSON.';
+      setPrivacyError(msg);
+      toast.error(msg);
+    } finally {
+      setDownloadingBackupJson(false);
+    }
+  };
+
   const openDeleteModal = () => {
     setDeleteAccountError(null);
     setDeleteStep(1);
     setDeleteConfirmedCheck(false);
+    setDeleteConfirmText('');
     setDeleteReason('');
     setDeleteAccountOpen(true);
   };
@@ -741,6 +881,31 @@ export function AccountProfileView({
                             : 'Baixar Salvaguarda (PDF)'}
                         </span>
                       </button>
+
+                      <button
+                        type="button"
+                        data-testid="owner-download-backup-json-btn"
+                        disabled={downloadingBackupJson}
+                        onClick={() => {
+                          void handleDownloadOwnerBackupJson();
+                        }}
+                        className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 sm:w-auto sm:whitespace-nowrap"
+                      >
+                        {downloadingBackupJson ? (
+                          <Loader2
+                            size={14}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Download size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {downloadingBackupJson
+                            ? 'Exportando JSON...'
+                            : 'Baixar Backup JSON'}
+                        </span>
+                      </button>
                     </div>
 
                     <div className="mt-3 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
@@ -907,7 +1072,57 @@ export function AccountProfileView({
                           <span>
                             {downloadingLgpdPdf
                               ? 'Gerando PDF...'
-                              : 'Baixar Meus Dados em PDF'}
+                              : 'Baixar em PDF'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="privacy-download-json-btn"
+                          disabled={downloadingLgpdJson}
+                          onClick={() => {
+                            void handleDownloadClientDataJson();
+                          }}
+                          className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-mq-gold/55 bg-mq-black px-4 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 sm:w-auto sm:whitespace-nowrap"
+                        >
+                          {downloadingLgpdJson ? (
+                            <Loader2
+                              size={15}
+                              className="animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Download size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {downloadingLgpdJson
+                              ? 'Exportando JSON...'
+                              : 'Baixar JSON'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="privacy-download-csv-btn"
+                          disabled={downloadingLgpdCsv}
+                          onClick={() => {
+                            void handleDownloadClientDataCsv();
+                          }}
+                          className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:w-auto sm:whitespace-nowrap"
+                        >
+                          {downloadingLgpdCsv ? (
+                            <Loader2
+                              size={15}
+                              className="animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Download size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {downloadingLgpdCsv
+                              ? 'Exportando CSV...'
+                              : 'Baixar CSV'}
                           </span>
                         </button>
                       </div>
@@ -1713,6 +1928,24 @@ export function AccountProfileView({
                       histórico de mensagens com a administração.
                     </span>
                   </label>
+
+                  <div>
+                    <label
+                      htmlFor="lgpd-delete-confirm-word"
+                      className="block text-[11px] font-medium text-mq-muted"
+                    >
+                      Digite <strong className="font-mono text-red-300">ANONIMIZAR</strong> para confirmar
+                    </label>
+                    <input
+                      id="lgpd-delete-confirm-word"
+                      data-testid="lgpd-delete-confirm-word"
+                      type="text"
+                      value={deleteConfirmText}
+                      onChange={(e) => setDeleteConfirmText(e.target.value)}
+                      placeholder="ANONIMIZAR"
+                      className="mt-1.5 h-10 w-full rounded-lg border border-red-400/40 bg-mq-black px-3 font-mono text-xs text-mq-white uppercase placeholder:text-mq-muted/60 focus:border-red-400 focus:outline-none"
+                    />
+                  </div>
                 </>
               )}
             </div>
@@ -1746,7 +1979,11 @@ export function AccountProfileView({
                 <button
                   type="button"
                   data-testid="confirm-delete-account-btn"
-                  disabled={deletingAccount || !deleteConfirmedCheck}
+                  disabled={
+                    deletingAccount ||
+                    !deleteConfirmedCheck ||
+                    deleteConfirmText.trim().toUpperCase() !== 'ANONIMIZAR'
+                  }
                   onClick={() => {
                     void handleDeleteAccount();
                   }}

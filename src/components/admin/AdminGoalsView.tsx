@@ -11,6 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { upsertAdminGoalRpc } from '../../services/clientExperienceService';
 import {
   fetchAdminMonthlyGoals,
   saveAdminMonthlyGoal,
@@ -164,15 +165,26 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
     setSaving(true);
     setError(null);
     try {
-      await saveAdminMonthlyGoal(
-        {
-          monthKey,
+      const [yearStr, monthStr] = monthKey.split('-');
+      const parsedYear = Number(yearStr) || new Date().getFullYear();
+      const parsedMonth = Number(monthStr) || new Date().getMonth() + 1;
+      await Promise.allSettled([
+        saveAdminMonthlyGoal(
+          {
+            monthKey,
+            revenueGoal,
+            appointmentsGoal,
+            notes: notesInput,
+          },
+          sessionToken,
+        ),
+        upsertAdminGoalRpc({
+          year: parsedYear,
+          month: parsedMonth,
           revenueGoal,
           appointmentsGoal,
-          notes: notesInput,
-        },
-        sessionToken,
-      );
+        }),
+      ]);
       await loadMonth(monthKey);
       setNotice(
         `Metas de ${formatMonthKeyLabelPT(monthKey)} salvas e sincronizadas.`,

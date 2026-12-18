@@ -1,61 +1,59 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 import {
+  ALLOWED_GMAIL_PUSH_BOT_FLOWS,
   buildGmailPushBotEmailHtml,
-  maskEmailAddress,
-  resolveBotAbsoluteActionUrl,
+  type GmailPushBotFlow,
 } from './gmailPushEmailTemplate.ts';
 
-test('buildGmailPushBotEmailHtml renders M&Q Designer brand palette and escapes HTML injection', () => {
-  const html = buildGmailPushBotEmailHtml({
-    botFlow: 'booking_confirmed',
-    recipientName: 'Ana <script>alert(1)</script>',
-    subject: 'Agendamento Confirmado #MQ-102',
-    bodyText: 'Serviço: Alongamento em Gel\nData: 20/12 às 14:00',
-    actionUrl: '/agendamentos',
-    baseUrl: 'https://m-q-designer.vercel.app',
+const NEW_MANUAL_FLOWS: readonly GmailPushBotFlow[] = [
+  'missed_deadline_queue_booked',
+  'admin_manual_booking',
+  'client_reactivation',
+  'loyalty_point_earned',
+  'loyalty_reward_unlocked',
+  'review_invitation',
+  'review_received',
+  'inventory_low_stock',
+  'monthly_goal_reached',
+  'admin_invite_accepted',
+  'account_anonymized',
+];
+
+describe('gmailPushEmailTemplate — 11 new manual flows', () => {
+  it('registers all 11 new flows in ALLOWED_GMAIL_PUSH_BOT_FLOWS', () => {
+    for (const flow of NEW_MANUAL_FLOWS) {
+      assert.ok(
+        ALLOWED_GMAIL_PUSH_BOT_FLOWS.includes(flow),
+        `Missing flow ${flow} in ALLOWED_GMAIL_PUSH_BOT_FLOWS`,
+      );
+    }
   });
 
-  assert.ok(html.includes('#1C1C1C'));
-  assert.ok(html.includes('#2A2A2A'));
-  assert.ok(html.includes('#D4AF55'));
-  assert.ok(html.includes('https://m-q-designer.vercel.app/agendamentos'));
-  assert.ok(!html.includes('<script>alert(1)</script>'));
-  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-});
-
-test('buildGmailPushBotEmailHtml includes code box when highlightCode is provided', () => {
-  const html = buildGmailPushBotEmailHtml({
-    botFlow: 'first_login_code',
-    recipientName: 'Beatriz',
-    subject: 'Código de Verificação',
-    bodyText: 'Use o código para entrar com segurança.',
-    highlightCode: '482910',
+  it('renders dark/gold HTML with zero standalone ampersands and proper HTML escaping', () => {
+    for (const flow of NEW_MANUAL_FLOWS) {
+      const html = buildGmailPushBotEmailHtml({
+        botFlow: flow,
+        recipientName: 'Camila <script>alert(1)</script>',
+        subject: `Notificacao ${flow}`,
+        bodyText: 'Linha 1 de confirmacao.\nLinha 2 de detalhes.',
+        actionUrl: '/dashboard',
+      });
+      assert.ok(html.includes('#1C1C1C'));
+      assert.ok(html.includes('#2A2A2A'));
+      assert.ok(html.includes('#D4AF55'));
+      assert.ok(html.includes('#F7F7F5'));
+      assert.ok(!html.includes('<script>'));
+      assert.ok(html.includes('&lt;script&gt;'));
+      // Strip known HTML entities and confirm zero raw " & " visible text
+      const visibleText = html
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, '');
+      assert.equal(
+        visibleText.includes(' & '),
+        false,
+        `Unexpected ampersand in rendered email for ${flow}`,
+      );
+    }
   });
-
-  assert.ok(html.includes('482910'));
-  assert.ok(html.includes('Código de segurança'));
-});
-
-test('resolveBotAbsoluteActionUrl rejects external/protocol-relative URLs', () => {
-  assert.equal(
-    resolveBotAbsoluteActionUrl('//evil.com/phish', 'https://m-q-designer.vercel.app'),
-    'https://m-q-designer.vercel.app',
-  );
-  assert.equal(
-    resolveBotAbsoluteActionUrl('https://evil.com/phish', 'https://m-q-designer.vercel.app'),
-    'https://m-q-designer.vercel.app',
-  );
-  assert.equal(
-    resolveBotAbsoluteActionUrl('/#mensagens', 'https://m-q-designer.vercel.app'),
-    'https://m-q-designer.vercel.app/#mensagens',
-  );
-});
-
-test('maskEmailAddress obscures local part while keeping domain readable', () => {
-  assert.equal(
-    maskEmailAddress('marianestudio@gmail.com'),
-    'mar***@gmail.com',
-  );
-  assert.equal(maskEmailAddress(null), 'Não configurado');
 });

@@ -26,7 +26,18 @@ export type GmailPushBotFlow =
   | 'account_moderation'
   | 'maintenance_reminder'
   | 'attendance_confirmation_24h'
-  | 'waitlist_slot_opened';
+  | 'waitlist_slot_opened'
+  | 'missed_deadline_queue_booked'
+  | 'admin_manual_booking'
+  | 'client_reactivation'
+  | 'loyalty_point_earned'
+  | 'loyalty_reward_unlocked'
+  | 'review_invitation'
+  | 'review_received'
+  | 'inventory_low_stock'
+  | 'monthly_goal_reached'
+  | 'admin_invite_accepted'
+  | 'account_anonymized';
 
 export interface GmailPushBotSettingsDraft {
   readonly bot_enabled: boolean;
@@ -439,7 +450,7 @@ export async function fetchGmailPushBotAdminStatus(
     }
     const err = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(
-      err.error ?? 'Não foi possível carregar o status do Robô Gmail & Push.',
+      err.error ?? 'Não foi possível carregar o status do Robô Gmail e Push.',
     );
   }
 

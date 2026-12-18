@@ -153,6 +153,39 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'admin:bot',
     'admin:settings',
   ],
+  client_experience_config: [
+    'public:client-experience-config',
+    'public:catalog',
+    'client:dashboard',
+    'client:appointments',
+    'client:loyalty',
+    'admin:settings',
+  ],
+  loyalty_transactions: [
+    'client:loyalty',
+    'client:dashboard',
+    'admin:crm',
+    'admin:reports',
+    'finance:crm',
+  ],
+  reviews: [
+    'public:reviews',
+    'public:catalog',
+    'admin:reviews',
+    'admin:reports',
+    'client:dashboard',
+    'client:appointments',
+  ],
+  inventory_items: [
+    'admin:inventory',
+    'admin:reports',
+    'admin:dashboard',
+  ],
+  business_goals: [
+    'admin:goals',
+    'admin:reports',
+    'admin:dashboard',
+  ],
 };
 
 /**
@@ -209,6 +242,16 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
   my_notifications: ['notifications', 'client:dashboard'],
   waitlist: ['client:appointments', 'client:booking'],
   profile: ['client:profile', 'client:dashboard'],
+  loyalty: ['client:loyalty', 'client:dashboard', 'admin:crm', 'admin:reports'],
+  reviews: ['public:reviews', 'admin:reviews', 'admin:reports', 'client:dashboard'],
+  goals: ['admin:goals', 'admin:reports', 'admin:dashboard'],
+  client_experience: [
+    'public:client-experience-config',
+    'public:catalog',
+    'client:dashboard',
+    'client:appointments',
+    'admin:settings',
+  ],
 };
 
 const cacheMap = new Map<string, SmartCacheEntry<unknown>>();

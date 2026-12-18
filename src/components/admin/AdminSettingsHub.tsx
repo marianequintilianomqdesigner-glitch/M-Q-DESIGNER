@@ -5,6 +5,7 @@ import {
   Bot,
   DatabaseBackup,
   ShieldCheck,
+  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -12,10 +13,12 @@ import { ArchivesPage } from '../../pages/ArchivesPage';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import { AdminClientExperiencePanel } from './AdminClientExperiencePanel';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 export type AdminSettingsTabId =
   | 'conta'
+  | 'personalizacao'
   | 'robo'
   | 'arquivos'
   | 'alertas'
@@ -43,6 +46,12 @@ interface SettingsTabOption {
 
 const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
   { id: 'conta', label: 'Conta', shortLabel: 'Conta', icon: ShieldCheck },
+  {
+    id: 'personalizacao',
+    label: 'Personalização do Cliente',
+    shortLabel: 'Personalização',
+    icon: SlidersHorizontal,
+  },
   {
     id: 'robo',
     label: 'Robô Gmail e Push PWA',
@@ -99,8 +108,8 @@ export function AdminSettingsHub({
           </h1>
           <p className="mt-0.5 truncate text-[11px] text-mq-muted">
             {isOwner
-              ? 'Conta, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
-              : 'Conta, Robô Gmail e Push PWA, Arquivos e Alertas.'}
+              ? 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
+              : 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos e Alertas.'}
           </p>
         </div>
 
@@ -160,6 +169,8 @@ export function AdminSettingsHub({
             onSignOut={onSignOut}
           />
         )}
+
+        {activeTab === 'personalizacao' && <AdminClientExperiencePanel />}
 
         {activeTab === 'robo' && (
           <AdminGmailPushBotPanel

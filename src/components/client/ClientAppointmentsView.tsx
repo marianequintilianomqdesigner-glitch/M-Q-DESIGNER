@@ -23,7 +23,9 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
+import { isManualBookingOrigin } from '../../utils/clientExperienceConfig';
 import {
   cancelClientAppointmentWithCheck,
   fetchClientAppointments,
@@ -127,6 +129,13 @@ export function ClientAppointmentsView({
 }: ClientAppointmentsViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
+  const { config: experienceConfig } = useClientExperienceConfig();
+  const missedQueueCfg =
+    experienceConfig.retention_and_booking_config.missed_deadline_queue;
+  const manualBookingCfg =
+    experienceConfig.retention_and_booking_config.manual_booking_display;
+  const loyaltyAuthorizedFlag =
+    experienceConfig.loyalty_config.is_authorized_for_clients;
   const initialCached = useMemo(() => peekCachedClientAppointments(), []);
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
@@ -868,9 +877,21 @@ export function ClientAppointmentsView({
                             {item.serviceName}
                           </h2>
                           {item.bookingOrigin && item.bookingOrigin !== 'standard' && (
-                            <span className="rounded border border-mq-gold/40 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold">
-                              {BOOKING_ORIGIN_LABELS[item.bookingOrigin]}
-                            </span>
+                            isManualBookingOrigin(item.bookingOrigin) ? (
+                              manualBookingCfg.show_origin_badge_to_client ? (
+                                <span
+                                  data-testid={`client-manual-origin-badge-${item.id}`}
+                                  className="rounded border border-mq-gold/40 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold"
+                                >
+                                  {manualBookingCfg.badge_label ||
+                                    BOOKING_ORIGIN_LABELS[item.bookingOrigin]}
+                                </span>
+                              ) : null
+                            ) : (
+                              <span className="rounded border border-mq-gold/40 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold">
+                                {BOOKING_ORIGIN_LABELS[item.bookingOrigin]}
+                              </span>
+                            )
                           )}
                         </div>
                         <p className="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs text-mq-muted tabular-nums">
@@ -960,6 +981,26 @@ export function ClientAppointmentsView({
                         </div>
                       ) : null;
                     })()}
+
+                    {isManualBookingOrigin(item.bookingOrigin) &&
+                      (manualBookingCfg.show_late_tolerance_notice ||
+                        manualBookingCfg.custom_notice_text.trim().length > 0) && (
+                        <div
+                          data-testid={`client-manual-notice-${item.id}`}
+                          className="rounded-lg border border-mq-gold/35 bg-mq-black/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-mq-muted"
+                        >
+                          {manualBookingCfg.custom_notice_text.trim() ? (
+                            <p className="text-mq-white/85">
+                              {manualBookingCfg.custom_notice_text}
+                            </p>
+                          ) : null}
+                          {manualBookingCfg.show_late_tolerance_notice && (
+                            <p className="mt-0.5 text-[10px] text-mq-gold/90">
+                              Tolerância máxima de atraso: {settings.lateToleranceMinutes} minutos.
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                     {item.notes && (
                       <p className="text-xs leading-relaxed text-mq-muted">
@@ -1159,33 +1200,51 @@ export function ClientAppointmentsView({
                   )}
 
                   {isMissedDeadline && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/35 pt-3">
-                      <span className="text-[11px] font-medium text-amber-200">
-                        Prazo encerrado · Solicitação de novo agendamento liberada
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={onNewBooking}
-                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
-                        >
-                          <CalendarPlus size={14} aria-hidden="true" />
-                          <span>Novo agendamento</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`queue-rebook-btn-${item.id}`}
-                          onClick={() =>
-                            openSlotPicker({
-                              kind: 'queue',
-                              appointment: item,
-                            })
-                          }
-                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
-                        >
-                          <CalendarClock size={14} aria-hidden="true" />
-                          <span>Escolher nova data na fila</span>
-                        </button>
+                    <div className="space-y-2 border-t border-amber-400/35 pt-3">
+                      {missedQueueCfg.show_rule_banner_to_client && (
+                        <div className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+                          <p className="font-semibold text-amber-200">
+                            {missedQueueCfg.banner_title}
+                          </p>
+                          <p className="mt-0.5 text-amber-100/90">
+                            {missedQueueCfg.banner_message}
+                          </p>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-amber-200">
+                          Prazo encerrado · Solicitação de novo agendamento liberada
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={onNewBooking}
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                          >
+                            <CalendarPlus size={14} aria-hidden="true" />
+                            <span>Novo agendamento</span>
+                          </button>
+                          {missedQueueCfg.enabled &&
+                            missedQueueCfg.allow_self_rebook_in_queue && (
+                              <button
+                                type="button"
+                                data-testid={`queue-rebook-btn-${item.id}`}
+                                onClick={() =>
+                                  openSlotPicker({
+                                    kind: 'queue',
+                                    appointment: item,
+                                  })
+                                }
+                                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                              >
+                                <CalendarClock size={14} aria-hidden="true" />
+                                <span>
+                                  {missedQueueCfg.button_label ||
+                                    'Escolher nova data na fila'}
+                                </span>
+                              </button>
+                            )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1193,7 +1252,9 @@ export function ClientAppointmentsView({
                   {item.status === 'completed' && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-gold/30 pt-3">
                       <span className="text-[11px] text-mq-muted">
-                        Atendimento concluído · Carimbo fidelidade contabilizado
+                        {loyaltyAuthorizedFlag
+                          ? 'Atendimento concluído · Carimbo fidelidade contabilizado'
+                          : 'Atendimento concluído · Avalie sua experiência no estúdio'}
                       </span>
                       <button
                         type="button"
@@ -1312,10 +1373,12 @@ export function ClientAppointmentsView({
                 <div className="rounded-lg border border-amber-400/45 bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
                   <p className="flex items-center gap-1.5 font-semibold text-amber-200">
                     <AlertTriangle size={14} aria-hidden="true" />
-                    Prazo regulamentar encerrado ({settings.cancellationLimitHours}h)
+                    {missedQueueCfg.banner_title ||
+                      `Prazo regulamentar encerrado (${settings.cancellationLimitHours}h)`}
                   </p>
                   <p className="mt-1">
                     {pickerMode.deadlineNotice ??
+                      missedQueueCfg.banner_message ??
                       'O horário anterior foi registrado como perda de prazo. Selecione abaixo uma nova data e horário livres para formalizar sua nova marcação pela fila.'}
                   </p>
                 </div>
