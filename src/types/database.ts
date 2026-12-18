@@ -9,6 +9,9 @@
  * - 20261217120000_seguranca_otp_caixa_exclusao_agendamento.sql
  *   (rate limit/OTP/2FA atômicos, bloqueio de fila, exclusão de agendamento,
  *    caixa blindado e cancelamentos)
+ * - 20261218120000_fechamento_manual_controle_admin_robo.sql
+ *   (client_experience_config, fidelização, avaliações, estoque, metas,
+ *    reativação, LGPD e novos bot_flows do robô Gmail/Push)
  */
 
 export type Json =
@@ -116,7 +119,20 @@ export type BotFlow =
   | 'attendance_confirmation_24h'
   | 'waitlist_slot_opened'
   | 'direct_message'
-  | 'account_moderation';
+  | 'account_moderation'
+  | 'missed_deadline_queue_booked'
+  | 'admin_manual_booking'
+  | 'client_reactivation'
+  | 'loyalty_point_earned'
+  | 'loyalty_reward_unlocked'
+  | 'review_invitation'
+  | 'review_received'
+  | 'inventory_low_stock'
+  | 'monthly_goal_reached'
+  | 'admin_invite_accepted'
+  | 'account_anonymized';
+export type LoyaltyTransactionType = 'earn' | 'redeem' | 'reversal';
+export type InventoryMovementType = 'in' | 'out' | 'adjustment';
 export type CashTransactionType = 'income' | 'expense';
 export type AppointmentLifecycleStatus =
   | 'pending'
@@ -1566,6 +1582,203 @@ export interface Database {
           updated_at?: string;
         }
       >;
+      client_experience_config: TableSchema<
+        {
+          id: string;
+          singleton_key: 'default';
+          loyalty_config: Json;
+          retention_and_booking_config: Json;
+          showcase_and_dashboard_config: Json;
+          updated_by: string | null;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          singleton_key?: 'default';
+          loyalty_config?: Json;
+          retention_and_booking_config?: Json;
+          showcase_and_dashboard_config?: Json;
+          updated_by?: string | null;
+          updated_at?: string;
+        },
+        {
+          singleton_key?: 'default';
+          loyalty_config?: Json;
+          retention_and_booking_config?: Json;
+          showcase_and_dashboard_config?: Json;
+          updated_by?: string | null;
+          updated_at?: string;
+        }
+      >;
+      loyalty_programs: TableSchema<
+        {
+          id: string;
+          title: string;
+          target_appointments: number;
+          reward_description: string;
+          is_active: boolean;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          title?: string;
+          target_appointments?: number;
+          reward_description?: string;
+          is_active?: boolean;
+          updated_at?: string;
+        },
+        {
+          title?: string;
+          target_appointments?: number;
+          reward_description?: string;
+          is_active?: boolean;
+          updated_at?: string;
+        }
+      >;
+      loyalty_transactions: TableSchema<
+        {
+          id: string;
+          client_id: string;
+          appointment_id: string | null;
+          points_earned: number;
+          transaction_type: LoyaltyTransactionType;
+          notes: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          client_id: string;
+          appointment_id?: string | null;
+          points_earned?: number;
+          transaction_type?: LoyaltyTransactionType;
+          notes?: string | null;
+          created_at?: string;
+        },
+        {
+          client_id?: string;
+          appointment_id?: string | null;
+          points_earned?: number;
+          transaction_type?: LoyaltyTransactionType;
+          notes?: string | null;
+          created_at?: string;
+        }
+      >;
+      reviews: TableSchema<
+        {
+          id: string;
+          appointment_id: string;
+          client_id: string | null;
+          rating: number;
+          comment: string | null;
+          is_published: boolean;
+          created_at: string;
+        },
+        {
+          id?: string;
+          appointment_id: string;
+          client_id?: string | null;
+          rating: number;
+          comment?: string | null;
+          is_published?: boolean;
+          created_at?: string;
+        },
+        {
+          appointment_id?: string;
+          client_id?: string | null;
+          rating?: number;
+          comment?: string | null;
+          is_published?: boolean;
+          created_at?: string;
+        }
+      >;
+      inventory_items: TableSchema<
+        {
+          id: string;
+          name: string;
+          sku: string | null;
+          unit: string;
+          current_stock: number;
+          min_stock: number;
+          is_active: boolean;
+          notes: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          name: string;
+          sku?: string | null;
+          unit?: string;
+          current_stock?: number;
+          min_stock?: number;
+          is_active?: boolean;
+          notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        },
+        {
+          name?: string;
+          sku?: string | null;
+          unit?: string;
+          current_stock?: number;
+          min_stock?: number;
+          is_active?: boolean;
+          notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+      inventory_movements: TableSchema<
+        {
+          id: string;
+          item_id: string;
+          movement_type: InventoryMovementType;
+          quantity: number;
+          notes: string | null;
+          created_by: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          item_id: string;
+          movement_type?: InventoryMovementType;
+          quantity?: number;
+          notes?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        },
+        {
+          item_id?: string;
+          movement_type?: InventoryMovementType;
+          quantity?: number;
+          notes?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        }
+      >;
+      business_goals: TableSchema<
+        {
+          month_key: string;
+          revenue_goal: number;
+          appointments_goal: number;
+          notes: string;
+          updated_at: string;
+        },
+        {
+          month_key: string;
+          revenue_goal?: number;
+          appointments_goal?: number;
+          notes?: string;
+          updated_at?: string;
+        },
+        {
+          month_key?: string;
+          revenue_goal?: number;
+          appointments_goal?: number;
+          notes?: string;
+          updated_at?: string;
+        }
+      >;
     };
     Views: Record<string, never>;
     Functions: {
@@ -2385,6 +2598,88 @@ export interface Database {
           p_appointment_id: string;
           p_reason?: string | null;
         };
+        Returns: Json;
+      };
+      get_public_client_experience_config: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_update_client_experience_config: {
+        Args: {
+          p_section: 'loyalty_config' | 'retention_and_booking_config' | 'showcase_and_dashboard_config' | 'all';
+          p_payload: Json;
+        };
+        Returns: Json;
+      };
+      get_my_loyalty_summary: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_manage_loyalty_program: {
+        Args: { p_config: Json };
+        Returns: Json;
+      };
+      admin_redeem_client_loyalty_reward: {
+        Args: {
+          p_client_id: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      client_submit_review: {
+        Args: {
+          p_appointment_id: string;
+          p_rating: number;
+          p_comment?: string | null;
+        };
+        Returns: Json;
+      };
+      get_pending_review_appointments: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_public_reviews: {
+        Args: { p_limit?: number | null };
+        Returns: Json;
+      };
+      check_inventory_alerts: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_upsert_business_goal: {
+        Args: {
+          p_year: number;
+          p_month: number;
+          p_revenue_goal: number;
+          p_appointments_goal: number;
+        };
+        Returns: Json;
+      };
+      admin_get_business_goal_progress: {
+        Args: {
+          p_year: number;
+          p_month: number;
+        };
+        Returns: Json;
+      };
+      admin_send_client_reactivation: {
+        Args: {
+          p_client_id: string;
+          p_custom_subject?: string | null;
+          p_custom_message?: string | null;
+        };
+        Returns: Json;
+      };
+      export_user_data: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      anonymize_my_account: {
+        Args: { p_confirm_text: string };
+        Returns: Json;
+      };
+      owner_export_operational_backup: {
+        Args: Record<PropertyKey, never>;
         Returns: Json;
       };
     };
