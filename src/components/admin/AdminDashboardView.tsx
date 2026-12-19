@@ -13,6 +13,7 @@ import {
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useFinancialSync } from '../../hooks/useFinancialSync';
+import { useServerClock } from '../../hooks/useServerClock';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
@@ -48,6 +49,7 @@ import { isCachedValueFresh } from '../../utils/queryCache';
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
   readonly userRole?: string | null;
+  readonly userFullName?: string | null;
   readonly openPendenciesCount?: number;
   readonly onOpenPendencies?: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
@@ -72,6 +74,7 @@ function getStatusAccentClass(status: DashboardQueueItem['status']): string {
 export function AdminDashboardView({
   sessionToken = null,
   userRole = null,
+  userFullName = null,
   openPendenciesCount = 0,
   onOpenPendencies,
   onNavigateSlot,
@@ -80,6 +83,11 @@ export function AdminDashboardView({
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
   const clock = useStudioClock(15_000);
+  const serverClock = useServerClock();
+  const adminGreetingName = (userFullName ?? '').trim();
+  const dashboardGreeting = adminGreetingName
+    ? `${serverClock.greeting}, ${adminGreetingName}`
+    : serverClock.greeting;
   const cached = peekCachedAdminDashboard();
 
   const [payload, setPayload] = useState<AdminDashboardPayload | null>(
@@ -235,15 +243,12 @@ export function AdminDashboardView({
       <header className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-              Dashboard Executivo
-            </h1>
-            <p
-              data-testid="dashboard-synced-date"
-              className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
+            <h1
+              data-testid="admin-dashboard-greeting"
+              className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl"
             >
-              {clock.weekdayAndDateLabel} · {clock.timeLabel}
-            </p>
+              {dashboardGreeting}
+            </h1>
           </div>
 
           <button

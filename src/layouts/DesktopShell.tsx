@@ -194,23 +194,22 @@ export function DesktopShell({
 
       {/* Coluna principal: Header alinhado + Workspace 100% altura útil sem rolagem */}
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-[68px] shrink-0 items-center justify-between gap-6 border-b border-[#262626] bg-[#181818] px-6">
+        <header className="grid h-[68px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4 border-b border-[#262626] bg-[#181818] px-6">
           <div className="flex min-w-0 items-baseline gap-3">
-            <span className="truncate font-display text-xl font-semibold text-mq-white whitespace-nowrap">
-              {SECONDARY_STAGE_LABELS[activeSlotId] ??
-                activeSlot?.stageLabel ??
-                activeSlot?.label}
-            </span>
-            {staff && (
-              <span className="hidden text-xs font-medium text-mq-gold xl:inline">
-                {roleLabel}
+            {activeSlotId !== 'admin-dashboard' && activeSlotId !== 'inicio' && (
+              <span className="truncate font-display text-xl font-semibold text-mq-white whitespace-nowrap">
+                {SECONDARY_STAGE_LABELS[activeSlotId] ??
+                  activeSlot?.stageLabel ??
+                  activeSlot?.label}
               </span>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex justify-center">
             {user && <LiveServerClock variant="desktop" user={user} />}
+          </div>
 
+          <div className="flex shrink-0 items-center justify-end gap-3">
             <NotificationsButton
               user={user}
               adminSessionToken={adminSessionToken}

@@ -366,6 +366,7 @@ export function CleanModuleCanvas({
         <AdminDashboardView
           sessionToken={adminSessionToken}
           userRole={user.role}
+          userFullName={user.fullName}
           openPendenciesCount={openPendenciesCount}
           onOpenPendencies={onOpenPendencies}
           onNavigateSlot={onNavigateSlot}

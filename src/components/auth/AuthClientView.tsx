@@ -722,7 +722,7 @@ export function AuthClientView({
                 <span>{submitting ? 'Entrando...' : 'Entrar'}</span>
               </button>
 
-              <div className="flex items-center justify-center gap-3 text-xs">
+              <div className="text-center text-xs">
                 <button
                   type="button"
                   data-testid="client-forgot-password-btn"
@@ -733,18 +733,6 @@ export function AuthClientView({
                   className="py-1 font-medium text-mq-muted hover:text-mq-gold"
                 >
                   Esqueci minha senha
-                </button>
-                <span aria-hidden="true" className="text-mq-border">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  data-testid="login-help-btn"
-                  onClick={() => setHelpModalOpen(true)}
-                  className="inline-flex items-center gap-1 py-1 font-semibold text-mq-gold hover:underline"
-                >
-                  <HelpCircle size={13} aria-hidden="true" />
-                  <span>Precisa de ajuda?</span>
                 </button>
               </div>
             </form>
@@ -1155,6 +1143,7 @@ export function AuthClientView({
             <span aria-hidden="true">·</span>
             <button
               type="button"
+              data-testid="login-help-btn"
               onClick={() => setHelpModalOpen(true)}
               className="inline-flex items-center gap-1 font-medium text-mq-gold hover:underline"
             >

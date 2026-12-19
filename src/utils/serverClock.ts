@@ -24,6 +24,8 @@ export interface LiveServerClockSnapshot {
   readonly dateShortDayMonth: string;
   /** Ex.: "Sábado, 19 de dezembro" */
   readonly dateFull: string;
+  /** Ex.: "Sábado, 19/12/2026" */
+  readonly dateWeekdayNumeric: string;
   /** Indica se já houve sincronia com o servidor */
   readonly syncedWithServer: boolean;
 }
@@ -202,6 +204,17 @@ export function formatLiveServerClock(
     fullParts.find((p) => p.type === 'month')?.value ?? monthShort
   ).toLowerCase();
 
+  const numericDateParts = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: safeZone,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).formatToParts(date);
+
+  const numericDay = (numericDateParts.find((p) => p.type === 'day')?.value ?? dayNum).padStart(2, '0');
+  const numericMonth = (numericDateParts.find((p) => p.type === 'month')?.value ?? '01').padStart(2, '0');
+  const numericYear = numericDateParts.find((p) => p.type === 'year')?.value ?? String(date.getUTCFullYear());
+
   return {
     epochMs,
     shift,
@@ -211,6 +224,7 @@ export function formatLiveServerClock(
     dateCompact: `${weekdayShort}, ${dayNum} ${monthShort}`.trim(),
     dateShortDayMonth: `${dayNum} ${monthShort}`.trim(),
     dateFull: `${weekdayLong}, ${dayNumeric} de ${monthLong}`.trim(),
+    dateWeekdayNumeric: `${weekdayLong}, ${numericDay}/${numericMonth}/${numericYear}`.trim(),
     syncedWithServer,
   };
 }

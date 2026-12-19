@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
+import { useServerClock } from '../../hooks/useServerClock';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
 import { isCachedValueFresh } from '../../utils/queryCache';
 import { DashboardSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
@@ -79,6 +80,7 @@ export function ClientDashboardView({
 }: ClientDashboardViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
+  const serverClock = useServerClock();
   const { config: experienceConfig } = useClientExperienceConfig();
   const clientDashCfg =
     experienceConfig.showcase_and_dashboard_config.client_dashboard;
@@ -350,10 +352,14 @@ export function ClientDashboardView({
   const effectiveMobileTab =
     mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
 
-  const welcomeTitle = formatWelcomeTitleTemplate(
+  const rawWelcomeTitle = formatWelcomeTitleTemplate(
     clientDashCfg.welcome_title_template,
     clientName,
   );
+  const welcomeTitle = rawWelcomeTitle
+    .replace(/\{saudacao\}/gi, serverClock.greeting)
+    .replace(/^ol[áa]\s*,/i, `${serverClock.greeting},`)
+    .replace(/!$/, '');
 
   const handleCloseReviewModal = () => {
     if (reviewTarget) {

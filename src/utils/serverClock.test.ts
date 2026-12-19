@@ -88,6 +88,7 @@ test('formatLiveServerClock formata HH:MM:SS e data em pt-BR sem nunca vazar nom
   assert.equal(snapshot.shift, 'afternoon');
   assert.equal(snapshot.greeting, 'Boa tarde');
   assert.match(snapshot.dateShortDayMonth, /19 dez/i);
+  assert.equal(snapshot.dateWeekdayNumeric, 'Sábado, 19/12/2026');
 
   const combinedUiStrings = [
     snapshot.greeting,
@@ -96,6 +97,7 @@ test('formatLiveServerClock formata HH:MM:SS e data em pt-BR sem nunca vazar nom
     snapshot.dateCompact,
     snapshot.dateShortDayMonth,
     snapshot.dateFull,
+    snapshot.dateWeekdayNumeric,
   ].join(' ');
 
   assert.doesNotMatch(
