@@ -1960,10 +1960,10 @@ export async function updateAdminPreRegisteredClient(
 }
 
 export interface AdminDeletePreRegisteredClientResult {
-  /** Chave legada; o registro real continua preservado como cancelado. */
+  /** Compatibilidade da UI; o conteúdo identificável fica no arquivo escrito. */
   readonly deleted: true;
   readonly cancelled: true;
-  readonly physicalDelete: false;
+  readonly physicalDelete: boolean;
   readonly preClientId: string;
   readonly cancelledFutureAppointmentsCount: number;
   readonly updatedCashOverview: CashOverviewPayload | null;
@@ -2024,9 +2024,9 @@ export async function countPreRegisteredClientActiveFutureAppointments(
 }
 
 /**
- * Cancelamento lógico atômico de um pré-cadastro. A linha, os vínculos e o
- * histórico são preservados; somente tokens ativos e, quando solicitado,
- * agendamentos futuros confirmed/suspended são alterados.
+ * Exclusão administrativa atômica do pré-cadastro após snapshot escrito.
+ * Histórico concluído e valores financeiros são preservados; bookings ativos
+ * confirmed/suspended são removidos somente quando solicitado.
  */
 export async function deleteAdminPreRegisteredClient(
   sessionToken: string | null,
@@ -2099,6 +2099,7 @@ export async function deleteAdminPreRegisteredClient(
   const data = await readApiJsonSafe<{
     ok?: boolean;
     preRegisteredClientId?: string;
+    physical_delete?: boolean;
     cancelledFutureAppointmentsCount?: number;
     updatedCashOverview?: unknown;
     error?: unknown;
@@ -2118,7 +2119,7 @@ export async function deleteAdminPreRegisteredClient(
   return {
     deleted: true,
     cancelled: true,
-    physicalDelete: false,
+    physicalDelete: data.physical_delete === true,
     preClientId: data.preRegisteredClientId ?? preRegisteredClientId,
     cancelledFutureAppointmentsCount:
       Number.isFinite(cancelledCount) && cancelledCount > 0

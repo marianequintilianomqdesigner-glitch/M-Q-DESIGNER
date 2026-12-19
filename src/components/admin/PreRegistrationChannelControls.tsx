@@ -697,9 +697,8 @@ export interface PreRegisteredDeleteConfirmModalProps {
 }
 
 /**
- * Confirma o cancelamento lógico via RPC legada
- * `admin_delete_pre_registered_client`. A linha, os vínculos e o histórico
- * são preservados; somente tokens e futuros ativos são alterados.
+ * Confirma a exclusão administrativa via `admin_delete_pre_registered_client`.
+ * O cadastro sai da lista ativa; snapshots escritos, histórico e caixa ficam preservados.
  */
 export function PreRegisteredDeleteConfirmModal({
   target,
@@ -750,7 +749,7 @@ export function PreRegisteredDeleteConfirmModal({
         reason: reason.trim() || 'Pré-cadastro cancelado pela administração',
         cancelFutureAppointments: activeFutureCount > 0,
       });
-      toast.success('Pré-cadastro cancelado; histórico e vínculos preservados.');
+      toast.success('Pré-cadastro excluído; snapshots e histórico preservados.');
       onDeleted(target.id);
     } catch (err) {
       toast.error(
