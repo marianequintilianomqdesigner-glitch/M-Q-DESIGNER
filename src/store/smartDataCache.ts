@@ -117,6 +117,7 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
   ],
   pre_registered_clients: [
     'admin:crm',
+    'admin:pre-registered-clients',
     'admin:agenda',
     'admin:dashboard',
     'appointments:',

@@ -47,12 +47,14 @@ import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
 import {
+  cleanCpf,
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidPhone,
   maskCpfDisplay,
   maskPhoneDisplay,
+  sanitizeEditableCpfInput,
   stripDigits,
 } from '../../utils/validators';
 import {
@@ -304,7 +306,7 @@ export function AccountProfileView({
 
   const openEditProfileModal = () => {
     setEditNameInput(displayName);
-    setEditCpfInput(effectiveCpf ? formatCpf(stripDigits(effectiveCpf)) : '');
+    setEditCpfInput(sanitizeEditableCpfInput(effectiveCpf));
     setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
     setEditProfileOpen(true);
   };
@@ -312,7 +314,8 @@ export function AccountProfileView({
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
     const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
-    const cpfDigits = stripDigits(editCpfInput);
+    const cpfDigits = cleanCpf(editCpfInput);
+    const initialCpfDigits = cleanCpf(sanitizeEditableCpfInput(effectiveCpf));
     const phoneDigits = stripDigits(editPhoneInput);
 
     if (cleanedName.length < 3 || cleanedName.includes('@')) {
@@ -333,18 +336,34 @@ export function AccountProfileView({
     const formattedCpf = cpfDigits ? formatCpf(cpfDigits) : '';
     const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
 
+    // Envia p_cpf = null quando inalterado (ou vazio para cliente), '' quando admin limpa o CPF,
+    // ou CPF formatado oficial quando alterado e válido.
+    const cpfPayload: string | null =
+      cpfDigits.length === 0
+        ? isStaff && initialCpfDigits.length > 0
+          ? ''
+          : null
+        : cpfDigits === initialCpfDigits
+          ? null
+          : formattedCpf;
+
     setSavingProfile(true);
     try {
       const supabase = await bootstrapSupabaseClient();
       let savedName = cleanedName;
-      let savedCpf = formattedCpf;
+      let savedCpf =
+        cpfPayload === null
+          ? effectiveCpf || formattedCpf
+          : cpfPayload === ''
+            ? ''
+            : formattedCpf;
       let savedPhone = formattedPhone;
 
       if (supabase) {
         const { data: rpcData, error: rpcError } = await supabase.rpc(
           'update_my_account_identity',
           {
-            p_cpf: formattedCpf || null,
+            p_cpf: cpfPayload,
             p_phone: formattedPhone || null,
             p_full_name: cleanedName,
           },
@@ -380,14 +399,15 @@ export function AccountProfileView({
         if (typeof payload?.full_name === 'string' && payload.full_name.trim()) {
           savedName = payload.full_name.trim();
         }
-        if (typeof payload?.cpf === 'string') {
-          savedCpf = payload.cpf;
+        if (payload && 'cpf' in payload) {
+          savedCpf = typeof payload.cpf === 'string' ? payload.cpf : '';
         }
         if (typeof payload?.phone === 'string') {
           savedPhone = payload.phone;
         }
 
-        await supabase.auth
+        // Sincroniza metadados do Auth em segundo plano sem travar o botão Salvar
+        void supabase.auth
           .updateUser({
             data: {
               full_name: savedName,
@@ -1606,7 +1626,7 @@ export function AccountProfileView({
                     htmlFor="edit-profile-cpf"
                     className="block text-[11px] font-medium text-mq-muted"
                   >
-                    CPF
+                    {isStaff ? 'CPF (opcional)' : 'CPF'}
                   </label>
                   <input
                     id="edit-profile-cpf"
@@ -1621,6 +1641,12 @@ export function AccountProfileView({
                     placeholder="000.000.000-00"
                     className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
+                  {cleanCpf(editCpfInput).length === 11 &&
+                    !isValidCpf(editCpfInput) && (
+                      <p className="mt-1 text-[11px] text-red-400">
+                        CPF inválido. Verifique os dígitos verificadores.
+                      </p>
+                    )}
                 </div>
 
                 <div>

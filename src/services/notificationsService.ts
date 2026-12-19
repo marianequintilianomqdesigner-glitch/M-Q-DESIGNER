@@ -226,6 +226,72 @@ interface PreviewNotificationEntry {
 const PREVIEW_STAFF_NOTIFICATIONS: PreviewNotificationEntry[] = [
   {
     item: {
+      id: 'notif-admin-signup-link-1',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'pre_registration_converted_and_deleted',
+      category: 'clients',
+      severity: 'success',
+      title: 'Cadastro concluído via link único',
+      message:
+        'Camila Ferreira concluiu o cadastro usando o link único de pré-cadastro. 2 agendamentos foram migrados e o pré-cadastro foi excluído automaticamente.',
+      summaryShort:
+        'Camila Ferreira · Link único de pré-cadastro · 2 agendamentos migrados',
+      relatedEntityType: 'client',
+      relatedEntityId: 'cli-camila-preview',
+      actionUrl: '/clientes',
+      metadata: {
+        origin: 'preregistration_link',
+        client_name: 'Camila Ferreira',
+        pre_client_name: 'Camila',
+        pre_client_deleted: true,
+        migrated_appointments: 2,
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+    },
+    relatedData: {
+      client_name: 'Camila Ferreira',
+      pre_client_name: 'Camila',
+      pre_client_deleted: true,
+      migrated_appointments: 2,
+    },
+    availableActions: [],
+  },
+  {
+    item: {
+      id: 'notif-admin-signup-normal-1',
+      recipientRole: 'owner',
+      recipientUserId: null,
+      eventType: 'client_signup_normal',
+      category: 'clients',
+      severity: 'info',
+      title: 'Novo cadastro de cliente',
+      message:
+        'Beatriz Oliveira acabou de criar uma conta pelo aplicativo (cadastro normal).',
+      summaryShort: 'Beatriz Oliveira · Cadastro normal pelo aplicativo',
+      relatedEntityType: 'client',
+      relatedEntityId: 'cli-beatriz-preview',
+      actionUrl: '/clientes',
+      metadata: {
+        origin: 'normal',
+        client_name: 'Beatriz Oliveira',
+      },
+      isRead: false,
+      readAt: null,
+      clearedFromPopover: false,
+      createdAt: new Date(Date.now() - 18 * 60_000).toISOString(),
+    },
+    relatedData: {
+      client_name: 'Beatriz Oliveira',
+      origin: 'Cadastro normal',
+    },
+    availableActions: [],
+  },
+  {
+    item: {
       id: 'notif-admin-verif-1',
       recipientRole: 'admin',
       recipientUserId: null,
@@ -722,6 +788,60 @@ export async function loadNotifications(
       : 'all';
 
   if (actor.isStaff) {
+    const requestedLimit = query.limit ?? (scope === 'popover' ? 15 : 40);
+    const canUseFastRpc =
+      filter === 'all' &&
+      category === 'all' &&
+      !query.search &&
+      (query.offset ?? 0) === 0;
+
+    if (canUseFastRpc) {
+      try {
+        const sb = getSupabaseClient();
+        if (sb) {
+          const {
+            data: { session },
+          } = await sb.auth.getSession();
+          if (session?.access_token) {
+            const { data: fastData, error: fastErr } = await (
+              sb.rpc as unknown as (
+                fn: string,
+                args?: Record<string, unknown>,
+              ) => PromiseLike<{ data: unknown; error: { message?: string } | null }>
+            )('admin_list_notifications_fast', { p_limit: requestedLimit });
+            if (!fastErr && fastData !== null && fastData !== undefined) {
+              const rawItems = Array.isArray(fastData)
+                ? fastData
+                : Array.isArray((fastData as Record<string, unknown>).items)
+                  ? ((fastData as Record<string, unknown>).items as unknown[])
+                  : null;
+              if (rawItems) {
+                const allMapped = rawItems.map(toNotificationItem);
+                const visibleItems =
+                  scope === 'popover'
+                    ? allMapped.filter((item) => !item.clearedFromPopover)
+                    : allMapped;
+                const totalUnreadCount = allMapped.filter((i) => !i.isRead).length;
+                const unreadPopoverCount = allMapped.filter(
+                  (i) => !i.isRead && !i.clearedFromPopover,
+                ).length;
+                return {
+                  ok: true,
+                  items: visibleItems,
+                  total: visibleItems.length,
+                  unreadCount: visibleItems.filter((i) => !i.isRead).length,
+                  unreadPopoverCount,
+                  totalUnreadCount,
+                };
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback transparente para /api/admin/services?resource=notifications
+      }
+    }
+
     const params = new URLSearchParams({
       resource: 'notifications',
       scope,
@@ -857,6 +977,31 @@ export async function markNotificationRead(
   }
 
   if (actor.isStaff) {
+    try {
+      const sb = getSupabaseClient();
+      if (sb) {
+        const {
+          data: { session },
+        } = await sb.auth.getSession();
+        if (session?.access_token) {
+          const { error: fastReadErr } = await (
+            sb.rpc as unknown as (
+              fn: string,
+              args?: Record<string, unknown>,
+            ) => PromiseLike<{ data: unknown; error: { message?: string } | null }>
+          )('admin_mark_notifications_read', {
+            p_notification_id: markAll ? null : (options.id ?? null),
+          });
+          if (!fastReadErr) {
+            emitNotificationsSync();
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Fallback transparente para PATCH /api/admin/services
+    }
+
     const response = await fetch('/api/admin/services', {
       method: 'PATCH',
       credentials: 'same-origin',
@@ -1012,13 +1157,16 @@ export function subscribeNotificationsRealtime(params: {
         },
         (payload) => {
           const row = (payload.new ?? {}) as Record<string, unknown>;
-          const targetRole = String(row.target_role ?? '').toLowerCase();
+          const targetRole = String(
+            row.recipient_role ?? row.target_role ?? '',
+          ).toLowerCase();
           const recipientUserId = row.recipient_user_id
             ? String(row.recipient_user_id)
             : null;
 
           const isRelevant = params.isStaff
-            ? targetRole === 'admin' ||
+            ? targetRole === 'owner' ||
+              targetRole === 'admin' ||
               targetRole === 'all' ||
               recipientUserId === params.userId
             : recipientUserId === params.userId || targetRole === 'all';
@@ -1030,9 +1178,11 @@ export function subscribeNotificationsRealtime(params: {
               ? row.title.trim()
               : 'Nova notificação';
           const body =
-            typeof row.body === 'string' && row.body.trim()
-              ? row.body.trim()
-              : '';
+            typeof row.message === 'string' && row.message.trim()
+              ? row.message.trim()
+              : typeof row.body === 'string' && row.body.trim()
+                ? row.body.trim()
+                : '';
           params.onIncomingToast?.({ title, body });
         },
       )

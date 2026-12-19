@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  UserPlus,
   XCircle,
 } from 'lucide-react';
 import {
@@ -41,6 +42,7 @@ import {
   formatNotificationRelativeTime,
   getNotificationCategoryLabel,
   getNotificationSeverityMeta,
+  getSignupNotificationBadgeMeta,
 } from '../utils/archivesNotifications';
 
 export interface NotificationsPageFilters {
@@ -68,6 +70,10 @@ export interface NotificationsPageProps {
 function renderNotificationIcon(item: NotificationItem) {
   const kind = classifyNotificationDetailKind(item.eventType, item.category);
   switch (kind) {
+    case 'client_signup':
+      return <UserPlus size={16} className="text-emerald-300" aria-hidden="true" />;
+    case 'preregistration':
+      return <UserPlus size={16} className="text-mq-gold" aria-hidden="true" />;
     case 'new_booking':
       return <CalendarCheck size={16} className="text-emerald-300" aria-hidden="true" />;
     case 'cancellation':
@@ -222,18 +228,54 @@ export function NotificationsPage({
     if (markingAll || result.totalUnreadCount <= 0) return;
     setMarkingAll(true);
     setError(null);
+    const nowIso = new Date().toISOString();
+    const optimisticResult: NotificationListResult = {
+      ...result,
+      items: result.items.map((item) => ({
+        ...item,
+        isRead: true,
+        readAt: item.readAt ?? nowIso,
+      })),
+      unreadCount: 0,
+      unreadPopoverCount: 0,
+      totalUnreadCount: 0,
+    };
+    setResult(optimisticResult);
+    setSmartCache(notifCacheKey, optimisticResult, {
+      realtimeTables: ['notification_events', 'admin_pendencies'],
+    });
+
     try {
       await markNotificationRead({ isStaff, sessionToken }, { markAll: true });
-      await fetchFullList(true);
+      void fetchFullList(true);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : 'Não foi possível marcar todas como lidas.',
       );
+      void fetchFullList(true);
     } finally {
       setMarkingAll(false);
     }
+  };
+
+  const handleOpenNotificationItem = (item: NotificationItem) => {
+    if (!item.isRead) {
+      const nowIso = new Date().toISOString();
+      setResult((prev) => ({
+        ...prev,
+        items: prev.items.map((row) =>
+          row.id === item.id
+            ? { ...row, isRead: true, readAt: row.readAt ?? nowIso }
+            : row,
+        ),
+        unreadCount: Math.max(0, prev.unreadCount - 1),
+        unreadPopoverCount: Math.max(0, prev.unreadPopoverCount - 1),
+        totalUnreadCount: Math.max(0, prev.totalUnreadCount - 1),
+      }));
+    }
+    onOpenDetail(item.id);
   };
 
   if (loading && !hasLoadedOnceRef.current) {
@@ -259,8 +301,8 @@ export function NotificationsPage({
       {/* Cabeçalho fixo com título, contador de não lidas, filtros e busca */}
       <header className="shrink-0 border-b border-mq-border bg-mq-charcoal px-3 py-3 sm:px-5 sm:py-3.5">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex w-full min-w-0 items-center gap-2.5 sm:w-auto">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold">
                 <Bell size={18} aria-hidden="true" />
               </span>
@@ -272,7 +314,7 @@ export function NotificationsPage({
                   {result.totalUnreadCount > 0 && (
                     <span
                       data-testid="notifications-page-unread-count"
-                      className="inline-flex h-5 items-center rounded-md bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums"
+                      className="inline-flex h-5 shrink-0 items-center rounded-md bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums"
                     >
                       {result.totalUnreadCount} não{' '}
                       {result.totalUnreadCount === 1 ? 'lida' : 'lidas'}
@@ -282,16 +324,16 @@ export function NotificationsPage({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
               {isStaff && openPendenciesCount > 0 && onOpenPendencies && (
                 <button
                   type="button"
                   data-testid="notifications-pendencies-badge-btn"
                   onClick={onOpenPendencies}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-3 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold"
+                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap sm:h-9 sm:px-3"
                 >
                   <ClockAlert size={14} className="text-mq-gold" aria-hidden="true" />
-                  <span>Pendências</span>
+                  <span className="hidden sm:inline">Pendências</span>
                   <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
                     {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
                   </span>
@@ -303,20 +345,21 @@ export function NotificationsPage({
                 data-testid="notifications-mark-all-read"
                 onClick={() => void handleMarkAllRead()}
                 disabled={markingAll || result.totalUnreadCount === 0}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap sm:h-9 sm:flex-none"
               >
-                <CheckCheck size={14} aria-hidden="true" />
-                <span>
+                <CheckCheck size={14} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">
                   {markingAll ? 'Marcando...' : 'Marcar todas como lidas'}
                 </span>
               </button>
 
               <button
                 type="button"
+                data-testid="notifications-sync-btn"
                 onClick={() => void fetchFullList(false)}
                 disabled={loading}
                 aria-label="Atualizar notificações"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:h-9 sm:w-9"
               >
                 <RefreshCw
                   size={14}
@@ -445,12 +488,13 @@ export function NotificationsPage({
                 item.category,
                 item.eventType,
               );
+              const signupBadge = getSignupNotificationBadgeMeta(item);
               return (
                 <button
                   key={item.id}
                   type="button"
                   data-testid="notification-list-item"
-                  onClick={() => onOpenDetail(item.id)}
+                  onClick={() => handleOpenNotificationItem(item)}
                   className={`group relative flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors sm:px-4 ${
                     item.isRead
                       ? 'border-mq-border bg-mq-charcoal/75 hover:border-mq-gold/50 hover:bg-mq-charcoal'
@@ -472,9 +516,18 @@ export function NotificationsPage({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md border border-mq-border bg-mq-black px-2 py-0.5 text-[10px] font-medium text-mq-muted">
-                          {categoryLabel}
-                        </span>
+                        {signupBadge ? (
+                          <span
+                            data-testid={`notification-signup-badge-${signupBadge.origin}`}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${signupBadge.badgeClass}`}
+                          >
+                            {signupBadge.badgeLabel}
+                          </span>
+                        ) : (
+                          <span className="rounded-md border border-mq-border bg-mq-black px-2 py-0.5 text-[10px] font-medium text-mq-muted">
+                            {categoryLabel}
+                          </span>
+                        )}
                         <span
                           className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${severityMeta.badgeClass}`}
                         >
@@ -509,6 +562,26 @@ export function NotificationsPage({
                     <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-mq-muted">
                       {item.summaryShort || item.message}
                     </p>
+
+                    {signupBadge &&
+                      (signupBadge.autoDeletedNote ||
+                        signupBadge.migratedAppointmentsCount > 0) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {signupBadge.migratedAppointmentsCount > 0 && (
+                            <span className="rounded-md border border-mq-border bg-mq-black px-2 py-0.5 font-medium text-mq-white">
+                              {signupBadge.migratedAppointmentsCount}{' '}
+                              {signupBadge.migratedAppointmentsCount === 1
+                                ? 'agendamento migrado'
+                                : 'agendamentos migrados'}
+                            </span>
+                          )}
+                          {signupBadge.autoDeletedNote && (
+                            <span className="rounded-md border border-emerald-400/35 bg-emerald-950/40 px-2 py-0.5 font-medium text-emerald-200">
+                              {signupBadge.autoDeletedNote}
+                            </span>
+                          )}
+                        </div>
+                      )}
                   </div>
 
                   <ChevronRight

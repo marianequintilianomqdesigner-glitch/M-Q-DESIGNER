@@ -25,6 +25,8 @@ import {
 } from '../../services/moderationService';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { silentlySyncDevicePushSubscription } from '../../services/pushService';
+import { triggerBotWorkerSilently } from '../../services/studioRetentionService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   formatDuration,
   formatPriceBRL,
@@ -409,6 +411,14 @@ export function AuthClientView({
         });
         return;
       }
+
+      void triggerBotWorkerSilently();
+      invalidateSmartCache([
+        'clients',
+        'notifications',
+        'admin:crm',
+        'admin:dashboard',
+      ]);
 
       setLoginEmail(normalizedEmail);
       setLoginPassword('');

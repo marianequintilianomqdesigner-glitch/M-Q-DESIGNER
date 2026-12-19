@@ -2916,8 +2916,20 @@ async function handleAdminServices(
       );
 
       if (readErr || readData !== true) {
-        res.status(500).json({ error: 'Falha ao marcar notificação como lida.' });
-        return;
+        const { error: fastErr } = await supabaseAdmin.rpc(
+          'admin_mark_notifications_read',
+          { p_notification_id: notificationId },
+        );
+        if (fastErr) {
+          const { error: directErr } = await supabaseAdmin
+            .from('notification_events')
+            .update({ is_read: true, read_at: new Date().toISOString() })
+            .eq('id', notificationId);
+          if (directErr) {
+            res.status(500).json({ error: 'Falha ao marcar notificação como lida.' });
+            return;
+          }
+        }
       }
 
       res.status(200).json({ ok: true });
@@ -2935,8 +2947,21 @@ async function handleAdminServices(
       );
 
       if (readAllErr || readAllData !== true) {
-        res.status(500).json({ error: 'Falha ao atualizar notificações.' });
-        return;
+        const { error: fastAllErr } = await supabaseAdmin.rpc(
+          'admin_mark_notifications_read',
+          { p_notification_id: null },
+        );
+        if (fastAllErr) {
+          const { error: directAllErr } = await supabaseAdmin
+            .from('notification_events')
+            .update({ is_read: true, read_at: new Date().toISOString() })
+            .in('recipient_role', ['owner', 'admin', 'all'])
+            .eq('is_read', false);
+          if (directAllErr) {
+            res.status(500).json({ error: 'Falha ao atualizar notificações.' });
+            return;
+          }
+        }
       }
 
       res.status(200).json({ ok: true });

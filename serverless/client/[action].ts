@@ -682,6 +682,17 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     ip_address: extractRequestIp(req.headers ?? {}),
   });
 
+  try {
+    await supabaseAdmin.rpc('register_client_signup_notification', {
+      p_client_id: userId,
+      p_origin: 'normal',
+      p_pre_client_name: null,
+      p_migrated_appointments_count: 0,
+    });
+  } catch {
+    // Best-effort idempotente em conjunto com a trigger profiles_notify_client_signup
+  }
+
   res.status(201).json({
     ok: true,
     userId,

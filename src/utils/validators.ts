@@ -3,64 +3,24 @@
  * Compartilhados com segurança entre frontend e testes unitários.
  */
 
+import {
+  cleanCpf,
+  formatCpf,
+  isValidCpf,
+  maskCpfDisplay,
+  sanitizeEditableCpfInput,
+} from './cpf';
+
+export {
+  cleanCpf,
+  formatCpf,
+  isValidCpf,
+  maskCpfDisplay,
+  sanitizeEditableCpfInput,
+};
+
 export function stripDigits(value: string): string {
   return value.replace(/\D/g, '');
-}
-
-/**
- * Aplica máscara oficial de CPF: 000.000.000-00.
- */
-export function formatCpf(value: string): string {
-  const digits = stripDigits(value).slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
-  if (digits.length <= 9) {
-    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
-  }
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
-}
-
-/**
- * Valida CPF com cálculo oficial dos dois dígitos verificadores (Receita Federal).
- */
-export function isValidCpf(value: string): boolean {
-  const digits = stripDigits(value);
-  if (digits.length !== 11) {
-    return false;
-  }
-
-  // Rejeita sequências repetidas inválidas (000.000.000-00, 111.111.111-11, etc.)
-  if (/^(\d)\1{10}$/.test(digits)) {
-    return false;
-  }
-
-  const calcDigit = (sliceLength: number, startWeight: number): number => {
-    let sum = 0;
-    for (let i = 0; i < sliceLength; i += 1) {
-      sum += Number(digits[i]) * (startWeight - i);
-    }
-    const remainder = (sum * 10) % 11;
-    return remainder === 10 ? 0 : remainder;
-  };
-
-  const firstCheck = calcDigit(9, 10);
-  if (firstCheck !== Number(digits[9])) {
-    return false;
-  }
-
-  const secondCheck = calcDigit(10, 11);
-  return secondCheck === Number(digits[10]);
-}
-
-/**
- * Mascara parcialmente o CPF para exibição segura (ex: ***.456.789-**).
- */
-export function maskCpfDisplay(value: string): string {
-  const digits = stripDigits(value);
-  if (digits.length !== 11) {
-    return '***.***.***-**';
-  }
-  return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
 }
 
 /**

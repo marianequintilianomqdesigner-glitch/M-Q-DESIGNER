@@ -27,11 +27,92 @@ export type NotificationDetailKind =
   | 'archive_lgpd'
   | 'direct_message'
   | 'account_moderation'
+  | 'client_signup'
   | 'preregistration'
   | 'pendency'
   | 'whatsapp_login_code'
   | 'whatsapp_verification'
   | 'general';
+
+export type SignupNotificationOrigin = 'normal' | 'preregistration_link';
+
+export interface SignupNotificationBadgeMeta {
+  readonly origin: SignupNotificationOrigin;
+  readonly badgeLabel: string;
+  readonly badgeClass: string;
+  readonly autoDeletedNote: string | null;
+  readonly migratedAppointmentsCount: number;
+  readonly preClientName: string | null;
+}
+
+export function getSignupNotificationBadgeMeta(item: {
+  readonly eventType?: string | null;
+  readonly metadata?: Record<string, unknown> | null;
+}): SignupNotificationBadgeMeta | null {
+  const evt = String(item.eventType ?? '').toLowerCase();
+  const meta = item.metadata ?? {};
+  const rawOrigin =
+    typeof meta.origin === 'string'
+      ? meta.origin.toLowerCase()
+      : typeof meta.signup_origin === 'string'
+        ? meta.signup_origin.toLowerCase()
+        : '';
+
+  const isPreRegLink =
+    rawOrigin === 'preregistration_link' ||
+    evt.includes('pre_registration_converted') ||
+    evt.includes('pre_registration_claimed') ||
+    evt.includes('preregistration_converted') ||
+    evt.includes('preregistration_claimed');
+
+  if (isPreRegLink) {
+    const migratedRaw =
+      meta.migrated_appointments ??
+      meta.migrated_appointments_count ??
+      meta.migratedAppointments ??
+      0;
+    const migratedAppointmentsCount = Number.isFinite(Number(migratedRaw))
+      ? Math.max(0, Math.floor(Number(migratedRaw)))
+      : 0;
+    const preClientDeleted =
+      meta.pre_client_deleted === true ||
+      evt.includes('and_deleted');
+    const preClientName =
+      typeof meta.pre_client_name === 'string' && meta.pre_client_name.trim()
+        ? meta.pre_client_name.trim()
+        : null;
+
+    return {
+      origin: 'preregistration_link',
+      badgeLabel: 'Link único de pré-cadastro',
+      badgeClass: 'border-mq-gold/60 bg-mq-gold/15 text-mq-gold',
+      autoDeletedNote: preClientDeleted
+        ? 'Pré-cadastro removido automaticamente'
+        : null,
+      migratedAppointmentsCount,
+      preClientName,
+    };
+  }
+
+  const isNormalSignup =
+    rawOrigin === 'normal' ||
+    evt === 'client_signup_normal' ||
+    evt === 'client_signup' ||
+    evt === 'new_client_signup';
+
+  if (isNormalSignup) {
+    return {
+      origin: 'normal',
+      badgeLabel: 'Cadastro normal',
+      badgeClass: 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200',
+      autoDeletedNote: null,
+      migratedAppointmentsCount: 0,
+      preClientName: null,
+    };
+  }
+
+  return null;
+}
 
 export interface ArchiveCategoryMeta {
   readonly id: string;
@@ -264,6 +345,14 @@ export function classifyNotificationDetailKind(
     return 'preregistration';
   }
   if (
+    evt === 'client_signup_normal' ||
+    evt === 'client_signup' ||
+    evt === 'new_client_signup' ||
+    cat === 'clients'
+  ) {
+    return 'client_signup';
+  }
+  if (
     evt.includes('account_blocked') ||
     evt.includes('account_unblocked') ||
     evt.includes('account_banned') ||
@@ -359,6 +448,18 @@ export interface NotificationCategoryOption {
 
 export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[] = [
   { id: 'all', label: 'Todas categorias', matchCategories: [], matchEventHints: [] },
+  {
+    id: 'clients',
+    label: 'Novos Cadastros',
+    matchCategories: ['clients', 'accounts'],
+    matchEventHints: [
+      'client_signup',
+      'new_client_signup',
+      'pre_registration_converted',
+      'pre_registration_claimed',
+      'preregistration',
+    ],
+  },
   {
     id: 'verifications',
     label: 'Verificações WhatsApp',
@@ -523,8 +624,10 @@ export function getNotificationCategoryLabel(
       return 'Mensagem Direta';
     case 'account_moderation':
       return 'Segurança e Moderação';
+    case 'client_signup':
+      return 'Novo Cadastro';
     case 'preregistration':
-      return 'Pré-Cadastro Concluído';
+      return 'Pré-Cadastro Convertido';
     case 'pendency':
       return 'Pendência do Estúdio';
     case 'new_booking':
@@ -616,6 +719,14 @@ const HUMAN_FIELD_LABELS: Record<string, string> = {
   verified_at: 'Confirmado em',
   ip_region: 'Origem do acesso',
   channel: 'Canal de envio',
+  origin: 'Origem do cadastro',
+  signup_origin: 'Origem do cadastro',
+  pre_client_name: 'Pré-cadastro de origem',
+  pre_client_deleted: 'Pré-cadastro excluído automaticamente',
+  migrated_appointments: 'Agendamentos migrados',
+  migrated_appointments_count: 'Agendamentos migrados',
+  migrated_payments: 'Pagamentos migrados',
+  migrated_receipts: 'Recibos migrados',
 };
 
 const HIDDEN_TECHNICAL_KEYS = new Set([

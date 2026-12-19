@@ -50,7 +50,10 @@ import {
   isClientInactiveByThreshold,
 } from '../../utils/clientExperienceConfig';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
-import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
+import {
+  fetchAdminPreRegisteredClients,
+  peekCachedAdminPreRegisteredClients,
+} from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
 import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
@@ -202,9 +205,20 @@ export function AdminCrmView({
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'inactive' | 'blocked' | 'banned' | 'prereg'
   >('all');
+  const cachedPreRegistered = peekCachedAdminPreRegisteredClients();
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
-  >([]);
+  >(() => cachedPreRegistered ?? cached?.preRegisteredClients ?? []);
+  const hasPreRegisteredLoadedRef = useRef<boolean>(
+    Boolean(cachedPreRegistered),
+  );
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
   const [deletePreRegTarget, setDeletePreRegTarget] =
     useState<PreRegisteredClientRecord | null>(null);
@@ -299,15 +313,19 @@ export function AdminCrmView({
       try {
         const [crmResult, preResult] = await Promise.allSettled([
           fetchAdminCrm(sessionToken, { force }),
-          fetchAdminPreRegisteredClients(sessionToken),
+          fetchAdminPreRegisteredClients(sessionToken, { force }),
         ]);
+        if (!isMountedRef.current) return;
         if (crmResult.status === 'rejected') {
           throw crmResult.reason;
         }
+        hasCrmDataRef.current = true;
         setCrmPayload(crmResult.value);
         if (preResult.status === 'fulfilled') {
+          hasPreRegisteredLoadedRef.current = true;
           setPreRegisteredClients(preResult.value);
         } else {
+          hasPreRegisteredLoadedRef.current = true;
           setPreRegisteredClients(crmResult.value.preRegisteredClients ?? []);
           setErrorMsg(
             translateSupabaseError(
@@ -317,24 +335,36 @@ export function AdminCrmView({
           );
         }
       } catch (err) {
+        if (!isMountedRef.current) return;
         setErrorMsg(
           translateSupabaseError(err, 'Falha ao carregar lista de clientes.'),
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (isMountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [sessionToken],
   );
 
   useEffect(() => {
-    if (!hasCrmDataRef.current || !isCachedValueFresh('finance:crm')) {
+    // Sempre garante o carregamento automático imediato de clientes cadastrados E pré-cadastrados ao abrir a tela,
+    // nunca tratando um estado inicial vazio [] como cache válido.
+    const needsCrmRefresh =
+      !hasCrmDataRef.current || !isCachedValueFresh('finance:crm');
+    const needsPreRegRefresh =
+      !hasPreRegisteredLoadedRef.current ||
+      !isCachedValueFresh('admin:pre-registered-clients');
+
+    if (needsCrmRefresh || needsPreRegRefresh) {
       void loadCrm(false);
     }
+
     void fetchLegalDocumentsBundle()
       .then((bundle) => {
-        if (bundle.clauses.length > 0) {
+        if (isMountedRef.current && bundle.clauses.length > 0) {
           setPolicyClauses(bundle.clauses);
         }
       })
@@ -345,7 +375,10 @@ export function AdminCrmView({
       if (
         !detail?.keys ||
         detail.keys.some(
-          (k) => k.startsWith('admin:crm') || k.startsWith('finance:crm'),
+          (k) =>
+            k.startsWith('admin:crm') ||
+            k.startsWith('finance:crm') ||
+            k.startsWith('admin:pre-registered-clients'),
         )
       ) {
         void loadCrm(true);
@@ -802,36 +835,18 @@ export function AdminCrmView({
       {/* Barra superior fixa: Título + Ações executivas + Busca Preditiva */}
       <header className="flex shrink-0 flex-col gap-2">
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-                Clientes
-              </h1>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void loadCrm(true);
-              }}
-              disabled={refreshing}
-              aria-label="Atualizar clientes"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
-            >
-              <RefreshCw
-                size={14}
-                className={refreshing ? 'animate-spin text-mq-gold' : ''}
-                aria-hidden="true"
-              />
-            </button>
+          <div className="w-full min-w-0 lg:w-auto">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+              Clientes
+            </h1>
           </div>
 
-          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:flex sm:items-center sm:justify-end sm:gap-2">
+          <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 lg:w-auto lg:justify-end lg:gap-2">
             <button
               type="button"
               data-testid="crm-open-client-flows-btn"
               onClick={() => setShowClientFlows(true)}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-2.5 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap sm:h-[38px] sm:px-3"
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-2 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap sm:h-[38px] sm:flex-none sm:px-3"
             >
               <Workflow size={14} className="shrink-0" aria-hidden="true" />
               <span className="truncate">Fluxo de Clientes</span>
@@ -863,7 +878,7 @@ export function AdminCrmView({
               }}
               disabled={loading}
               aria-label="Exportar relatório de clientes em PDF"
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:px-3"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:px-3"
             >
               <FileText size={14} className="shrink-0" aria-hidden="true" />
               <span>{isDesktop ? 'Exportar PDF' : 'PDF'}</span>
@@ -873,7 +888,7 @@ export function AdminCrmView({
               type="button"
               data-testid="crm-open-prereg-btn"
               onClick={() => setPreRegModalOpen(true)}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-[38px] sm:shrink-0 sm:px-3.5"
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-[38px] sm:flex-none sm:px-3.5"
             >
               <UserPlus size={14} className="shrink-0" aria-hidden="true" />
               <span className="truncate">Pré-cadastro</span>
@@ -881,19 +896,20 @@ export function AdminCrmView({
 
             <button
               type="button"
+              data-testid="crm-sync-btn"
               onClick={() => {
                 void loadCrm(true);
               }}
               disabled={refreshing}
               aria-label="Atualizar clientes"
-              className="hidden h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 lg:h-[38px] lg:w-auto lg:px-3"
             >
               <RefreshCw
                 size={14}
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              <span>Atualizar</span>
+              <span className="hidden lg:inline">Atualizar</span>
             </button>
           </div>
         </div>

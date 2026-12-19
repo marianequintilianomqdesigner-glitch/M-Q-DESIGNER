@@ -484,35 +484,20 @@ export function AdminLoyaltyPromotionsView({
     >
       {/* Cabeçalho fixo */}
       <header className="flex shrink-0 flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-3">
-        <div className="flex min-w-0 items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Award size={18} className="shrink-0 text-mq-gold" aria-hidden="true" />
-              <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
-                Fidelização e Promoções
-              </h1>
-            </div>
+        <div className="w-full min-w-0 sm:w-auto">
+          <div className="flex items-center gap-2">
+            <Award size={18} className="shrink-0 text-mq-gold" aria-hidden="true" />
+            <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
+              Fidelização e Promoções
+            </h1>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            disabled={loading}
-            aria-label="Atualizar dados de fidelização"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:hidden"
-          >
-            <RefreshCw
-              size={14}
-              className={loading ? 'animate-spin' : ''}
-              aria-hidden="true"
-            />
-          </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
           <div
             role="tablist"
             aria-label="Seções de fidelização"
-            className="grid w-full grid-cols-3 rounded-lg border border-mq-border bg-mq-black p-1 sm:inline-flex sm:w-auto"
+            className="grid min-w-0 flex-1 grid-cols-3 rounded-lg border border-mq-border bg-mq-black p-1 sm:inline-flex sm:flex-none sm:w-auto"
           >
             <button
               type="button"
@@ -563,11 +548,11 @@ export function AdminLoyaltyPromotionsView({
             onClick={() => void loadAll()}
             disabled={loading}
             aria-label="Atualizar dados de fidelização"
-            className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:inline-flex"
+            className="inline-flex h-[44px] w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:h-10"
           >
             <RefreshCw
               size={14}
-              className={loading ? 'animate-spin' : ''}
+              className={loading ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
           </button>

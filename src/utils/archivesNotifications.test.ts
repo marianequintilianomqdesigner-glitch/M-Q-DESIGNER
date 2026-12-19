@@ -5,6 +5,7 @@ import {
   extractLgpdAccountDossier,
   formatManausDateTimeBR,
   formatPayloadEntries,
+  getSignupNotificationBadgeMeta,
   isArchivesPathname,
   isNotificationsPathname,
   matchesNotificationCategoryOption,
@@ -155,4 +156,46 @@ test('rotas de notificações e arquivos são extraídas com precisão para clie
     false,
   );
   assert.match(formatManausDateTimeBR('2026-12-10T01:30:00.000Z'), /09\/12\/2026 às 21:30/);
+});
+
+test('getSignupNotificationBadgeMeta distingue cadastro normal e link único de pré-cadastro', () => {
+  const normal = getSignupNotificationBadgeMeta({
+    eventType: 'client_signup_normal',
+    metadata: { origin: 'normal' },
+  });
+  assert.equal(normal?.origin, 'normal');
+  assert.equal(normal?.badgeLabel, 'Cadastro normal');
+  assert.equal(normal?.autoDeletedNote, null);
+  assert.equal(classifyNotificationDetailKind('client_signup_normal', 'clients'), 'client_signup');
+
+  const preReg = getSignupNotificationBadgeMeta({
+    eventType: 'pre_registration_converted_and_deleted',
+    metadata: {
+      origin: 'preregistration_link',
+      pre_client_deleted: true,
+      migrated_appointments: 2,
+      pre_client_name: 'Camila',
+    },
+  });
+  assert.equal(preReg?.origin, 'preregistration_link');
+  assert.equal(preReg?.badgeLabel, 'Link único de pré-cadastro');
+  assert.equal(preReg?.migratedAppointmentsCount, 2);
+  assert.equal(preReg?.autoDeletedNote, 'Pré-cadastro removido automaticamente');
+  assert.equal(preReg?.preClientName, 'Camila');
+  assert.equal(
+    matchesNotificationCategoryOption(
+      { category: 'clients', eventType: 'pre_registration_converted_and_deleted' },
+      'clients',
+      true,
+    ),
+    true,
+  );
+
+  assert.equal(
+    getSignupNotificationBadgeMeta({
+      eventType: 'new_booking',
+      metadata: {},
+    }),
+    null,
+  );
 });
