@@ -2725,6 +2725,16 @@ export interface Database {
         };
         Returns: Json;
       };
+      get_server_clock_context: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_help_center_topics: {
+        Args: {
+          p_scope?: string;
+        };
+        Returns: Json;
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
