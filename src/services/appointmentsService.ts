@@ -343,6 +343,10 @@ function mapPreRegisteredClient(
     firstName: row.first_name,
     phone: row.phone ?? null,
     contactChannel: row.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    status:
+      row.status === 'converted' || row.status === 'cancelled'
+        ? row.status
+        : 'pending',
     claimedUserId: row.claimed_user_id ?? null,
     claimedAt: row.claimed_at ?? null,
     createdAt: row.created_at,
@@ -1940,19 +1944,81 @@ export async function updateAdminPreRegisteredClient(
   return mapPreRegisteredClient(data.preRegisteredClient);
 }
 
+export interface AdminDeletePreRegisteredClientResult {
+  /** Chave legada; o registro real continua preservado como cancelado. */
+  readonly deleted: true;
+  readonly cancelled: true;
+  readonly physicalDelete: false;
+  readonly preClientId: string;
+  readonly cancelledFutureAppointmentsCount: number;
+  readonly updatedCashOverview: CashOverviewPayload | null;
+}
+
+function isActiveFuturePreviewAppointment(item: AppointmentRecord): boolean {
+  if (item.status !== 'confirmed' && item.status !== 'suspended') return false;
+  const today = getLocalIsoDate(new Date());
+  if (item.scheduledDate < today) return false;
+  if (item.scheduledDate > today) return true;
+  return timeToMinutes(item.startTime) > getManausMinutesNow();
+}
+
 /**
- * Módulo 1 (Admin): exclui um pré-cadastro antes da ativação da conta.
+ * Módulo 1 (Admin): cancela logicamente um pré-cadastro antes da ativação,
+ * preservando a linha, os vínculos e o histórico. O resultado mantém as chaves
+ * usadas pelo contrato histórico, sem transformar `deleted` em DELETE físico.
  */
 export async function deleteAdminPreRegisteredClient(
   sessionToken: string | null,
   preRegisteredClientId: string,
-): Promise<void> {
+  options: {
+    readonly cancelFutureAppointments?: boolean;
+    readonly reason?: string | null;
+  } = {},
+): Promise<AdminDeletePreRegisteredClientResult> {
+  const cancelFuture = options.cancelFutureAppointments === true;
+  const reason =
+    options.reason?.trim().slice(0, 300) ||
+    'Pré-cadastro cancelado pela administração';
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
-    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
-      (item) => item.id !== preRegisteredClientId,
+    let cancelledCount = 0;
+    if (cancelFuture) {
+      previewAppointmentsStore = previewAppointmentsStore.map((item) => {
+        if (
+          item.preRegisteredClientId !== preRegisteredClientId ||
+          !isActiveFuturePreviewAppointment(item)
+        ) {
+          return item;
+        }
+        cancelledCount += 1;
+        return {
+          ...item,
+          status: 'cancelled_by_admin' as const,
+          cancellationReason: reason,
+          cancelledAt: new Date().toISOString(),
+          slotReleased: true,
+        };
+      });
+    }
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map(
+      (item) =>
+        item.id === preRegisteredClientId
+          ? { ...item, status: 'cancelled' as const }
+          : item,
     );
-    return;
+    invalidateSchedulingCaches();
+    return {
+      deleted: true,
+      cancelled: true,
+      physicalDelete: false,
+      preClientId: preRegisteredClientId,
+      cancelledFutureAppointmentsCount: cancelledCount,
+      updatedCashOverview: null,
+    };
+  }
+
+  if (!client) {
+    throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
   const headers = await buildAuthHeaders(sessionToken, true);
@@ -1963,20 +2029,40 @@ export async function deleteAdminPreRegisteredClient(
     body: JSON.stringify({
       action: 'delete-pre-registered-client',
       preRegisteredClientId,
+      cancelFutureAppointments: cancelFuture,
+      reason,
     }),
   });
 
-  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
-    response,
-  );
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClientId?: string;
+    cancelledFutureAppointmentsCount?: number;
+    updatedCashOverview?: unknown;
+    error?: unknown;
+  }>(response);
 
   if (!response.ok || !data?.ok) {
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o pré-cadastro.'),
+      extractApiErrorMessage(data, 'Não foi possível cancelar o pré-cadastro.'),
     );
   }
 
   invalidateSchedulingCaches();
+  const cancelledCount = Number(data.cancelledFutureAppointmentsCount ?? 0);
+  return {
+    deleted: true,
+    cancelled: true,
+    physicalDelete: false,
+    preClientId: data.preRegisteredClientId ?? preRegisteredClientId,
+    cancelledFutureAppointmentsCount:
+      Number.isFinite(cancelledCount) && cancelledCount > 0
+        ? Math.floor(cancelledCount)
+        : 0,
+    updatedCashOverview: data.updatedCashOverview
+      ? normalizeCashOverview(data.updatedCashOverview)
+      : null,
+  };
 }
 
 /**

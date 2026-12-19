@@ -149,11 +149,11 @@ export default async function handler(
 
   const { data: preClient } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, contact_channel, claimed_user_id')
+    .select('id, contact_channel, claimed_user_id, status')
     .eq('id', tokenRow.pre_registered_client_id)
     .maybeSingle();
 
-  if (!preClient || preClient.claimed_user_id) {
+  if (!preClient || preClient.claimed_user_id || preClient.status === 'cancelled') {
     res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
     return;
   }
@@ -338,10 +338,12 @@ export default async function handler(
   const migratedAppointments = Number(claimPayload.migrated_appointments ?? 0);
   const migratedPayments = Number(claimPayload.migrated_payments ?? 0);
   const migratedReceipts = Number(claimPayload.migrated_receipts ?? 0);
-  let preClientDeleted = claimPayload.pre_client_deleted === true;
+  // Mantém a chave legada na resposta, mas este endpoint nunca executa DELETE
+  // físico no pré-cadastro; a conversão permanece delegada à RPC existente.
+  const preClientDeleted = claimPayload.pre_client_deleted === true;
 
   // Garante migração integral de eventuais vínculos remanescentes (agendamentos, pagamentos,
-  // recibos e pendências) e exclusão definitiva do pré-cadastro (WhatsApp ou Instagram)
+  // recibos e pendências), sem apagar o pré-cadastro neste endpoint.
   const preClientId = tokenRow.pre_registered_client_id;
   await Promise.allSettled([
     supabaseAdmin
@@ -370,16 +372,6 @@ export default async function handler(
       .update({ client_id: newUserId })
       .in('appointment_id', migratedAptIds)
       .is('client_id', null);
-  }
-
-  if (!preClientDeleted) {
-    const { error: cleanupPreErr } = await supabaseAdmin
-      .from('pre_registered_clients')
-      .delete()
-      .eq('id', preClientId);
-    if (!cleanupPreErr) {
-      preClientDeleted = true;
-    }
   }
 
   // Mensagem de boas-vindas automática em "Mensagens e Recibos" do Portal da Cliente

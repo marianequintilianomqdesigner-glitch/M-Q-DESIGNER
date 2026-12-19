@@ -540,6 +540,7 @@ async function handleAdminFinance(
             .from('pre_registered_clients')
             .select('*')
             .is('claimed_user_id', null)
+            .eq('status', 'pending')
             .order('created_at', { ascending: false })
             .limit(500),
         ]);
@@ -698,7 +699,8 @@ async function handleAdminFinance(
       const rawAccountStatus = safeProfileString(profileRow, 'account_status');
       const accountStatus =
         rawAccountStatus === 'blocked_temporary' ||
-        rawAccountStatus === 'blocked_indefinite'
+        rawAccountStatus === 'blocked_indefinite' ||
+        rawAccountStatus === 'banned'
           ? rawAccountStatus
           : 'active';
 

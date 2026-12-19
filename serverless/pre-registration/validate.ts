@@ -80,11 +80,16 @@ export default async function handler(
 
   const { data: preClient, error: clientErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, contact_channel, claimed_user_id')
+    .select('id, first_name, phone, contact_channel, claimed_user_id, status')
     .eq('id', tokenRow.pre_registered_client_id)
     .maybeSingle();
 
-  if (clientErr || !preClient || preClient.claimed_user_id) {
+  if (
+    clientErr ||
+    !preClient ||
+    preClient.claimed_user_id ||
+    preClient.status === 'cancelled'
+  ) {
     res.status(410).json({
       valid: false,
       error: INVALID_TOKEN_MESSAGE,

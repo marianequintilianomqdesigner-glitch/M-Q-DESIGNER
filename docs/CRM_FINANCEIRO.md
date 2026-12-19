@@ -67,23 +67,34 @@ token: status = 'used', used_at
 | `whatsapp` | primeiro nome + telefone | telefone com 10 a 15 dígitos |
 | `instagram` | só o primeiro nome | `phone` fica `NULL` |
 
-### 2.1 Editar e excluir antes da ativação
+### 2.1 Editar e cancelar antes da ativação
 
-O painel pode editar `first_name` / `phone` e excluir o pré-cadastro enquanto
-`claimed_user_id` for `null`.
+O painel pode editar `first_name` / `phone` e cancelar logicamente o
+pré-cadastro enquanto `claimed_user_id` for `null`.
 
 | Ação | Endpoint | Regra |
 | --- | --- | --- |
 | Criar | `POST /api/admin/services` `action=create-pre-registered-client` | nome + WhatsApp |
-| Editar | `POST /api/admin/services` `action=update-pre-registered-client` | só pré-cadastro não ativado |
-| Excluir | `POST /api/admin/services` `action=delete-pre-registered-client` | bloqueia se houver agendamento vinculado |
+| Editar | `POST /api/admin/services` `action=update-pre-registered-client` | só pré-cadastro `pending` não ativado |
+| Cancelar | `POST /api/admin/services` `action=delete-pre-registered-client` | chama RPC preservadora; não executa `DELETE` físico |
 
-O bloqueio da exclusão existe porque `appointments` exige uma identidade
-(`client_id` **ou** `pre_registered_client_id`). Para excluir, primeiro remova
-ou transfira o agendamento.
+O nome `delete-pre-registered-client` é mantido apenas para compatibilidade da
+rota. A RPC `admin_delete_pre_registered_client` mantém a linha com
+`status='cancelled'`, revoga tokens ativos, preserva vínculos e histórico e,
+opcionalmente, cancela somente agendamentos futuros `confirmed`/`suspended`.
+Não bloqueia por agendamentos concluídos, cancelados, passados ou arquivados.
 
-Índice `pre_registered_clients_pending_phone_uidx` impede dois pré-cadastros
-pendentes com o mesmo WhatsApp.
+O índice `pre_registered_clients_pending_phone_uidx` deve ter predicado
+`status='pending'` para impedir duplicidade somente entre pendentes e permitir
+reutilizar o WhatsApp de um cancelado. A migration/idempotência e o teste real
+ainda estão pendentes de autorização; esta documentação descreve o contrato
+preparado, não uma aplicação remota.
+
+Controles de consumo: listagens de pendentes e quick-send aceitam somente
+`pending`; `create-token`, `validate` e `complete` rejeitam tokens de
+pré-cadastro cancelado. Mappers de CRM transportam `status` para o frontend.
+O fallback físico `.delete()` foi removido de `complete.ts`; a RPC legada de
+conversão não foi redefinida nesta Etapa 1.
 
 ## 3. Tabelas novas (Etapa 5)
 
@@ -153,7 +164,7 @@ Só `owner`/`admin` executam. `anon` e `client` recebem `FORBIDDEN`.
 
 | Caminho | Uso |
 | --- | --- |
-| `serverless/admin/services.ts` | `create/update/delete-pre-registered-client`, `create-appointment` |
+| `serverless/admin/services.ts` | `create/update/delete-pre-registered-client` (rota de cancelamento preservador), `create-appointment` |
 | `api/pre-registration/create-token.ts` | gera o link `/concluir-cadastro?token=…` |
 | `api/pre-registration/validate.ts` | valida o token e devolve o resumo |
 | `api/pre-registration/complete.ts` | cria a conta e chama `claim_pre_registered_account` |
@@ -204,8 +215,10 @@ Teste executado em 08/12/2026 no banco real:
 
 - `admin_create_appointment` para pré-cadastro → `ok: true`, `period: morning`,
   `booking_code` gerado.
-- `claim_pre_registered_account` → `migrated_appointments: 1`, pré-cadastro
-  apagado, `appointment.client_id` apontando para o perfil.
+- `claim_pre_registered_account` (contrato legado observado no teste histórico)
+  → `migrated_appointments: 1`, `appointment.client_id` apontando para o perfil.
+  A remoção física do pré-cadastro nesse fluxo legado não é o contrato de
+  cancelamento administrativo preparado nesta Etapa 1.
 - `get_dashboard_metrics` → faturamento, caixa, pendente e contagem corretos.
 - Dados de teste removidos depois da verificação.
 

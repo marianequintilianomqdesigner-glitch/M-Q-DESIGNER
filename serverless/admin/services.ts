@@ -40,6 +40,7 @@ import {
 } from '../../server/lib/dbMappers.ts';
 import { fetchAllProfilesWithAuthBackfill } from '../../server/lib/clientProfiles.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
+import { callAdminPreservationRpc } from '../../server/lib/adminPreservation.ts';
 import type { Database } from '../../src/types/database.ts';
 import {
   addMinutesToTime,
@@ -275,6 +276,7 @@ async function handleAdminServices(
           .from('pre_registered_clients')
           .select('*')
           .is('claimed_user_id', null)
+          .eq('status', 'pending')
           .order('created_at', { ascending: false })
           .limit(500),
       ]);
@@ -301,6 +303,7 @@ async function handleAdminServices(
           .from('pre_registered_clients')
           .select('*')
           .is('claimed_user_id', null)
+          .eq('status', 'pending')
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
@@ -1093,6 +1096,7 @@ async function handleAdminServices(
           .from('pre_registered_clients')
           .select('*')
           .is('claimed_user_id', null)
+          .eq('status', 'pending')
           .not('phone', 'is', null)
           .limit(500);
 
@@ -1306,7 +1310,7 @@ async function handleAdminServices(
 
       const { data: currentPre } = await supabaseAdmin
         .from('pre_registered_clients')
-        .select('id, claimed_user_id')
+        .select('id, claimed_user_id, status')
         .eq('id', preId)
         .maybeSingle();
 
@@ -1320,6 +1324,12 @@ async function handleAdminServices(
         });
         return;
       }
+      if (currentPre.status === 'cancelled') {
+        res.status(409).json({
+          error: 'Este pré-cadastro foi cancelado e está preservado no histórico.',
+        });
+        return;
+      }
 
       // Só dígitos: o banco normaliza e compara o telefone assim.
       const nextPhone =
@@ -1330,6 +1340,7 @@ async function handleAdminServices(
           .from('pre_registered_clients')
           .select('id, phone')
           .is('claimed_user_id', null)
+          .eq('status', 'pending')
           .neq('id', preId)
           .not('phone', 'is', null)
           .limit(500);
@@ -1418,63 +1429,44 @@ async function handleAdminServices(
         return;
       }
 
-      const { data: currentPre } = await supabaseAdmin
-        .from('pre_registered_clients')
-        .select('id, claimed_user_id')
-        .eq('id', preId)
-        .maybeSingle();
+      // Preservação lógica: a RPC cancela futuros ativos somente quando
+      // solicitado, revoga tokens e mantém linha, vínculos e histórico.
+      const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
+        supabaseAdmin,
+        auth.context.profile.id,
+        'delete_pre_registered_client',
+        {
+          pre_client_id: preId,
+          reason:
+            typeof body.reason === 'string' && body.reason.trim()
+              ? body.reason.trim().slice(0, 300)
+              : 'Pré-cadastro cancelado pela administração',
+          cancel_future_appointments: body.cancelFutureAppointments === true,
+        },
+      );
+      const payload = toEnginePayload(rpcRes);
 
-      if (!currentPre) {
-        res.status(404).json({ error: 'Pré-cadastro não encontrado.' });
-        return;
-      }
-      if (currentPre.claimed_user_id) {
-        res.status(409).json({
-          error: 'Este pré-cadastro já virou conta ativa e não pode ser excluído.',
-        });
-        return;
-      }
-
-      // O agendamento precisa de uma identidade (cliente ou pré-cadastro).
-      // Sem isso, excluir o pré-cadastro deixaria a reserva órfã.
-      // Agendamentos já excluídos (deleted_at preenchido) saíram da agenda e
-      // ficam guardados em system_archives, então não travam a exclusão.
-      const { count: linkedAppointments } = await supabaseAdmin
-        .from('appointments')
-        .select('id', { count: 'exact', head: true })
-        .eq('pre_registered_client_id', preId)
-        .is('client_id', null)
-        .is('deleted_at', null);
-
-      if ((linkedAppointments ?? 0) > 0) {
+      if (rpcErr || payload.ok !== true) {
         res.status(409).json({
           error:
-            'Este pré-cadastro tem agendamento vinculado. Exclua ou transfira o agendamento antes de apagar o pré-cadastro.',
+            (typeof payload.error === 'string' && payload.error) ||
+            (typeof payload.message === 'string' && payload.message) ||
+            rpcErr?.message ||
+            'Não foi possível cancelar o pré-cadastro.',
         });
         return;
       }
 
-      const { error: deleteErr } = await supabaseAdmin
-        .from('pre_registered_clients')
-        .delete()
-        .eq('id', preId);
-
-      if (deleteErr) {
-        res.status(409).json({
-          error: 'Não foi possível excluir o pré-cadastro. Tente novamente.',
-        });
-        return;
-      }
-
-      await supabaseAdmin.from('audit_logs').insert({
-        user_id: auth.context.profile.id,
-        action: 'admin_pre_registered_client_deleted',
-        resource: 'pre_registered_clients',
-        details: { pre_registered_client_id: preId },
-        ip_address: ipHash,
+      res.status(200).json({
+        ok: true,
+        cancelled: true,
+        physical_delete: false,
+        preRegisteredClientId: preId,
+        cancelledFutureAppointmentsCount: Number(
+          payload.cancelled_future_appointments_count ?? 0,
+        ),
+        updatedCashOverview: payload.updated_cash_overview ?? null,
       });
-
-      res.status(200).json({ ok: true });
       return;
     }
 

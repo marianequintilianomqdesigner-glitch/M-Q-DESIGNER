@@ -91,6 +91,7 @@ export async function blockClientAccount(
     readonly violatedClauseCode: string;
     readonly days?: number | null;
     readonly adminNote?: string | null;
+    readonly cancelFutureAppointments?: boolean;
   },
   sessionToken?: string | null,
 ): Promise<{
@@ -259,7 +260,7 @@ export async function banAndEraseClientAccount(
     throw new Error(
       extractApiErrorMessage(
         body,
-        'Não foi possível banir e excluir esta conta agora.',
+        'Não foi possível banir e preservar esta conta.',
       ),
     );
   }

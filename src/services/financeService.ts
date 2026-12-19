@@ -108,7 +108,11 @@ export interface AdminClientDetailPayload {
     readonly phone: string;
     readonly email: string;
     readonly isActiveAccount: boolean;
-    readonly accountStatus?: 'active' | 'blocked_temporary' | 'blocked_indefinite';
+    readonly accountStatus?:
+      | 'active'
+      | 'blocked_temporary'
+      | 'blocked_indefinite'
+      | 'banned';
     readonly blockedUntil?: string | null;
     readonly blockedClauseCode?: string | null;
     readonly blockedReasonNote?: string | null;
@@ -1025,6 +1029,7 @@ export async function fetchAdminCrm(
           first_name: string;
           phone?: string | null;
           contact_channel?: string | null;
+          status?: 'pending' | 'converted' | 'cancelled' | null;
           notes?: string | null;
           claimed_user_id?: string | null;
           claimed_at?: string | null;
@@ -1045,6 +1050,7 @@ export async function fetchAdminCrm(
           phone: p.phone ?? null,
           contactChannel:
             p.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+          status: p.status ?? 'pending',
           notes: p.notes ?? '',
           claimedUserId: p.claimed_user_id ?? null,
           claimedAt: p.claimed_at ?? null,

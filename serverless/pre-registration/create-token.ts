@@ -163,7 +163,7 @@ export default async function handler(
 
   const { data: preClient, error: preErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, contact_channel, claimed_user_id')
+    .select('id, first_name, phone, contact_channel, claimed_user_id, status')
     .eq('id', preRegisteredClientId)
     .maybeSingle();
 
@@ -176,11 +176,14 @@ export default async function handler(
     return;
   }
 
-  if (preClient.claimed_user_id) {
+  if (preClient.claimed_user_id || preClient.status === 'cancelled') {
     res.status(409).json({
       ok: false,
       success: false,
-      error: 'Este pré-cadastro já concluiu a ativação da conta no sistema.',
+      error:
+        preClient.status === 'cancelled'
+          ? 'Este pré-cadastro foi cancelado e está preservado no histórico.'
+          : 'Este pré-cadastro já concluiu a ativação da conta no sistema.',
     });
     return;
   }

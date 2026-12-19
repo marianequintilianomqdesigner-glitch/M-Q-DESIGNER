@@ -243,7 +243,7 @@ export function AdminCrmView({
     senderName: 'Administração',
   });
 
-  // Moderação (Bloquear / Desbloquear / Banir e Excluir)
+  // Moderação (Bloquear / Desbloquear / Banir preservando o histórico)
   const [policyClauses, setPolicyClauses] = useState<
     readonly PrivacyPolicyClauseRecord[]
   >(FALLBACK_PRIVACY_CLAUSES);
@@ -482,14 +482,18 @@ export function AdminCrmView({
       return byQuery.filter(
         (c) =>
           c.accountStatus === 'blocked_temporary' ||
-          c.accountStatus === 'blocked_indefinite',
+          c.accountStatus === 'blocked_indefinite' ||
+          c.accountStatus === 'banned',
       );
     }
     return byQuery.filter((c) => c.activityStatus === statusFilter);
   }, [clientsWithDynamicActivity, searchQuery, statusFilter]);
 
   const pendingPreRegistered = useMemo(
-    () => preRegisteredClients.filter((p) => !p.claimedUserId),
+    () =>
+      preRegisteredClients.filter(
+        (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
+      ),
     [preRegisteredClients],
   );
 
@@ -520,7 +524,8 @@ export function AdminCrmView({
       clientsWithDynamicActivity.filter(
         (c) =>
           c.accountStatus === 'blocked_temporary' ||
-          c.accountStatus === 'blocked_indefinite',
+          c.accountStatus === 'blocked_indefinite' ||
+          c.accountStatus === 'banned',
       ).length,
     [clientsWithDynamicActivity],
   );
@@ -705,25 +710,17 @@ export function AdminCrmView({
         },
         sessionToken,
       );
-      const removedId = selectedClient.id;
-      setCrmPayload((prev) =>
-        prev
-          ? {
-              ...prev,
-              clients: prev.clients.filter((c) => c.id !== removedId),
-            }
-          : prev,
-      );
       setBanModalStep(0);
       setSelectedClient(null);
       setDetail(null);
+      await loadCrm(true);
       toast.success(
-        `Conta banida e dados apagados conforme LGPD (${banClauseCode}). Histórico anonimizado preservado em Arquivos.`,
+        `Conta banida (${banClauseCode}). Perfil ofuscado e acesso revogado; dados financeiros e histórico preservados.`,
       );
     } catch (err) {
       const msg = translateSupabaseError(
         err,
-        'Não foi possível banir e excluir esta conta.',
+        'Não foi possível banir e preservar esta conta.',
       );
       setDetailError(msg);
       toast.error(msg);
@@ -990,7 +987,8 @@ export function AdminCrmView({
               const isActive = client.activityStatus === 'active';
               const isBlocked =
                 client.accountStatus === 'blocked_temporary' ||
-                client.accountStatus === 'blocked_indefinite';
+                client.accountStatus === 'blocked_indefinite' ||
+                client.accountStatus === 'banned';
               return (
                 <div
                   key={client.id}
@@ -1011,7 +1009,9 @@ export function AdminCrmView({
                           <span>
                             {client.accountStatus === 'blocked_temporary'
                               ? 'Bloqueada (Temp.)'
-                              : 'Bloqueada'}
+                              : client.accountStatus === 'banned'
+                                ? 'Banida'
+                                : 'Bloqueada'}
                           </span>
                         </span>
                       ) : (
@@ -2155,7 +2155,8 @@ export function AdminCrmView({
                       null;
                     const isBlocked =
                       status === 'blocked_temporary' ||
-                      status === 'blocked_indefinite';
+                      status === 'blocked_indefinite' ||
+                      status === 'banned';
 
                     return (
                       <>
@@ -2187,7 +2188,9 @@ export function AdminCrmView({
                                     ? 'Conta bloqueada temporariamente'
                                     : status === 'blocked_indefinite'
                                       ? 'Conta bloqueada por tempo indeterminado'
-                                      : 'Conta ativa e regular'}
+                                      : status === 'banned'
+                                        ? 'Conta banida — dados preservados'
+                                        : 'Conta ativa e regular'}
                                 </p>
                                 {status === 'blocked_temporary' && blockedUntil && (
                                   <p className="text-[11px] text-amber-200">
@@ -2376,19 +2379,18 @@ export function AdminCrmView({
                           </div>
                         </div>
 
-                        {/* Banimento Permanente e Exclusão Definitiva LGPD */}
+                        {/* Banimento preservador: acesso revogado, histórico mantido */}
                         <div className="space-y-2.5 rounded-xl border border-red-500/45 bg-red-950/20 p-3.5">
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <h3 className="text-xs font-semibold uppercase tracking-wide text-red-300">
-                                Banir e Excluir Conta Definitivamente
+                                Banir Conta e Preservar Histórico
                               </h3>
                               <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-                                Apaga permanentemente os dados pessoais (nome, e-mail,
-                                CPF, telefone e mensagens), preserva histórico
-                                operacional anonimizado em Arquivos (LGPD) e impede
-                                novo cadastro com as mesmas credenciais via hash
-                                criptográfico SHA-256.
+                                Ofusca os dados pessoais do perfil, revoga o acesso e
+                                impede novo cadastro com as mesmas credenciais via hash.
+                                Pagamentos, recibos, attendimentos e histórico ficam
+                                preservados; nenhum registro real é apagado.
                               </p>
                             </div>
                           </div>
@@ -2405,7 +2407,7 @@ export function AdminCrmView({
                               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-400/60 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/70"
                             >
                               <Trash2 size={14} aria-hidden="true" />
-                              <span>Iniciar banimento definitivo</span>
+                              <span>Iniciar banimento preservador</span>
                             </button>
                           ) : banModalStep === 1 ? (
                             <div className="space-y-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
@@ -2474,13 +2476,14 @@ export function AdminCrmView({
                           ) : (
                             <div className="space-y-2.5 rounded-lg border border-red-400/60 bg-mq-black p-3">
                               <p className="text-[11px] font-semibold text-red-300">
-                                Etapa 2 de 2 · Confirmação irreversível ({banClauseCode})
+                                Etapa 2 de 2 · Confirmação do banimento preservador ({banClauseCode})
                               </p>
                               <p className="text-xs leading-relaxed text-mq-white/90">
-                                Todos os dados identificáveis de{' '}
-                                <strong>{selectedClient.fullName}</strong> serão
-                                excluídos permanentemente (LGPD), e o e-mail/CPF/telefone
-                                ficarão impedidos de criar nova conta via hash SHA-256.
+                                O perfil de{' '}
+                                <strong>{selectedClient.fullName}</strong> será ofuscado
+                                e o acesso revogado. E-mail/CPF/telefone ficarão
+                                impedidos de criar nova conta via hash, enquanto os
+                                dados financeiros e o histórico serão preservados.
                               </p>
                               <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-red-400/40 bg-red-950/30 p-2.5 text-xs text-mq-white">
                                 <input
@@ -2493,8 +2496,8 @@ export function AdminCrmView({
                                   className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
                                 />
                                 <span>
-                                  Confirmo o banimento permanente e a exclusão definitiva
-                                  dos dados pessoais desta conta.
+                                  Confirmo o banimento preservador: revogação de acesso,
+                                  ofuscação do perfil e manutenção do histórico.
                                 </span>
                               </label>
                               <div className="flex items-center justify-end gap-2">
@@ -2518,8 +2521,8 @@ export function AdminCrmView({
                                   <Trash2 size={13} aria-hidden="true" />
                                   <span>
                                     {moderationBusy
-                                      ? 'Banindo e apagando...'
-                                      : 'Confirmar Banimento e Exclusão'}
+                                      ? 'Banindo e preservando dados...'
+                                      : 'Confirmar Banimento Preservador'}
                                   </span>
                                 </button>
                               </div>

@@ -174,8 +174,13 @@ export function AdminPreRegistrationModal({
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return preRegisteredClients;
+    if (!q) {
+      return preRegisteredClients.filter(
+        (item) => (item.status ?? 'pending') === 'pending',
+      );
+    }
     return preRegisteredClients.filter((item) => {
+      if ((item.status ?? 'pending') !== 'pending') return false;
       const hay =
         `${item.firstName} ${item.phone ?? ''} ${item.contactChannel}`.toLowerCase();
       return hay.includes(q);
@@ -185,7 +190,7 @@ export function AdminPreRegistrationModal({
   if (!open) return null;
 
   const pendingCount = preRegisteredClients.filter(
-    (p) => !p.claimedUserId,
+    (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
   ).length;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -286,7 +291,13 @@ export function AdminPreRegistrationModal({
   };
 
   const handleDelete = async (pre: PreRegisteredClientRecord) => {
-    if (pre.claimedUserId) return;
+    if (
+      pre.claimedUserId ||
+      (pre.status ?? 'pending') !== 'pending' ||
+      confirmDeleteId !== pre.id
+    ) {
+      return;
+    }
     setBusyRowId(pre.id);
     setErrorMsg(null);
     try {
@@ -296,14 +307,17 @@ export function AdminPreRegistrationModal({
         setEditingId(null);
       }
       const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
-        () => preRegisteredClients.filter((item) => item.id !== pre.id),
+        () =>
+          preRegisteredClients.map((item) =>
+            item.id === pre.id ? { ...item, status: 'cancelled' as const } : item,
+          ),
       );
-      const msg = 'Pré-cadastro excluído.';
+      const msg = 'Pré-cadastro cancelado; histórico e vínculos preservados.';
       setSuccessMsg(msg);
       onChanged(freshList, msg);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
+        err instanceof Error ? err.message : 'Falha ao cancelar pré-cadastro.',
       );
     } finally {
       setBusyRowId(null);
@@ -568,7 +582,7 @@ export function AdminPreRegistrationModal({
                           setEditingId(null);
                           setConfirmDeleteId(pre.id);
                         }}
-                        aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                        aria-label={`Cancelar pré-cadastro de ${pre.firstName}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
                       >
                         <Trash2 size={12} aria-hidden="true" />
