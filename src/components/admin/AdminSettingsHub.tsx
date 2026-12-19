@@ -4,6 +4,7 @@ import {
   BellRing,
   Bot,
   DatabaseBackup,
+  HelpCircle,
   LayoutDashboard,
   ShieldCheck,
   type LucideIcon,
@@ -13,6 +14,7 @@ import { ArchivesPage } from '../../pages/ArchivesPage';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import { HelpCenterView } from '../help/HelpCenterView';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
@@ -22,7 +24,8 @@ export type AdminSettingsTabId =
   | 'robo'
   | 'arquivos'
   | 'alertas'
-  | 'backup';
+  | 'backup'
+  | 'ajuda';
 
 interface AdminSettingsHubProps {
   readonly user: AuthenticatedUserSummary;
@@ -66,6 +69,12 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     shortLabel: 'Backup',
     icon: DatabaseBackup,
     ownerOnly: true,
+  },
+  {
+    id: 'ajuda',
+    label: 'Central de Ajuda',
+    shortLabel: 'Ajuda',
+    icon: HelpCircle,
   },
 ];
 
@@ -192,6 +201,8 @@ export function AdminSettingsHub({
             />
           </div>
         )}
+
+        {activeTab === 'ajuda' && <HelpCenterView scope="admin" />}
       </div>
     </div>
   );

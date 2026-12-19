@@ -3,6 +3,7 @@ import { LogIn, LogOut, ShieldCheck, User } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { LiveServerClock } from '../components/ui/LiveServerClock';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import { SECONDARY_STAGE_LABELS } from '../routes/slots';
@@ -208,6 +209,8 @@ export function DesktopShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
+            {user && <LiveServerClock variant="desktop" user={user} />}
+
             <NotificationsButton
               user={user}
               adminSessionToken={adminSessionToken}

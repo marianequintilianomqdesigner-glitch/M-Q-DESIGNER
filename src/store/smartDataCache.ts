@@ -160,6 +160,7 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'client:appointments',
     'client:loyalty',
     'admin:settings',
+    'help-center:client',
   ],
   loyalty_transactions: [
     'client:loyalty',
@@ -186,6 +187,7 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'admin:reports',
     'admin:dashboard',
   ],
+  help_center_topics: ['help-center:'],
 };
 
 /**
@@ -251,7 +253,9 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
     'client:dashboard',
     'client:appointments',
     'admin:settings',
+    'help-center:client',
   ],
+  help_center: ['help-center:'],
 };
 
 const cacheMap = new Map<string, SmartCacheEntry<unknown>>();

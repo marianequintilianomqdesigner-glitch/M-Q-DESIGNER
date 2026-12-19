@@ -517,3 +517,46 @@ export function CardsGridSkeleton({ cards = 6 }: { readonly cards?: number }) {
     </div>
   );
 }
+
+/** Preset 10: Central de Ajuda ilustrada (barra de busca, categorias e grade de tópicos) */
+export function HelpCenterSkeleton({ cards = 6 }: { readonly cards?: number }) {
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-3.5 overflow-hidden bg-[#1C1C1C] p-3.5 sm:gap-4 sm:p-5">
+      <div className="flex shrink-0 flex-col gap-2.5">
+        <SkeletonLine className="h-5 w-48" />
+        <SkeletonBlock className="h-10 w-full rounded-xl" />
+        <div className="flex items-center gap-2 overflow-hidden">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <SkeletonBlock
+              key={idx}
+              className="h-8 w-24 shrink-0 rounded-lg"
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-hidden sm:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: cards }).map((_, idx) => (
+          <div
+            key={idx}
+            className="flex h-36 flex-col justify-between rounded-xl border border-[#D4AF55]/12 bg-[#2A2A2A]/90 p-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <SkeletonCircle className="h-9 w-9" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <SkeletonLine className="h-3 w-20" />
+                <SkeletonLine className="h-4 w-full" />
+              </div>
+            </div>
+            <SkeletonLine className="h-3 w-11/12" />
+            <div className="flex items-center justify-between pt-1">
+              <SkeletonLine className="h-3 w-16" />
+              <SkeletonBlock className="h-7 w-24 rounded-lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+

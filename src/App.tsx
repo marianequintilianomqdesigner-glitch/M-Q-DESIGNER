@@ -38,6 +38,7 @@ import {
   setSmartCache,
 } from './store/smartDataCache';
 import { CLIENT_EXPERIENCE_CACHE_KEY } from './hooks/useClientExperienceConfig';
+import { seedServerClockFromBoot } from './hooks/useServerClock';
 import { STUDIO_CONTACT_LINKS_CACHE_KEY } from './services/clientExperienceService';
 import { normalizeClientExperienceConfig } from './utils/clientExperienceConfig';
 import { normalizeStudioContactLinks } from './utils/studioChannelsAndSchedule';
@@ -709,6 +710,9 @@ export default function App() {
                 normalizeStudioContactLinks(ctx.contact_links),
                 { scope: 'public' },
               );
+            }
+            if (ctx.server_clock && typeof ctx.server_clock === 'object') {
+              seedServerClockFromBoot(ctx.server_clock);
             }
           }
         } catch {

@@ -242,7 +242,7 @@ export function AdminDashboardView({
               data-testid="dashboard-synced-date"
               className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
             >
-              {clock.weekdayAndDateLabel} · {clock.timeLabel} (Manaus)
+              {clock.weekdayAndDateLabel} · {clock.timeLabel}
             </p>
           </div>
 

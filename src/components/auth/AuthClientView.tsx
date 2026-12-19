@@ -6,6 +6,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Loader2,
   Smartphone,
@@ -47,6 +48,7 @@ import {
   LegalDocumentsModal,
   type LegalDocumentTab,
 } from '../legal/LegalDocumentsModal';
+import { LoginHelpModal } from '../help/LoginHelpModal';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
 import { PushPermissionGateCard } from './PushPermissionGateCard';
@@ -92,6 +94,7 @@ export function AuthClientView({
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
+  const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
   const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(
     null,
   );
@@ -719,7 +722,7 @@ export function AuthClientView({
                 <span>{submitting ? 'Entrando...' : 'Entrar'}</span>
               </button>
 
-              <div className="text-center text-xs">
+              <div className="flex items-center justify-center gap-3 text-xs">
                 <button
                   type="button"
                   data-testid="client-forgot-password-btn"
@@ -730,6 +733,18 @@ export function AuthClientView({
                   className="py-1 font-medium text-mq-muted hover:text-mq-gold"
                 >
                   Esqueci minha senha
+                </button>
+                <span aria-hidden="true" className="text-mq-border">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  data-testid="login-help-btn"
+                  onClick={() => setHelpModalOpen(true)}
+                  className="inline-flex items-center gap-1 py-1 font-semibold text-mq-gold hover:underline"
+                >
+                  <HelpCircle size={13} aria-hidden="true" />
+                  <span>Precisa de ajuda?</span>
                 </button>
               </div>
             </form>
@@ -1137,9 +1152,23 @@ export function AuthClientView({
             >
               Política de Privacidade
             </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setHelpModalOpen(true)}
+              className="inline-flex items-center gap-1 font-medium text-mq-gold hover:underline"
+            >
+              <HelpCircle size={11} aria-hidden="true" />
+              <span>Precisa de ajuda?</span>
+            </button>
           </div>
         </div>
       </main>
+
+      <LoginHelpModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+      />
 
       <LegalDocumentsModal
         isOpen={legalModalOpen}
