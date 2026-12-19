@@ -73,6 +73,22 @@
         var RECOVER_KEY = 'mq_boot_recover_v1';
         var recovering = false;
 
+        function isCriticalAppScriptError(target) {
+          if (!target || target.tagName !== 'SCRIPT') return false;
+          var src = target.getAttribute ? target.getAttribute('src') : target.src;
+          if (!src) return false;
+          try {
+            var resolved = new URL(src, window.location.href);
+            if (resolved.origin !== window.location.origin) return false;
+            return (
+              resolved.pathname.indexOf('/assets/') === 0 ||
+              resolved.pathname.indexOf('/src/') === 0
+            );
+          } catch (e) {
+            return false;
+          }
+        }
+
         function clearCachesAndReload() {
           if (recovering) return;
           recovering = true;
@@ -85,6 +101,11 @@
                   .then(function (regs) {
                     return Promise.all(
                       regs.map(function (reg) {
+                        try {
+                          if (reg.waiting && reg.waiting.postMessage) {
+                            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                          }
+                        } catch (e) {}
                         return reg.unregister().catch(function () {});
                       }),
                     );
@@ -108,7 +129,10 @@
             }
           } catch (e) {}
 
-          Promise.all(tasks).finally(function () {
+          var done = false;
+          function navigateFresh() {
+            if (done) return;
+            done = true;
             try {
               var nextUrl = new URL(window.location.href);
               nextUrl.searchParams.set('__mq_boot', String(Date.now()));
@@ -116,7 +140,10 @@
             } catch (e) {
               window.location.reload();
             }
-          });
+          }
+
+          window.setTimeout(navigateFresh, 2500);
+          Promise.all(tasks).then(navigateFresh, navigateFresh);
         }
 
         function showManualRecovery() {
@@ -136,16 +163,22 @@
           }
         }
 
-        function triggerBootRecovery() {
+        function triggerScriptBootRecovery() {
           if (window.__MQ_APP_MOUNTED__) return;
           var alreadyTried = false;
           try {
             alreadyTried = window.sessionStorage.getItem(RECOVER_KEY) === '1';
-          } catch (e) {}
+          } catch (e) {
+            showManualRecovery();
+            return;
+          }
           if (!alreadyTried) {
             try {
               window.sessionStorage.setItem(RECOVER_KEY, '1');
-            } catch (e) {}
+            } catch (e) {
+              showManualRecovery();
+              return;
+            }
             clearCachesAndReload();
             return;
           }
@@ -157,11 +190,8 @@
           function (event) {
             if (window.__MQ_APP_MOUNTED__) return;
             var target = event && event.target;
-            if (
-              target &&
-              (target.tagName === 'SCRIPT' || target.tagName === 'LINK')
-            ) {
-              triggerBootRecovery();
+            if (isCriticalAppScriptError(target)) {
+              triggerScriptBootRecovery();
             }
           },
           true,
@@ -169,9 +199,9 @@
 
         window.setTimeout(function () {
           if (!window.__MQ_APP_MOUNTED__) {
-            triggerBootRecovery();
+            showManualRecovery();
           }
-        }, 5500);
+        }, 12000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
