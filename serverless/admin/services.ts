@@ -269,22 +269,22 @@ async function handleAdminServices(
     }
 
     if (resource === 'clients') {
-      const [profilesBundle, { data: preRegistered }] = await Promise.all([
+      const [profilesBundle, preRegisteredResult] = await Promise.all([
         fetchAllProfilesWithAuthBackfill(supabaseAdmin),
-        supabaseAdmin
-          .from('pre_registered_clients')
-          .select('*')
-          .is('claimed_user_id', null)
-          .eq('status', 'pending')
-          .order('created_at', { ascending: false })
-          .limit(500),
+        supabaseAdmin.rpc('admin_list_pre_registered_clients_fast'),
       ]);
+      const preRegisteredPayload = preRegisteredResult.data as
+        | { items?: Record<string, unknown>[] }
+        | null;
+      const preRegistered = Array.isArray(preRegisteredPayload?.items)
+        ? preRegisteredPayload.items
+        : null;
 
       res.status(200).json({
         ok: true,
         clients: profilesBundle.selectableClients,
         preRegisteredClients: (preRegistered ?? []).map((row) =>
-          normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
+          normalizePreRegisteredClientDbRow(row),
         ),
       });
       return;

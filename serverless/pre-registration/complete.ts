@@ -231,6 +231,7 @@ export default async function handler(
       },
       app_metadata: {
         role: 'client',
+        signup_origin: 'preregistration_link',
       },
     });
 
