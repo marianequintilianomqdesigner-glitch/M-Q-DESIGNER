@@ -57,9 +57,9 @@ function isPreviewAccessGateRequested(): boolean {
 /**
  * Guarda de segurança fail-closed para entrada de Clientes:
  * - Equipe administrativa (`owner` / `admin`) usa fluxo 2FA próprio e entra direto.
- * - Cliente só acessa o painel se:
- *   1. As notificações Push estiverem ativas no dispositivo (validado uma vez por aparelho); E
- *   2. `profiles.access_code_verified === true` (ou confirmação validada em `/api/auth/verify-access-code`).
+ * - Cliente só acessa o painel após confirmação de `access_code_verified` (ou
+ *   validação em `/api/auth/verify-access-code`). O Push é obrigatório quando
+ *   suportado; sem Push ou no Safari iOS, o código pode ser recebido por Gmail.
  * - NUNCA libera acesso em caso de erro de rede ou timeout (fail-closed).
  * - Quando `initialAccessCodeVerified` já foi lido do banco no login, transita em 0ms sem tela preta.
  */
@@ -76,7 +76,7 @@ export function ClientFirstLoginGuard({
   const isStaff = userRole === 'owner' || userRole === 'admin';
   const client = getSupabaseClient();
   const isDevPreviewGate = !client && isPreviewAccessGateRequested();
-  const pushGate = useMandatoryPushGate();
+  const pushGate = useMandatoryPushGate({ allowGmailFallback: true });
 
   const [gateState, setGateState] = useState<ClientAccessGateState>(() =>
     resolveInitialClientGateState({
@@ -135,16 +135,18 @@ export function ClientFirstLoginGuard({
         if (isCancelled()) return;
 
         const deviceFingerprint = getOrCreateDeviceFingerprint();
-        const pushCheck = await verifyDevicePushReady(deviceFingerprint);
-        if (isCancelled()) return;
-        if (!pushCheck.ok || !pushCheck.pushRegistered) {
-          autoDispatchedForUserRef.current = null;
-          setPushStepNotice(
-            pushCheck.error ??
-              'Ative as notificações do Robô Push PWA e Gmail neste dispositivo antes de seguir para a confirmação do código.',
-          );
-          setGateState('needs_push');
-          return;
+        if (!pushGate.isGmailFallback) {
+          const pushCheck = await verifyDevicePushReady(deviceFingerprint);
+          if (isCancelled()) return;
+          if (!pushCheck.ok || !pushCheck.pushRegistered) {
+            autoDispatchedForUserRef.current = null;
+            setPushStepNotice(
+              pushCheck.error ??
+                'Ative as notificações do Robô Push PWA e Gmail neste dispositivo antes de seguir para a confirmação do código.',
+            );
+            setGateState('needs_push');
+            return;
+          }
         }
 
         const { data: statusData, error: statusError } =
@@ -174,8 +176,9 @@ export function ClientFirstLoginGuard({
           return;
         }
         if (
-          statusPayload.can_proceed_to_code_confirmation !== true ||
-          statusPayload.device_push_registered !== true
+          !pushGate.isGmailFallback &&
+          (statusPayload.can_proceed_to_code_confirmation !== true ||
+            statusPayload.device_push_registered !== true)
         ) {
           autoDispatchedForUserRef.current = null;
           setPushStepNotice(
@@ -217,6 +220,8 @@ export function ClientFirstLoginGuard({
             purpose: 'first_login',
             deviceFingerprint,
             device_fingerprint: deviceFingerprint,
+            pushSupported: !pushGate.isGmailFallback,
+            isIosBrowser: pushGate.isIosSafari,
           }),
         });
 
@@ -278,7 +283,13 @@ export function ClientFirstLoginGuard({
         }
       }
     },
-    [onAccessCodeVerified, userEmail, userId],
+    [
+      onAccessCodeVerified,
+      pushGate.isGmailFallback,
+      pushGate.isIosSafari,
+      userEmail,
+      userId,
+    ],
   );
 
   // Quando a cliente ativa o Push na tela 'needs_push', sincroniza no banco e revalida automaticamente
@@ -394,11 +405,13 @@ export function ClientFirstLoginGuard({
           devicePushRegistered: payload?.device_push_registered === true,
           canProceedToCodeConfirmation:
             payload?.can_proceed_to_code_confirmation === true,
+          gmailFallback: pushGate.isGmailFallback,
         });
 
         // Se o navegador ainda não confirmou permissão granted, bloqueia em needs_push
         if (
           nextState === 'needs_code' &&
+          !pushGate.isGmailFallback &&
           (typeof Notification === 'undefined' ||
             Notification.permission !== 'granted')
         ) {
@@ -444,6 +457,7 @@ export function ClientFirstLoginGuard({
     initialAccessCodeVerified,
     isStaff,
     onAccessCodeVerified,
+    pushGate.isGmailFallback,
     recheckNonce,
     userEmail,
     userId,
@@ -631,8 +645,14 @@ export function ClientFirstLoginGuard({
     );
   }
 
-  // Bloqueio adicional de segurança: em sessão real de cliente, só monta o painel se o Push estiver ativo neste aparelho
-  if (!isStaff && Boolean(client) && !pushGate.isReady) {
+  // Em sessão real de cliente, exige Push ativo quando suportado. O fallback
+  // Gmail não substitui a verificação de acesso nem o OTP.
+  if (
+    !isStaff &&
+    Boolean(client) &&
+    !pushGate.isReady &&
+    !pushGate.isGmailFallback
+  ) {
     return (
       <div
         data-testid="client-push-mandatory-gate"

@@ -86,7 +86,7 @@ export function AuthClientView({
   onAuthenticated,
 }: AuthClientViewProps) {
   const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: false });
-  const pushGate = useMandatoryPushGate();
+  const pushGate = useMandatoryPushGate({ allowGmailFallback: true });
 
   const [mode, setMode] = useState<ClientAuthMode>(initialMode);
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
@@ -579,14 +579,21 @@ export function AuthClientView({
               </div>
 
               <div className="mt-2.5">
-                <PushPermissionGateCard
-                  gate={pushGate}
-                  contextLabel={
-                    mode === 'login'
-                      ? 'obrigatório para liberar o acesso'
-                      : 'obrigatório para concluir o cadastro'
-                  }
-                />
+                {pushGate.isGmailFallback ? (
+                  <p className="rounded-lg border border-mq-border bg-mq-black/60 px-3 py-2 text-xs text-mq-muted">
+                    Este navegador não oferece Push. Seu código de acesso será
+                    enviado por Gmail.
+                  </p>
+                ) : (
+                  <PushPermissionGateCard
+                    gate={pushGate}
+                    contextLabel={
+                      mode === 'login'
+                        ? 'obrigatório para liberar o acesso'
+                        : 'obrigatório para concluir o cadastro'
+                    }
+                  />
+                )}
               </div>
             </>
           )}
@@ -1028,10 +1035,17 @@ export function AuthClientView({
                 </div>
               </div>
 
-              <PushPermissionGateCard
-                gate={pushGate}
-                contextLabel="obrigatório para receber seu código"
-              />
+              {pushGate.isGmailFallback ? (
+                <p className="text-xs text-mq-muted">
+                  Push não está disponível neste navegador; use o código enviado
+                  por Gmail.
+                </p>
+              ) : (
+                <PushPermissionGateCard
+                  gate={pushGate}
+                  contextLabel="obrigatório para receber seu código"
+                />
+              )}
 
               <button
                 type="button"

@@ -18,9 +18,16 @@ import { toast } from '../utils/toastBus';
 
 export type MandatoryPushStatus = SyncPushGateStatus;
 
+export interface MandatoryPushGateOptions {
+  /** Clientes sem Web Push podem receber o código por Gmail. */
+  readonly allowGmailFallback?: boolean;
+}
+
 export interface MandatoryPushGateState {
   readonly status: MandatoryPushStatus;
   readonly isReady: boolean;
+  /** Verdadeiro somente quando o cliente pode usar Gmail por falta de Push. */
+  readonly isGmailFallback: boolean;
   readonly isChecking: boolean;
   readonly isRequesting: boolean;
   readonly pulseHighlight: boolean;
@@ -179,7 +186,9 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
   return 'needs_subscription';
 }
 
-export function useMandatoryPushGate(): MandatoryPushGateState {
+export function useMandatoryPushGate({
+  allowGmailFallback = false,
+}: MandatoryPushGateOptions = {}): MandatoryPushGateState {
   const [status, setStatus] = useState<MandatoryPushStatus>(() =>
     readInitialBrowserStatus(),
   );
@@ -424,6 +433,13 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
   }, [isRequesting, triggerActivatedNotice]);
 
   const guardAction = useCallback((): boolean => {
+    if (
+      allowGmailFallback &&
+      (statusRef.current === 'unsupported' ||
+        statusRef.current === 'ios_safari_required')
+    ) {
+      return true;
+    }
     if (statusRef.current === 'ready') {
       // Verificação rápida em memória caso a permissão tenha sido revogada manualmente
       if (
@@ -441,11 +457,16 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
     triggerPulse();
     toast.warning(BLOCKED_TOAST_MESSAGE);
     return false;
-  }, [triggerPulse]);
+  }, [allowGmailFallback, triggerPulse]);
+
+  const isGmailFallback =
+    allowGmailFallback &&
+    (status === 'unsupported' || status === 'ios_safari_required');
 
   return {
     status,
     isReady: status === 'ready',
+    isGmailFallback,
     isChecking: status === 'checking',
     isRequesting,
     pulseHighlight,
