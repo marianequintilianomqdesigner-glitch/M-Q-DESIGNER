@@ -117,8 +117,8 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
 ] as const;
 
 /**
- * Navegação executiva sem rolagem para Administradoras (11 itens) e Proprietária (12 itens).
- * Ordem fixa: Dashboard, Agenda, Clientes, Vitrine e Serviços, Caixa, Estoque,
+ * Navegação executiva sem rolagem para Administradoras (12 itens) e Proprietária (13 itens).
+ * Ordem fixa: Dashboard, Agendamentos, Clientes, Vitrine e Serviços, Fidelidade, Caixa, Estoque,
  * Relatórios, Horários, [Equipe apenas owner], Mensagens, Notificações e Configurações por último.
  */
 const ADMIN_NAV_BASE_BEFORE_TEAM: readonly NavSlot[] = [
@@ -134,7 +134,8 @@ const ADMIN_NAV_BASE_BEFORE_TEAM: readonly NavSlot[] = [
   },
   {
     id: 'admin-agenda',
-    label: 'Agenda',
+    label: 'Agendamentos',
+    mobileLabel: 'Agenda',
     path: '#admin-agenda',
     icon: 'calendar-clock',
     showInMobileBottomBar: true,
@@ -160,6 +161,16 @@ const ADMIN_NAV_BASE_BEFORE_TEAM: readonly NavSlot[] = [
     showInMobileBottomBar: false,
     stageLabel: 'Vitrine e Serviços',
     summary: 'Edite serviços, preços, durações, fotos e vídeos da vitrine.',
+  },
+  {
+    id: 'admin-fidelizacao',
+    label: 'Fidelidade',
+    mobileLabel: 'Fidelidade',
+    path: '#admin-fidelizacao',
+    icon: 'award',
+    showInMobileBottomBar: false,
+    stageLabel: 'Fidelidade',
+    summary: 'Cartão fidelidade, carimbos, meta de prêmios, liberação e resgates.',
   },
   {
     id: 'admin-caixa',
@@ -257,7 +268,7 @@ export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
   'admin-equipe': 'Equipe e Convites',
   'admin-relatorios': 'Relatórios e Indicadores',
   'admin-horarios': 'Horários e Regras',
-  'admin-fidelizacao': 'Fidelização e Promoções',
+  'admin-fidelizacao': 'Fidelidade',
   'admin-avaliacoes': 'Avaliações Pós-Atendimento',
   'admin-metas': 'Metas Mensais',
 };

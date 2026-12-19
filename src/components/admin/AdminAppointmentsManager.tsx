@@ -64,6 +64,7 @@ import {
   triggerBotWorkerSilently,
   type AgendaGridAppointmentItem,
 } from '../../services/studioRetentionService';
+import { isAppointmentActiveForManagement } from '../../utils/studioChannelsAndSchedule';
 import {
   whatsappService,
   type WhatsappMessageResult,
@@ -531,7 +532,7 @@ export function AdminAppointmentsManager({
     const q = searchQuery.trim().toLowerCase();
     return activeAppointments.filter((item) => {
       if (statusFilter === 'todos') {
-        if (item.status === 'completed') return false;
+        if (!isAppointmentActiveForManagement(item.status)) return false;
       } else if (item.status !== statusFilter) {
         return false;
       }
@@ -3090,6 +3091,7 @@ export function AdminAppointmentsManager({
                 <AdminBookingCalendarPanel
                   selectedDate={form.scheduledDate}
                   appointments={appointments}
+                  blocks={blocks}
                   excludeAppointmentId={editingAppointment?.id ?? null}
                   conflictingIds={modalConflictIdSet}
                   onSelectDate={(iso) =>

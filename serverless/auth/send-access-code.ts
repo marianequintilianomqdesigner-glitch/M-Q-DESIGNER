@@ -106,6 +106,7 @@ export default async function sendClientAccessCodeHandler(
       purpose?: string;
       deviceFingerprint?: string;
       device_fingerprint?: string;
+      browserSupportsPush?: boolean;
       pushSupported?: boolean;
       isIosBrowser?: boolean;
     }>(req) ?? {};
@@ -216,17 +217,51 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
-    // A exceção é somente para clientes sem Push. Owner/admin continuam no
-    // fluxo administrativo existente, sem contornar a verificação pelo sinal
-    // enviado pelo navegador. O Bearer e o OTP continuam obrigatórios.
-    const gmailFallback =
+    // Política de entrega de código: consulta RPC oficial `get_client_code_delivery_policy`
+    // com fallback seguro para `shouldUseGmailAccessCodeFallback`. Nunca bloqueia com 412
+    // clientes em navegadores sem Web Push (como Safari iOS ou quando `browserSupportsPush === false`).
+    const effectivePushSupported =
+      typeof body.browserSupportsPush === 'boolean'
+        ? body.browserSupportsPush
+        : body.pushSupported;
+
+    let gmailFallback =
       purpose === 'first_login' &&
       shouldUseGmailAccessCodeFallback({
         role: profile.role,
-        pushSupported: body.pushSupported,
+        pushSupported: effectivePushSupported,
         isIosBrowser: body.isIosBrowser,
         userAgent: requestUserAgent,
       });
+
+    if (purpose === 'first_login' && profile.role === 'client') {
+      try {
+        const { data: policyData, error: policyErr } = await supabaseAdmin.rpc(
+          'get_client_code_delivery_policy',
+          {
+            p_user_id: profile.id,
+            p_device_fingerprint: deviceFingerprint || null,
+            p_browser_supports_push:
+              typeof effectivePushSupported === 'boolean'
+                ? effectivePushSupported
+                : !body.isIosBrowser,
+          },
+        );
+        if (!policyErr && policyData && typeof policyData === 'object') {
+          const policy = policyData as Record<string, unknown>;
+          if (
+            policy.allow_gmail_only === true ||
+            policy.require_push === false ||
+            policy.delivery_mode === 'gmail_only' ||
+            policy.can_send_gmail_immediately === true
+          ) {
+            gmailFallback = true;
+          }
+        }
+      } catch {
+        // mantém decisão local segura de `shouldUseGmailAccessCodeFallback`
+      }
+    }
 
     const targetEmail = (profile.email ?? resolvedEmail).trim().toLowerCase();
     if (!EMAIL_PATTERN.test(targetEmail)) {

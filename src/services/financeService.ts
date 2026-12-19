@@ -35,6 +35,7 @@ import {
   invalidateQueryCache,
   peekCachedValue,
 } from '../utils/queryCache';
+import { invalidateSmartCache } from '../store/smartDataCache';
 import {
   getLocalIsoDate,
   getManausDateParts,
@@ -175,6 +176,14 @@ export function invalidateFinanceCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('goals:');
   invalidateQueryCache('pendencies:');
+  invalidateSmartCache([
+    'appointments',
+    'agenda_grid',
+    'cash',
+    'dashboard',
+    'pendencies',
+    'archives',
+  ]);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
     window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));

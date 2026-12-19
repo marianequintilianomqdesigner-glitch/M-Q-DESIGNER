@@ -49,10 +49,10 @@ export function BrandEntrySplash({
 
   // Sistema real de progresso sincronizado com requestAnimationFrame + prontidão do app
   useEffect(() => {
-    const exitFadeMs = prefersReduced ? 180 : 380;
-    const holdAtFullMs = prefersReduced ? 40 : 140;
+    const exitFadeMs = prefersReduced ? 150 : 280;
+    const holdAtFullMs = prefersReduced ? 30 : 90;
     const activeDurationMs = Math.max(
-      400,
+      360,
       totalDurationMs - exitFadeMs - holdAtFullMs,
     );
     const startTime = performance.now();
@@ -86,7 +86,7 @@ export function BrandEntrySplash({
 
     rafId = window.requestAnimationFrame(tick);
 
-    // Garantia absoluta contra congelamento caso o Android suspenda requestAnimationFrame em segundo plano
+    // Garantia absoluta contra congelamento em 92% caso rede/rAF demore
     const hardFallbackTimer = window.setTimeout(() => {
       if (completedRef.current) return;
       completedRef.current = true;
@@ -95,7 +95,7 @@ export function BrandEntrySplash({
       finishTimer = window.setTimeout(() => {
         onCompleteRef.current();
       }, exitFadeMs);
-    }, 5500);
+    }, 2600);
 
     return () => {
       window.cancelAnimationFrame(rafId);

@@ -28,13 +28,26 @@ import {
   invalidateQueryCache,
   peekCachedValue,
 } from '../utils/queryCache';
+import { invalidateSmartCache } from '../store/smartDataCache';
 
 const PUBLIC_CATALOG_CACHE_KEY = 'catalog:public';
 const ADMIN_CATALOG_CACHE_KEY = 'catalog:admin';
 
+function invalidateCatalogCaches(): void {
+  invalidateQueryCache('catalog:');
+  invalidateSmartCache([
+    'services',
+    'showcase',
+    'dashboard',
+    'public:catalog',
+    'catalog:',
+  ]);
+}
+
 export interface PublicCatalogPayload {
   readonly categories: ServiceCategoryItem[];
   readonly services: CatalogServiceItem[];
+  readonly featuredServices: CatalogServiceItem[];
   readonly source: 'supabase' | 'preview';
 }
 
@@ -154,19 +167,88 @@ function hydrateCatalog(
   return { categories, services };
 }
 
+function parseShowcaseRpcPayload(
+  raw: unknown,
+): {
+  readonly categories: ServiceCategoryItem[];
+  readonly services: CatalogServiceItem[];
+  readonly featuredServices: CatalogServiceItem[];
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const payload = raw as Record<string, unknown>;
+  const rawCategories = Array.isArray(payload.categories)
+    ? (payload.categories as RawCategoryRow[])
+    : [];
+  const rawServices = Array.isArray(payload.services)
+    ? (payload.services as Array<RawServiceRow & { media?: RawMediaRow[] }>)
+    : [];
+  const rawMedia = Array.isArray(payload.media)
+    ? (payload.media as RawMediaRow[])
+    : [];
+
+  // Coleta mídia inline caso a RPC retorne `media` dentro de cada serviço
+  const mergedMedia: RawMediaRow[] = [...rawMedia];
+  for (const svc of rawServices) {
+    if (Array.isArray(svc.media)) {
+      for (const m of svc.media) {
+        if (m && typeof m === 'object' && m.media_url) {
+          mergedMedia.push({
+            id: String(m.id ?? `${svc.id}-m-${mergedMedia.length}`),
+            service_id: svc.id,
+            media_url: String(m.media_url),
+            media_type: m.media_type === 'video' ? 'video' : 'image',
+            sort_order: typeof m.sort_order === 'number' ? m.sort_order : 0,
+          });
+        }
+      }
+    }
+  }
+
+  const hydrated = hydrateCatalog(rawCategories, rawServices, mergedMedia);
+  const serviceById = new Map(hydrated.services.map((s) => [s.id, s]));
+
+  // Destaques oficiais: estritamente onde isPublished === true && isFeatured === true
+  let featuredServices: CatalogServiceItem[];
+  if (Array.isArray(payload.featured_services)) {
+    const rawFeatured = payload.featured_services as Array<
+      RawServiceRow & { media?: RawMediaRow[] }
+    >;
+    const hydratedFeatured = hydrateCatalog(
+      rawCategories,
+      rawFeatured,
+      mergedMedia,
+    ).services;
+    featuredServices = hydratedFeatured
+      .map((item) => serviceById.get(item.id) ?? item)
+      .filter((s) => s.isPublished && s.isFeatured);
+  } else {
+    featuredServices = hydrated.services.filter(
+      (s) => s.isPublished && s.isFeatured,
+    );
+  }
+
+  return {
+    categories: hydrated.categories,
+    services: hydrated.services.filter((s) => s.isPublished),
+    featuredServices,
+  };
+}
+
 /**
- * Carrega a Vitrine Pública via Supabase (leitura anon por RLS: is_published = true).
- * Quando o ambiente de preview não possui credenciais Supabase conectadas,
- * entrega o catálogo demonstrativo oficial para validação completa da experiência.
+ * Carrega a Vitrine Pública via RPC oficial `get_public_showcase_catalog`
+ * (com fallback seguro às tabelas públicas quando indisponível).
+ * Destaques (`featuredServices`) vêm estritamente de `is_featured === true && is_published === true`.
  */
 export async function fetchPublicCatalog(
   options: { readonly forceRefresh?: boolean } = {},
 ): Promise<PublicCatalogPayload> {
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!client) {
+    const published = PREVIEW_SERVICES.filter((s) => s.isPublished);
     return {
       categories: [...PREVIEW_CATEGORIES],
-      services: [...PREVIEW_SERVICES],
+      services: published,
+      featuredServices: published.filter((s) => s.isFeatured),
       source: 'preview',
     };
   }
@@ -174,6 +256,23 @@ export async function fetchPublicCatalog(
   return fetchWithCache<PublicCatalogPayload>(
     PUBLIC_CATALOG_CACHE_KEY,
     async () => {
+      try {
+        const { data: rpcData, error: rpcError } = await client.rpc(
+          'get_public_showcase_catalog',
+        );
+        if (!rpcError && rpcData) {
+          const parsed = parseShowcaseRpcPayload(rpcData);
+          if (parsed) {
+            return {
+              ...parsed,
+              source: 'supabase',
+            };
+          }
+        }
+      } catch {
+        // segue para consulta direta de contingência
+      }
+
       try {
         const [categoriesRes, servicesRes, mediaRes] = await Promise.all([
           client
@@ -202,6 +301,7 @@ export async function fetchPublicCatalog(
           return {
             categories: [...OFFICIAL_CATEGORIES],
             services: [],
+            featuredServices: [],
             source: 'supabase',
           };
         }
@@ -214,12 +314,16 @@ export async function fetchPublicCatalog(
 
         return {
           ...hydrated,
+          featuredServices: hydrated.services.filter(
+            (s) => s.isPublished && s.isFeatured,
+          ),
           source: 'supabase',
         };
       } catch {
         return {
           categories: [...OFFICIAL_CATEGORIES],
           services: [],
+          featuredServices: [],
           source: 'supabase',
         };
       }
@@ -370,7 +474,7 @@ export async function createAdminService(
     );
   }
 
-  invalidateQueryCache('catalog:');
+  invalidateCatalogCaches();
   return data.service;
 }
 
@@ -446,8 +550,72 @@ export async function updateAdminService(
     );
   }
 
-  invalidateQueryCache('catalog:');
+  invalidateCatalogCaches();
   return data.service;
+}
+
+/**
+ * Alterna publicação ou destaque de um serviço via RPC oficial `admin_update_service_visibility`,
+ * com fallback automático para `updateAdminService` e invalidação imediata do cache da Vitrine.
+ */
+export async function updateAdminServiceVisibility(
+  sessionToken: string | null,
+  serviceId: string,
+  patch: {
+    readonly isPublished?: boolean;
+    readonly isFeatured?: boolean;
+  },
+): Promise<{ readonly isPublished: boolean; readonly isFeatured: boolean }> {
+  if (await isCatalogPreviewOnly(sessionToken)) {
+    const updated = await updateAdminService(sessionToken, serviceId, patch);
+    invalidateCatalogCaches();
+    return {
+      isPublished: updated.is_published !== false,
+      isFeatured: Boolean(updated.is_featured),
+    };
+  }
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client.rpc(
+        'admin_update_service_visibility',
+        {
+          p_service_id: serviceId,
+          p_is_published:
+            typeof patch.isPublished === 'boolean' ? patch.isPublished : null,
+          p_is_featured:
+            typeof patch.isFeatured === 'boolean' ? patch.isFeatured : null,
+        },
+      );
+      if (!error && data && typeof data === 'object') {
+        const res = data as Record<string, unknown>;
+        if (res.ok !== false) {
+          invalidateCatalogCaches();
+          const row = (res.service ?? res) as Record<string, unknown>;
+          return {
+            isPublished:
+              typeof row.is_published === 'boolean'
+                ? row.is_published
+                : patch.isPublished ?? true,
+            isFeatured:
+              typeof row.is_featured === 'boolean'
+                ? row.is_featured
+                : patch.isFeatured ?? false,
+          };
+        }
+      }
+    } catch {
+      // fallback para rota PATCH /api/admin/services
+    }
+  }
+
+  const updated = await updateAdminService(sessionToken, serviceId, patch);
+  invalidateCatalogCaches();
+  return {
+    isPublished: updated.is_published !== false,
+    isFeatured: Boolean(updated.is_featured),
+  };
 }
 
 export async function deleteAdminService(
@@ -489,7 +657,7 @@ export async function deleteAdminService(
       ),
     );
   }
-  invalidateQueryCache('catalog:');
+  invalidateCatalogCaches();
 }
 
 export async function uploadAdminServiceMedia(
@@ -535,7 +703,7 @@ export async function uploadAdminServiceMedia(
       );
     }
 
-    invalidateQueryCache('catalog:');
+    invalidateCatalogCaches();
     return {
       id: data.media.id,
       serviceId: data.media.service_id ?? serviceId,
@@ -624,7 +792,7 @@ export async function uploadAdminServiceMedia(
     );
   }
 
-  invalidateQueryCache('catalog:');
+  invalidateCatalogCaches();
   return {
     id: registerData.media.id,
     serviceId: registerData.media.service_id ?? serviceId,
@@ -666,5 +834,5 @@ export async function deleteAdminServiceMedia(
       ),
     );
   }
-  invalidateQueryCache('catalog:');
+  invalidateCatalogCaches();
 }

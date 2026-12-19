@@ -31,7 +31,7 @@ const REALTIME_MONITORED_TABLES = [
 ] as const;
 
 const VISIBILITY_REVALIDATE_THRESHOLD_MS = 60_000;
-const REALTIME_DEBOUNCE_MS = 280;
+const REALTIME_DEBOUNCE_MS = 350;
 
 export const MQ_REALTIME_DOMAIN_EVENT = 'mq:realtime-domain-changed';
 
@@ -138,7 +138,11 @@ export function useSmartRealtimeSync({
       }
     };
 
-    void fetchVersionsSnapshot(false);
+    const initialVersionTimer = window.setTimeout(() => {
+      if (active) {
+        void fetchVersionsSnapshot(false);
+      }
+    }, 1200);
 
     // Canal único Realtime para todas as tabelas ativas (tópico monotônico evita colisão)
     smartSyncChannelSeq += 1;
@@ -186,6 +190,7 @@ export function useSmartRealtimeSync({
 
     return () => {
       active = false;
+      window.clearTimeout(initialVersionTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);

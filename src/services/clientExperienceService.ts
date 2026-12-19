@@ -1,7 +1,11 @@
 import { getSupabaseClient } from '../lib/supabase';
 import { translateSupabaseError } from '../lib/safeSupabaseCall';
 import { triggerBotWorker } from './gmailPushBotService';
-import { invalidateSmartCache } from '../store/smartDataCache';
+import {
+  getSmartCacheEntry,
+  invalidateSmartCache,
+  setSmartCache,
+} from '../store/smartDataCache';
 import {
   DEFAULT_CLIENT_EXPERIENCE_CONFIG,
   normalizeClientExperienceConfig,
@@ -11,6 +15,11 @@ import {
   type RetentionAndBookingConfig,
   type ShowcaseAndDashboardConfig,
 } from '../utils/clientExperienceConfig';
+import {
+  DEFAULT_STUDIO_CONTACT_LINKS,
+  normalizeStudioContactLinks,
+  type StudioContactLinks,
+} from '../utils/studioChannelsAndSchedule';
 
 const PREVIEW_CONFIG_STORAGE_KEY = 'mq:preview:client-experience-config:v1';
 export const MQ_CLIENT_EXPERIENCE_UPDATED_EVENT =
@@ -704,3 +713,43 @@ export async function exportOwnerOperationalBackupRpc(): Promise<Record<string, 
   }
   return r;
 }
+
+export const STUDIO_CONTACT_LINKS_CACHE_KEY = 'public:studio-contact-links';
+
+export function peekCachedStudioContactLinks(): StudioContactLinks | null {
+  return (
+    getSmartCacheEntry<StudioContactLinks>(STUDIO_CONTACT_LINKS_CACHE_KEY)?.data ??
+    null
+  );
+}
+
+export async function fetchPublicStudioContactLinks(): Promise<StudioContactLinks> {
+  const cached = getSmartCacheEntry<StudioContactLinks>(
+    STUDIO_CONTACT_LINKS_CACHE_KEY,
+  );
+  if (cached && !cached.stale) {
+    return cached.data;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    setSmartCache(STUDIO_CONTACT_LINKS_CACHE_KEY, DEFAULT_STUDIO_CONTACT_LINKS);
+    return DEFAULT_STUDIO_CONTACT_LINKS;
+  }
+
+  try {
+    const { data, error } = await supabase.rpc(
+      'get_public_studio_contact_links',
+    );
+    if (!error && data) {
+      const normalized = normalizeStudioContactLinks(data);
+      setSmartCache(STUDIO_CONTACT_LINKS_CACHE_KEY, normalized);
+      return normalized;
+    }
+  } catch {
+    // fallback seguro para links oficiais do estúdio
+  }
+
+  return cached?.data ?? DEFAULT_STUDIO_CONTACT_LINKS;
+}
+

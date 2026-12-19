@@ -220,6 +220,7 @@ export function ClientFirstLoginGuard({
             purpose: 'first_login',
             deviceFingerprint,
             device_fingerprint: deviceFingerprint,
+            browserSupportsPush: !pushGate.isGmailFallback,
             pushSupported: !pushGate.isGmailFallback,
             isIosBrowser: pushGate.isIosSafari,
           }),
@@ -564,12 +565,10 @@ export function ClientFirstLoginGuard({
                 <ShieldCheck size={24} aria-hidden="true" />
               </span>
               <h1 className="mt-3 font-display text-lg font-semibold leading-snug text-mq-white">
-                Ative as notificações do Robô Push PWA e Gmail para receber seu código
+                Permita notificações no navegador para receber seu código
               </h1>
               <p className="mt-1.5 text-xs leading-relaxed text-mq-muted">
-                Olá, <strong className="text-mq-white">{firstName}</strong>! Para sua segurança,
-                este dispositivo precisa ter as notificações ativas e validadas antes de
-                gerarmos e enviarmos seu código de 6 dígitos de 1º acesso.
+                Olá, <strong className="text-mq-white">{firstName}</strong>! Não precisa baixar nenhum aplicativo: basta permitir notificações direto no seu navegador (ou seguir pelo Gmail se preferir) para receber seu código de 6 dígitos de 1º acesso.
               </p>
             </div>
 
@@ -606,10 +605,10 @@ export function ClientFirstLoginGuard({
               )}
               <span>
                 {syncingPushForCode
-                  ? 'Validando aparelho e preparando código...'
+                  ? 'Validando navegador e preparando código...'
                   : pushGate.isReady
-                    ? 'Confirmar Aparelho e Receber Código'
-                    : 'Ativar Notificações e Receber Código'}
+                    ? 'Confirmar Navegador e Receber Código'
+                    : 'Permitir Notificações no Navegador e Receber Código'}
               </span>
             </button>
           </div>

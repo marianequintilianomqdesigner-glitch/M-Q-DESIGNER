@@ -24,6 +24,7 @@ import {
   fetchAdminCatalog,
   peekCachedAdminCatalog,
   updateAdminService,
+  updateAdminServiceVisibility,
   uploadAdminServiceMedia,
 } from '../../services/catalogService';
 import {
@@ -150,13 +151,15 @@ export function AdminServicesManager({
     );
 
     try {
-      const updated = await updateAdminService(sessionToken, targetId, {
-        [field]: nextValue,
-      });
+      const updated = await updateAdminServiceVisibility(
+        sessionToken,
+        targetId,
+        {
+          [field]: nextValue,
+        },
+      );
       const confirmedValue =
-        field === 'isFeatured'
-          ? Boolean(updated.is_featured)
-          : Boolean(updated.is_published);
+        field === 'isFeatured' ? updated.isFeatured : updated.isPublished;
       setServices((prev) =>
         prev.map((item) =>
           item.id === targetId ? { ...item, [field]: confirmedValue } : item,
@@ -521,9 +524,20 @@ export function AdminServicesManager({
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-mq-white">
-                                {service.name}
-                              </p>
+                              <div className="flex items-center gap-2">
+                                <p className="truncate text-sm font-semibold text-mq-white">
+                                  {service.name}
+                                </p>
+                                {service.isFeatured && (
+                                  <span
+                                    data-testid={`service-featured-badge-${service.id}`}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D4AF55]/55 bg-[#D4AF55]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF55]"
+                                  >
+                                    <Sparkles size={10} aria-hidden="true" />
+                                    <span>Em Destaque</span>
+                                  </span>
+                                )}
+                              </div>
                               <p className="mt-0.5 text-[11px] text-mq-muted">
                                 {service.categoryName} · {service.media.length}{' '}
                                 {service.media.length === 1 ? 'mídia' : 'mídias'}
@@ -653,9 +667,20 @@ export function AdminServicesManager({
                             ? ` · Retorno ${service.maintenanceIntervalDays}d`
                             : ''}
                         </p>
-                        <h3 className="truncate text-sm font-semibold text-mq-white">
-                          {service.name}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="truncate text-sm font-semibold text-mq-white">
+                            {service.name}
+                          </h3>
+                          {service.isFeatured && (
+                            <span
+                              data-testid={`service-featured-badge-${service.id}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D4AF55]/55 bg-[#D4AF55]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF55]"
+                            >
+                              <Sparkles size={9} aria-hidden="true" />
+                              <span>Em Destaque</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                         {formatPriceBRL(service.price)}

@@ -74,10 +74,10 @@ export function PublicServicesShowcase({
     [services, effectiveCategorySlug],
   );
 
-  const featuredServices = useMemo(
-    () => services.filter((s) => s.isFeatured).slice(0, 3),
-    [services],
-  );
+  const featuredServices = useMemo(() => {
+    const source = catalogData?.featuredServices ?? services;
+    return source.filter((s) => s.isPublished && s.isFeatured);
+  }, [catalogData?.featuredServices, services]);
 
   const portfolioGallery = useMemo(() => {
     if (!mediaCfg.show_portfolio_gallery) return [];

@@ -34,6 +34,7 @@ import {
   UserCheck,
   UserPlus,
   UserX,
+  Workflow,
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
@@ -109,6 +110,7 @@ import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
 } from './PreRegistrationChannelControls';
+import { AdminClientFlowsPage } from './AdminClientFlowsPage';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -196,6 +198,7 @@ export function AdminCrmView({
     PreRegisteredClientRecord[]
   >([]);
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
+  const [showClientFlows, setShowClientFlows] = useState<boolean>(false);
 
   // Ficha Individual da Cliente (Drawer em 5 abas)
   const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
@@ -745,6 +748,12 @@ export function AdminCrmView({
     );
   }
 
+  if (showClientFlows) {
+    return (
+      <AdminClientFlowsPage onBack={() => setShowClientFlows(false)} />
+    );
+  }
+
   return (
     <div
       data-testid="admin-crm-view"
@@ -767,10 +776,20 @@ export function AdminCrmView({
           </div>
 
           <div
-            className={`flex shrink-0 items-center gap-1.5 ${
+            className={`flex shrink-0 flex-wrap items-center gap-1.5 ${
               isDesktop ? 'justify-end' : 'justify-between'
             }`}
           >
+            <button
+              type="button"
+              data-testid="crm-open-client-flows-btn"
+              onClick={() => setShowClientFlows(true)}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-3 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap"
+            >
+              <Workflow size={14} aria-hidden="true" />
+              <span>Fluxo de Clientes</span>
+            </button>
+
             <button
               type="button"
               data-testid="crm-export-pdf-btn"
