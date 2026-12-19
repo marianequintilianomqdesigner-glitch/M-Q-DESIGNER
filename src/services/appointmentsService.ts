@@ -65,7 +65,6 @@ import { getPreviewAttendanceOverride } from './studioRetentionService';
 const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
 const CACHE_ADMIN_SETTINGS = 'settings:admin';
 const CACHE_CLIENT_APPOINTMENTS = 'appointments:client';
-const CACHE_ADMIN_PRE_REGISTERED = 'admin:pre-registered-clients';
 
 export interface AdminAppointmentsPayload {
   readonly appointments: AppointmentRecord[];
@@ -103,7 +102,6 @@ function invalidateSchedulingCaches(): void {
   invalidateQueryCache('slots:');
   invalidateQueryCache('finance:');
   invalidateQueryCache('reports:');
-  invalidateQueryCache(CACHE_ADMIN_PRE_REGISTERED);
   invalidateSmartCache(
     [
       'appointments',
@@ -1704,81 +1702,37 @@ export async function fetchAdminAppointments(
   );
 }
 
-export function peekCachedAdminPreRegisteredClients():
-  | PreRegisteredClientRecord[]
-  | undefined {
-  return peekCachedValue<PreRegisteredClientRecord[]>(
-    CACHE_ADMIN_PRE_REGISTERED,
-  );
-}
-
 /**
  * Lista pré-cadastros pendentes para uso na aba Clientes (CRM) e Agenda.
- * Usa diretamente a RPC rápida indexada `admin_list_pre_registered_clients_fast`
- * quando há sessão Supabase ativa, com fallback transparente para `/api/admin/services?resource=clients`.
  */
 export async function fetchAdminPreRegisteredClients(
   sessionToken: string | null,
-  options?: { readonly force?: boolean },
 ): Promise<PreRegisteredClientRecord[]> {
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
-    const items = [...previewPreRegisteredClientsStore];
-    writeCachedValue(CACHE_ADMIN_PRE_REGISTERED, items);
-    return items;
+    return [...previewPreRegisteredClientsStore];
   }
 
-  return fetchWithCache(
-    CACHE_ADMIN_PRE_REGISTERED,
-    async () => {
-      if (client) {
-        try {
-          const { data: sessData } = await client.auth.getSession();
-          if (sessData.session?.access_token) {
-            const rpcPayload = await safeSupabaseRpc<
-              | { items?: RawPreRegisteredClientRow[] }
-              | RawPreRegisteredClientRow[]
-            >('admin_list_pre_registered_clients_fast', {}, {
-              requireSession: true,
-              emitSessionExpiredOnFail: false,
-            });
-            const rawItems = Array.isArray(rpcPayload)
-              ? rpcPayload
-              : Array.isArray(rpcPayload?.items)
-                ? rpcPayload.items
-                : null;
-            if (rawItems !== null) {
-              return rawItems.map(mapPreRegisteredClient);
-            }
-          }
-        } catch {
-          // Fallback imediato para rota serverless caso o RPC falhe ou sessão seja via cookie
-        }
-      }
+  const headers = await buildAuthHeaders(sessionToken);
+  const response = await apiFetch('/api/admin/services?resource=clients', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
 
-      const headers = await buildAuthHeaders(sessionToken);
-      const response = await apiFetch('/api/admin/services?resource=clients', {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers,
-      });
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClients?: RawPreRegisteredClientRow[];
+    error?: unknown;
+  }>(response);
 
-      const data = await readApiJsonSafe<{
-        ok?: boolean;
-        preRegisteredClients?: RawPreRegisteredClientRow[];
-        error?: unknown;
-      }>(response);
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
+    );
+  }
 
-      if (!response.ok || !data?.ok) {
-        throw new Error(
-          extractApiErrorMessage(data, 'Falha ao carregar pré-cadastros.'),
-        );
-      }
-
-      return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
-    },
-    { ttlMs: 15_000, forceRefresh: options?.force },
-  );
+  return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
 }
 
 /**

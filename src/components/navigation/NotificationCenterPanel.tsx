@@ -15,7 +15,6 @@ import {
   type ArchiveItem,
   type ArchiveListResult,
 } from '../../services/archivesService';
-import { getSignupNotificationBadgeMeta } from '../../utils/archivesNotifications';
 
 interface NotificationCenterPanelProps {
   readonly open: boolean;
@@ -150,8 +149,8 @@ export function NotificationCenterPanel({
   };
 
   const markAll = async () => {
-    setItems((prev) => prev.map((row) => ({ ...row, isRead: true })));
     await markNotificationRead(actor, { markAll: true }).catch(() => undefined);
+    setItems((prev) => prev.map((row) => ({ ...row, isRead: true })));
   };
 
   const relatedRows = useMemo(() => {
@@ -367,41 +366,31 @@ export function NotificationCenterPanel({
             </p>
           ) : (
             <ul className="space-y-2">
-              {items.map((item) => {
-                const signupBadge = getSignupNotificationBadgeMeta(item);
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => void openDetail(item)}
-                      className={`w-full rounded-xl border p-2.5 text-left ${
-                        item.isRead
-                          ? 'border-mq-border bg-mq-black/60'
-                          : 'border-mq-gold/45 bg-mq-charcoal'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="min-w-0 truncate text-xs font-semibold text-mq-white">
-                          {item.title}
-                        </p>
-                        <span className="shrink-0 font-mono text-[10px] text-mq-muted">
-                          {formatDateTime(item.createdAt)}
-                        </span>
-                      </div>
-                      {signupBadge && (
-                        <span
-                          className={`mt-1 inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold ${signupBadge.badgeClass}`}
-                        >
-                          {signupBadge.badgeLabel}
-                        </span>
-                      )}
-                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
-                        {item.summaryShort ?? item.message}
+              {items.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => void openDetail(item)}
+                    className={`w-full rounded-xl border p-2.5 text-left ${
+                      item.isRead
+                        ? 'border-mq-border bg-mq-black/60'
+                        : 'border-mq-gold/45 bg-mq-charcoal'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="min-w-0 truncate text-xs font-semibold text-mq-white">
+                        {item.title}
                       </p>
-                    </button>
-                  </li>
-                );
-              })}
+                      <span className="shrink-0 font-mono text-[10px] text-mq-muted">
+                        {formatDateTime(item.createdAt)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
+                      {item.summaryShort ?? item.message}
+                    </p>
+                  </button>
+                </li>
+              ))}
             </ul>
           )
         ) : archivesLoading ? (

@@ -208,8 +208,8 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
       {/* Cabeçalho fixo */}
-      <header className="flex shrink-0 flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="w-full min-w-0 sm:w-auto">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Target
               size={18}
@@ -222,8 +222,8 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
           </div>
         </div>
 
-        <div className="flex w-full flex-nowrap items-center gap-2 sm:w-auto">
-          <div className="inline-flex min-w-0 flex-1 items-center justify-between rounded-lg border border-mq-border bg-mq-black p-1 sm:flex-none">
+        <div className="flex items-center gap-2">
+          <div className="inline-flex items-center rounded-lg border border-mq-border bg-mq-black p-1">
             <button
               type="button"
               onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
@@ -232,7 +232,7 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
             >
               <ChevronLeft size={15} aria-hidden="true" />
             </button>
-            <span className="min-w-[120px] truncate px-2 text-center text-xs font-semibold text-mq-white sm:min-w-[138px]">
+            <span className="min-w-[138px] px-2 text-center text-xs font-semibold text-mq-white">
               {formatMonthKeyLabelPT(monthKey)}
             </span>
             <button
@@ -250,11 +250,11 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
             onClick={() => void loadMonth(monthKey)}
             disabled={loading}
             aria-label="Atualizar metas"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/60 hover:text-mq-gold"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/60 hover:text-mq-gold"
           >
             <RefreshCw
               size={14}
-              className={loading ? 'animate-spin text-mq-gold' : ''}
+              className={loading ? 'animate-spin' : ''}
               aria-hidden="true"
             />
           </button>

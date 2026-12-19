@@ -248,7 +248,7 @@ export function ClientMessagesReceiptsView({
             </div>
           </div>
 
-          <div className="flex w-full flex-nowrap items-center gap-2 sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2">
             {unreadIds.length > 0 && (
               <button
                 type="button"
@@ -256,10 +256,10 @@ export function ClientMessagesReceiptsView({
                 onClick={() => {
                   void handleMarkAllRead();
                 }}
-                className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:h-9 sm:flex-none"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
               >
-                <CheckCheck size={14} className="shrink-0" aria-hidden="true" />
-                <span className="truncate">Marcar todas como lidas ({unreadIds.length})</span>
+                <CheckCheck size={14} aria-hidden="true" />
+                <span>Marcar todas como lidas ({unreadIds.length})</span>
               </button>
             )}
 
@@ -269,7 +269,7 @@ export function ClientMessagesReceiptsView({
                 void fetchMessages(true);
               }}
               aria-label="Atualizar mensagens"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:h-9 sm:w-9"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
             >
               <RefreshCw
                 size={14}

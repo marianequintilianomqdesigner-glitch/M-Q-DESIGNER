@@ -136,8 +136,8 @@ export function AdminReviewsView({
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
       {/* Cabeçalho fixo */}
-      <header className="flex shrink-0 flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="w-full min-w-0 sm:w-auto">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Star
               size={18}
@@ -155,14 +155,13 @@ export function AdminReviewsView({
           onClick={() => void loadReviews()}
           disabled={loading}
           aria-label="Atualizar avaliações"
-          className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:w-10 sm:px-0"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
         >
           <RefreshCw
             size={14}
-            className={loading ? 'animate-spin text-mq-gold' : ''}
+            className={loading ? 'animate-spin' : ''}
             aria-hidden="true"
           />
-          <span className="sm:hidden">Atualizar</span>
         </button>
       </header>
 

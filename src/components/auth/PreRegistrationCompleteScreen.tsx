@@ -51,9 +51,6 @@ import {
   checkIdentityAccess,
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
-import { triggerBotWorkerSilently } from '../../services/studioRetentionService';
-import { invalidateSmartCache } from '../../store/smartDataCache';
-import { invalidateQueryCache } from '../../utils/queryCache';
 
 interface PreRegistrationAppointmentSummary {
   readonly serviceName: string;
@@ -396,21 +393,6 @@ export function PreRegistrationCompleteScreen({
         );
         return;
       }
-
-      void triggerBotWorkerSilently();
-      invalidateSmartCache([
-        'clients',
-        'pre_registered_clients',
-        'admin:pre-registered-clients',
-        'admin:crm',
-        'finance:crm',
-        'notifications',
-        'appointments',
-        'admin:dashboard',
-      ]);
-      invalidateQueryCache('finance:');
-      invalidateQueryCache('appointments:');
-      invalidateQueryCache('admin:pre-registered-clients');
 
       setMigrationStats({
         appointments: Number(data.migratedAppointments ?? 0),

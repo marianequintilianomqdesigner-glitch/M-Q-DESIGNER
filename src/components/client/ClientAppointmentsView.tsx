@@ -644,8 +644,8 @@ export function ClientAppointmentsView({
     >
       {/* Cabeçalho compacto com resumo + filtros sem overflow */}
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
-          <div className="w-full min-w-0 sm:w-auto">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
             <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
               Meus Agendamentos e Reservas
             </h1>
@@ -675,16 +675,7 @@ export function ClientAppointmentsView({
             </p>
           </div>
 
-          <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
-            <button
-              type="button"
-              onClick={onNewBooking}
-              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-9 sm:flex-none lg:h-10 lg:px-4"
-            >
-              <CalendarPlus size={14} className="shrink-0" aria-hidden="true" />
-              <span className="truncate">Novo agendamento</span>
-            </button>
-
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -692,13 +683,23 @@ export function ClientAppointmentsView({
               }}
               disabled={loading}
               aria-label="Atualizar reservas"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:order-first sm:h-9 sm:w-9 lg:h-10 lg:w-10"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
             >
               <RefreshCw
                 size={14}
-                className={loading ? 'animate-spin text-mq-gold' : ''}
+                className={loading ? 'animate-spin' : ''}
                 aria-hidden="true"
               />
+            </button>
+
+            <button
+              type="button"
+              onClick={onNewBooking}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 lg:h-10 lg:px-4"
+            >
+              <CalendarPlus size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Novo agendamento</span>
+              <span className="sm:hidden">Agendar</span>
             </button>
           </div>
         </div>

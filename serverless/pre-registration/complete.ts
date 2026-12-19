@@ -339,34 +339,9 @@ export default async function handler(
   const migratedAppointments = Number(claimPayload.migrated_appointments ?? 0);
   const migratedPayments = Number(claimPayload.migrated_payments ?? 0);
   const migratedReceipts = Number(claimPayload.migrated_receipts ?? 0);
-  let preClientDeleted = claimPayload.pre_client_deleted === true;
-
-  // Fallback idempotente para a RPC complete_preregistration_conversion caso a
-  // RPC principal não tenha concluído a exclusão automática do pré-cadastro.
-  if (!preClientDeleted) {
-    try {
-      const { data: conversionData } = await supabaseAdmin.rpc(
-        'complete_preregistration_conversion',
-        {
-          p_token: token,
-          p_client_id: newUserId,
-        },
-      );
-      const convObj =
-        conversionData && typeof conversionData === 'object'
-          ? (conversionData as Record<string, unknown>)
-          : null;
-      if (
-        convObj?.pre_client_deleted === true ||
-        convObj?.deleted === true ||
-        convObj?.ok === true
-      ) {
-        preClientDeleted = true;
-      }
-    } catch {
-      // Best-effort: não bloqueia a conclusão da conta já migrada
-    }
-  }
+  // Mantém a chave legada na resposta, mas este endpoint nunca executa DELETE
+  // físico no pré-cadastro; a conversão permanece delegada à RPC existente.
+  const preClientDeleted = claimPayload.pre_client_deleted === true;
 
   // Garante migração integral de eventuais vínculos remanescentes (agendamentos, pagamentos,
   // recibos e pendências), sem apagar o pré-cadastro neste endpoint.
@@ -500,7 +475,6 @@ export default async function handler(
 
   res.status(201).json({
     ok: true,
-    userId: newUserId,
     requiresEmailConfirmation: false,
     firstLoginCodeRequired: true,
     emailSent: false,

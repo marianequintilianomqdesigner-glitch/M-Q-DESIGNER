@@ -991,13 +991,41 @@ export function AdminCashFlowView({
     >
       {/* Cabeçalho fixo com Data + Botões de Ação Contábil */}
       <header className="flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-        <div className="w-full min-w-0 lg:w-auto">
-          <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-            Livro Caixa e Pagamentos
-          </h1>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+              Livro Caixa e Pagamentos
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+            <button
+              type="button"
+              data-testid="cash-export-pdf-mobile-btn"
+              onClick={() => handleExportAccountingPdf('all')}
+              aria-label="Exportar livro caixa em PDF"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold/10"
+            >
+              <FileText size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void loadCash(selectedDate, true);
+              }}
+              disabled={refreshing}
+              aria-label="Atualizar livro caixa"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold"
+            >
+              <RefreshCw
+                size={14}
+                className={refreshing ? 'animate-spin text-mq-gold' : ''}
+              />
+            </button>
+          </div>
         </div>
 
-        <div className="flex w-full shrink-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2 lg:w-auto">
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 sm:flex sm:items-center sm:gap-2">
           <div className="flex min-w-0 items-center gap-1">
             <input
               type="date"
@@ -1009,7 +1037,7 @@ export function AdminCashFlowView({
                   setSelectedDate(e.target.value);
                 }
               }}
-              className="h-10 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none sm:h-9 sm:w-auto"
+              className="h-9 w-full min-w-0 rounded-lg border border-mq-border bg-mq-charcoal px-2 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none sm:w-auto sm:px-2.5"
             />
             {selectedDate !== clock.todayIso && (
               <button
@@ -1018,98 +1046,93 @@ export function AdminCashFlowView({
                   manualDatePickedRef.current = false;
                   setSelectedDate(clock.todayIso);
                 }}
-                className="h-10 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap sm:h-9"
+                className="h-9 shrink-0 rounded-lg border border-mq-gold/45 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold hover:bg-mq-gold/10 whitespace-nowrap"
               >
                 Hoje
               </button>
             )}
           </div>
 
-          <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
-            <button
-              type="button"
-              data-testid="cash-new-entry-btn"
-              onClick={() => openCashModal('expense')}
-              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-[38px] sm:flex-none sm:gap-1.5 sm:px-3"
-            >
-              <Plus size={14} className="shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Novo Lançamento</span>
-              <span className="truncate sm:hidden">Lançar</span>
-            </button>
+          <button
+            type="button"
+            data-testid="cash-new-entry-btn"
+            onClick={() => openCashModal('expense')}
+            className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:min-h-[38px] sm:gap-1.5 sm:px-3"
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Novo Lançamento</span>
+            <span className="sm:hidden">Lançar</span>
+          </button>
 
-            <button
-              type="button"
-              data-testid="cash-record-payment-btn"
-              onClick={() => {
-                const firstApt = auxPayload?.appointments[0];
-                setPaymentTarget(
-                  firstApt
-                    ? {
-                        appointmentId: firstApt.id,
-                        clientId: firstApt.clientId,
-                        clientName: resolveArchivedClientName(
-                          firstApt,
-                          'Cliente arquivado',
-                        ),
-                        clientPhone: firstApt.clientPhone,
-                        serviceName: firstApt.serviceName,
-                        scheduledDate: firstApt.scheduledDate,
-                        startTime: firstApt.startTime,
-                        bookingCode: firstApt.bookingCode,
-                        totalPrice: firstApt.price,
-                      }
-                    : {
-                        clientName: 'Atendimento Avulso',
-                        serviceName: 'Serviço no Estúdio',
-                        totalPrice: 150,
-                      },
-                );
-              }}
-              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:h-[38px] sm:flex-none sm:gap-1.5 sm:px-3"
-            >
-              <ReceiptText size={14} className="shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Lançar Pagamento</span>
-              <span className="truncate sm:hidden">Pagar</span>
-            </button>
+          <button
+            type="button"
+            data-testid="cash-record-payment-btn"
+            onClick={() => {
+              const firstApt = auxPayload?.appointments[0];
+              setPaymentTarget(
+                firstApt
+                  ? {
+                      appointmentId: firstApt.id,
+                      clientId: firstApt.clientId,
+                      clientName: resolveArchivedClientName(
+                        firstApt,
+                        'Cliente arquivado',
+                      ),
+                      clientPhone: firstApt.clientPhone,
+                      serviceName: firstApt.serviceName,
+                      scheduledDate: firstApt.scheduledDate,
+                      startTime: firstApt.startTime,
+                      bookingCode: firstApt.bookingCode,
+                      totalPrice: firstApt.price,
+                    }
+                  : {
+                      clientName: 'Atendimento Avulso',
+                      serviceName: 'Serviço no Estúdio',
+                      totalPrice: 150,
+                    },
+              );
+            }}
+            className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:min-h-[38px] sm:gap-1.5 sm:px-3"
+          >
+            <ReceiptText size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Lançar Pagamento</span>
+            <span className="sm:hidden">Pagar</span>
+          </button>
 
-            <button
-              type="button"
-              data-testid="cash-open-monthly-closing-btn"
-              onClick={() => openExpandedSubView('monthly_closing')}
-              className="hidden h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
-            >
-              <FileSpreadsheet size={14} aria-hidden="true" />
-              <span>Fechamento Mensal</span>
-            </button>
+          <button
+            type="button"
+            data-testid="cash-open-monthly-closing-btn"
+            onClick={() => openExpandedSubView('monthly_closing')}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
+          >
+            <FileSpreadsheet size={14} aria-hidden="true" />
+            <span>Fechamento Mensal</span>
+          </button>
 
-            <button
-              type="button"
-              data-testid="cash-export-pdf-btn"
-              onClick={() => handleExportAccountingPdf('all')}
-              aria-label="Exportar livro caixa em PDF"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:h-[38px] lg:w-auto lg:px-3"
-            >
-              <FileText size={14} className="shrink-0" aria-hidden="true" />
-              <span className="hidden lg:inline">Exportar PDF</span>
-            </button>
+          <button
+            type="button"
+            data-testid="cash-export-pdf-btn"
+            onClick={() => handleExportAccountingPdf('all')}
+            className="hidden min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:inline-flex"
+          >
+            <FileText size={14} aria-hidden="true" />
+            <span>Exportar PDF</span>
+          </button>
 
-            <button
-              type="button"
-              data-testid="cash-sync-btn"
-              onClick={() => {
-                void loadCash(selectedDate, true);
-              }}
-              disabled={refreshing}
-              aria-label="Atualizar livro caixa"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:h-[38px] sm:w-[38px] lg:h-9 lg:w-9"
-            >
-              <RefreshCw
-                size={14}
-                className={refreshing ? 'animate-spin text-mq-gold' : ''}
-                aria-hidden="true"
-              />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void loadCash(selectedDate, true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar livro caixa"
+            className="hidden h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+            />
+          </button>
         </div>
       </header>
 
