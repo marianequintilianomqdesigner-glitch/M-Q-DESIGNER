@@ -62,6 +62,7 @@ export interface PreRegisteredClientRecord {
   readonly firstName: string;
   readonly phone: string | null;
   readonly contactChannel: PreRegistrationContactChannel;
+  readonly status?: 'pending' | 'converted' | 'cancelled';
   readonly claimedUserId: string | null;
   readonly claimedAt: string | null;
   readonly createdAt?: string;

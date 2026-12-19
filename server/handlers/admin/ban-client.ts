@@ -1,4 +1,3 @@
-import { extractRequestIp, hashClientIp } from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   isSameOriginMutation,
@@ -8,6 +7,7 @@ import {
   type ApiResponse,
 } from '../../lib/http.ts';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
+import { callAdminPreservationRpc } from '../../lib/adminPreservation.ts';
 
 interface BanClientBody {
   clientId?: string;
@@ -15,12 +15,24 @@ interface BanClientBody {
   violatedClause?: string | null;
   adminNote?: string | null;
   reason?: string | null;
+  /** Legado: mesmo comportamento; a RPC idempotente também revoga o acesso. */
   revokeAuthOnly?: boolean;
 }
 
 const UUID_RX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * Banimento preservador atômico. A RPC guarda os hashes, ofusca o perfil,
+ * cancela somente futuros ativos e revoga Auth/sessões/push por UPDATE.
+ * Não há deleteUser, DELETE de registros ou fallback destrutivo.
+ */
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
@@ -52,26 +64,24 @@ export default async function handler(
 
   const body = readJsonBody<BanClientBody>(req);
   const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
-  const revokeAuthOnly = body.revokeAuthOnly === true;
   const rawClause =
     typeof body.violatedClause === 'string' && body.violatedClause.trim()
-      ? body.violatedClause.trim()
-      : typeof body.violatedClauseCode === 'string' && body.violatedClauseCode.trim()
+      ? body.violatedClause.trim().toUpperCase()
+      : typeof body.violatedClauseCode === 'string' &&
+          body.violatedClauseCode.trim()
         ? body.violatedClauseCode.trim().toUpperCase()
         : null;
-  const rawReason =
+  const reasonText =
     typeof body.reason === 'string' && body.reason.trim()
       ? body.reason.trim().slice(0, 500)
       : typeof body.adminNote === 'string' && body.adminNote.trim()
         ? body.adminNote.trim().slice(0, 500)
-        : null;
+        : 'Banimento definitivo preservador pela administração';
 
   if (!UUID_RX.test(clientId)) {
     res.status(400).json({ error: 'Identificador da cliente inválido.' });
     return;
   }
-
-  // Nunca permite revogar/banir o próprio admin ou qualquer conta administrativa
   if (clientId === auth.context.profile.id) {
     res
       .status(403)
@@ -79,149 +89,86 @@ export default async function handler(
     return;
   }
 
-  const { data: targetProfile } = await supabaseAdmin
+  const { data: targetProfile, error: targetErr } = await supabaseAdmin
     .from('profiles')
     .select('id, role, account_status')
     .eq('id', clientId)
     .maybeSingle();
 
-  if (
-    targetProfile &&
-    (targetProfile.role === 'owner' || targetProfile.role === 'admin')
-  ) {
+  if (targetErr) {
+    res.status(500).json({ error: 'Não foi possível carregar a cliente.' });
+    return;
+  }
+  if (!targetProfile) {
+    res.status(404).json({ error: 'Cliente não encontrada.' });
+    return;
+  }
+  if (targetProfile.role === 'owner' || targetProfile.role === 'admin') {
     res
       .status(403)
       .json({ error: 'Não é possível banir uma conta administrativa.' });
     return;
   }
 
-  // Em modo `revokeAuthOnly`, o frontend já executou a RPC `admin_ban_and_erase_client`.
-  // Exigimos que o perfil já esteja marcado como `banned` ou tenha sido removido/anonimizado.
-  if (revokeAuthOnly) {
-    const rawStatus =
-      targetProfile && typeof (targetProfile as Record<string, unknown>).account_status === 'string'
-        ? String((targetProfile as Record<string, unknown>).account_status).toLowerCase()
-        : null;
-    if (targetProfile && rawStatus !== 'banned') {
-      res.status(409).json({
-        error: 'A cliente ainda não foi marcada como banida no banco de dados.',
-      });
-      return;
-    }
-  } else {
-    if (!targetProfile) {
-      res.status(404).json({ error: 'Cliente não encontrada.' });
-      return;
-    }
-    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
-      'admin_ban_and_erase_client',
-      {
-        p_client_id: clientId,
-        p_reason: rawReason ?? 'Banimento definitivo pela administração',
-        p_violated_clause: rawClause,
-      },
-    );
-    if (rpcErr) {
-      res.status(400).json({
-        error:
-          rpcErr.message ||
-          'Não foi possível executar o banimento definitivo da cliente.',
-      });
-      return;
-    }
-    const payload =
-      rpcRes && typeof rpcRes === 'object' && !Array.isArray(rpcRes)
-        ? (rpcRes as Record<string, unknown>)
-        : {};
-    if (payload.ok === false || payload.banned === false) {
-      res.status(400).json({
-        error:
-          typeof payload.error === 'string' && payload.error.trim()
-            ? payload.error.trim()
-            : 'Não foi possível concluir o banimento definitivo da cliente.',
-      });
-      return;
-    }
+  // Compatibilidade com consumidores que já baniram pelo cliente e chamam este
+  // endpoint somente para revogar o Auth. Nesse modo não podemos banir novamente:
+  // exigimos o estado preservado e deixamos a RPC fazer a revogação idempotente.
+  const revokeAuthOnly = body.revokeAuthOnly === true;
+  const targetStatus =
+    typeof targetProfile.account_status === 'string'
+      ? targetProfile.account_status.toLowerCase()
+      : null;
+  if (revokeAuthOnly && targetStatus !== 'banned') {
+    res.status(409).json({
+      error: 'A cliente ainda não foi marcada como banida no banco de dados.',
+    });
+    return;
   }
 
-  // Revoga sessões ativas e bloqueia/desativa permanentemente no Supabase Auth
-  // (sem apagar histórico concluído de atendimentos ou pagamentos)
-  let authBanned = false;
-  let authSignedOut = false;
+  const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
+    supabaseAdmin,
+    auth.context.profile.id,
+    'ban_client',
+    {
+      client_id: clientId,
+      reason: reasonText,
+      violated_clause: rawClause,
+    },
+  );
+  const payload = asRecord(rpcRes);
 
-  try {
-    const authAdmin = supabaseAdmin.auth.admin as unknown as {
-      signOut?: (jwtOrUid: string, scope?: string) => Promise<{ error?: { message?: string } | null }>;
-      updateUserById?: (
-        uid: string,
-        attributes: Record<string, unknown>,
-      ) => Promise<{ error?: { message?: string } | null }>;
-    };
-
-    if (typeof authAdmin.signOut === 'function') {
-      const signOutRes = await authAdmin
-        .signOut(clientId, 'global')
-        .catch(() => ({ error: null }));
-      authSignedOut = !signOutRes?.error;
-    }
-
-    if (typeof authAdmin.updateUserById === 'function') {
-      const banRes = await authAdmin
-        .updateUserById(clientId, {
-          ban_duration: '876000h',
-        })
-        .catch((err: unknown) => ({
-          error: {
-            message: err instanceof Error ? err.message : 'ban_update_failed',
-          },
-        }));
-      authBanned = !banRes?.error;
-    }
-  } catch {
-    authBanned = false;
+  if (rpcErr || payload.ok !== true) {
+    res.status(409).json({
+      error:
+        (typeof payload.error === 'string' && payload.error) ||
+        (typeof payload.message === 'string' && payload.message) ||
+        rpcErr?.message ||
+        'Não foi possível concluir o banimento preservador.',
+    });
+    return;
   }
 
-  // Fallback seguro caso `updateUserById` não esteja disponível ou o usuário precise ser removido no Auth
-  let authDeleted = false;
-  if (!authBanned) {
-    const { error: deleteAuthErr } =
-      await supabaseAdmin.auth.admin.deleteUser(clientId);
-    if (!deleteAuthErr) {
-      authDeleted = true;
-      authBanned = true;
-    } else if (
-      !/not\s*found/i.test(deleteAuthErr.message ?? '')
-    ) {
-      console.warn(
-        '[admin/ban-client] Aviso ao revogar/desativar usuário no Auth:',
-        deleteAuthErr.message,
-      );
-    }
-  }
-
-  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
-  await Promise.allSettled([
-    supabaseAdmin.from('audit_logs').insert({
-      user_id: auth.context.profile.id,
-      action: 'admin_revoke_banned_client_auth',
-      resource: 'auth.users',
-      details: {
-        client_id: clientId,
-        clause: rawClause,
-        auth_banned: authBanned,
-        auth_signed_out: authSignedOut,
-        auth_deleted: authDeleted,
-      },
-      ip_address: ipHash,
-    }),
-  ]);
-
+  const authRevoked = payload.auth_revoked === true;
   res.status(200).json({
     ok: true,
-    erased: true,
-    authRevoked: authBanned || authSignedOut || authDeleted,
-    authBanned,
-    authDeleted,
-    clauseCode: rawClause ?? '',
+    erased: false,
+    banned: true,
+    alreadyBanned: payload.already_banned === true,
+    authRevoked,
+    authBanned: authRevoked,
+    authDeleted: false,
+    clauseCode:
+      typeof payload.clause_code === 'string'
+        ? payload.clause_code
+        : rawClause ?? '',
+    clauseTitle:
+      typeof payload.clause_title === 'string' ? payload.clause_title : '',
+    cancelledFutureAppointmentsCount: Number(
+      payload.cancelled_future_appointments_count ??
+        payload.cancelled_appointments_count ??
+        0,
+    ),
+    historyPreserved: payload.history_preserved !== false,
+    physicalDelete: false,
   });
 }

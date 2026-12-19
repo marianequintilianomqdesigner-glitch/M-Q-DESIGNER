@@ -2328,6 +2328,14 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_delete_pre_registered_client: {
+        Args: {
+          p_pre_client_id: string;
+          p_reason?: string | null;
+          p_cancel_future_appointments?: boolean;
+        };
+        Returns: Json;
+      };
       admin_block_client: {
         Args: {
           p_client_id: string;
@@ -2341,7 +2349,7 @@ export interface Database {
       admin_set_client_block_status: {
         Args: {
           p_client_id: string;
-          p_action: 'block_temporary' | 'block_indefinite' | 'unblock';
+          p_action: 'block_temporary' | 'block_indefinite' | 'unblock' | string;
           p_reason?: string | null;
           p_violated_clause?: string | null;
           p_blocked_until?: string | null;
@@ -2361,16 +2369,14 @@ export interface Database {
           p_client_id: string;
           p_reason?: string | null;
           p_violated_clause?: string | null;
-          p_violated_clause_code?: string | null;
-          p_admin_note?: string | null;
         };
         Returns: Json;
       };
-      admin_delete_pre_registered_client: {
+      mq_admin_rpc_with_actor: {
         Args: {
-          p_pre_client_id: string;
-          p_reason?: string | null;
-          p_cancel_future_appointments?: boolean;
+          p_actor_id: string;
+          p_operation: 'delete_pre_registered_client' | 'set_block_status' | 'ban_client';
+          p_payload?: { [key: string]: Json | undefined };
         };
         Returns: Json;
       };

@@ -540,6 +540,7 @@ async function handleAdminFinance(
             .from('pre_registered_clients')
             .select('*')
             .is('claimed_user_id', null)
+            .eq('status', 'pending')
             .order('created_at', { ascending: false })
             .limit(500),
         ]);

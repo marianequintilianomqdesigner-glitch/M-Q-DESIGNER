@@ -255,7 +255,7 @@ export function AdminCrmView({
     senderName: 'Administração',
   });
 
-  // Moderação (Bloquear / Desbloquear / Banir e Excluir)
+  // Moderação (Bloquear / Desbloquear / Banir preservando o histórico)
   const [policyClauses, setPolicyClauses] = useState<
     readonly PrivacyPolicyClauseRecord[]
   >(FALLBACK_PRIVACY_CLAUSES);
@@ -266,7 +266,7 @@ export function AdminCrmView({
   const [blockClauseCode, setBlockClauseCode] = useState<string>('CL-03');
   const [blockReasonNote, setBlockReasonNote] = useState<string>('');
   const [blockCancelFutureAppointments, setBlockCancelFutureAppointments] =
-    useState<boolean>(true);
+    useState<boolean>(false);
   const [moderationBusy, setModerationBusy] = useState<boolean>(false);
   const [banModalStep, setBanModalStep] = useState<0 | 1 | 2>(0);
   const [banClauseCode, setBanClauseCode] = useState<string>('CL-05');
@@ -379,7 +379,7 @@ export function AdminCrmView({
     setBlockReasonNote(client.blockedReasonNote ?? '');
     setBlockDurationMode('days');
     setBlockUntilDate('');
-    setBlockCancelFutureAppointments(true);
+    setBlockCancelFutureAppointments(false);
     if (client.blockedClauseCode) {
       setBlockClauseCode(client.blockedClauseCode);
     }
@@ -509,14 +509,18 @@ export function AdminCrmView({
       return byQuery.filter(
         (c) =>
           c.accountStatus === 'blocked_temporary' ||
-          c.accountStatus === 'blocked_indefinite',
+          c.accountStatus === 'blocked_indefinite' ||
+          c.accountStatus === 'banned',
       );
     }
     return byQuery.filter((c) => c.activityStatus === statusFilter);
   }, [partitionedClients, searchQuery, statusFilter]);
 
   const pendingPreRegistered = useMemo(
-    () => preRegisteredClients.filter((p) => !p.claimedUserId),
+    () =>
+      preRegisteredClients.filter(
+        (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
+      ),
     [preRegisteredClients],
   );
 
@@ -694,7 +698,7 @@ export function AdminCrmView({
       patchClientModerationLocal(selectedClient.id, {
         accountStatus: res.accountStatus,
         blockedUntil: res.blockedUntil ?? resolvedBlockedUntil,
-        blockedClauseCode: blockClauseCode || null,
+        blockedClauseCode: res.clauseCode || blockClauseCode || null,
         blockedReasonNote: blockReasonNote.trim() || null,
         blockedAt: new Date().toISOString(),
       });
@@ -746,7 +750,7 @@ export function AdminCrmView({
     setModerationBusy(true);
     setDetailError(null);
     try {
-      await banAndEraseClientAccount(
+      const banResult = await banAndEraseClientAccount(
         {
           clientId: selectedClient.id,
           violatedClauseCode: banClauseCode || null,
@@ -754,26 +758,17 @@ export function AdminCrmView({
         },
         sessionToken,
       );
-      const removedId = selectedClient.id;
-      setCrmPayload((prev) =>
-        prev
-          ? {
-              ...prev,
-              clients: prev.clients.filter((c) => c.id !== removedId),
-            }
-          : prev,
-      );
       setBanModalStep(0);
       setSelectedClient(null);
       setDetail(null);
+      await loadCrm(true);
       toast.success(
-        'Cliente banida definitivamente e histórico preservado em Arquivos.',
+        `Conta banida (${banResult.clauseCode}). Perfil ofuscado e acesso revogado; dados financeiros e histórico preservados.`,
       );
-      void loadCrm(true);
     } catch (err) {
       const msg = translateSupabaseError(
         err,
-        'Não foi possível banir definitivamente esta conta.',
+        'Não foi possível banir e preservar esta conta.',
       );
       setDetailError(msg);
       toast.error(msg);
@@ -1068,11 +1063,11 @@ export function AdminCrmView({
                       type="button"
                       data-testid={`crm-prereg-delete-btn-${pre.id}`}
                       onClick={() => setDeletePreRegTarget(pre)}
-                      aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                      aria-label={`Cancelar pré-cadastro de ${pre.firstName}`}
                       className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-red-400/45 bg-red-950/35 px-2.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-600 hover:text-white whitespace-nowrap"
                     >
                       <Trash2 size={13} aria-hidden="true" />
-                      <span>Excluir</span>
+                      <span>Cancelar</span>
                     </button>
                   </div>
                 </div>
@@ -1091,7 +1086,8 @@ export function AdminCrmView({
               const isBanned = isClientBannedStatus(client.accountStatus);
               const isBlocked =
                 client.accountStatus === 'blocked_temporary' ||
-                client.accountStatus === 'blocked_indefinite';
+                client.accountStatus === 'blocked_indefinite' ||
+                client.accountStatus === 'banned';
               return (
                 <div
                   key={client.id}
@@ -1120,7 +1116,9 @@ export function AdminCrmView({
                           <span>
                             {client.accountStatus === 'blocked_temporary'
                               ? 'Bloqueada (Temp.)'
-                              : 'Bloqueada'}
+                              : client.accountStatus === 'banned'
+                                ? 'Banida'
+                                : 'Bloqueada'}
                           </span>
                         </span>
                       ) : (
@@ -2264,7 +2262,8 @@ export function AdminCrmView({
                       null;
                     const isBlocked =
                       status === 'blocked_temporary' ||
-                      status === 'blocked_indefinite';
+                      status === 'blocked_indefinite' ||
+                      status === 'banned';
 
                     return (
                       <>
@@ -2296,7 +2295,9 @@ export function AdminCrmView({
                                     ? 'Conta bloqueada temporariamente'
                                     : status === 'blocked_indefinite'
                                       ? 'Conta bloqueada por tempo indeterminado'
-                                      : 'Conta ativa e regular'}
+                                      : status === 'banned'
+                                        ? 'Conta banida — dados preservados'
+                                        : 'Conta ativa e regular'}
                                 </p>
                                 {status === 'blocked_temporary' && blockedUntil && (
                                   <p className="text-[11px] text-amber-200">
@@ -2571,18 +2572,18 @@ export function AdminCrmView({
                           </div>
                         </div>
 
-                        {/* Banimento Permanente */}
+                        {/* Banimento preservador: acesso revogado, histórico mantido */}
                         <div className="space-y-2.5 rounded-xl border border-red-500/45 bg-red-950/20 p-3.5">
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <h3 className="text-xs font-semibold uppercase tracking-wide text-red-300">
-                                Banir Cliente Definitivamente
+                                Banir Conta e Preservar Histórico
                               </h3>
                               <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-                                Esta ação impede novos cadastros com o mesmo CPF,
-                                telefone ou e-mail. Atendimentos concluídos continuam
-                                preservados apenas como histórico escrito em Arquivos e
-                                no Caixa.
+                                Ofusca os dados pessoais do perfil, revoga o acesso e
+                                impede novo cadastro com as mesmas credenciais via hash.
+                                Pagamentos, recibos, attendimentos e histórico ficam
+                                preservados; nenhum registro real é apagado.
                               </p>
                             </div>
                           </div>
@@ -2599,7 +2600,7 @@ export function AdminCrmView({
                               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-400/60 bg-mq-black px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/70"
                             >
                               <Trash2 size={14} aria-hidden="true" />
-                              <span>Iniciar banimento definitivo</span>
+                              <span>Iniciar banimento preservador</span>
                             </button>
                           ) : banModalStep === 1 ? (
                             <div className="space-y-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
@@ -2671,15 +2672,14 @@ export function AdminCrmView({
                           ) : (
                             <div className="space-y-2.5 rounded-lg border border-red-400/60 bg-mq-black p-3">
                               <p className="text-[11px] font-semibold text-red-300">
-                                Etapa 2 de 2 · Confirmação irreversível
-                                {banClauseCode ? ` (${banClauseCode})` : ''}
+                                Etapa 2 de 2 · Confirmação do banimento preservador ({banClauseCode})
                               </p>
                               <p className="text-xs leading-relaxed text-mq-white/90">
-                                <strong>{selectedClient.fullName}</strong> terá a conta
-                                banida definitivamente e o acesso revogado. Esta ação
-                                impede novos cadastros com o mesmo CPF, telefone ou
-                                e-mail. Atendimentos concluídos continuam preservados
-                                apenas como histórico escrito em Arquivos e no Caixa.
+                                O perfil de{' '}
+                                <strong>{selectedClient.fullName}</strong> será ofuscado
+                                e o acesso revogado. E-mail/CPF/telefone ficarão
+                                impedidos de criar nova conta via hash, enquanto os
+                                dados financeiros e o histórico serão preservados.
                               </p>
                               {activeFutureAppointmentsCount > 0 && (
                                 <p className="rounded-lg border border-amber-400/45 bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-100">
@@ -2701,8 +2701,8 @@ export function AdminCrmView({
                                   className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
                                 />
                                 <span>
-                                  Confirmo o banimento permanente desta cliente e a
-                                  revogação definitiva do seu acesso.
+                                  Confirmo o banimento preservador: revogação de acesso,
+                                  ofuscação do perfil e manutenção do histórico.
                                 </span>
                               </label>
                               <div className="flex items-center justify-end gap-2">
@@ -2730,8 +2730,8 @@ export function AdminCrmView({
                                   )}
                                   <span>
                                     {moderationBusy
-                                      ? 'Banindo cliente...'
-                                      : 'Confirmar Banimento Definitivo'}
+                                      ? 'Banindo e preservando dados...'
+                                      : 'Confirmar Banimento Preservador'}
                                   </span>
                                 </button>
                               </div>
@@ -2768,7 +2768,11 @@ export function AdminCrmView({
         onDeleted={(deletedId) => {
           setDeletePreRegTarget(null);
           setPreRegisteredClients((prev) =>
-            prev.filter((item) => item.id !== deletedId),
+            prev.map((item) =>
+              item.id === deletedId
+                ? { ...item, status: 'cancelled' as const }
+                : item,
+            ),
           );
           void loadCrm(true);
         }}

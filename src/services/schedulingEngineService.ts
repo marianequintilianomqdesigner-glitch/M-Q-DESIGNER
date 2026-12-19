@@ -393,4 +393,3 @@ export async function fetchDayScheduleSlotsDetailed(
     return null;
   }
 }
-

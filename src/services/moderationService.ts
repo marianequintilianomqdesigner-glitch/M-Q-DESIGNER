@@ -1,6 +1,6 @@
 import { apiFetch } from '../lib/apiFetch';
-import { translateSupabaseError } from '../lib/safeSupabaseCall';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
+import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { invalidateSmartCache } from '../store/smartDataCache';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
@@ -142,16 +142,10 @@ export async function blockClientAccount(
           days: Number(input.days ?? 7),
         })
       : null;
-
   const clauseCode = input.violatedClauseCode?.trim().toUpperCase() || '';
-  const reasonText =
-    input.adminNote?.trim().slice(0, 500) ||
-    (input.blockType === 'temporary'
-      ? 'Bloqueio temporário aplicado pela administração'
-      : 'Bloqueio indeterminado aplicado pela administração');
-  const cancelFuture = input.cancelFutureAppointments !== false;
-
+  const cancelFuture = input.cancelFutureAppointments === true;
   const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+
   if (Boolean(import.meta.env.DEV) && !client && !sessionToken) {
     invalidateModerationCaches(false);
     triggerFinancialRefresh();
@@ -168,58 +162,44 @@ export async function blockClientAccount(
       updatedCashOverview: null,
     };
   }
-
   if (!client) {
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const pAction =
-    input.blockType === 'temporary' ? 'block_temporary' : 'block_indefinite';
-
-  const { data, error } = await client.rpc('admin_set_client_block_status', {
-    p_client_id: input.clientId,
-    p_action: pAction,
-    p_reason: reasonText,
-    p_violated_clause: clauseCode || null,
-    p_blocked_until: resolvedBlockedUntil,
-    p_cancel_future_appointments: cancelFuture,
+  const headers = await buildAuthenticatedHeaders(sessionToken, true);
+  const res = await apiFetch('/api/admin/block-client', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      clientId: input.clientId,
+      blockType: input.blockType,
+      days: input.blockType === 'temporary' ? input.days ?? null : null,
+      blockedUntilIso: resolvedBlockedUntil,
+      violatedClauseCode: clauseCode || null,
+      adminNote: input.adminNote ?? null,
+      cancelFutureAppointments: cancelFuture,
+    }),
   });
+  const body = await readApiJsonSafe<{
+    ok?: boolean;
+    accountStatus?: 'blocked_temporary' | 'blocked_indefinite';
+    blockedUntil?: string | null;
+    clauseCode?: string;
+    clauseTitle?: string;
+    cancelledFutureAppointmentsCount?: number;
+    updatedCashOverview?: unknown;
+    error?: unknown;
+  }>(res);
 
-  if (error) {
+  if (!res.ok || !body?.ok) {
     throw new Error(
-      translateSupabaseError(error, 'Não foi possível bloquear esta cliente.'),
+      extractApiErrorMessage(body, 'Não foi possível bloquear esta cliente.'),
     );
   }
 
-  const raw = asObj(data);
-  if (raw.ok === false) {
-    throw new Error(
-      typeof raw.error === 'string' && raw.error.trim()
-        ? raw.error.trim()
-        : 'Não foi possível bloquear esta cliente.',
-    );
-  }
-
-  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(raw);
-  const cancelledCount = Number.isFinite(
-    Number(
-      raw.cancelled_future_appointments_count ??
-        raw.cancelled_appointments_count ??
-        0,
-    ),
-  )
-    ? Math.max(
-        0,
-        Math.floor(
-          Number(
-            raw.cancelled_future_appointments_count ??
-              raw.cancelled_appointments_count ??
-              0,
-          ),
-        ),
-      )
-    : 0;
-
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(body);
+  const cancelledCount = Number(body.cancelledFutureAppointmentsCount ?? 0);
   invalidateModerationCaches(false);
   triggerFinancialRefresh(updatedCashOverview ?? undefined);
   triggerBotWorker(sessionToken ?? null, 15);
@@ -227,24 +207,17 @@ export async function blockClientAccount(
   return {
     ok: true,
     accountStatus:
-      raw.account_status === 'blocked_temporary'
+      body.accountStatus ??
+      (input.blockType === 'temporary'
         ? 'blocked_temporary'
-        : raw.account_status === 'blocked_indefinite'
-          ? 'blocked_indefinite'
-          : pAction === 'block_temporary'
-            ? 'blocked_temporary'
-            : 'blocked_indefinite',
-    blockedUntil:
-      typeof raw.blocked_until === 'string' && raw.blocked_until.trim()
-        ? raw.blocked_until.trim()
-        : resolvedBlockedUntil,
-    clauseCode:
-      typeof raw.violated_clause === 'string' && raw.violated_clause.trim()
-        ? raw.violated_clause.trim()
-        : clauseCode,
-    clauseTitle:
-      typeof raw.clause_title === 'string' ? raw.clause_title : '',
-    cancelledFutureAppointmentsCount: cancelledCount,
+        : 'blocked_indefinite'),
+    blockedUntil: body.blockedUntil ?? resolvedBlockedUntil,
+    clauseCode: body.clauseCode ?? clauseCode,
+    clauseTitle: body.clauseTitle ?? '',
+    cancelledFutureAppointmentsCount:
+      Number.isFinite(cancelledCount) && cancelledCount > 0
+        ? Math.floor(cancelledCount)
+        : 0,
     updatedCashOverview,
   };
 }
@@ -264,42 +237,33 @@ export async function unblockClientAccount(
     invalidateModerationCaches(false);
     return { ok: true, updatedCashOverview: null };
   }
-
   if (!client) {
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const { data, error } = await client.rpc('admin_set_client_block_status', {
-    p_client_id: input.clientId,
-    p_action: 'unblock',
-    p_reason:
-      input.adminNote?.trim().slice(0, 500) ||
-      'Conta desbloqueada pela administração',
-    p_violated_clause: null,
-    p_blocked_until: null,
-    p_cancel_future_appointments: false,
+  const headers = await buildAuthenticatedHeaders(sessionToken, true);
+  const res = await apiFetch('/api/admin/unblock-client', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(input),
   });
+  const body = await readApiJsonSafe<{
+    ok?: boolean;
+    updatedCashOverview?: unknown;
+    error?: unknown;
+  }>(res);
 
-  if (error) {
+  if (!res.ok || !body?.ok) {
     throw new Error(
-      translateSupabaseError(error, 'Não foi possível desbloquear a conta.'),
+      extractApiErrorMessage(body, 'Não foi possível desbloquear a conta.'),
     );
   }
 
-  const raw = asObj(data);
-  if (raw.ok === false) {
-    throw new Error(
-      typeof raw.error === 'string' && raw.error.trim()
-        ? raw.error.trim()
-        : 'Não foi possível desbloquear a conta.',
-    );
-  }
-
-  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(raw);
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(body);
   invalidateModerationCaches(false);
   triggerFinancialRefresh(updatedCashOverview ?? undefined);
   triggerBotWorker(sessionToken ?? null, 15);
-
   return { ok: true, updatedCashOverview };
 }
 
@@ -316,12 +280,9 @@ export async function banAndEraseClientAccount(
   readonly authRevoked: boolean;
   readonly updatedCashOverview: CashOverviewPayload | null;
 }> {
-  const clauseCode = input.violatedClauseCode?.trim().toUpperCase() || '';
-  const reasonText =
-    input.adminNote?.trim().slice(0, 500) ||
-    'Banimento definitivo aplicado pela administração';
-
+  const clauseCode = input.violatedClauseCode?.trim().toUpperCase() || 'CL-05';
   const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+
   if (Boolean(import.meta.env.DEV) && !client && !sessionToken) {
     invalidateModerationCaches(true);
     triggerFinancialRefresh();
@@ -332,71 +293,48 @@ export async function banAndEraseClientAccount(
       updatedCashOverview: null,
     };
   }
-
   if (!client) {
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  // 1. Executa a RPC atômica oficial `admin_ban_and_erase_client`
-  // (bloqueia futuros cadastros via hash, cancela futuros ativos e preserva histórico concluído em Arquivos e Caixa)
-  const { data, error } = await client.rpc('admin_ban_and_erase_client', {
-    p_client_id: input.clientId,
-    p_reason: reasonText,
-    p_violated_clause: clauseCode || null,
+  // O handler valida o ator e executa uma única RPC preservadora. Não há
+  // chamada de RPC direta do navegador nem fallback destrutivo de Auth.
+  const headers = await buildAuthenticatedHeaders(sessionToken, true);
+  const res = await apiFetch('/api/admin/ban-client', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      clientId: input.clientId,
+      violatedClauseCode: clauseCode,
+      adminNote: input.adminNote ?? null,
+    }),
   });
+  const body = await readApiJsonSafe<{
+    ok?: boolean;
+    clauseCode?: string;
+    authRevoked?: boolean;
+    updatedCashOverview?: unknown;
+    error?: unknown;
+  }>(res);
 
-  if (error) {
+  if (!res.ok || !body?.ok) {
     throw new Error(
-      translateSupabaseError(
-        error,
-        'Não foi possível banir definitivamente esta conta agora.',
+      extractApiErrorMessage(
+        body,
+        'Não foi possível banir e preservar esta conta.',
       ),
     );
   }
 
-  const raw = asObj(data);
-  if (raw.ok === false || raw.banned === false) {
-    throw new Error(
-      typeof raw.error === 'string' && raw.error.trim()
-        ? raw.error.trim()
-        : 'Não foi possível confirmar o banimento definitivo desta conta.',
-    );
-  }
-
-  // 2. Revoga sessão e desativa/bane definitivamente no Supabase Auth via endpoint administrativo seguro
-  let authRevoked = false;
-  try {
-    const headers = await buildAuthenticatedHeaders(sessionToken, true);
-    const res = await apiFetch('/api/admin/ban-client', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify({
-        clientId: input.clientId,
-        revokeAuthOnly: true,
-        violatedClauseCode: clauseCode || null,
-        violatedClause: clauseCode || null,
-        reason: reasonText,
-        adminNote: reasonText,
-      }),
-    });
-    if (res.ok) {
-      authRevoked = true;
-    }
-  } catch {
-    // O banimento no banco e os hashes de proteção já foram gravados com sucesso
-    authRevoked = false;
-  }
-
-  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(raw);
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(body);
   invalidateModerationCaches(true);
   triggerFinancialRefresh(updatedCashOverview ?? undefined);
   triggerBotWorker(sessionToken ?? null, 15);
-
   return {
     ok: true,
-    clauseCode,
-    authRevoked,
+    clauseCode: body.clauseCode ?? clauseCode,
+    authRevoked: body.authRevoked === true,
     updatedCashOverview,
   };
 }

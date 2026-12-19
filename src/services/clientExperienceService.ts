@@ -752,4 +752,3 @@ export async function fetchPublicStudioContactLinks(): Promise<StudioContactLink
 
   return cached?.data ?? DEFAULT_STUDIO_CONTACT_LINKS;
 }
-

@@ -238,4 +238,3 @@ test('resolveValidCarouselMedia descarta mídias inválidas, duplicadas e quebra
   });
   assert.equal(empty.length, 0);
 });
-

@@ -598,7 +598,9 @@ export function AdminAppointmentsManager({
     presetStartTime?: string,
   ) => {
     const firstClient = clients[0];
-    const firstUnclaimedPre = preRegisteredClients.find((p) => !p.claimedUserId);
+    const firstUnclaimedPre = preRegisteredClients.find(
+      (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
+    );
     const firstService = services[0];
     const dur = firstService?.durationMinutes ?? 60;
     const initialStart = presetStartTime || '09:00';
@@ -2561,8 +2563,11 @@ export function AdminAppointmentsManager({
                           clientTab: 'pre_registered',
                           preRegisteredClientId:
                             prev.preRegisteredClientId ||
-                            preRegisteredClients.find((p) => !p.claimedUserId)?.id ||
-                            '__new__',
+                            preRegisteredClients.find(
+                              (p) =>
+                                (p.status ?? 'pending') === 'pending' &&
+                                !p.claimedUserId,
+                            )?.id || '__new__',
                         }))
                       }
                       className={`min-h-[36px] rounded-md border px-2.5 text-xs font-semibold transition-colors ${
@@ -2681,7 +2686,11 @@ export function AdminAppointmentsManager({
                             + Pré-cadastro rápido
                           </option>
                           {preRegisteredClients
-                            .filter((p) => !p.claimedUserId)
+                            .filter(
+                              (p) =>
+                                (p.status ?? 'pending') === 'pending' &&
+                                !p.claimedUserId,
+                            )
                             .map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.firstName} (

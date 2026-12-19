@@ -143,7 +143,7 @@ interface AdminPreRegistrationModalProps {
 
 /**
  * Modal reutilizável de Pré-cadastro Rápido (WhatsApp ou Instagram) com busca,
- * badge de canal, edição inline e exclusão segura antes da ativação da conta.
+ * badge de canal, edição inline e cancelamento preservador antes da ativação da conta.
  * Compartilhado entre a aba Clientes (CRM) e Gestão de Agenda.
  */
 export function AdminPreRegistrationModal({
@@ -179,8 +179,13 @@ export function AdminPreRegistrationModal({
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return preRegisteredClients;
+    if (!q) {
+      return preRegisteredClients.filter(
+        (item) => (item.status ?? 'pending') === 'pending',
+      );
+    }
     return preRegisteredClients.filter((item) => {
+      if ((item.status ?? 'pending') !== 'pending') return false;
       const hay =
         `${item.firstName} ${item.phone ?? ''} ${item.contactChannel}`.toLowerCase();
       return hay.includes(q);
@@ -190,7 +195,7 @@ export function AdminPreRegistrationModal({
   if (!open) return null;
 
   const pendingCount = preRegisteredClients.filter(
-    (p) => !p.claimedUserId,
+    (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
   ).length;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -295,9 +300,12 @@ export function AdminPreRegistrationModal({
     if (editingId === deletedId) {
       setEditingId(null);
     }
-    const nextList = preRegisteredClients.filter((item) => item.id !== deletedId);
-    setSuccessMsg('Cliente pré-cadastrado excluído com sucesso.');
-    onChanged(nextList, 'Cliente pré-cadastrado excluído com sucesso.');
+    const nextList = preRegisteredClients.map((item) =>
+      item.id === deletedId ? { ...item, status: 'cancelled' as const } : item,
+    );
+    const msg = 'Pré-cadastro cancelado; histórico e vínculos preservados.';
+    setSuccessMsg(msg);
+    onChanged(nextList, msg);
   };
 
   const formElement = (
@@ -536,7 +544,7 @@ export function AdminPreRegistrationModal({
                           setEditingId(null);
                           setDeleteTarget(pre);
                         }}
-                        aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
+                        aria-label={`Cancelar pré-cadastro de ${pre.firstName}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
                       >
                         <Trash2 size={12} aria-hidden="true" />
@@ -689,10 +697,9 @@ export interface PreRegisteredDeleteConfirmModalProps {
 }
 
 /**
- * Modal de confirmação de exclusão de cliente pré-cadastrado via RPC
- * `admin_delete_pre_registered_client`. Nunca bloqueia exclusão por
- * atendimentos já concluídos ou arquivados — apenas informa agendamentos
- * futuros ativos que serão removidos da Agenda e da previsão do Caixa.
+ * Confirma o cancelamento lógico via RPC legada
+ * `admin_delete_pre_registered_client`. A linha, os vínculos e o histórico
+ * são preservados; somente tokens e futuros ativos são alterados.
  */
 export function PreRegisteredDeleteConfirmModal({
   target,
@@ -736,20 +743,20 @@ export function PreRegisteredDeleteConfirmModal({
   if (!target) return null;
 
   const handleConfirm = async () => {
-    if (deleting) return;
+    if (deleting || checkingFuture) return;
     setDeleting(true);
     try {
       await deleteAdminPreRegisteredClient(sessionToken, target.id, {
-        reason: reason.trim() || 'Pré-cadastro excluído pela administração',
-        cancelFutureAppointments: true,
+        reason: reason.trim() || 'Pré-cadastro cancelado pela administração',
+        cancelFutureAppointments: activeFutureCount > 0,
       });
-      toast.success('Cliente pré-cadastrado excluído com sucesso.');
+      toast.success('Pré-cadastro cancelado; histórico e vínculos preservados.');
       onDeleted(target.id);
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : 'Não foi possível excluir o cliente pré-cadastrado.',
+          : 'Não foi possível cancelar o pré-cadastro.',
       );
     } finally {
       setDeleting(false);
@@ -777,13 +784,13 @@ export function PreRegisteredDeleteConfirmModal({
             </span>
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-red-300">
-                Excluir Pré-cadastro
+                Cancelar Pré-cadastro
               </p>
               <h2
                 id="prereg-delete-confirm-title"
                 className="truncate font-display text-base font-semibold text-mq-white"
               >
-                Confirmar exclusão
+                Confirmar cancelamento
               </h2>
             </div>
           </div>
@@ -791,7 +798,7 @@ export function PreRegisteredDeleteConfirmModal({
             type="button"
             disabled={deleting}
             onClick={onClose}
-            aria-label="Fechar confirmação de exclusão"
+            aria-label="Fechar confirmação de cancelamento"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white disabled:opacity-50"
           >
             <X size={15} aria-hidden="true" />
@@ -838,8 +845,8 @@ export function PreRegisteredDeleteConfirmModal({
                 <strong className="font-semibold text-amber-200">
                   {activeFutureCount} agendamento(s) futuro(s) ativo(s)
                 </strong>
-                . Ao confirmar, esses horários serão cancelados e removidos da
-                Agenda e da previsão do Caixa automaticamente.
+                . Ao confirmar, esses horários serão cancelados da Agenda e da
+                previsão do Caixa; o histórico será preservado.
               </p>
             </div>
           ) : null}
@@ -849,7 +856,7 @@ export function PreRegisteredDeleteConfirmModal({
               htmlFor="prereg-delete-reason"
               className="block text-[11px] font-medium text-mq-muted"
             >
-              Motivo da exclusão (opcional)
+              Motivo do cancelamento (opcional)
             </label>
             <input
               id="prereg-delete-reason"
@@ -877,7 +884,7 @@ export function PreRegisteredDeleteConfirmModal({
           <button
             type="button"
             data-testid={`prereg-confirm-delete-${target.id}`}
-            disabled={deleting}
+            disabled={deleting || checkingFuture}
             onClick={() => {
               void handleConfirm();
             }}
@@ -886,12 +893,12 @@ export function PreRegisteredDeleteConfirmModal({
             {deleting ? (
               <>
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                <span>Excluindo...</span>
+                <span>Cancelando...</span>
               </>
             ) : (
               <>
                 <Trash2 size={14} aria-hidden="true" />
-                <span>Confirmar exclusão</span>
+                <span>Confirmar cancelamento</span>
               </>
             )}
           </button>

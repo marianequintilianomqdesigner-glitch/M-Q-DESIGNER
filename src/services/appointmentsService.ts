@@ -43,7 +43,6 @@ import { invalidateSmartCache } from '../store/smartDataCache';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import {
   extractUpdatedCashOverviewFromRpc,
-  isActiveFutureAppointmentStatus,
   resolveArchivedClientName,
 } from '../utils/clientModeration';
 import {
@@ -355,6 +354,10 @@ function mapPreRegisteredClient(
     firstName: row.first_name,
     phone: row.phone ?? null,
     contactChannel: row.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+    status:
+      row.status === 'converted' || row.status === 'cancelled'
+        ? row.status
+        : 'pending',
     claimedUserId: row.claimed_user_id ?? null,
     claimedAt: row.claimed_at ?? null,
     createdAt: row.created_at,
@@ -1957,10 +1960,21 @@ export async function updateAdminPreRegisteredClient(
 }
 
 export interface AdminDeletePreRegisteredClientResult {
+  /** Chave legada; o registro real continua preservado como cancelado. */
   readonly deleted: true;
+  readonly cancelled: true;
+  readonly physicalDelete: false;
   readonly preClientId: string;
   readonly cancelledFutureAppointmentsCount: number;
   readonly updatedCashOverview: CashOverviewPayload | null;
+}
+
+function isActiveFuturePreviewAppointment(item: AppointmentRecord): boolean {
+  if (item.status !== 'confirmed' && item.status !== 'suspended') return false;
+  const today = getLocalIsoDate(new Date());
+  if (item.scheduledDate < today) return false;
+  if (item.scheduledDate > today) return true;
+  return timeToMinutes(item.startTime) > getManausMinutesNow();
 }
 
 /**
@@ -1977,70 +1991,88 @@ export async function countPreRegisteredClientActiveFutureAppointments(
     return previewAppointmentsStore.filter(
       (item) =>
         item.preRegisteredClientId === preRegisteredClientId &&
-        isActiveFutureAppointmentStatus(item.status),
+        isActiveFuturePreviewAppointment(item),
     ).length;
   }
 
   if (!client) return 0;
   try {
-    const todayIso = getLocalIsoDate(new Date());
+    const now = new Date();
+    const todayIso = getLocalIsoDate(now);
+    const nowMinutes = getManausMinutesNow(now);
     const { data, error } = await client
       .from('appointments')
-      .select('id, status, scheduled_date')
+      .select('id, status, scheduled_date, start_time')
       .eq('pre_registered_client_id', preRegisteredClientId)
       .in('status', ['confirmed', 'suspended'])
       .gte('scheduled_date', todayIso)
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .is('archived_at', null);
 
     if (error || !Array.isArray(data)) return 0;
-    return data.length;
+    return data.filter((row) => {
+      const scheduledDate = row.scheduled_date ?? '';
+      if (scheduledDate < todayIso) return false;
+      if (scheduledDate > todayIso) return true;
+      const startTime =
+        normalizeTimeHHMM(row.start_time ?? '') ?? row.start_time?.slice(0, 5) ?? '';
+      return timeToMinutes(startTime) > nowMinutes;
+    }).length;
   } catch {
     return 0;
   }
 }
 
 /**
- * Exclusão definitiva atômica de cliente pré-cadastrado:
- * chama exclusivamente a RPC `admin_delete_pre_registered_client(p_pre_client_id, p_reason, p_cancel_future_appointments)`,
- * preservando histórico escrito de atendimentos concluídos em Arquivos e no Caixa,
- * cancelando apenas agendamentos futuros ativos e recalculando o Caixa.
+ * Cancelamento lógico atômico de um pré-cadastro. A linha, os vínculos e o
+ * histórico são preservados; somente tokens ativos e, quando solicitado,
+ * agendamentos futuros confirmed/suspended são alterados.
  */
 export async function deleteAdminPreRegisteredClient(
   sessionToken: string | null,
   preRegisteredClientId: string,
-  options?: {
-    readonly reason?: string | null;
+  options: {
     readonly cancelFutureAppointments?: boolean;
-  },
+    readonly reason?: string | null;
+  } = {},
 ): Promise<AdminDeletePreRegisteredClientResult> {
-  const trimmedReason =
-    typeof options?.reason === 'string' && options.reason.trim().length > 0
-      ? options.reason.trim().slice(0, 300)
-      : 'Pré-cadastro excluído pela administração';
-  const cancelFuture = options?.cancelFutureAppointments !== false;
-
+  const cancelFuture = options.cancelFutureAppointments === true;
+  const reason =
+    options.reason?.trim().slice(0, 300) ||
+    'Pré-cadastro cancelado pela administração';
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
     let cancelledCount = 0;
     if (cancelFuture) {
-      previewAppointmentsStore = previewAppointmentsStore.filter((item) => {
+      previewAppointmentsStore = previewAppointmentsStore.map((item) => {
         if (
-          item.preRegisteredClientId === preRegisteredClientId &&
-          isActiveFutureAppointmentStatus(item.status)
+          item.preRegisteredClientId !== preRegisteredClientId ||
+          !isActiveFuturePreviewAppointment(item)
         ) {
-          cancelledCount += 1;
-          return false;
+          return item;
         }
-        return true;
+        cancelledCount += 1;
+        return {
+          ...item,
+          status: 'cancelled_by_admin' as const,
+          cancellationReason: reason,
+          cancelledAt: new Date().toISOString(),
+          slotReleased: true,
+        };
       });
     }
-    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
-      (item) => item.id !== preRegisteredClientId,
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map(
+      (item) =>
+        item.id === preRegisteredClientId
+          ? { ...item, status: 'cancelled' as const }
+          : item,
     );
     invalidateSchedulingCaches();
     triggerFinancialRefresh();
     return {
       deleted: true,
+      cancelled: true,
+      physicalDelete: false,
       preClientId: preRegisteredClientId,
       cancelledFutureAppointmentsCount: cancelledCount,
       updatedCashOverview: null,
@@ -2051,65 +2083,47 @@ export async function deleteAdminPreRegisteredClient(
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const { data, error } = await client.rpc('admin_delete_pre_registered_client', {
-    p_pre_client_id: preRegisteredClientId,
-    p_reason: trimmedReason,
-    p_cancel_future_appointments: cancelFuture,
+  const headers = await buildAuthHeaders(sessionToken, true);
+  const response = await fetch('/api/admin/services', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      action: 'delete-pre-registered-client',
+      preRegisteredClientId,
+      cancelFutureAppointments: cancelFuture,
+      reason,
+    }),
   });
 
-  if (error) {
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    preRegisteredClientId?: string;
+    cancelledFutureAppointmentsCount?: number;
+    updatedCashOverview?: unknown;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok) {
     throw new Error(
-      translateSupabaseError(
-        error,
-        'Não foi possível excluir o cliente pré-cadastrado.',
-      ),
+      extractApiErrorMessage(data, 'Não foi possível cancelar o pré-cadastro.'),
     );
   }
-
-  const raw =
-    data && typeof data === 'object' && !Array.isArray(data)
-      ? (data as Record<string, unknown>)
-      : null;
-
-  if (raw && (raw.deleted === false || raw.ok === false)) {
-    throw new Error(
-      typeof raw.error === 'string' && raw.error.trim()
-        ? raw.error.trim()
-        : 'Não foi possível confirmar a exclusão do cliente pré-cadastrado.',
-    );
-  }
-
-  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(raw);
-  const cancelledFutureAppointmentsCount = Number.isFinite(
-    Number(
-      raw?.cancelled_future_appointments_count ??
-        raw?.cancelled_appointments_count ??
-        0,
-    ),
-  )
-    ? Math.max(
-        0,
-        Math.floor(
-          Number(
-            raw?.cancelled_future_appointments_count ??
-              raw?.cancelled_appointments_count ??
-              0,
-          ),
-        ),
-      )
-    : 0;
 
   invalidateSchedulingCaches();
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(data);
   triggerFinancialRefresh(updatedCashOverview ?? undefined);
   triggerBotWorker(sessionToken ?? null, 15);
-
+  const cancelledCount = Number(data.cancelledFutureAppointmentsCount ?? 0);
   return {
     deleted: true,
-    preClientId:
-      typeof raw?.pre_client_id === 'string' && raw.pre_client_id.trim()
-        ? raw.pre_client_id.trim()
-        : preRegisteredClientId,
-    cancelledFutureAppointmentsCount,
+    cancelled: true,
+    physicalDelete: false,
+    preClientId: data.preRegisteredClientId ?? preRegisteredClientId,
+    cancelledFutureAppointmentsCount:
+      Number.isFinite(cancelledCount) && cancelledCount > 0
+        ? Math.floor(cancelledCount)
+        : 0,
     updatedCashOverview,
   };
 }

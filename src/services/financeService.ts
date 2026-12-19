@@ -1044,6 +1044,7 @@ export async function fetchAdminCrm(
           first_name: string;
           phone?: string | null;
           contact_channel?: string | null;
+          status?: 'pending' | 'converted' | 'cancelled' | null;
           notes?: string | null;
           claimed_user_id?: string | null;
           claimed_at?: string | null;
@@ -1064,6 +1065,7 @@ export async function fetchAdminCrm(
           phone: p.phone ?? null,
           contactChannel:
             p.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+          status: p.status ?? 'pending',
           notes: p.notes ?? '',
           claimedUserId: p.claimed_user_id ?? null,
           claimedAt: p.claimed_at ?? null,
