@@ -64,7 +64,7 @@ export function ServiceDetailModal({
     showcaseConfig?.cta_button_label?.trim() || 'Agendar Atendimento';
   const allowVideo = showcaseConfig ? showcaseConfig.show_video_media : true;
   const maxItems = mediaConfig?.max_photos_per_service_display;
-  const autoplay = mediaConfig ? mediaConfig.allow_carousel_autoplay : false;
+  const autoplay = true;
   const showCaptions = mediaConfig ? mediaConfig.show_media_captions : false;
 
   return (

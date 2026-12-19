@@ -759,35 +759,45 @@ export function AdminCrmView({
       data-testid="admin-crm-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Barra superior fixa: Título + Busca Preditiva + Filtros */}
+      {/* Barra superior fixa: Título + Ações executivas + Busca Preditiva */}
       <header className="flex shrink-0 flex-col gap-2">
-        <div
-          className={`flex gap-2 ${
-            isDesktop ? 'items-center justify-between' : 'flex-col'
-          }`}
-        >
-          <div className="min-w-0">
-            <h1 className="font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-              CRM de Clientes
-            </h1>
-            <p className="text-[11px] text-mq-muted">
-              Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
-            </p>
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+                Clientes
+              </h1>
+              <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void loadCrm(true);
+              }}
+              disabled={refreshing}
+              aria-label="Atualizar clientes"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
+            >
+              <RefreshCw
+                size={14}
+                className={refreshing ? 'animate-spin text-mq-gold' : ''}
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <div
-            className={`flex shrink-0 flex-wrap items-center gap-1.5 ${
-              isDesktop ? 'justify-end' : 'justify-between'
-            }`}
-          >
+          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:flex sm:items-center sm:justify-end sm:gap-2">
             <button
               type="button"
               data-testid="crm-open-client-flows-btn"
               onClick={() => setShowClientFlows(true)}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-3 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-2.5 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap sm:h-[38px] sm:px-3"
             >
-              <Workflow size={14} aria-hidden="true" />
-              <span>Fluxo de Clientes</span>
+              <Workflow size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Fluxo de Clientes</span>
             </button>
 
             <button
@@ -810,13 +820,13 @@ export function AdminCrmView({
                   filterLabel,
                 );
                 const result = downloadStudioPdf(spec);
-                toast.success(`Relatório CRM emitido em PDF (${result.filename}).`);
+                toast.success(`Relatório de clientes emitido em PDF (${result.filename}).`);
               }}
               disabled={loading}
               aria-label="Exportar relatório de clientes em PDF"
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:px-3"
             >
-              <FileText size={14} aria-hidden="true" />
+              <FileText size={14} className="shrink-0" aria-hidden="true" />
               <span>{isDesktop ? 'Exportar PDF' : 'PDF'}</span>
             </button>
 
@@ -824,12 +834,10 @@ export function AdminCrmView({
               type="button"
               data-testid="crm-open-prereg-btn"
               onClick={() => setPreRegModalOpen(true)}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap ${
-                isDesktop ? 'shrink-0' : 'flex-1'
-              }`}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-[38px] sm:shrink-0 sm:px-3.5"
             >
-              <UserPlus size={14} aria-hidden="true" />
-              <span>Pré-cadastro</span>
+              <UserPlus size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Pré-cadastro</span>
             </button>
 
             <button
@@ -838,15 +846,15 @@ export function AdminCrmView({
                 void loadCrm(true);
               }}
               disabled={refreshing}
-              aria-label="Atualizar CRM"
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+              aria-label="Atualizar clientes"
+              className="hidden h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
             >
               <RefreshCw
                 size={14}
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              {isDesktop && <span>Atualizar</span>}
+              <span>Atualizar</span>
             </button>
           </div>
         </div>

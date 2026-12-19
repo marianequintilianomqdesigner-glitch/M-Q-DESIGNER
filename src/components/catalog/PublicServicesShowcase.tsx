@@ -364,7 +364,7 @@ export function PublicServicesShowcase({
                         aspectClass="aspect-[16/10]"
                         allowVideo={showcase.show_video_media}
                         maxItems={mediaCfg.max_photos_per_service_display}
-                        autoplay={mediaCfg.allow_carousel_autoplay}
+                        autoplay
                         showCaptions={mediaCfg.show_media_captions}
                         onOpenDetail={() => setSelectedService(service)}
                       />

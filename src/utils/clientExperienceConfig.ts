@@ -197,7 +197,7 @@ export const DEFAULT_SHOWCASE_DASHBOARD_CONFIG: ShowcaseAndDashboardConfig = {
     card_layout: 'grid',
   },
   media: {
-    allow_carousel_autoplay: false,
+    allow_carousel_autoplay: true,
     max_photos_per_service_display: 5,
     show_portfolio_gallery: true,
     show_media_captions: true,

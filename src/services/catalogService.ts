@@ -123,13 +123,19 @@ function hydrateCatalog(
   }
 
   const mediaByService = new Map<string, ServiceMediaItem[]>();
+  const seenMediaKeys = new Set<string>();
   for (const item of rawMedia) {
-    if (!item.service_id || !isSafeMediaUrl(item.media_url)) continue;
+    if (!item.service_id || typeof item.media_url !== 'string') continue;
+    const trimmedUrl = item.media_url.trim();
+    if (!isSafeMediaUrl(trimmedUrl)) continue;
+    const dedupeKey = `${item.service_id}::${trimmedUrl}`;
+    if (seenMediaKeys.has(dedupeKey)) continue;
+    seenMediaKeys.add(dedupeKey);
     const list = mediaByService.get(item.service_id) ?? [];
     list.push({
       id: item.id,
       serviceId: item.service_id,
-      mediaUrl: item.media_url,
+      mediaUrl: trimmedUrl,
       mediaType: item.media_type === 'video' ? 'video' : 'image',
       sortOrder: item.sort_order ?? 0,
     });

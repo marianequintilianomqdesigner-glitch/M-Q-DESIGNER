@@ -165,25 +165,40 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
         className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#1C1C1C] text-[#F7F7F5]"
       >
         {/* Cabeçalho com botão Voltar para Clientes */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#2A2A2A]/70 px-4 py-3.5 lg:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="flex shrink-0 flex-col gap-2.5 border-b border-white/10 bg-[#2A2A2A]/70 px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between lg:px-6">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                data-testid="client-flows-back-btn"
+                onClick={onBack}
+                aria-label="Voltar para Clientes"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-2.5 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:h-10 sm:px-3"
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                <span className="hidden sm:inline">Voltar para Clientes</span>
+                <span className="sm:hidden">Voltar</span>
+              </button>
+              <div className="min-w-0">
+                <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
+                  Fluxo de Clientes
+                </h1>
+                <p className="mt-0.5 truncate text-xs text-[#B8B8B2]">
+                  Regras da jornada: fila por perda de prazo, agendamento manual, reativação e integração com a Vitrine.
+                </p>
+              </div>
+            </div>
+
             <button
               type="button"
-              data-testid="client-flows-back-btn"
-              onClick={onBack}
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55]"
+              onClick={() => {
+                void refetch({ force: true });
+              }}
+              aria-label="Atualizar configurações do fluxo de clientes"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#1C1C1C] text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] lg:hidden"
             >
-              <ArrowLeft size={15} aria-hidden="true" />
-              <span>Voltar para Clientes</span>
+              <RefreshCw size={14} aria-hidden="true" />
             </button>
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
-                Fluxo de Clientes
-              </h1>
-              <p className="mt-0.5 truncate text-xs text-[#B8B8B2]">
-                Regras da jornada: fila por perda de prazo, agendamento manual, reativação e integração com a Vitrine.
-              </p>
-            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -192,10 +207,11 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
               onClick={() => {
                 void refetch({ force: true });
               }}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55]"
+              aria-label="Atualizar configurações do fluxo de clientes"
+              className="hidden h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] lg:inline-flex"
             >
               <RefreshCw size={14} aria-hidden="true" />
-              <span className="hidden sm:inline">Atualizar</span>
+              <span>Atualizar</span>
             </button>
             <button
               type="button"
@@ -204,7 +220,7 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
               onClick={() => {
                 void handleSave();
               }}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60"
+              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-10 lg:w-auto"
             >
               {saving ? (
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
@@ -488,7 +504,7 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                     Reativação de Clientes Inativas
                   </h2>
                   <p className="text-[11px] text-[#B8B8B2]">
-                    Detecta inatividade no CRM e incentiva o retorno da cliente pelo aplicativo e pelo Robô.
+                    Detecta inatividade na base de Clientes e incentiva o retorno pelo aplicativo e pelo Robô.
                   </p>
                 </div>
               </div>

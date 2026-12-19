@@ -149,7 +149,7 @@ const ADMIN_NAV_BASE_BEFORE_TEAM: readonly NavSlot[] = [
     path: '#admin-crm',
     icon: 'contact',
     showInMobileBottomBar: true,
-    stageLabel: 'Clientes e CRM',
+    stageLabel: 'Clientes',
     summary: 'Ficha individual, histórico, anotações privadas e pré-cadastros.',
   },
   {

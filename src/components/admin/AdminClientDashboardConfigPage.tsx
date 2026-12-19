@@ -153,14 +153,26 @@ export function AdminClientDashboardConfigPage() {
         className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden rounded-xl border border-white/10 bg-[#1C1C1C] text-[#F7F7F5]"
       >
         {/* Cabeçalho fixo */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#2A2A2A]/75 px-4 py-3">
-          <div className="min-w-0">
-            <h2 className="truncate font-display text-base font-semibold text-[#F7F7F5] sm:text-lg">
-              Configuração do Dashboard do Cliente
-            </h2>
-            <p className="mt-0.5 text-xs text-[#B8B8B2]">
-              Personalize a aparência do portal da cliente e os elementos exibidos na Vitrine Pública.
-            </p>
+        <div className="flex shrink-0 flex-col gap-2.5 border-b border-white/10 bg-[#2A2A2A]/75 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-base font-semibold text-[#F7F7F5] sm:text-lg">
+                Configuração do Dashboard do Cliente
+              </h2>
+              <p className="mt-0.5 text-xs text-[#B8B8B2]">
+                Personalize a aparência do portal da cliente e os elementos exibidos na Vitrine Pública.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void refetch({ force: true });
+              }}
+              aria-label="Atualizar configuração do dashboard"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#1C1C1C] text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:hidden"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+            </button>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
@@ -168,10 +180,11 @@ export function AdminClientDashboardConfigPage() {
               onClick={() => {
                 void refetch({ force: true });
               }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55]"
+              aria-label="Atualizar configuração do dashboard"
+              className="hidden h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:inline-flex"
             >
               <RefreshCw size={13} aria-hidden="true" />
-              <span className="hidden sm:inline">Atualizar</span>
+              <span>Atualizar</span>
             </button>
             <button
               type="button"
@@ -180,7 +193,7 @@ export function AdminClientDashboardConfigPage() {
               onClick={() => {
                 void handleSave();
               }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60"
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:w-auto"
             >
               {saving ? (
                 <Loader2 size={13} className="animate-spin" aria-hidden="true" />
@@ -719,6 +732,16 @@ export function AdminClientDashboardConfigPage() {
                     }))
                   }
                   label="Galeria de Trabalhos no rodapé"
+                />
+                <CleanToggle
+                  checked={draft.media.allow_carousel_autoplay}
+                  onChange={(next) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      media: { ...prev.media, allow_carousel_autoplay: next },
+                    }))
+                  }
+                  label="Passar fotos automaticamente no carrossel"
                 />
                 <CleanToggle
                   checked={draft.media.show_media_captions}

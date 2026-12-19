@@ -60,14 +60,14 @@ export function DesktopShell({
       data-user-role={user?.role ?? 'guest'}
       className="flex h-full w-full overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Barra lateral Desktop profissional e compacta sem rolagem (100dvh, 720px a 1080px+) */}
+      {/* Barra lateral Desktop adaptativa: todos os botões sempre visíveis sem cortes mesmo com Instalar App */}
       <aside
         data-testid="desktop-sidebar"
         aria-label="Barra lateral de navegação"
         className="flex h-[100dvh] w-[240px] shrink-0 flex-col overflow-hidden border-r border-white/10 bg-[#1C1C1C]"
       >
         {/* Header compacto */}
-        <div className="shrink-0 border-b border-white/10 px-4 py-3">
+        <div className="shrink-0 border-b border-white/10 px-3.5 py-2.5">
           <a
             href={slots[0]?.path ?? '#servicos'}
             onClick={(event) => {
@@ -78,21 +78,21 @@ export function DesktopShell({
           >
             <BrandLogo size="sm" />
             <span className="flex min-w-0 flex-col">
-              <span className="truncate font-display text-[15px] font-semibold leading-tight tracking-[0.1px] text-[#F7F7F5]">
+              <span className="truncate font-display text-[14.5px] font-semibold leading-tight tracking-[0.1px] text-[#F7F7F5]">
                 Mariane Quintiliano
               </span>
-              <span className="truncate text-[11px] font-medium leading-[15px] tracking-[0.2px] text-[#D4AF55]">
+              <span className="truncate text-[11px] font-medium leading-[14px] tracking-[0.2px] text-[#D4AF55]">
                 {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
               </span>
             </span>
           </a>
         </div>
 
-        {/* Lista de navegação sem scrollbar */}
+        {/* Lista de navegação adaptativa com fallback suave em telas muito baixas */}
         <nav
           data-testid="desktop-sidebar-nav"
-          className={`flex min-h-0 flex-1 flex-col overflow-hidden px-3 py-2 ${
-            slots.length > 8 ? 'justify-between' : 'justify-start gap-1.5'
+          className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-1.5 [scrollbar-width:thin] ${
+            slots.length > 8 ? 'justify-between' : 'justify-start gap-1'
           }`}
           aria-label="Menu principal"
         >
@@ -115,7 +115,11 @@ export function DesktopShell({
                 data-testid={`sidebar-nav-${slot.id}`}
                 onClick={() => onSelectSlot(slot.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex h-8 w-full shrink-0 items-center justify-between gap-2.5 rounded-lg border px-3 text-left text-[13px] font-medium transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:h-9 ${
+                className={`flex w-full items-center justify-between gap-2.5 rounded-lg border px-2.5 text-left text-[12.5px] font-medium transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:text-[13px] ${
+                  slots.length > 8
+                    ? 'min-h-[26px] max-h-[36px] flex-1'
+                    : 'h-9 shrink-0'
+                } ${
                   isActive
                     ? 'border-[#D4AF55]/75 bg-[#2A2A2A] text-[#D4AF55]'
                     : 'border-transparent bg-transparent text-[#F7F7F5]/85 hover:bg-[#2A2A2A]/75 hover:text-[#F7F7F5]'
@@ -123,7 +127,7 @@ export function DesktopShell({
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <Icon
-                    size={16}
+                    size={15}
                     strokeWidth={isActive ? 2.1 : 1.75}
                     className={`shrink-0 ${
                       isActive ? 'text-[#D4AF55]' : 'text-[#A8A298]'
@@ -139,7 +143,7 @@ export function DesktopShell({
                         ? 'sidebar-messages-badge'
                         : 'sidebar-notifications-badge'
                     }
-                    className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#D4AF55] px-1.5 font-mono text-[10px] font-semibold text-[#1A1400] tabular-nums"
+                    className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-[#D4AF55] px-1 font-mono text-[10px] font-semibold text-[#1A1400] tabular-nums"
                   >
                     {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
@@ -150,11 +154,11 @@ export function DesktopShell({
         </nav>
 
         {/* Footer compacto */}
-        <footer className="flex shrink-0 flex-col gap-1.5 border-t border-white/10 px-3 py-2.5">
+        <footer className="flex shrink-0 flex-col gap-1 border-t border-white/10 px-2.5 py-2">
           {user && (
-            <article className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/80 px-2.5 py-1.5">
+            <article className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/80 px-2.5 py-1">
               <div className="min-w-0">
-                <p className="truncate text-[12px] font-semibold leading-tight text-[#F7F7F5]">
+                <p className="truncate text-[11.5px] font-semibold leading-tight text-[#F7F7F5]">
                   {user.fullName}
                 </p>
                 <p className="truncate text-[10px] font-medium leading-tight text-[#D4AF55]">
@@ -164,22 +168,22 @@ export function DesktopShell({
             </article>
           )}
 
-          <PWAInstallButton />
+          <PWAInstallButton compact fullWidth />
 
           {user ? (
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#F7F7F5] transition-colors duration-150 ease-out hover:border-[#D4AF55]/60 hover:bg-[#2A2A2A] hover:text-[#D4AF55] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:h-9"
+              className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#F7F7F5] transition-colors duration-150 ease-out hover:border-[#D4AF55]/60 hover:bg-[#2A2A2A] hover:text-[#D4AF55] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap"
             >
-              <LogOut size={15} aria-hidden="true" />
+              <LogOut size={14} aria-hidden="true" />
               <span>Sair da conta</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => onOpenAuth('signup')}
-              className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-[#D4AF55]/60 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#D4AF55] transition-colors duration-150 ease-out hover:bg-[#2A2A2A] whitespace-nowrap xl:h-9"
+              className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-[#D4AF55]/60 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#D4AF55] transition-colors duration-150 ease-out hover:bg-[#2A2A2A] whitespace-nowrap"
             >
               Criar conta
             </button>
