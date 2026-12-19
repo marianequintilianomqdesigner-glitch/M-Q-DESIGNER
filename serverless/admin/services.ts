@@ -3818,7 +3818,11 @@ async function handleAdminServices(
     for (const bucket of ['service-media', 'portfolio-media']) {
       const path = extractStoragePathFromPublicUrl(existing.media_url, bucket);
       if (path) {
-        await supabaseAdmin.storage.from(bucket).remove([path]);
+        try {
+          await supabaseAdmin.storage.from(bucket).remove([path]);
+        } catch {
+          // Segue mesmo se o arquivo já tiver sido removido do bucket
+        }
       }
     }
 
@@ -3841,7 +3845,14 @@ async function handleAdminServices(
 
   const { data: linkedMedia } = await supabaseAdmin
     .from('service_media')
-    .select('media_url')
+    .select('id, media_url')
+    .eq('service_id', serviceId);
+
+  // Remove explicitamente todas as fotos vinculadas ao serviço (além do cascade)
+  // para garantir exclusão automática da pasta e fotos na Galeria de Trabalhos.
+  await supabaseAdmin
+    .from('service_media')
+    .delete()
     .eq('service_id', serviceId);
 
   const { error: deleteServiceErr } = await supabaseAdmin
@@ -3860,7 +3871,11 @@ async function handleAdminServices(
         .map((m) => extractStoragePathFromPublicUrl(m.media_url, bucket))
         .filter((p): p is string => Boolean(p));
       if (paths.length > 0) {
-        await supabaseAdmin.storage.from(bucket).remove(paths);
+        try {
+          await supabaseAdmin.storage.from(bucket).remove(paths);
+        } catch {
+          // Segue mesmo se algum objeto já não existir no Storage
+        }
       }
     }
   }
@@ -3869,9 +3884,15 @@ async function handleAdminServices(
     user_id: auth.context.profile.id,
     action: 'service_deleted',
     resource: 'services',
-    details: { service_id: serviceId },
+    details: {
+      service_id: serviceId,
+      removed_media_count: linkedMedia?.length ?? 0,
+    },
     ip_address: ipHash,
   });
 
-  res.status(200).json({ ok: true });
+  res.status(200).json({
+    ok: true,
+    removedMediaCount: linkedMedia?.length ?? 0,
+  });
 }

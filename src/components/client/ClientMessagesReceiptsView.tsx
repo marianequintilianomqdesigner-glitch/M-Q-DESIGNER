@@ -245,9 +245,6 @@ export function ClientMessagesReceiptsView({
               <h1 className="truncate font-display text-lg font-semibold text-mq-white sm:text-xl">
                 Mensagens e Recibos
               </h1>
-              <p className="truncate text-xs text-mq-muted">
-                Agradecimentos do estúdio, detalhes de serviços, valores, horários e recibos oficiais.
-              </p>
             </div>
           </div>
 

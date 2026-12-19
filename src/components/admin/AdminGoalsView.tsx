@@ -220,10 +220,6 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
               Metas Mensais
             </h1>
           </div>
-          <p className="mt-0.5 text-xs text-mq-muted">
-            Defina objetivos de faturamento e atendimentos com acompanhamento em
-            tempo real e comparativo mensal.
-          </p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -294,10 +290,6 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
             <h2 className="text-sm font-semibold text-mq-white">
               Definir Metas de {formatMonthKeyLabelPT(monthKey)}
             </h2>
-            <p className="mt-0.5 text-xs text-mq-muted">
-              Ajuste os alvos sempre que precisar recalibrar o planejamento do
-              estúdio.
-            </p>
           </div>
 
           <label className="flex flex-col gap-1">

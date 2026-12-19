@@ -340,10 +340,6 @@ export function AdminClientExperiencePanel() {
               Personalização da Experiência da Cliente
             </h2>
           </div>
-          <p className="mt-0.5 text-xs text-mq-muted">
-            Controle total sobre Fidelização Digital, fluxos de atendimento,
-            vitrine pública e portal da cliente em tempo real.
-          </p>
         </div>
 
         <button

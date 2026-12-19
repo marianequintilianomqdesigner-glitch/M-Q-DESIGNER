@@ -354,11 +354,6 @@ export function ClientDashboardView({
     clientDashCfg.welcome_title_template,
     clientName,
   );
-  const welcomeSubtitle =
-    clientDashCfg.welcome_subtitle?.trim() ||
-    (hasAuthorizedBenefits
-      ? 'Acompanhe seu próximo horário, benefícios disponíveis, avaliações e recibos.'
-      : 'Acompanhe seu próximo horário, avaliações e recibos.');
 
   const handleCloseReviewModal = () => {
     if (reviewTarget) {
@@ -757,9 +752,6 @@ export function ClientDashboardView({
           >
             {welcomeTitle}
           </h1>
-          <p className="truncate text-[11px] text-mq-muted">
-            {welcomeSubtitle}
-          </p>
         </div>
 
         <button

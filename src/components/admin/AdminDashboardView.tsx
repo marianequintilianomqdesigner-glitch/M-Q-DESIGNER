@@ -701,14 +701,6 @@ export function AdminDashboardView({
         )}
       </div>
 
-      {/* Aviso discreto sobre estimativa operacional */}
-      <p
-        data-testid="admin-accounting-notice"
-        className="shrink-0 text-right text-[10px] text-mq-muted/80"
-      >
-        Estimativa operacional — não substitui escrituração contábil formal.
-      </p>
-
       {/* Modal rápido de pagamento + Recibo digital */}
       <AdminPaymentModal
         open={Boolean(paymentTarget)}

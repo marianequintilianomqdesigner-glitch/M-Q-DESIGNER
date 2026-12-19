@@ -490,11 +490,6 @@ export function ArchivesPage({
                 <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
                   {isStaff ? 'Arquivos do Sistema' : 'Meus Arquivos'}
                 </h1>
-                <p className="truncate text-[11px] text-mq-muted sm:text-xs">
-                  {isStaff
-                    ? 'Histórico permanente de atendimentos, exclusões e dossiês anonimizados LGPD'
-                    : 'Seu histórico de atendimentos concluídos, cancelados e comprovantes'}
-                </p>
               </div>
             </div>
 

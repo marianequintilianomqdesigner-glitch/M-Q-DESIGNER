@@ -148,9 +148,6 @@ export function AdminReviewsView({
               Avaliações Pós-Atendimento
             </h1>
           </div>
-          <p className="mt-0.5 text-xs text-mq-muted">
-            Média de satisfação, depoimentos das clientes e controle de exibição.
-          </p>
         </div>
 
         <button

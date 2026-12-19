@@ -492,10 +492,6 @@ export function AdminLoyaltyPromotionsView({
                 Fidelização e Promoções
               </h1>
             </div>
-            <p className="mt-0.5 text-xs text-mq-muted">
-              Controle total de autorização, campanhas e segmentação VIP/personalizada
-              (visível somente no painel administrativo).
-            </p>
           </div>
           <button
             type="button"

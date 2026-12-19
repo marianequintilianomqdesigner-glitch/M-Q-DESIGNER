@@ -279,10 +279,6 @@ export function NotificationsPage({
                     </span>
                   )}
                 </div>
-                <p className="truncate text-[11px] text-mq-muted sm:text-xs">
-                  Histórico completo preservado mesmo após limpar o painel rápido
-                  do sino
-                </p>
               </div>
             </div>
 

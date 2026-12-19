@@ -827,14 +827,6 @@ export function AccountProfileView({
                         <h2 className="mt-0.5 break-words font-display text-base font-semibold leading-tight text-mq-white sm:text-lg">
                           Salvaguarda Operacional em PDF
                         </h2>
-                        <p className="mt-1 text-xs leading-relaxed text-mq-muted">
-                          Emita o dossiê completo em PDF profissional das
-                          tabelas operacionais do estúdio (clientes,
-                          pré-cadastros, serviços, agendamentos, pagamentos,
-                          livro caixa, estoque, avaliações e arquivos).
-                          Credenciais, senhas e chaves privadas nunca entram no
-                          documento.
-                        </p>
                       </div>
                     </div>
 
@@ -941,10 +933,6 @@ export function AccountProfileView({
                           <h2 className="text-xs font-semibold tracking-wide text-mq-gold uppercase">
                             Consentimentos Aceitos (LGPD e Privacidade)
                           </h2>
-                          <p className="mt-0.5 text-xs text-mq-muted">
-                            Registro transparente das versões dos termos e da
-                            Política de Privacidade aceitas pela sua conta.
-                          </p>
                         </div>
                         <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
                           <button

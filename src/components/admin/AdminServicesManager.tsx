@@ -318,9 +318,6 @@ export function AdminServicesManager({
               <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
                 Gestão de Serviços e Mídia
               </h1>
-              <p className="mt-0.5 truncate text-xs text-mq-muted">
-                Publique, destaque e atualize preços, períodos e galeria da vitrine.
-              </p>
             </div>
 
             <button

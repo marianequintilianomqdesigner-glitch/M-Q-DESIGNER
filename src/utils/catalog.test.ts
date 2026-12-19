@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBookingIntentFromService,
+  buildPortfolioGalleryAlbums,
   filterAdminServices,
   filterServicesByCategory,
   formatDuration,
@@ -238,3 +239,104 @@ test('resolveValidCarouselMedia descarta mídias inválidas, duplicadas e quebra
   });
   assert.equal(empty.length, 0);
 });
+
+test('buildPortfolioGalleryAlbums cria uma pasta por serviço com fotos, usa a primeira foto como capa e sincroniza inclusão/exclusão', () => {
+  const initialServices: CatalogServiceItem[] = [
+    ...SAMPLE_SERVICES,
+    {
+      id: '4',
+      categoryId: 'cat-pedicure',
+      categorySlug: 'pedicure',
+      categoryName: 'Pedicure',
+      name: 'Spa dos Pés',
+      description: 'Hidratação completa',
+      price: 110,
+      durationMinutes: 60,
+      bufferMinutes: 15,
+      allowedPeriods: ['morning', 'afternoon'],
+      isPublished: true,
+      isFeatured: false,
+      media: [
+        {
+          id: 'spa-2',
+          serviceId: '4',
+          mediaUrl: 'https://cdn.example.com/spa-2.webp',
+          mediaType: 'image',
+          sortOrder: 2,
+        },
+        {
+          id: 'spa-1',
+          serviceId: '4',
+          mediaUrl: 'https://cdn.example.com/spa-1.webp',
+          mediaType: 'image',
+          sortOrder: 0,
+        },
+        {
+          id: 'spa-vid',
+          serviceId: '4',
+          mediaUrl: 'https://cdn.example.com/spa.mp4',
+          mediaType: 'video',
+          sortOrder: 1,
+        },
+      ],
+    },
+  ];
+
+  // Serviços sem foto (id 1 e id 3) não criam pastas; id 2 e id 4 criam pastas próprias
+  const albums = buildPortfolioGalleryAlbums(initialServices);
+  assert.equal(albums.length, 2);
+  assert.equal(albums[0]?.serviceName, 'Alongamento em Gel');
+  assert.equal(albums[0]?.coverUrl, 'https://cdn.example.com/gel.webp');
+  assert.equal(albums[0]?.photoCount, 1);
+
+  // Primeira foto por sortOrder (0) vira a capa da pasta, e vídeos são ignorados na galeria de fotos
+  assert.equal(albums[1]?.serviceName, 'Spa dos Pés');
+  assert.equal(albums[1]?.coverUrl, 'https://cdn.example.com/spa-1.webp');
+  assert.equal(albums[1]?.photoCount, 2);
+  assert.deepEqual(
+    albums[1]?.photos.map((p) => p.id),
+    ['spa-1', 'spa-2'],
+  );
+
+  // Novo serviço cadastrado com foto gera pasta automaticamente
+  const withNewService: CatalogServiceItem[] = [
+    ...initialServices,
+    {
+      id: '5',
+      categoryId: 'cat-manicure',
+      categorySlug: 'manicure',
+      categoryName: 'Manicure',
+      name: 'Banho de Gel',
+      description: 'Brilho natural',
+      price: 130,
+      durationMinutes: 75,
+      bufferMinutes: 15,
+      allowedPeriods: ['afternoon'],
+      isPublished: true,
+      isFeatured: false,
+      media: [
+        {
+          id: 'banho-1',
+          serviceId: '5',
+          mediaUrl: 'https://cdn.example.com/banho-1.webp',
+          mediaType: 'image',
+          sortOrder: 0,
+        },
+      ],
+    },
+  ];
+  const albumsAfterCreate = buildPortfolioGalleryAlbums(withNewService);
+  assert.equal(albumsAfterCreate.length, 3);
+  assert.equal(albumsAfterCreate[2]?.serviceName, 'Banho de Gel');
+  assert.equal(albumsAfterCreate[2]?.coverUrl, 'https://cdn.example.com/banho-1.webp');
+
+  // Excluir serviço remove automaticamente sua pasta e todas as fotos vinculadas
+  const afterDelete = withNewService.filter((svc) => svc.id !== '4');
+  const albumsAfterDelete = buildPortfolioGalleryAlbums(afterDelete);
+  assert.equal(albumsAfterDelete.length, 2);
+  assert.equal(
+    albumsAfterDelete.some((album) => album.serviceId === '4'),
+    false,
+  );
+});
+

@@ -305,9 +305,6 @@ export function AdminScheduleSettingsManager({
               <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
                 Horários e Regras do Estúdio
               </h1>
-              <p className="hidden truncate text-xs text-mq-muted sm:block">
-                Gerencie turnos de atendimento, intervalos, cancelamento e tolerância de atraso.
-              </p>
             </div>
 
             {activeTab !== 'bot' && (

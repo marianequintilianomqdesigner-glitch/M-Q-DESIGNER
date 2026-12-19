@@ -282,9 +282,6 @@ export function AdminLoyaltyPage({ sessionToken = null }: AdminLoyaltyPageProps)
                   Fidelidade
                 </h1>
               </div>
-              <p className="mt-0.5 text-xs text-[#B8B8B2]">
-                Configure o Cartão Fidelidade digital, defina metas, benefícios e controle quando liberar para as clientes.
-              </p>
             </div>
 
             <button

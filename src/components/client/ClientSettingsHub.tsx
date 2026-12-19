@@ -186,9 +186,6 @@ export function ClientSettingsHub({
           <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
             Configurações
           </h1>
-          <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-            Minha Conta, Alertas Push, Privacidade e LGPD, Meus Arquivos e Aplicativo PWA.
-          </p>
         </div>
 
         <div

@@ -996,9 +996,6 @@ export function AdminCashFlowView({
             <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
               Livro Caixa e Pagamentos
             </h1>
-            <p className="truncate text-[11px] text-mq-muted">
-              Escrituração contábil sincronizada em tempo real, extrato geral e previsão da agenda.
-            </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 lg:hidden">

@@ -640,17 +640,15 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                   Relatórios — {activeModuleMeta.label}
                 </h1>
               </div>
-              <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                {activeModule === 'consolidated' ? (
+              {activeModule === 'consolidated' && (
+                <p className="mt-0.5 truncate text-[11px] text-mq-muted">
                   <span className="font-mono tabular-nums">
                     Período {report.periodLabel}: {formatDateBR(report.startDate)} a{' '}
                     {formatDateBR(report.endDate)} · {report.totalAppointments}{' '}
                     atendimentos
                   </span>
-                ) : (
-                  activeModuleMeta.description
-                )}
-              </p>
+                </p>
+              )}
             </div>
 
             <button
@@ -1098,9 +1096,6 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                     <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
                       Evolução de Receitas e Despesas ({report.periodLabel})
                     </h2>
-                    <p className="mt-0.5 text-[11px] text-mq-muted">
-                      Gráfico vetorial fielmente incluído no PDF gerado.
-                    </p>
                   </div>
                   <div className="flex items-center gap-3 text-[11px] text-mq-muted">
                     <span className="inline-flex items-center gap-1.5">
@@ -1252,9 +1247,6 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                   <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
                     Recebimentos por Meio
                   </h2>
-                  <p className="mt-0.5 text-[11px] text-mq-muted">
-                    Participação de Pix, Cartão e Dinheiro no período.
-                  </p>
                 </div>
 
                 <div className="my-3 flex items-center justify-center">

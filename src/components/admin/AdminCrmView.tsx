@@ -807,9 +807,6 @@ export function AdminCrmView({
               <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
                 Clientes
               </h1>
-              <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
-              </p>
             </div>
 
             <button

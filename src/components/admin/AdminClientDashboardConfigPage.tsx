@@ -159,9 +159,6 @@ export function AdminClientDashboardConfigPage() {
               <h2 className="truncate font-display text-base font-semibold text-[#F7F7F5] sm:text-lg">
                 Configuração do Dashboard do Cliente
               </h2>
-              <p className="mt-0.5 text-xs text-[#B8B8B2]">
-                Personalize a aparência do portal da cliente e os elementos exibidos na Vitrine Pública.
-              </p>
             </div>
             <button
               type="button"

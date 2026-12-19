@@ -712,9 +712,6 @@ export function AdminMessagesCenter({
                 <h1 className="truncate font-display text-base font-semibold text-mq-white lg:text-lg">
                   Central de Mensagens
                 </h1>
-                <p className="truncate text-[11px] text-mq-muted">
-                  Chat direto somente texto e envio rápido de links.
-                </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <button

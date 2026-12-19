@@ -436,9 +436,6 @@ export function AdminGmailPushBotPanel({
                 Robô Gmail e Push PWA
               </h2>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-              Automação 100% gratuita para clientes cadastradas e equipe. WhatsApp e Instagram permanecem exclusivos para convites de Pré-Cadastro.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">

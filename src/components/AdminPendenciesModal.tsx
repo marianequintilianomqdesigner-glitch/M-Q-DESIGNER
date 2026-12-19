@@ -666,9 +666,6 @@ export function AdminPendenciesModal({
                   >
                     Central de Pendências ({totalOpen})
                   </h2>
-                  <p className="mt-0.5 text-xs text-mq-muted">
-                    Atendimentos, pagamentos vencidos, renovações e reagendamentos conectados ao Robô Gmail e Push PWA.
-                  </p>
                 </div>
               </div>
               <button

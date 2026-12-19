@@ -183,9 +183,6 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                 <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
                   Fluxo de Clientes
                 </h1>
-                <p className="mt-0.5 truncate text-xs text-[#B8B8B2]">
-                  Regras da jornada: fila por perda de prazo, agendamento manual, reativação e integração com a Vitrine.
-                </p>
               </div>
             </div>
 
@@ -248,9 +245,6 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                   <h2 className="font-display text-base font-semibold text-[#F7F7F5]">
                     Fila por Perda de Prazo
                   </h2>
-                  <p className="text-[11px] text-[#B8B8B2]">
-                    Orienta a cliente automaticamente quando o prazo de alteração expira.
-                  </p>
                 </div>
               </div>
 
@@ -386,9 +380,6 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                   <h2 className="font-display text-base font-semibold text-[#F7F7F5]">
                     Agendamento Manual de Cliente Cadastrado
                   </h2>
-                  <p className="text-[11px] text-[#B8B8B2]">
-                    Personalize selo, aviso de tolerância e mensagem enviada quando o estúdio agenda pela cliente.
-                  </p>
                 </div>
               </div>
 
@@ -503,9 +494,6 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                   <h2 className="font-display text-base font-semibold text-[#F7F7F5]">
                     Reativação de Clientes Inativas
                   </h2>
-                  <p className="text-[11px] text-[#B8B8B2]">
-                    Detecta inatividade na base de Clientes e incentiva o retorno pelo aplicativo e pelo Robô.
-                  </p>
                 </div>
               </div>
 
@@ -631,9 +619,6 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                   <h2 className="font-display text-base font-semibold text-[#F7F7F5]">
                     Integração com Vitrine e Destaques
                   </h2>
-                  <p className="text-[11px] text-[#B8B8B2]">
-                    Conecta os serviços marcados como Destaque em Vitrine e Serviços aos atalhos de retorno da cliente.
-                  </p>
                 </div>
               </div>
 

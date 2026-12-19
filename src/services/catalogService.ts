@@ -250,7 +250,7 @@ export async function fetchPublicCatalog(
 ): Promise<PublicCatalogPayload> {
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!client) {
-    const published = PREVIEW_SERVICES.filter((s) => s.isPublished);
+    const published = previewAdminServicesStore.filter((s) => s.isPublished);
     return {
       categories: [...PREVIEW_CATEGORIES],
       services: published,
@@ -430,6 +430,7 @@ export async function createAdminService(
       },
       ...previewAdminServicesStore,
     ];
+    invalidateCatalogCaches();
     return {
       id,
       category_id: draft.categoryId,
@@ -505,6 +506,7 @@ export async function updateAdminService(
       return found;
     });
     if (!found) throw new Error('Serviço não encontrado.');
+    invalidateCatalogCaches();
     const svc = found as CatalogServiceItem;
     return {
       id: svc.id,
@@ -632,6 +634,7 @@ export async function deleteAdminService(
     previewAdminServicesStore = previewAdminServicesStore.filter(
       (item) => item.id !== serviceId,
     );
+    invalidateCatalogCaches();
     return;
   }
 
@@ -671,6 +674,35 @@ export async function uploadAdminServiceMedia(
   serviceId: string,
   prepared: PreparedMediaPayload,
 ): Promise<ServiceMediaItem> {
+  if (await isCatalogPreviewOnly(sessionToken)) {
+    const mediaUrl =
+      prepared.mediaType === 'image' && prepared.base64
+        ? `data:${prepared.mimeType};base64,${prepared.base64}`
+        : URL.createObjectURL(prepared.file);
+    let created: ServiceMediaItem | null = null;
+    previewAdminServicesStore = previewAdminServicesStore.map((item) => {
+      if (item.id !== serviceId) return item;
+      const nextSort =
+        item.media.reduce((max, m) => Math.max(max, m.sortOrder), -1) + 1;
+      created = {
+        id: `preview-media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        serviceId,
+        mediaUrl,
+        mediaType: prepared.mediaType,
+        sortOrder: nextSort,
+      };
+      return {
+        ...item,
+        media: [...item.media, created],
+      };
+    });
+    if (!created) {
+      throw new Error('Serviço não encontrado.');
+    }
+    invalidateCatalogCaches();
+    return created;
+  }
+
   const sessionCheck = await ensureAuthenticatedSupabaseSession({
     requireAdminSession: true,
     adminSessionToken: sessionToken,
@@ -812,6 +844,15 @@ export async function deleteAdminServiceMedia(
   sessionToken: string | null,
   mediaId: string,
 ): Promise<void> {
+  if (await isCatalogPreviewOnly(sessionToken)) {
+    previewAdminServicesStore = previewAdminServicesStore.map((item) => ({
+      ...item,
+      media: item.media.filter((media) => media.id !== mediaId),
+    }));
+    invalidateCatalogCaches();
+    return;
+  }
+
   const sessionCheck = await ensureAuthenticatedSupabaseSession({
     requireAdminSession: true,
     adminSessionToken: sessionToken,

@@ -342,6 +342,59 @@ export function resolveValidCarouselMedia(
   return valid;
 }
 
+export interface PortfolioGalleryAlbum {
+  readonly serviceId: string;
+  readonly serviceName: string;
+  readonly categoryName: string;
+  readonly coverUrl: string;
+  readonly coverMediaId: string;
+  readonly photos: readonly ServiceMediaItem[];
+  readonly photoCount: number;
+  readonly service: CatalogServiceItem;
+}
+
+/**
+ * Agrupa automaticamente as fotos reais de cada serviço em pastas individuais.
+ * - Cada serviço com ao menos 1 foto válida gera uma pasta com o nome do serviço.
+ * - A primeira foto (menor `sortOrder`) é sempre a capa da pasta.
+ * - Serviços sem fotos válidas não geram pastas nem placeholders.
+ */
+export function buildPortfolioGalleryAlbums(
+  services: readonly CatalogServiceItem[],
+  options: { readonly failedIds?: Readonly<Record<string, boolean>> } = {},
+): PortfolioGalleryAlbum[] {
+  const albums: PortfolioGalleryAlbum[] = [];
+
+  for (const service of services) {
+    if (!service || !Array.isArray(service.media) || service.media.length === 0) {
+      continue;
+    }
+
+    const orderedMedia = [...service.media].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+    );
+    const photos = resolveValidCarouselMedia(orderedMedia, {
+      allowVideo: false,
+      failedIds: options.failedIds,
+    });
+    if (photos.length === 0) continue;
+
+    const cover = photos[0]!;
+    albums.push({
+      serviceId: service.id,
+      serviceName: service.name,
+      categoryName: service.categoryName,
+      coverUrl: cover.mediaUrl,
+      coverMediaId: cover.id,
+      photos,
+      photoCount: photos.length,
+      service,
+    });
+  }
+
+  return albums;
+}
+
 export function buildBookingIntentFromService(
   service: CatalogServiceItem,
 ): PendingBookingIntent {

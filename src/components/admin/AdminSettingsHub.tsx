@@ -106,11 +106,6 @@ export function AdminSettingsHub({
           <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
             Central de Configurações
           </h1>
-          <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-            {isOwner
-              ? 'Conta, Dashboard do Cliente, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
-              : 'Conta, Dashboard do Cliente, Robô Gmail e Push PWA, Arquivos e Alertas.'}
-          </p>
         </div>
 
         <div
