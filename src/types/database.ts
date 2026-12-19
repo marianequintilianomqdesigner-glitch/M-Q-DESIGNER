@@ -2331,52 +2331,27 @@ export interface Database {
       admin_delete_pre_registered_client: {
         Args: {
           p_pre_client_id: string;
-          p_reason?: string | null;
-          p_cancel_future_appointments?: boolean;
-        };
-        Returns: Json;
-      };
-      admin_block_client: {
-        Args: {
-          p_client_id: string;
-          p_block_type: string;
-          p_violated_clause_code: string;
-          p_days?: number | null;
-          p_admin_note?: string | null;
+          p_reason: string;
+          p_cancel_future_appointments: boolean;
         };
         Returns: Json;
       };
       admin_set_client_block_status: {
         Args: {
           p_client_id: string;
-          p_action: 'block_temporary' | 'block_indefinite' | 'unblock' | string;
-          p_reason?: string | null;
-          p_violated_clause?: string | null;
-          p_blocked_until?: string | null;
-          p_cancel_future_appointments?: boolean;
-        };
-        Returns: Json;
-      };
-      admin_unblock_client: {
-        Args: {
-          p_client_id: string;
-          p_admin_note?: string | null;
+          p_action: 'block_temporary' | 'block_indefinite' | 'unblock';
+          p_reason: string | null;
+          p_violated_clause: string | null;
+          p_blocked_until: string | null;
+          p_cancel_future_appointments: boolean;
         };
         Returns: Json;
       };
       admin_ban_and_erase_client: {
         Args: {
           p_client_id: string;
-          p_reason?: string | null;
-          p_violated_clause?: string | null;
-        };
-        Returns: Json;
-      };
-      mq_admin_rpc_with_actor: {
-        Args: {
-          p_actor_id: string;
-          p_operation: 'delete_pre_registered_client' | 'set_block_status' | 'ban_client';
-          p_payload?: { [key: string]: Json | undefined };
+          p_reason: string;
+          p_violated_clause: string | null;
         };
         Returns: Json;
       };

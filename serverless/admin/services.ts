@@ -40,7 +40,6 @@ import {
 } from '../../server/lib/dbMappers.ts';
 import { fetchAllProfilesWithAuthBackfill } from '../../server/lib/clientProfiles.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
-import { callAdminPreservationRpc } from '../../server/lib/adminPreservation.ts';
 import type { Database } from '../../src/types/database.ts';
 import {
   addMinutesToTime,
@@ -1429,30 +1428,28 @@ async function handleAdminServices(
         return;
       }
 
-      // A RPC arquiva o pré-cadastro e snapshots, remove somente bookings
-      // confirmed/suspended ativos se autorizado, preserva histórico e caixa.
-      const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
-        supabaseAdmin,
-        auth.context.profile.id,
-        'delete_pre_registered_client',
+      const reasonText =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 300)
+          : 'Pré-cadastro excluído pela administração';
+
+      const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+        'admin_delete_pre_registered_client',
         {
-          pre_client_id: preId,
-          reason:
-            typeof body.reason === 'string' && body.reason.trim()
-              ? body.reason.trim().slice(0, 300)
-              : 'Pré-cadastro cancelado pela administração',
-          cancel_future_appointments: body.cancelFutureAppointments === true,
+          p_pre_client_id: preId,
+          p_reason: reasonText,
+          p_cancel_future_appointments: true,
         },
       );
       const payload = toEnginePayload(rpcRes);
 
-      if (rpcErr || payload.ok !== true) {
+      if (rpcErr || (payload.deleted !== true && payload.ok !== true)) {
         res.status(409).json({
           error:
             (typeof payload.error === 'string' && payload.error) ||
             (typeof payload.message === 'string' && payload.message) ||
             rpcErr?.message ||
-            'Não foi possível cancelar o pré-cadastro.',
+            'Não foi possível excluir o cliente pré-cadastrado.',
         });
         return;
       }
@@ -1461,11 +1458,13 @@ async function handleAdminServices(
         ok: true,
         deleted: payload.deleted === true,
         cancelled: payload.deleted === true,
-        physical_delete: payload.physical_delete === true,
+        physical_delete: payload.physical_delete !== false,
         preRegisteredClientId: preId,
         removedActiveAppointments: Number(payload.removed_active_appointments ?? 0),
         cancelledFutureAppointmentsCount: Number(
-          payload.cancelled_future_appointments_count ?? payload.removed_active_appointments ?? 0,
+          payload.removed_active_appointments ??
+            payload.cancelled_future_appointments_count ??
+            0,
         ),
         updatedCashOverview: payload.updated_cash_overview ?? null,
       });

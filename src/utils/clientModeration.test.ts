@@ -141,6 +141,7 @@ test('countActiveFutureAppointments counts only confirmed/suspended future booki
 test('partitionCrmClientsByModeration hides banned clients from active lists and isolates them', () => {
   assert.equal(isClientBannedStatus('banned'), true);
   assert.equal(isClientBannedStatus('blocked_indefinite'), false);
+  assert.equal(isClientBlockedStatus('blocked'), true);
   assert.equal(isClientBlockedStatus('blocked_temporary'), true);
   assert.equal(isClientBlockedStatus('blocked_indefinite'), true);
   assert.equal(isClientBlockedStatus('banned'), false);
@@ -150,16 +151,17 @@ test('partitionCrmClientsByModeration hides banned clients from active lists and
     { id: 'c2', accountStatus: 'blocked_temporary' as const },
     { id: 'c3', accountStatus: 'blocked_indefinite' as const },
     { id: 'c4', accountStatus: 'banned' as const },
+    { id: 'c5', accountStatus: 'blocked' as const },
   ];
 
   const partitioned = partitionCrmClientsByModeration(clients);
   assert.deepEqual(
     partitioned.nonBanned.map((c) => c.id),
-    ['c1', 'c2', 'c3'],
+    ['c1', 'c2', 'c3', 'c5'],
   );
   assert.deepEqual(
     partitioned.blocked.map((c) => c.id),
-    ['c2', 'c3'],
+    ['c2', 'c3', 'c5'],
   );
   assert.deepEqual(
     partitioned.banned.map((c) => c.id),

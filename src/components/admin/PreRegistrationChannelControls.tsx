@@ -300,10 +300,8 @@ export function AdminPreRegistrationModal({
     if (editingId === deletedId) {
       setEditingId(null);
     }
-    const nextList = preRegisteredClients.map((item) =>
-      item.id === deletedId ? { ...item, status: 'cancelled' as const } : item,
-    );
-    const msg = 'Pré-cadastro cancelado; histórico e vínculos preservados.';
+    const nextList = preRegisteredClients.filter((item) => item.id !== deletedId);
+    const msg = 'Cliente pré-cadastrado excluído com sucesso.';
     setSuccessMsg(msg);
     onChanged(nextList, msg);
   };
@@ -544,7 +542,7 @@ export function AdminPreRegistrationModal({
                           setEditingId(null);
                           setDeleteTarget(pre);
                         }}
-                        aria-label={`Cancelar pré-cadastro de ${pre.firstName}`}
+                        aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
                       >
                         <Trash2 size={12} aria-hidden="true" />
@@ -746,16 +744,16 @@ export function PreRegisteredDeleteConfirmModal({
     setDeleting(true);
     try {
       await deleteAdminPreRegisteredClient(sessionToken, target.id, {
-        reason: reason.trim() || 'Pré-cadastro cancelado pela administração',
-        cancelFutureAppointments: activeFutureCount > 0,
+        reason: reason.trim() || 'Pré-cadastro excluído pela administração',
+        cancelFutureAppointments: true,
       });
-      toast.success('Pré-cadastro excluído; snapshots e histórico preservados.');
+      toast.success('Cliente pré-cadastrado excluído com sucesso.');
       onDeleted(target.id);
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : 'Não foi possível cancelar o pré-cadastro.',
+          : 'Não foi possível excluir o cliente pré-cadastrado.',
       );
     } finally {
       setDeleting(false);
@@ -783,13 +781,13 @@ export function PreRegisteredDeleteConfirmModal({
             </span>
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-red-300">
-                Cancelar Pré-cadastro
+                Excluir Pré-cadastro
               </p>
               <h2
                 id="prereg-delete-confirm-title"
                 className="truncate font-display text-base font-semibold text-mq-white"
               >
-                Confirmar cancelamento
+                Confirmar exclusão
               </h2>
             </div>
           </div>
@@ -797,7 +795,7 @@ export function PreRegisteredDeleteConfirmModal({
             type="button"
             disabled={deleting}
             onClick={onClose}
-            aria-label="Fechar confirmação de cancelamento"
+            aria-label="Fechar confirmação de exclusão"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white disabled:opacity-50"
           >
             <X size={15} aria-hidden="true" />
@@ -844,8 +842,9 @@ export function PreRegisteredDeleteConfirmModal({
                 <strong className="font-semibold text-amber-200">
                   {activeFutureCount} agendamento(s) futuro(s) ativo(s)
                 </strong>
-                . Ao confirmar, esses horários serão cancelados da Agenda e da
-                previsão do Caixa; o histórico será preservado.
+                . Ao confirmar, esses horários serão removidos da Gestão de
+                Agendamentos e da Previsão de recebimento do Caixa; o histórico
+                concluído será preservado.
               </p>
             </div>
           ) : null}
@@ -855,7 +854,7 @@ export function PreRegisteredDeleteConfirmModal({
               htmlFor="prereg-delete-reason"
               className="block text-[11px] font-medium text-mq-muted"
             >
-              Motivo do cancelamento (opcional)
+              Motivo da exclusão (opcional)
             </label>
             <input
               id="prereg-delete-reason"
@@ -892,12 +891,12 @@ export function PreRegisteredDeleteConfirmModal({
             {deleting ? (
               <>
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                <span>Cancelando...</span>
+                <span>Excluindo...</span>
               </>
             ) : (
               <>
                 <Trash2 size={14} aria-hidden="true" />
-                <span>Confirmar cancelamento</span>
+                <span>Confirmar exclusão</span>
               </>
             )}
           </button>

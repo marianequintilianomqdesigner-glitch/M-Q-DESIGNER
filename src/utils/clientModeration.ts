@@ -144,7 +144,11 @@ export function isClientBlockedStatus(
   status: ClientAccountStatus | string | null | undefined,
 ): boolean {
   const s = typeof status === 'string' ? status.trim().toLowerCase() : '';
-  return s === 'blocked_temporary' || s === 'blocked_indefinite';
+  return (
+    s === 'blocked' ||
+    s === 'blocked_temporary' ||
+    s === 'blocked_indefinite'
+  );
 }
 
 /**

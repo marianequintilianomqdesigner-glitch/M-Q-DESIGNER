@@ -7,7 +7,6 @@ import {
   type ApiResponse,
 } from '../../lib/http.ts';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
-import { callAdminPreservationRpc } from '../../lib/adminPreservation.ts';
 
 interface BlockClientBody {
   clientId?: string;
@@ -31,9 +30,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 /**
- * Bloqueio administrativo atômico. A RPC preservadora é a única fonte da
- * alteração de status, dos cancelamentos opcionais, da auditoria e das
- * notificações. Não existe fallback de UPDATE/DELETE neste handler.
+ * Bloqueio administrativo atômico via RPC `admin_set_client_block_status`.
  */
 export default async function handler(
   req: ApiRequest,
@@ -72,11 +69,11 @@ export default async function handler(
       : null;
   const clause =
     typeof body.violatedClause === 'string' && body.violatedClause.trim()
-      ? body.violatedClause.trim().toUpperCase()
+      ? body.violatedClause.trim().toUpperCase().slice(0, 32)
       : typeof body.violatedClauseCode === 'string' &&
           body.violatedClauseCode.trim()
-        ? body.violatedClauseCode.trim().toUpperCase()
-        : 'CL-03';
+        ? body.violatedClauseCode.trim().toUpperCase().slice(0, 32)
+        : null;
   const days =
     blockType === 'temporary' ? Math.floor(Number(body.days ?? 0)) : null;
   const requestedBlockedUntil =
@@ -92,6 +89,12 @@ export default async function handler(
 
   if (!UUID_RX.test(clientId)) {
     res.status(400).json({ error: 'Identificador da cliente inválido.' });
+    return;
+  }
+  if (clientId === auth.context.profile.id) {
+    res
+      .status(403)
+      .json({ error: 'Não é possível bloquear a própria conta administrativa.' });
     return;
   }
   if (!blockType) {
@@ -133,34 +136,33 @@ export default async function handler(
   const expectedStatus =
     blockType === 'temporary' ? 'blocked_temporary' : 'blocked_indefinite';
 
-  const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
-    supabaseAdmin,
-    auth.context.profile.id,
-    'set_block_status',
+  const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+    'admin_set_client_block_status',
     {
-      client_id: clientId,
-      action:
+      p_client_id: clientId,
+      p_action:
         blockType === 'temporary' ? 'block_temporary' : 'block_indefinite',
-      reason,
-      violated_clause: clause,
-      blocked_until: blockedUntilIso,
-      cancel_future_appointments: body.cancelFutureAppointments === true,
+      p_reason: reason,
+      p_violated_clause: clause,
+      p_blocked_until: blockedUntilIso,
+      p_cancel_future_appointments: body.cancelFutureAppointments === true,
     },
   );
   const payload = asRecord(rpcRes);
 
-  if (rpcErr || payload.ok !== true) {
+  if (rpcErr || (payload.success !== true && payload.ok !== true)) {
     res.status(409).json({
       error:
         (typeof payload.error === 'string' && payload.error) ||
         (typeof payload.message === 'string' && payload.message) ||
         rpcErr?.message ||
-        'Não foi possível aplicar o bloqueio preservador.',
+        'Não foi possível aplicar o bloqueio.',
     });
     return;
   }
 
   const accountStatus =
+    payload.account_status === 'blocked' ||
     payload.account_status === 'blocked_temporary' ||
     payload.account_status === 'blocked_indefinite'
       ? payload.account_status
@@ -170,11 +172,9 @@ export default async function handler(
       ? payload.blocked_until
       : blockedUntilIso;
   const clauseCode =
-    typeof payload.clause_code === 'string'
-      ? payload.clause_code
-      : typeof payload.violated_clause === 'string'
-        ? payload.violated_clause
-        : clause;
+    typeof payload.violated_clause === 'string'
+      ? payload.violated_clause
+      : clause ?? '';
   const clauseTitle =
     typeof payload.clause_title === 'string' ? payload.clause_title : '';
 
@@ -186,12 +186,11 @@ export default async function handler(
     clauseCode,
     clauseTitle,
     cancelledFutureAppointmentsCount: Number(
-      payload.cancelled_future_appointments_count ??
-        payload.cancelled_appointments_count ??
+      payload.cancelled_future_count ??
+        payload.cancelled_future_appointments_count ??
         0,
     ),
-    authSignedOut: payload.access_revoked === true,
-    authSessionsRevoked: Number(payload.sessions_revoked ?? 0),
+    updatedCashOverview: payload.updated_cash_overview ?? null,
     physicalDelete: false,
   });
 }

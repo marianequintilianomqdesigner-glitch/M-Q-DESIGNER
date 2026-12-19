@@ -112,6 +112,7 @@ export interface AdminClientDetailPayload {
     readonly isActiveAccount: boolean;
     readonly accountStatus?:
       | 'active'
+      | 'blocked'
       | 'blocked_temporary'
       | 'blocked_indefinite'
       | 'banned';

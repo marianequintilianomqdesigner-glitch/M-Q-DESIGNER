@@ -116,6 +116,7 @@ export interface CashTransactionRecord {
 
 export type ClientAccountStatus =
   | 'active'
+  | 'blocked'
   | 'blocked_temporary'
   | 'blocked_indefinite'
   | 'banned';

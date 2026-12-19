@@ -23,6 +23,7 @@ export interface ClientProfileRow {
   readonly is_active: boolean;
   readonly account_status:
     | 'active'
+    | 'blocked'
     | 'blocked_temporary'
     | 'blocked_indefinite'
     | 'banned';
@@ -55,9 +56,10 @@ export function isStaffRole(role: unknown): boolean {
 
 export function normalizeAccountStatus(
   status: unknown,
-): 'active' | 'blocked_temporary' | 'blocked_indefinite' | 'banned' {
+): 'active' | 'blocked' | 'blocked_temporary' | 'blocked_indefinite' | 'banned' {
   const s = typeof status === 'string' ? status.trim().toLowerCase() : '';
   if (
+    s === 'blocked' ||
     s === 'blocked_temporary' ||
     s === 'blocked_indefinite' ||
     s === 'banned'

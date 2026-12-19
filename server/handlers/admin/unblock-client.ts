@@ -7,7 +7,6 @@ import {
   type ApiResponse,
 } from '../../lib/http.ts';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
-import { callAdminPreservationRpc } from '../../lib/adminPreservation.ts';
 
 interface UnblockClientBody {
   clientId?: string;
@@ -24,7 +23,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Desbloqueio atômico pela RPC preservadora, sem UPDATE direto ou fallback. */
+/** Desbloqueio atômico via RPC `admin_set_client_block_status`. */
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
@@ -68,28 +67,26 @@ export default async function handler(
     return;
   }
 
-  const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
-    supabaseAdmin,
-    auth.context.profile.id,
-    'set_block_status',
+  const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+    'admin_set_client_block_status',
     {
-      client_id: clientId,
-      action: 'unblock',
-      reason,
-      violated_clause: null,
-      blocked_until: null,
-      cancel_future_appointments: false,
+      p_client_id: clientId,
+      p_action: 'unblock',
+      p_reason: reason,
+      p_violated_clause: null,
+      p_blocked_until: null,
+      p_cancel_future_appointments: false,
     },
   );
   const payload = asRecord(rpcRes);
 
-  if (rpcErr || payload.ok !== true) {
+  if (rpcErr || (payload.success !== true && payload.ok !== true)) {
     res.status(409).json({
       error:
         (typeof payload.error === 'string' && payload.error) ||
         (typeof payload.message === 'string' && payload.message) ||
         rpcErr?.message ||
-        'Não foi possível desbloquear a conta preservando o histórico.',
+        'Não foi possível desbloquear a conta.',
     });
     return;
   }
@@ -98,10 +95,7 @@ export default async function handler(
     ok: true,
     clientId,
     accountStatus: 'active',
-    previousStatus:
-      typeof payload.previous_status === 'string'
-        ? payload.previous_status
-        : null,
+    updatedCashOverview: payload.updated_cash_overview ?? null,
     physicalDelete: false,
   });
 }

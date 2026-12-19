@@ -2036,43 +2036,44 @@ export async function deleteAdminPreRegisteredClient(
     readonly reason?: string | null;
   } = {},
 ): Promise<AdminDeletePreRegisteredClientResult> {
-  const cancelFuture = options.cancelFutureAppointments === true;
   const reason =
     options.reason?.trim().slice(0, 300) ||
-    'Pré-cadastro cancelado pela administração';
+    'Pré-cadastro excluído pela administração';
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
     let cancelledCount = 0;
-    if (cancelFuture) {
-      previewAppointmentsStore = previewAppointmentsStore.map((item) => {
-        if (
-          item.preRegisteredClientId !== preRegisteredClientId ||
-          !isActiveFuturePreviewAppointment(item)
-        ) {
-          return item;
-        }
+    previewAppointmentsStore = previewAppointmentsStore.filter((item) => {
+      if (
+        item.preRegisteredClientId === preRegisteredClientId &&
+        isActiveFuturePreviewAppointment(item)
+      ) {
         cancelledCount += 1;
-        return {
-          ...item,
-          status: 'cancelled_by_admin' as const,
-          cancellationReason: reason,
-          cancelledAt: new Date().toISOString(),
-          slotReleased: true,
-        };
-      });
-    }
-    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.map(
-      (item) =>
-        item.id === preRegisteredClientId
-          ? { ...item, status: 'cancelled' as const }
-          : item,
+        return false;
+      }
+      return true;
+    });
+    previewPreRegisteredClientsStore = previewPreRegisteredClientsStore.filter(
+      (item) => item.id !== preRegisteredClientId,
+    );
+    invalidateSmartCache(
+      [
+        'clients',
+        'pre_registered_clients',
+        'appointments',
+        'agenda_grid',
+        'cash',
+        'dashboard',
+        'pendencies',
+        'archives',
+      ],
+      { backgroundRefresh: true },
     );
     invalidateSchedulingCaches();
     triggerFinancialRefresh();
     return {
       deleted: true,
       cancelled: true,
-      physicalDelete: false,
+      physicalDelete: true,
       preClientId: preRegisteredClientId,
       cancelledFutureAppointmentsCount: cancelledCount,
       updatedCashOverview: null,
@@ -2083,47 +2084,84 @@ export async function deleteAdminPreRegisteredClient(
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const headers = await buildAuthHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/services', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: JSON.stringify({
-      action: 'delete-pre-registered-client',
-      preRegisteredClientId,
-      cancelFutureAppointments: cancelFuture,
-      reason,
-    }),
-  });
+  const { data: rpcData, error: rpcError } = await client.rpc(
+    'admin_delete_pre_registered_client',
+    {
+      p_pre_client_id: preRegisteredClientId,
+      p_reason: reason,
+      p_cancel_future_appointments: true,
+    },
+  );
 
-  const data = await readApiJsonSafe<{
-    ok?: boolean;
-    preRegisteredClientId?: string;
-    physical_delete?: boolean;
-    cancelledFutureAppointmentsCount?: number;
-    updatedCashOverview?: unknown;
-    error?: unknown;
-  }>(response);
-
-  if (!response.ok || !data?.ok) {
+  if (rpcError) {
+    console.error('[admin_delete_pre_registered_client] Erro RPC:', {
+      code: rpcError.code,
+      message: rpcError.message,
+    });
     throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível cancelar o pré-cadastro.'),
+      translateSupabaseError(
+        rpcError,
+        'Não foi possível excluir o cliente pré-cadastrado.',
+      ),
     );
   }
 
+  const payload =
+    rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
+      ? (rpcData as Record<string, unknown>)
+      : {};
+
+  if (payload.deleted !== true) {
+    console.error('[admin_delete_pre_registered_client] Retorno inesperado:', payload);
+    const errMsg =
+      typeof payload.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : typeof payload.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : 'Não foi possível excluir o cliente pré-cadastrado.';
+    throw new Error(errMsg);
+  }
+
+  invalidateSmartCache(
+    [
+      'clients',
+      'pre_registered_clients',
+      'appointments',
+      'agenda_grid',
+      'cash',
+      'dashboard',
+      'pendencies',
+      'archives',
+      'admin:crm',
+      'finance:crm',
+      'admin:agenda',
+      'admin:cash',
+      'admin:dashboard',
+      'admin:pendencies',
+    ],
+    { backgroundRefresh: true },
+  );
   invalidateSchedulingCaches();
-  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(data);
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(payload);
   triggerFinancialRefresh(updatedCashOverview ?? undefined);
-  triggerBotWorker(sessionToken ?? null, 15);
-  const cancelledCount = Number(data.cancelledFutureAppointmentsCount ?? 0);
+  void triggerBotWorker(sessionToken ?? null, 15);
+
+  const rawRemovedCount = Number(
+    payload.removed_active_appointments ??
+      payload.cancelled_future_appointments_count ??
+      0,
+  );
   return {
     deleted: true,
     cancelled: true,
-    physicalDelete: data.physical_delete === true,
-    preClientId: data.preRegisteredClientId ?? preRegisteredClientId,
+    physicalDelete: payload.physical_delete !== false,
+    preClientId:
+      typeof payload.pre_client_id === 'string'
+        ? payload.pre_client_id
+        : preRegisteredClientId,
     cancelledFutureAppointmentsCount:
-      Number.isFinite(cancelledCount) && cancelledCount > 0
-        ? Math.floor(cancelledCount)
+      Number.isFinite(rawRemovedCount) && rawRemovedCount > 0
+        ? Math.floor(rawRemovedCount)
         : 0,
     updatedCashOverview,
   };

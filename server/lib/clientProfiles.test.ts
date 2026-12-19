@@ -52,8 +52,16 @@ test('isCrmClientProfile and isSelectableClientProfile include valid clients eve
     account_status: 'banned',
   };
 
+  const genericBlockedClient = {
+    id: 'u-8',
+    role: 'client',
+    is_active: true,
+    account_status: 'blocked',
+  };
+
   assert.equal(normalizeAccountStatus(''), 'active');
   assert.equal(normalizeAccountStatus(null), 'active');
+  assert.equal(normalizeAccountStatus('blocked'), 'blocked');
   assert.equal(normalizeAccountStatus('blocked_indefinite'), 'blocked_indefinite');
   assert.equal(normalizeAccountStatus('banned'), 'banned');
 
@@ -61,6 +69,7 @@ test('isCrmClientProfile and isSelectableClientProfile include valid clients eve
   assert.equal(isCrmClientProfile(emptyStatusClient), true);
   assert.equal(isCrmClientProfile(missingRoleClient), true);
   assert.equal(isCrmClientProfile(blockedClient), true);
+  assert.equal(isCrmClientProfile(genericBlockedClient), true);
   assert.equal(isCrmClientProfile(bannedClient), true);
   assert.equal(isCrmClientProfile(adminUser), false);
   assert.equal(isCrmClientProfile(ownerUser), false);
@@ -69,6 +78,7 @@ test('isCrmClientProfile and isSelectableClientProfile include valid clients eve
   assert.equal(isSelectableClientProfile(emptyStatusClient), true);
   assert.equal(isSelectableClientProfile(missingRoleClient), true);
   assert.equal(isSelectableClientProfile(blockedClient), false);
+  assert.equal(isSelectableClientProfile(genericBlockedClient), false);
   assert.equal(isSelectableClientProfile(bannedClient), false);
   assert.equal(isSelectableClientProfile(adminUser), false);
 });
