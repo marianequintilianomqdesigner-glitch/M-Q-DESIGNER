@@ -12,6 +12,7 @@ import type {
   PaymentType,
 } from '../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import {
   computeAppointmentPaymentStateFromPayments,
   computeDailyCashSummary,
@@ -109,7 +110,11 @@ export interface AdminClientDetailPayload {
     readonly phone: string;
     readonly email: string;
     readonly isActiveAccount: boolean;
-    readonly accountStatus?: 'active' | 'blocked_temporary' | 'blocked_indefinite';
+    readonly accountStatus?:
+      | 'active'
+      | 'blocked_temporary'
+      | 'blocked_indefinite'
+      | 'banned';
     readonly blockedUntil?: string | null;
     readonly blockedClauseCode?: string | null;
     readonly blockedReasonNote?: string | null;
@@ -891,7 +896,12 @@ function mapRawAppointment(raw: RawApiAppointment): DashboardQueueItem {
     id: raw.id,
     clientId: raw.client_id,
     preRegisteredClientId: raw.pre_registered_client_id ?? null,
-    clientName: raw.client_name ?? 'Cliente',
+    clientName: resolveArchivedClientName(
+      raw,
+      !raw.client_id && !raw.pre_registered_client_id
+        ? 'Cliente arquivado'
+        : 'Cliente',
+    ),
     clientPhone: raw.client_phone ?? '',
     isPreRegistered: Boolean(raw.is_pre_registered),
     serviceId: raw.service_id,

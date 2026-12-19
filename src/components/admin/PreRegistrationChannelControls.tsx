@@ -1,7 +1,9 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Check,
   Instagram,
+  Loader2,
   MessageCircle,
   Pencil,
   Search,
@@ -10,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  countPreRegisteredClientActiveFutureAppointments,
   createAdminPreRegisteredClient,
   deleteAdminPreRegisteredClient,
   fetchAdminPreRegisteredClients,
@@ -21,6 +24,7 @@ import type {
 } from '../../utils/scheduling';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
+import { toast } from '../../utils/toastBus';
 import { formatPhone, isValidPhone } from '../../utils/validators';
 
 export const INSTAGRAM_PREREG_HELPER_TEXT =
@@ -169,7 +173,8 @@ export function AdminPreRegistrationModal({
   const [editingChannel, setEditingChannel] =
     useState<PreRegistrationContactChannel>('whatsapp');
   const [editingPhone, setEditingPhone] = useState<string>('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] =
+    useState<PreRegisteredClientRecord | null>(null);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
 
   const filteredList = useMemo(() => {
@@ -235,7 +240,7 @@ export function AdminPreRegistrationModal({
 
   const startInlineEdit = (pre: PreRegisteredClientRecord) => {
     if (pre.claimedUserId) return;
-    setConfirmDeleteId(null);
+    setDeleteTarget(null);
     setErrorMsg(null);
     setEditingId(pre.id);
     setEditingName(pre.firstName);
@@ -285,29 +290,14 @@ export function AdminPreRegistrationModal({
     }
   };
 
-  const handleDelete = async (pre: PreRegisteredClientRecord) => {
-    if (pre.claimedUserId) return;
-    setBusyRowId(pre.id);
-    setErrorMsg(null);
-    try {
-      await deleteAdminPreRegisteredClient(sessionToken, pre.id);
-      setConfirmDeleteId(null);
-      if (editingId === pre.id) {
-        setEditingId(null);
-      }
-      const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
-        () => preRegisteredClients.filter((item) => item.id !== pre.id),
-      );
-      const msg = 'Pré-cadastro excluído.';
-      setSuccessMsg(msg);
-      onChanged(freshList, msg);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Falha ao excluir pré-cadastro.',
-      );
-    } finally {
-      setBusyRowId(null);
+  const handleDeletedPreClient = (deletedId: string) => {
+    setDeleteTarget(null);
+    if (editingId === deletedId) {
+      setEditingId(null);
     }
+    const nextList = preRegisteredClients.filter((item) => item.id !== deletedId);
+    setSuccessMsg('Cliente pré-cadastrado excluído com sucesso.');
+    onChanged(nextList, 'Cliente pré-cadastrado excluído com sucesso.');
   };
 
   const formElement = (
@@ -427,7 +417,6 @@ export function AdminPreRegistrationModal({
       ) : (
         filteredList.slice(0, isDesktop ? 30 : 12).map((pre) => {
           const isEditing = editingId === pre.id;
-          const isConfirmingDelete = confirmDeleteId === pre.id;
           return (
             <div
               key={pre.id}
@@ -514,27 +503,6 @@ export function AdminPreRegistrationModal({
                     <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
                       Ativada
                     </span>
-                  ) : isConfirmingDelete ? (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid={`prereg-confirm-delete-${pre.id}`}
-                        disabled={busyRowId === pre.id}
-                        onClick={() => {
-                          void handleDelete(pre);
-                        }}
-                        className="rounded-md border border-red-400/60 bg-red-950/60 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
-                      >
-                        Confirmar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-md border border-mq-border px-2 py-1 text-[11px] text-mq-muted hover:text-mq-white"
-                      >
-                        Não
-                      </button>
-                    </div>
                   ) : (
                     <div className="flex shrink-0 items-center gap-1">
                       {onSchedulePreClient && (
@@ -566,7 +534,7 @@ export function AdminPreRegistrationModal({
                         disabled={busyRowId === pre.id}
                         onClick={() => {
                           setEditingId(null);
-                          setConfirmDeleteId(pre.id);
+                          setDeleteTarget(pre);
                         }}
                         aria-label={`Excluir pré-cadastro de ${pre.firstName}`}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-400/35 bg-mq-black text-red-300 hover:bg-red-950/60 disabled:opacity-50"
@@ -702,6 +670,232 @@ export function AdminPreRegistrationModal({
             </div>
           </div>
         )}
+      </div>
+      <PreRegisteredDeleteConfirmModal
+        target={deleteTarget}
+        sessionToken={sessionToken}
+        onClose={() => setDeleteTarget(null)}
+        onDeleted={handleDeletedPreClient}
+      />
+    </div>
+  );
+}
+
+export interface PreRegisteredDeleteConfirmModalProps {
+  readonly target: PreRegisteredClientRecord | null;
+  readonly sessionToken: string | null;
+  readonly onClose: () => void;
+  readonly onDeleted: (preClientId: string) => void;
+}
+
+/**
+ * Modal de confirmação de exclusão de cliente pré-cadastrado via RPC
+ * `admin_delete_pre_registered_client`. Nunca bloqueia exclusão por
+ * atendimentos já concluídos ou arquivados — apenas informa agendamentos
+ * futuros ativos que serão removidos da Agenda e da previsão do Caixa.
+ */
+export function PreRegisteredDeleteConfirmModal({
+  target,
+  sessionToken,
+  onClose,
+  onDeleted,
+}: PreRegisteredDeleteConfirmModalProps) {
+  const [reason, setReason] = useState<string>('');
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [checkingFuture, setCheckingFuture] = useState<boolean>(false);
+  const [activeFutureCount, setActiveFutureCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!target) {
+      setReason('');
+      setActiveFutureCount(0);
+      setCheckingFuture(false);
+      return;
+    }
+    let cancelled = false;
+    setCheckingFuture(true);
+    void countPreRegisteredClientActiveFutureAppointments(
+      sessionToken,
+      target.id,
+    )
+      .then((count) => {
+        if (!cancelled) setActiveFutureCount(count);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveFutureCount(0);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingFuture(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [target, sessionToken]);
+
+  if (!target) return null;
+
+  const handleConfirm = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await deleteAdminPreRegisteredClient(sessionToken, target.id, {
+        reason: reason.trim() || 'Pré-cadastro excluído pela administração',
+        cancelFutureAppointments: true,
+      });
+      toast.success('Cliente pré-cadastrado excluído com sucesso.');
+      onDeleted(target.id);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir o cliente pré-cadastrado.',
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="prereg-delete-confirm-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="prereg-delete-confirm-title"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-3 sm:p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !deleting) {
+          onClose();
+        }
+      }}
+    >
+      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-red-400/55 bg-mq-charcoal shadow-2xl">
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/45 bg-red-950/40 text-red-300">
+              <Trash2 size={15} aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-red-300">
+                Excluir Pré-cadastro
+              </p>
+              <h2
+                id="prereg-delete-confirm-title"
+                className="truncate font-display text-base font-semibold text-mq-white"
+              >
+                Confirmar exclusão
+              </h2>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={onClose}
+            aria-label="Fechar confirmação de exclusão"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white disabled:opacity-50"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 p-4">
+          <div className="rounded-lg border border-mq-border bg-mq-black p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-mq-white">
+                {target.firstName}
+              </span>
+              <ContactChannelBadge channel={target.contactChannel} />
+            </div>
+            <p className="mt-1 font-mono text-[11px] text-mq-muted">
+              {target.contactChannel === 'instagram'
+                ? 'Canal Instagram · sem telefone informado'
+                : target.phone ?? 'Sem telefone'}
+            </p>
+          </div>
+
+          <p className="text-xs leading-relaxed text-mq-muted">
+            Se esta cliente já teve atendimentos concluídos, eles continuam
+            salvos apenas como histórico escrito em Arquivos e no Caixa.
+          </p>
+
+          {checkingFuture ? (
+            <div className="flex items-center gap-2 rounded-lg border border-mq-border bg-mq-black/70 px-3 py-2 text-[11px] text-mq-muted">
+              <Loader2 size={13} className="animate-spin text-mq-gold" aria-hidden="true" />
+              <span>Verificando agendamentos futuros ativos...</span>
+            </div>
+          ) : activeFutureCount > 0 ? (
+            <div
+              data-testid="prereg-delete-future-warning"
+              className="flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs text-amber-100"
+            >
+              <AlertTriangle
+                size={15}
+                className="mt-0.5 shrink-0 text-amber-300"
+                aria-hidden="true"
+              />
+              <p className="leading-relaxed">
+                Esta cliente possui{' '}
+                <strong className="font-semibold text-amber-200">
+                  {activeFutureCount} agendamento(s) futuro(s) ativo(s)
+                </strong>
+                . Ao confirmar, esses horários serão cancelados e removidos da
+                Agenda e da previsão do Caixa automaticamente.
+              </p>
+            </div>
+          ) : null}
+
+          <div>
+            <label
+              htmlFor="prereg-delete-reason"
+              className="block text-[11px] font-medium text-mq-muted"
+            >
+              Motivo da exclusão (opcional)
+            </label>
+            <input
+              id="prereg-delete-reason"
+              data-testid="prereg-delete-reason-input"
+              type="text"
+              maxLength={240}
+              disabled={deleting}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="Ex.: Desistência ou cadastro duplicado"
+              className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none disabled:opacity-50"
+            />
+          </div>
+        </div>
+
+        <footer className="flex shrink-0 flex-col-reverse gap-2 border-t border-mq-border bg-mq-black/70 px-4 py-3 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={onClose}
+            className="min-h-[40px] w-full rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-muted hover:text-mq-white disabled:opacity-50 sm:w-auto"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            data-testid={`prereg-confirm-delete-${target.id}`}
+            disabled={deleting}
+            onClick={() => {
+              void handleConfirm();
+            }}
+            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-55 sm:w-auto"
+          >
+            {deleting ? (
+              <>
+                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                <span>Excluindo...</span>
+              </>
+            ) : (
+              <>
+                <Trash2 size={14} aria-hidden="true" />
+                <span>Confirmar exclusão</span>
+              </>
+            )}
+          </button>
+        </footer>
       </div>
     </div>
   );

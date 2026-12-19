@@ -879,9 +879,11 @@ export function AdminAppointmentsManager({
       invalidateSmartCache(
         [
           'appointments',
+          'agenda_grid',
           'cash',
           'dashboard',
           'pendencies',
+          'archives',
           'admin:agenda',
           'admin:cash',
           'admin:dashboard',
@@ -891,7 +893,7 @@ export function AdminAppointmentsManager({
       );
       triggerFinancialRefresh(result.updatedCashOverview ?? undefined);
 
-      toast.success('Agendamento excluído e previsão do caixa atualizada.');
+      toast.success('Agendamento excluído com sucesso.');
       void loadData({ forceRefresh: true, silent: true });
     } catch (err) {
       // Nunca engole erro nem fecha o modal caso falhe no banco

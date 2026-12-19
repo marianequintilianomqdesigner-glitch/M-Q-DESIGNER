@@ -698,7 +698,8 @@ async function handleAdminFinance(
       const rawAccountStatus = safeProfileString(profileRow, 'account_status');
       const accountStatus =
         rawAccountStatus === 'blocked_temporary' ||
-        rawAccountStatus === 'blocked_indefinite'
+        rawAccountStatus === 'blocked_indefinite' ||
+        rawAccountStatus === 'banned'
           ? rawAccountStatus
           : 'active';
 

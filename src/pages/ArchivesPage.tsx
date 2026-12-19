@@ -49,6 +49,7 @@ import {
   type ArchivePeriodPreset,
 } from '../utils/archivesNotifications';
 import { formatPriceBRL } from '../utils/catalog';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import { useAdaptiveDeviceShell } from '../hooks/useAdaptiveDeviceShell';
 import { useStudioClock } from '../hooks/useStudioClock';
 import {
@@ -195,7 +196,10 @@ function buildReceiptFallbackFromArchive(
     fallback: {
       paymentId,
       appointmentId: readString(p, 'appointment_id') ?? item.sourceRecordId,
-      clientName: readString(p, 'client_name', 'full_name') ?? item.clientLabel,
+      clientName: resolveArchivedClientName(
+        { ...p, clientLabel: item.clientLabel },
+        'Cliente arquivado',
+      ),
       serviceName: readString(p, 'service_name') ?? item.title,
       appointmentDate: readString(p, 'scheduled_date', 'appointment_date'),
       appointmentTime: readString(p, 'start_time'),
@@ -739,7 +743,7 @@ export function ArchivesPage({
                           />
                         )}
                         <span className="truncate font-medium text-mq-white/90">
-                          {item.clientLabel || 'Sem identificação'}
+                          {resolveArchivedClientName(item, 'Cliente arquivado')}
                         </span>
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">

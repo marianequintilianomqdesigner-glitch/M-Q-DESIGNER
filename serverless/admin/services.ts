@@ -1435,33 +1435,26 @@ async function handleAdminServices(
         return;
       }
 
-      // O agendamento precisa de uma identidade (cliente ou pré-cadastro).
-      // Sem isso, excluir o pré-cadastro deixaria a reserva órfã.
-      // Agendamentos já excluídos (deleted_at preenchido) saíram da agenda e
-      // ficam guardados em system_archives, então não travam a exclusão.
-      const { count: linkedAppointments } = await supabaseAdmin
-        .from('appointments')
-        .select('id', { count: 'exact', head: true })
-        .eq('pre_registered_client_id', preId)
-        .is('client_id', null)
-        .is('deleted_at', null);
+      const reason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 300)
+          : 'Pré-cadastro excluído pela administração';
+      const cancelFuture = body.cancelFutureAppointments !== false;
 
-      if ((linkedAppointments ?? 0) > 0) {
+      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+        'admin_delete_pre_registered_client',
+        {
+          p_pre_client_id: preId,
+          p_reason: reason,
+          p_cancel_future_appointments: cancelFuture,
+        },
+      );
+
+      if (rpcErr) {
         res.status(409).json({
           error:
-            'Este pré-cadastro tem agendamento vinculado. Exclua ou transfira o agendamento antes de apagar o pré-cadastro.',
-        });
-        return;
-      }
-
-      const { error: deleteErr } = await supabaseAdmin
-        .from('pre_registered_clients')
-        .delete()
-        .eq('id', preId);
-
-      if (deleteErr) {
-        res.status(409).json({
-          error: 'Não foi possível excluir o pré-cadastro. Tente novamente.',
+            rpcErr.message ||
+            'Não foi possível excluir o pré-cadastro. Tente novamente.',
         });
         return;
       }
@@ -1470,7 +1463,11 @@ async function handleAdminServices(
         user_id: auth.context.profile.id,
         action: 'admin_pre_registered_client_deleted',
         resource: 'pre_registered_clients',
-        details: { pre_registered_client_id: preId },
+        details: {
+          pre_registered_client_id: preId,
+          reason,
+          rpc_result: rpcData ?? null,
+        },
         ip_address: ipHash,
       });
 

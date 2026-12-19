@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { fetchAdminMonthlyClosing } from '../../services/studioRetentionService';
 import { formatPriceBRL } from '../../utils/catalog';
+import { resolveArchivedClientName } from '../../utils/clientModeration';
 import type { StudioPdfDocumentSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -154,7 +155,9 @@ function buildMonthlyClosingPdfSpec(
           formatDateBR(row.date),
           row.flow === 'expense' ? 'Saída' : 'Entrada',
           row.description || 'Lançamento',
-          row.client_name ?? '—',
+          row.row_type === 'service_payment'
+            ? resolveArchivedClientName(row, 'Cliente arquivado')
+            : resolveArchivedClientName(row, '') || '—',
           row.method || '—',
           `${row.flow === 'expense' ? '- ' : '+ '}${formatPriceBRL(row.amount)}`,
         ]),
@@ -607,7 +610,13 @@ export function AdminMonthlyClosingPanel({
                             {row.description}
                           </td>
                           <td className="px-3 py-2 text-[11px] text-mq-muted">
-                            {row.client_name ? `${row.client_name} · ` : ''}
+                            {(() => {
+                              const resolvedClient =
+                                row.row_type === 'service_payment'
+                                  ? resolveArchivedClientName(row, 'Cliente arquivado')
+                                  : resolveArchivedClientName(row, '');
+                              return resolvedClient ? `${resolvedClient} · ` : '';
+                            })()}
                             {row.category}
                           </td>
                           <td className="px-3 py-2 text-[11px] text-mq-white/90 whitespace-nowrap">
@@ -644,8 +653,11 @@ export function AdminMonthlyClosingPanel({
                           {row.description}
                         </p>
                         <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                          {formatDateBR(row.date)} · {row.client_name ?? row.category} ·{' '}
-                          {row.method}
+                          {formatDateBR(row.date)} ·{' '}
+                          {row.row_type === 'service_payment'
+                            ? resolveArchivedClientName(row, 'Cliente arquivado')
+                            : resolveArchivedClientName(row, '') || row.category}{' '}
+                          · {row.method}
                         </p>
                       </div>
                       <span

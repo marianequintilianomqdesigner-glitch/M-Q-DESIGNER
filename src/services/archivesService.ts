@@ -1,9 +1,13 @@
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import { invalidateQueryCache } from '../utils/queryCache';
 import { invalidateSmartCache } from '../store/smartDataCache';
-import { removePreviewAppointment } from './appointmentsService';
+import {
+  deleteAdminAppointmentStrict,
+  removePreviewAppointment,
+} from './appointmentsService';
 
 /**
  * Camada das RPCs de arquivo e LGPD do contrato:
@@ -120,12 +124,7 @@ function toArchiveItem(raw: unknown): ArchiveItem {
         : typeof row.sourceRecordId === 'string'
           ? row.sourceRecordId
           : null,
-    clientLabel:
-      typeof row.client_display_label === 'string'
-        ? row.client_display_label
-        : typeof row.clientLabel === 'string'
-          ? row.clientLabel
-          : '',
+    clientLabel: resolveArchivedClientName(row, 'Cliente arquivado'),
     isAnonymized: Boolean(row.is_anonymized ?? row.isAnonymized),
     title: typeof row.title === 'string' ? row.title : 'Registro arquivado',
     subtitle: typeof row.subtitle === 'string' ? row.subtitle : null,
@@ -595,7 +594,7 @@ export async function loadArchives(
               category: mappedCat,
               sourceTable: 'appointments',
               sourceRecordId: recId,
-              clientLabel: String(r.client_name ?? 'Cliente'),
+              clientLabel: resolveArchivedClientName(r, 'Cliente arquivado'),
               isAnonymized: false,
               title: String(r.service_name ?? 'Atendimento'),
               subtitle: `${codeStr}${dateStr}${startStr ? ` às ${startStr}` : ''}`,
@@ -695,7 +694,7 @@ export async function softDeleteAppointment(
       category: 'appointment_deleted',
       sourceTable: 'appointments',
       sourceRecordId: appointmentId,
-      clientLabel: 'Cliente da Agenda',
+      clientLabel: 'Cliente arquivado',
       isAnonymized: false,
       title: 'Agendamento excluído pela agenda',
       subtitle: `Registro #${appointmentId.slice(0, 8)}`,
@@ -720,29 +719,7 @@ export async function softDeleteAppointment(
     return { archiveId, slotReleased: true };
   }
 
-  const headers = await staffHeaders(sessionToken, true);
-  const response = await fetch(
-    `/api/admin/services?appointmentId=${encodeURIComponent(appointmentId)}`,
-    {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify({ reason: reason ?? null }),
-    },
-  );
-
-  const data = await readApiJsonSafe<{
-    ok?: boolean;
-    archiveId?: string | null;
-    slotReleased?: boolean;
-    error?: unknown;
-  }>(response);
-
-  if (!response.ok || !data?.ok) {
-    throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
-    );
-  }
+  await deleteAdminAppointmentStrict(sessionToken, appointmentId, reason ?? null);
 
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
@@ -761,8 +738,8 @@ export async function softDeleteAppointment(
   }
 
   return {
-    archiveId: typeof data.archiveId === 'string' ? data.archiveId : null,
-    slotReleased: data.slotReleased === true,
+    archiveId: null,
+    slotReleased: true,
   };
 }
 
