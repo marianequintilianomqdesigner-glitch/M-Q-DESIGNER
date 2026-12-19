@@ -1429,8 +1429,8 @@ async function handleAdminServices(
         return;
       }
 
-      // Preservação lógica: a RPC cancela futuros ativos somente quando
-      // solicitado, revoga tokens e mantém linha, vínculos e histórico.
+      // A RPC arquiva o pré-cadastro e snapshots, remove somente bookings
+      // confirmed/suspended ativos se autorizado, preserva histórico e caixa.
       const { data: rpcRes, error: rpcErr } = await callAdminPreservationRpc(
         supabaseAdmin,
         auth.context.profile.id,
@@ -1459,11 +1459,13 @@ async function handleAdminServices(
 
       res.status(200).json({
         ok: true,
-        cancelled: true,
-        physical_delete: false,
+        deleted: payload.deleted === true,
+        cancelled: payload.deleted === true,
+        physical_delete: payload.physical_delete === true,
         preRegisteredClientId: preId,
+        removedActiveAppointments: Number(payload.removed_active_appointments ?? 0),
         cancelledFutureAppointmentsCount: Number(
-          payload.cancelled_future_appointments_count ?? 0,
+          payload.cancelled_future_appointments_count ?? payload.removed_active_appointments ?? 0,
         ),
         updatedCashOverview: payload.updated_cash_overview ?? null,
       });

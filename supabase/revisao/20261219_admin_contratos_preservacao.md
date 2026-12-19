@@ -2,13 +2,13 @@
 
 ## Status e escopo
 
-**Preparação `safe_only + prepare_preserve`; nada foi aplicado no Supabase ou no Vercel.**
+**Registro histórico supersedido em 2026-12-19.** A migration remota atual foi aplicada ao Supabase e validada com transação sintética `BEGIN`/`ROLLBACK`:
 
-Arquivos relacionados:
+- `supabase/migrations/20261219052033_admin_client_moderation_rpc_contracts.sql` — contratos RPC e snapshots.
+- `supabase/migrations/20261219052117_allow_admin_moderation_archive_categories.sql` — extensão idempotente dos tipos de arquivo exigidos.
+- `supabase/tests/validacao_admin_client_moderation_rpc.sql` — teste vigente; os três RPCs, retenção financeira, snapshots e revogação Auth foram exercitados.
 
-- `supabase/revisao/20261219_admin_contratos_preservacao.sql` — migration local idempotente, ainda não aplicada.
-- `supabase/tests/validacao_admin_contratos_preservacao.sql` — teste sintético com `BEGIN`/`ROLLBACK`.
-- `server/lib/adminPreservation.ts` — ponte TypeScript server-side para o ator validado.
+Os arquivos `supabase/revisao/20261219_admin_contratos_preservacao.sql` e `supabase/tests/validacao_admin_contratos_preservacao.sql` permanecem apenas como rascunho/teste histórico do contrato anterior e não devem ser usados como versão vigente.
 
 O catálogo real foi consultado somente com SELECTs. As RPCs protegidas de Caixa, Agendamentos, Pendências, Segurança, Gmail/Push, Fidelidade, Fluxo de Clientes, Vitrine, Dashboard, `get_fast_boot_context` e `get_or_prepare_preregistration_token` não foram redefinidas.
 
