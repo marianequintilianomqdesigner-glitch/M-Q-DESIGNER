@@ -26,8 +26,9 @@ export interface MandatoryPushGateOptions {
 export interface MandatoryPushGateState {
   readonly status: MandatoryPushStatus;
   readonly isReady: boolean;
-  /** Verdadeiro somente quando o cliente pode usar Gmail por falta de Push. */
+  /** Verdadeiro somente quando o cliente pode usar Gmail por falta de Push ou resgate. */
   readonly isGmailFallback: boolean;
+  readonly allowGmailFallback: boolean;
   readonly isChecking: boolean;
   readonly isRequesting: boolean;
   readonly pulseHighlight: boolean;
@@ -38,6 +39,7 @@ export interface MandatoryPushGateState {
   readonly activatedNoticeFading: boolean;
   readonly setIosGuideOpen: (open: boolean) => void;
   readonly activatePush: () => Promise<boolean>;
+  readonly enableDeniedGmailRescue: () => void;
   readonly refreshStatus: () => Promise<MandatoryPushStatus>;
   readonly guardAction: () => boolean;
 }
@@ -74,7 +76,7 @@ function readInitialBrowserStatus(): MandatoryPushStatus {
 }
 
 async function getActiveSwRegistration(
-  timeoutMs = 1600,
+  timeoutMs = 4000,
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
@@ -83,6 +85,12 @@ async function getActiveSwRegistration(
     const existing = await navigator.serviceWorker.getRegistration();
     if (existing?.pushManager) {
       return existing;
+    }
+    const registered = await navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .catch(() => null);
+    if (registered?.pushManager) {
+      return registered;
     }
     const ready = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready.catch(() => null),
@@ -195,6 +203,7 @@ export function useMandatoryPushGate({
   const [isRequesting, setIsRequesting] = useState(false);
   const [pulseHighlight, setPulseHighlight] = useState(false);
   const [iosGuideOpen, setIosGuideOpen] = useState(false);
+  const [deniedGmailRescue, setDeniedGmailRescue] = useState(false);
   const [showActivatedNotice, setShowActivatedNotice] = useState(false);
   const [activatedNoticeFading, setActivatedNoticeFading] = useState(false);
 
@@ -432,11 +441,21 @@ export function useMandatoryPushGate({
     }
   }, [isRequesting, triggerActivatedNotice]);
 
+  const enableDeniedGmailRescue = useCallback(() => {
+    if (!allowGmailFallback) return;
+    setDeniedGmailRescue(true);
+    setPulseHighlight(false);
+    toast.info(
+      'Modo Gmail liberado! Você pode confirmar seu código de acesso agora mesmo pelo Gmail.',
+    );
+  }, [allowGmailFallback]);
+
   const guardAction = useCallback((): boolean => {
     if (
       allowGmailFallback &&
       (statusRef.current === 'unsupported' ||
-        statusRef.current === 'ios_safari_required')
+        statusRef.current === 'ios_safari_required' ||
+        (statusRef.current === 'denied' && deniedGmailRescue))
     ) {
       return true;
     }
@@ -457,16 +476,19 @@ export function useMandatoryPushGate({
     triggerPulse();
     toast.warning(BLOCKED_TOAST_MESSAGE);
     return false;
-  }, [allowGmailFallback, triggerPulse]);
+  }, [allowGmailFallback, deniedGmailRescue, triggerPulse]);
 
   const isGmailFallback =
     allowGmailFallback &&
-    (status === 'unsupported' || status === 'ios_safari_required');
+    (status === 'unsupported' ||
+      status === 'ios_safari_required' ||
+      (status === 'denied' && deniedGmailRescue));
 
   return {
     status,
     isReady: status === 'ready',
     isGmailFallback,
+    allowGmailFallback,
     isChecking: status === 'checking',
     isRequesting,
     pulseHighlight,
@@ -476,6 +498,7 @@ export function useMandatoryPushGate({
     activatedNoticeFading,
     setIosGuideOpen,
     activatePush,
+    enableDeniedGmailRescue,
     refreshStatus,
     guardAction,
   };

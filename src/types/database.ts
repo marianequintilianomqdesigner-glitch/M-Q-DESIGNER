@@ -2709,6 +2709,47 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: Json;
       };
+      get_fast_boot_context: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_public_studio_contact_links: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_client_code_delivery_policy: {
+        Args: {
+          p_user_id: string;
+          p_device_fingerprint?: string | null;
+          p_browser_supports_push?: boolean;
+        };
+        Returns: Json;
+      };
+      get_public_showcase_catalog: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_update_service_visibility: {
+        Args: {
+          p_service_id: string;
+          p_is_published?: boolean | null;
+          p_is_featured?: boolean | null;
+        };
+        Returns: Json;
+      };
+      get_day_schedule_slots_detailed: {
+        Args: {
+          p_date: string;
+          p_service_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_list_archived_appointments: {
+        Args: {
+          p_limit?: number | null;
+        };
+        Returns: Json;
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

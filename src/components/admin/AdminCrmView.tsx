@@ -34,6 +34,7 @@ import {
   UserCheck,
   UserPlus,
   UserX,
+  Workflow,
   X,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
@@ -104,11 +105,19 @@ import {
 } from '../../utils/scheduling';
 import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import { toast } from '../../utils/toastBus';
+import {
+  computeTemporaryBlockUntilIso,
+  countActiveFutureAppointments,
+  isClientBannedStatus,
+  partitionCrmClientsByModeration,
+} from '../../utils/clientModeration';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPreRegistrationModal,
   ContactChannelBadge,
+  PreRegisteredDeleteConfirmModal,
 } from './PreRegistrationChannelControls';
+import { AdminClientFlowsPage } from './AdminClientFlowsPage';
 
 interface AdminCrmViewProps {
   readonly sessionToken?: string | null;
@@ -187,15 +196,18 @@ export function AdminCrmView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros e Bloqueadas)
+  // Busca preditiva fixa + filtro de status (incluindo Pré-cadastros, Bloqueadas e Banidas)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'inactive' | 'blocked' | 'prereg'
+    'all' | 'active' | 'inactive' | 'blocked' | 'banned' | 'prereg'
   >('all');
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
   >([]);
   const [preRegModalOpen, setPreRegModalOpen] = useState<boolean>(false);
+  const [deletePreRegTarget, setDeletePreRegTarget] =
+    useState<PreRegisteredClientRecord | null>(null);
+  const [showClientFlows, setShowClientFlows] = useState<boolean>(false);
 
   // Ficha Individual da Cliente (Drawer em 5 abas)
   const [selectedClient, setSelectedClient] = useState<CrmClientSummary | null>(
@@ -248,9 +260,13 @@ export function AdminCrmView({
     readonly PrivacyPolicyClauseRecord[]
   >(FALLBACK_PRIVACY_CLAUSES);
   const [blockType, setBlockType] = useState<'temporary' | 'indefinite'>('temporary');
+  const [blockDurationMode, setBlockDurationMode] = useState<'days' | 'date'>('days');
   const [blockDays, setBlockDays] = useState<number>(7);
+  const [blockUntilDate, setBlockUntilDate] = useState<string>('');
   const [blockClauseCode, setBlockClauseCode] = useState<string>('CL-03');
   const [blockReasonNote, setBlockReasonNote] = useState<string>('');
+  const [blockCancelFutureAppointments, setBlockCancelFutureAppointments] =
+    useState<boolean>(false);
   const [moderationBusy, setModerationBusy] = useState<boolean>(false);
   const [banModalStep, setBanModalStep] = useState<0 | 1 | 2>(0);
   const [banClauseCode, setBanClauseCode] = useState<string>('CL-05');
@@ -361,6 +377,9 @@ export function AdminCrmView({
       ),
     );
     setBlockReasonNote(client.blockedReasonNote ?? '');
+    setBlockDurationMode('days');
+    setBlockUntilDate('');
+    setBlockCancelFutureAppointments(false);
     if (client.blockedClauseCode) {
       setBlockClauseCode(client.blockedClauseCode);
     }
@@ -472,12 +491,20 @@ export function AdminCrmView({
     });
   }, [crmPayload?.clients, inactivityThresholdDays]);
 
+  const partitionedClients = useMemo(
+    () => partitionCrmClientsByModeration(clientsWithDynamicActivity),
+    [clientsWithDynamicActivity],
+  );
+
   const filteredClients = useMemo(() => {
-    const byQuery = filterClientsPredictive(
-      clientsWithDynamicActivity,
-      searchQuery,
-    );
-    if (statusFilter === 'all' || statusFilter === 'prereg') return byQuery;
+    const sourceList =
+      statusFilter === 'banned'
+        ? partitionedClients.banned
+        : partitionedClients.nonBanned;
+    const byQuery = filterClientsPredictive(sourceList, searchQuery);
+    if (statusFilter === 'all' || statusFilter === 'prereg' || statusFilter === 'banned') {
+      return byQuery;
+    }
     if (statusFilter === 'blocked') {
       return byQuery.filter(
         (c) =>
@@ -487,7 +514,7 @@ export function AdminCrmView({
       );
     }
     return byQuery.filter((c) => c.activityStatus === statusFilter);
-  }, [clientsWithDynamicActivity, searchQuery, statusFilter]);
+  }, [partitionedClients, searchQuery, statusFilter]);
 
   const pendingPreRegistered = useMemo(
     () =>
@@ -509,29 +536,29 @@ export function AdminCrmView({
 
   const activeCount = useMemo(
     () =>
-      clientsWithDynamicActivity.filter((c) => c.activityStatus === 'active')
+      partitionedClients.nonBanned.filter((c) => c.activityStatus === 'active')
         .length,
-    [clientsWithDynamicActivity],
+    [partitionedClients.nonBanned],
   );
   const inactiveCount = useMemo(
     () =>
-      clientsWithDynamicActivity.filter((c) => c.activityStatus === 'inactive')
+      partitionedClients.nonBanned.filter((c) => c.activityStatus === 'inactive')
         .length,
-    [clientsWithDynamicActivity],
+    [partitionedClients.nonBanned],
   );
-  const blockedCount = useMemo(
-    () =>
-      clientsWithDynamicActivity.filter(
-        (c) =>
-          c.accountStatus === 'blocked_temporary' ||
-          c.accountStatus === 'blocked_indefinite' ||
-          c.accountStatus === 'banned',
-      ).length,
-    [clientsWithDynamicActivity],
-  );
+  const blockedCount = partitionedClients.blocked.length;
+  const bannedCount = partitionedClients.banned.length;
 
   const detailAppointments = detail?.appointments ?? [];
   const detailNotes = detail?.notes ?? [];
+  const activeFutureAppointmentsCount = useMemo(
+    () =>
+      countActiveFutureAppointments(
+        detailAppointments,
+        toStudioIsoDate(new Date()),
+      ),
+    [detailAppointments],
+  );
 
   const handleSaveNote = async (event: FormEvent) => {
     event.preventDefault();
@@ -633,10 +660,25 @@ export function AdminCrmView({
 
   const handleBlockClientSubmit = async () => {
     if (!selectedClient) return;
-    if (!blockClauseCode) {
-      toast.error('Selecione a cláusula da Política de Privacidade violada.');
-      return;
+    let resolvedBlockedUntil: string | null = null;
+    if (blockType === 'temporary') {
+      if (blockDurationMode === 'date') {
+        resolvedBlockedUntil = computeTemporaryBlockUntilIso({
+          mode: 'date',
+          untilDateIso: blockUntilDate,
+        });
+        if (!resolvedBlockedUntil) {
+          toast.error('Selecione uma data válida para o bloqueio temporário.');
+          return;
+        }
+      } else {
+        resolvedBlockedUntil = computeTemporaryBlockUntilIso({
+          mode: 'days',
+          days: blockDays,
+        });
+      }
     }
+
     setModerationBusy(true);
     setDetailError(null);
     try {
@@ -644,25 +686,30 @@ export function AdminCrmView({
         {
           clientId: selectedClient.id,
           blockType,
-          days: blockType === 'temporary' ? blockDays : null,
-          violatedClauseCode: blockClauseCode,
+          days: blockType === 'temporary' && blockDurationMode === 'days' ? blockDays : null,
+          blockedUntilIso: resolvedBlockedUntil,
+          violatedClauseCode: blockClauseCode || null,
           adminNote: blockReasonNote.trim() || null,
+          cancelFutureAppointments:
+            activeFutureAppointmentsCount > 0 ? blockCancelFutureAppointments : false,
         },
         sessionToken,
       );
       patchClientModerationLocal(selectedClient.id, {
-        accountStatus:
-          blockType === 'temporary' ? 'blocked_temporary' : 'blocked_indefinite',
-        blockedUntil: res.blockedUntil ?? null,
-        blockedClauseCode: blockClauseCode,
+        accountStatus: res.accountStatus,
+        blockedUntil: res.blockedUntil ?? resolvedBlockedUntil,
+        blockedClauseCode: res.clauseCode || blockClauseCode || null,
         blockedReasonNote: blockReasonNote.trim() || null,
         blockedAt: new Date().toISOString(),
       });
       toast.success(
         blockType === 'temporary'
-          ? `Conta bloqueada por ${blockDays} dia(s) (${blockClauseCode}).`
-          : `Conta bloqueada por tempo indeterminado (${blockClauseCode}).`,
+          ? blockDurationMode === 'date' && blockUntilDate
+            ? `Conta bloqueada temporariamente até ${formatDateBR(blockUntilDate)}.`
+            : `Conta bloqueada por ${blockDays} dia(s).`
+          : 'Conta bloqueada por tempo indeterminado.',
       );
+      void refreshSelectedDossier();
     } catch (err) {
       const msg = translateSupabaseError(err, 'Não foi possível bloquear a conta.');
       setDetailError(msg);
@@ -687,6 +734,7 @@ export function AdminCrmView({
       });
       setBlockReasonNote('');
       toast.success('Conta desbloqueada. A cliente já pode acessar novamente.');
+      void refreshSelectedDossier();
     } catch (err) {
       const msg = translateSupabaseError(err, 'Não foi possível desbloquear a conta.');
       setDetailError(msg);
@@ -698,14 +746,14 @@ export function AdminCrmView({
 
   const handleBanAndEraseClient = async () => {
     if (!selectedClient) return;
-    if (!banClauseCode || !banConfirmChecked) return;
+    if (!banConfirmChecked) return;
     setModerationBusy(true);
     setDetailError(null);
     try {
-      await banAndEraseClientAccount(
+      const banResult = await banAndEraseClientAccount(
         {
           clientId: selectedClient.id,
-          violatedClauseCode: banClauseCode,
+          violatedClauseCode: banClauseCode || null,
           adminNote: banReasonNote.trim() || null,
         },
         sessionToken,
@@ -715,7 +763,7 @@ export function AdminCrmView({
       setDetail(null);
       await loadCrm(true);
       toast.success(
-        `Conta banida (${banClauseCode}). Perfil ofuscado e acesso revogado; dados financeiros e histórico preservados.`,
+        `Conta banida (${banResult.clauseCode}). Perfil ofuscado e acesso revogado; dados financeiros e histórico preservados.`,
       );
     } catch (err) {
       const msg = translateSupabaseError(
@@ -742,32 +790,58 @@ export function AdminCrmView({
     );
   }
 
+  if (showClientFlows) {
+    return (
+      <AdminClientFlowsPage onBack={() => setShowClientFlows(false)} />
+    );
+  }
+
   return (
     <div
       data-testid="admin-crm-view"
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
-      {/* Barra superior fixa: Título + Busca Preditiva + Filtros */}
+      {/* Barra superior fixa: Título + Ações executivas + Busca Preditiva */}
       <header className="flex shrink-0 flex-col gap-2">
-        <div
-          className={`flex gap-2 ${
-            isDesktop ? 'items-center justify-between' : 'flex-col'
-          }`}
-        >
-          <div className="min-w-0">
-            <h1 className="font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-              CRM de Clientes
-            </h1>
-            <p className="text-[11px] text-mq-muted">
-              Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
-            </p>
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+                Clientes
+              </h1>
+              <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                Ficha cadastral, histórico, anotações privadas e contato em 1 toque.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void loadCrm(true);
+              }}
+              disabled={refreshing}
+              aria-label="Atualizar clientes"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
+            >
+              <RefreshCw
+                size={14}
+                className={refreshing ? 'animate-spin text-mq-gold' : ''}
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <div
-            className={`flex shrink-0 items-center gap-1.5 ${
-              isDesktop ? 'justify-end' : 'justify-between'
-            }`}
-          >
+          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:flex sm:items-center sm:justify-end sm:gap-2">
+            <button
+              type="button"
+              data-testid="crm-open-client-flows-btn"
+              onClick={() => setShowClientFlows(true)}
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/55 bg-[#2A2A2A] px-2.5 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55] hover:text-[#1C1C1C] whitespace-nowrap sm:h-[38px] sm:px-3"
+            >
+              <Workflow size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Fluxo de Clientes</span>
+            </button>
+
             <button
               type="button"
               data-testid="crm-export-pdf-btn"
@@ -779,22 +853,24 @@ export function AdminCrmView({
                       ? 'Clientes inativas'
                       : statusFilter === 'blocked'
                         ? 'Clientes bloqueadas'
-                        : statusFilter === 'prereg'
-                          ? 'Pré-cadastros pendentes'
-                          : 'Base completa de clientes';
+                        : statusFilter === 'banned'
+                          ? 'Clientes banidas'
+                          : statusFilter === 'prereg'
+                            ? 'Pré-cadastros pendentes'
+                            : 'Base completa de clientes';
                 const spec = buildCrmDirectoryPdfSpec(
                   filteredClients,
                   filteredPreRegistered,
                   filterLabel,
                 );
                 const result = downloadStudioPdf(spec);
-                toast.success(`Relatório CRM emitido em PDF (${result.filename}).`);
+                toast.success(`Relatório de clientes emitido em PDF (${result.filename}).`);
               }}
               disabled={loading}
               aria-label="Exportar relatório de clientes em PDF"
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:px-3"
             >
-              <FileText size={14} aria-hidden="true" />
+              <FileText size={14} className="shrink-0" aria-hidden="true" />
               <span>{isDesktop ? 'Exportar PDF' : 'PDF'}</span>
             </button>
 
@@ -802,12 +878,10 @@ export function AdminCrmView({
               type="button"
               data-testid="crm-open-prereg-btn"
               onClick={() => setPreRegModalOpen(true)}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap ${
-                isDesktop ? 'shrink-0' : 'flex-1'
-              }`}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-[38px] sm:shrink-0 sm:px-3.5"
             >
-              <UserPlus size={14} aria-hidden="true" />
-              <span>Pré-cadastro</span>
+              <UserPlus size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Pré-cadastro</span>
             </button>
 
             <button
@@ -816,15 +890,15 @@ export function AdminCrmView({
                 void loadCrm(true);
               }}
               disabled={refreshing}
-              aria-label="Atualizar CRM"
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+              aria-label="Atualizar clientes"
+              className="hidden h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
             >
               <RefreshCw
                 size={14}
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              {isDesktop && <span>Atualizar</span>}
+              <span>Atualizar</span>
             </button>
           </div>
         </div>
@@ -858,7 +932,7 @@ export function AdminCrmView({
                   : 'text-mq-muted hover:text-mq-white'
               }`}
             >
-              Todas ({crmPayload?.clients.length ?? 0})
+              Todas ({partitionedClients.nonBanned.length})
             </button>
             <button
               type="button"
@@ -893,6 +967,18 @@ export function AdminCrmView({
               }`}
             >
               Bloq. ({blockedCount})
+            </button>
+            <button
+              type="button"
+              data-testid="crm-filter-banned-btn"
+              onClick={() => setStatusFilter('banned')}
+              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === 'banned'
+                  ? 'bg-red-500 text-white'
+                  : 'text-mq-muted hover:text-red-300'
+              }`}
+            >
+              Banidas ({bannedCount})
             </button>
             <button
               type="button"
@@ -965,13 +1051,25 @@ export function AdminCrmView({
                         : pre.phone ?? 'Sem telefone'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPreRegModalOpen(true)}
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                  >
-                    Gerenciar
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreRegModalOpen(true)}
+                      className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-mq-gold/55 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                    >
+                      Gerenciar
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`crm-prereg-delete-btn-${pre.id}`}
+                      onClick={() => setDeletePreRegTarget(pre)}
+                      aria-label={`Cancelar pré-cadastro de ${pre.firstName}`}
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-red-400/45 bg-red-950/35 px-2.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-600 hover:text-white whitespace-nowrap"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>Cancelar</span>
+                    </button>
+                  </div>
                 </div>
               ))
             )
@@ -985,6 +1083,7 @@ export function AdminCrmView({
           ) : (
             filteredClients.map((client) => {
               const isActive = client.activityStatus === 'active';
+              const isBanned = isClientBannedStatus(client.accountStatus);
               const isBlocked =
                 client.accountStatus === 'blocked_temporary' ||
                 client.accountStatus === 'blocked_indefinite' ||
@@ -1000,7 +1099,15 @@ export function AdminCrmView({
                       <p className="truncate text-xs font-semibold text-mq-white sm:text-sm">
                         {client.fullName}
                       </p>
-                      {isBlocked ? (
+                      {isBanned ? (
+                        <span
+                          data-testid={`crm-status-${client.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-red-500/60 bg-red-950/65 px-1.5 py-0.5 text-[10px] font-semibold text-red-200"
+                        >
+                          <ShieldOff size={11} aria-hidden="true" />
+                          <span>Banida</span>
+                        </span>
+                      ) : isBlocked ? (
                         <span
                           data-testid={`crm-status-${client.id}`}
                           className="inline-flex shrink-0 items-center gap-1 rounded border border-red-400/50 bg-red-950/45 px-1.5 py-0.5 text-[10px] font-semibold text-red-200"
@@ -2274,43 +2381,91 @@ export function AdminCrmView({
                           </div>
 
                           {blockType === 'temporary' && (
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <div>
-                                <label
-                                  htmlFor="crm-block-days"
-                                  className="block text-[11px] font-medium text-mq-white"
+                            <div className="space-y-2.5">
+                              <div className="flex items-center gap-2 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setBlockDurationMode('days')}
+                                  className={`rounded-md border px-2.5 py-1 font-semibold transition-colors ${
+                                    blockDurationMode === 'days'
+                                      ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                                      : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
+                                  }`}
                                 >
-                                  Duração do bloqueio (dias)
-                                </label>
-                                <input
-                                  id="crm-block-days"
-                                  data-testid="crm-block-days-input"
-                                  type="number"
-                                  min={1}
-                                  max={365}
-                                  value={blockDays}
-                                  onChange={(e) =>
-                                    setBlockDays(
-                                      Math.max(
-                                        1,
-                                        Math.min(365, Number(e.target.value) || 1),
-                                      ),
-                                    )
-                                  }
-                                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none tabular-nums"
-                                />
-                              </div>
-                              <div className="flex flex-col justify-center rounded-lg border border-mq-gold/30 bg-mq-charcoal px-3 py-2">
-                                <span className="text-[10px] text-mq-muted">
-                                  Liberação automática prevista
-                                </span>
-                                <span
-                                  data-testid="crm-block-release-preview"
-                                  className="mt-0.5 font-mono text-xs font-semibold text-mq-gold tabular-nums"
+                                  Por dias
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="crm-block-duration-date-btn"
+                                  onClick={() => setBlockDurationMode('date')}
+                                  className={`rounded-md border px-2.5 py-1 font-semibold transition-colors ${
+                                    blockDurationMode === 'date'
+                                      ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                                      : 'border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white'
+                                  }`}
                                 >
-                                  {formatManausReleaseDate(blockDays)}
-                                </span>
+                                  Por data limite
+                                </button>
                               </div>
+
+                              {blockDurationMode === 'days' ? (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div>
+                                    <label
+                                      htmlFor="crm-block-days"
+                                      className="block text-[11px] font-medium text-mq-white"
+                                    >
+                                      Duração do bloqueio (dias)
+                                    </label>
+                                    <input
+                                      id="crm-block-days"
+                                      data-testid="crm-block-days-input"
+                                      type="number"
+                                      min={1}
+                                      max={365}
+                                      value={blockDays}
+                                      onChange={(e) =>
+                                        setBlockDays(
+                                          Math.max(
+                                            1,
+                                            Math.min(365, Number(e.target.value) || 1),
+                                          ),
+                                        )
+                                      }
+                                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none tabular-nums"
+                                    />
+                                  </div>
+                                  <div className="flex flex-col justify-center rounded-lg border border-mq-gold/30 bg-mq-charcoal px-3 py-2">
+                                    <span className="text-[10px] text-mq-muted">
+                                      Liberação automática prevista
+                                    </span>
+                                    <span
+                                      data-testid="crm-block-release-preview"
+                                      className="mt-0.5 font-mono text-xs font-semibold text-mq-gold tabular-nums"
+                                    >
+                                      {formatManausReleaseDate(blockDays)}
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <label
+                                    htmlFor="crm-block-until-date"
+                                    className="block text-[11px] font-medium text-mq-white"
+                                  >
+                                    Bloqueada até a data
+                                  </label>
+                                  <input
+                                    id="crm-block-until-date"
+                                    data-testid="crm-block-until-date-input"
+                                    type="date"
+                                    min={toStudioIsoDate(new Date())}
+                                    value={blockUntilDate}
+                                    onChange={(e) => setBlockUntilDate(e.target.value)}
+                                    className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
+                                  />
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -2319,7 +2474,7 @@ export function AdminCrmView({
                               htmlFor="crm-block-clause"
                               className="block text-[11px] font-medium text-mq-white"
                             >
-                              Cláusula da Política de Privacidade violada
+                              Cláusula violada (opcional)
                             </label>
                             <select
                               id="crm-block-clause"
@@ -2328,6 +2483,9 @@ export function AdminCrmView({
                               onChange={(e) => setBlockClauseCode(e.target.value)}
                               className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
                             >
+                              <option value="">
+                                Nenhuma cláusula específica (opcional)
+                              </option>
                               {policyClauses.map((clause) => (
                                 <option
                                   key={clause.clauseCode}
@@ -2344,7 +2502,7 @@ export function AdminCrmView({
                               htmlFor="crm-block-note"
                               className="block text-[11px] font-medium text-mq-white"
                             >
-                              Observação interna (opcional)
+                              Motivo do bloqueio
                             </label>
                             <textarea
                               id="crm-block-note"
@@ -2352,10 +2510,39 @@ export function AdminCrmView({
                               maxLength={400}
                               value={blockReasonNote}
                               onChange={(e) => setBlockReasonNote(e.target.value)}
-                              placeholder="Descreva brevemente o ocorrido para registro administrativo..."
+                              placeholder="Descreva o motivo do bloqueio para registro administrativo..."
                               className="mt-1 w-full resize-none rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                             />
                           </div>
+
+                          {activeFutureAppointmentsCount > 0 && (
+                            <label
+                              data-testid="crm-block-cancel-future-wrapper"
+                              className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-400/45 bg-amber-950/25 p-2.5 text-xs text-amber-100"
+                            >
+                              <input
+                                type="checkbox"
+                                data-testid="crm-block-cancel-future-checkbox"
+                                checked={blockCancelFutureAppointments}
+                                onChange={(e) =>
+                                  setBlockCancelFutureAppointments(e.target.checked)
+                                }
+                                className="mt-0.5 h-4 w-4 shrink-0 accent-amber-400"
+                              />
+                              <span className="leading-relaxed">
+                                Cancelar automaticamente os{' '}
+                                <strong className="font-semibold text-amber-200">
+                                  {activeFutureAppointmentsCount} agendamento(s) futuro(s) ativo(s)
+                                </strong>{' '}
+                                desta cliente e liberar os horários
+                              </span>
+                            </label>
+                          )}
+
+                          <p className="rounded-lg border border-mq-border bg-mq-charcoal/70 px-3 py-2 text-[11px] leading-relaxed text-mq-muted">
+                            Atendimentos já concluídos permanecem salvos apenas no
+                            histórico em Arquivos e no Caixa.
+                          </p>
 
                           <div className="flex justify-end">
                             <button
@@ -2367,12 +2554,18 @@ export function AdminCrmView({
                               }}
                               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-400 px-4 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
-                              <ShieldOff size={14} aria-hidden="true" />
+                              {moderationBusy ? (
+                                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <ShieldOff size={14} aria-hidden="true" />
+                              )}
                               <span>
                                 {moderationBusy
                                   ? 'Aplicando bloqueio...'
                                   : blockType === 'temporary'
-                                    ? `Bloquear por ${blockDays} dia(s)`
+                                    ? blockDurationMode === 'date' && blockUntilDate
+                                      ? `Bloquear até ${formatDateBR(blockUntilDate)}`
+                                      : `Bloquear por ${blockDays} dia(s)`
                                     : 'Bloquear por tempo indeterminado'}
                               </span>
                             </button>
@@ -2412,14 +2605,14 @@ export function AdminCrmView({
                           ) : banModalStep === 1 ? (
                             <div className="space-y-2.5 rounded-lg border border-red-400/40 bg-mq-black p-3">
                               <p className="text-[11px] font-semibold text-red-300">
-                                Etapa 1 de 2 · Informe a cláusula violada
+                                Etapa 1 de 2 · Motivo e cláusula violada
                               </p>
                               <div>
                                 <label
                                   htmlFor="crm-ban-clause"
                                   className="block text-[11px] font-medium text-mq-white"
                                 >
-                                  Cláusula violada (obrigatória)
+                                  Cláusula violada (opcional)
                                 </label>
                                 <select
                                   id="crm-ban-clause"
@@ -2428,6 +2621,9 @@ export function AdminCrmView({
                                   onChange={(e) => setBanClauseCode(e.target.value)}
                                   className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs text-mq-white focus:border-red-400 focus:outline-none"
                                 >
+                                  <option value="">
+                                    Nenhuma cláusula específica (opcional)
+                                  </option>
                                   {policyClauses.map((clause) => (
                                     <option
                                       key={clause.clauseCode}
@@ -2443,7 +2639,7 @@ export function AdminCrmView({
                                   htmlFor="crm-ban-note"
                                   className="block text-[11px] font-medium text-mq-white"
                                 >
-                                  Registro administrativo (opcional)
+                                  Motivo do banimento
                                 </label>
                                 <textarea
                                   id="crm-ban-note"
@@ -2485,6 +2681,15 @@ export function AdminCrmView({
                                 impedidos de criar nova conta via hash, enquanto os
                                 dados financeiros e o histórico serão preservados.
                               </p>
+                              {activeFutureAppointmentsCount > 0 && (
+                                <p className="rounded-lg border border-amber-400/45 bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-100">
+                                  Os{' '}
+                                  <strong>
+                                    {activeFutureAppointmentsCount} agendamento(s) futuro(s) ativo(s)
+                                  </strong>{' '}
+                                  serão cancelados automaticamente e os horários serão liberados.
+                                </p>
+                              )}
                               <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-red-400/40 bg-red-950/30 p-2.5 text-xs text-mq-white">
                                 <input
                                   type="checkbox"
@@ -2518,7 +2723,11 @@ export function AdminCrmView({
                                   }}
                                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-bold text-white hover:opacity-90 disabled:opacity-45"
                                 >
-                                  <Trash2 size={13} aria-hidden="true" />
+                                  {moderationBusy ? (
+                                    <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Trash2 size={13} aria-hidden="true" />
+                                  )}
                                   <span>
                                     {moderationBusy
                                       ? 'Banindo e preservando dados...'
@@ -2548,6 +2757,23 @@ export function AdminCrmView({
           if (feedbackMessage) {
             toast.success(feedbackMessage);
           }
+          void loadCrm(true);
+        }}
+      />
+
+      <PreRegisteredDeleteConfirmModal
+        target={deletePreRegTarget}
+        sessionToken={sessionToken}
+        onClose={() => setDeletePreRegTarget(null)}
+        onDeleted={(deletedId) => {
+          setDeletePreRegTarget(null);
+          setPreRegisteredClients((prev) =>
+            prev.map((item) =>
+              item.id === deletedId
+                ? { ...item, status: 'cancelled' as const }
+                : item,
+            ),
+          );
           void loadCrm(true);
         }}
       />

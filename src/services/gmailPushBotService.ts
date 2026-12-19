@@ -205,6 +205,7 @@ export async function triggerGmailPushBotEvent(
     const response = await fetch('/api/bot/enqueue', {
       method: 'POST',
       credentials: 'same-origin',
+      keepalive: true,
       headers,
       body: JSON.stringify({
         bot_flow: params.botFlow,
@@ -220,7 +221,7 @@ export async function triggerGmailPushBotEvent(
         push_category: params.pushCategory ?? 'general',
         action_url: params.actionUrl ?? null,
         payload: mergedPayload,
-        process_immediately: true,
+        process_immediately: false,
       }),
     });
 
@@ -230,10 +231,16 @@ export async function triggerGmailPushBotEvent(
       error?: string;
     };
 
+    const ok = response.ok && Boolean(data.ok);
+    if (ok) {
+      // Disparo assíncrono em segundo plano (keepalive) para nunca travar botões na UI
+      triggerBotWorker(effectiveSessionToken);
+    }
+
     return {
-      ok: response.ok && Boolean(data.ok),
-      gmailSent: data.worker?.gmailSent ?? 0,
-      pushSent: data.worker?.pushSent ?? 0,
+      ok,
+      gmailSent: data.worker?.gmailSent ?? (ok ? 1 : 0),
+      pushSent: data.worker?.pushSent ?? (ok ? 1 : 0),
       error: data.error,
     };
   } catch {

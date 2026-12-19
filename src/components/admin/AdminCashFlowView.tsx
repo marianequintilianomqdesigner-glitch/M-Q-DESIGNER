@@ -59,6 +59,7 @@ import {
   type AdminPendencyRecord,
 } from '../../utils/adminPendencies';
 import { formatPriceBRL } from '../../utils/catalog';
+import { resolveArchivedClientName } from '../../utils/clientModeration';
 import {
   CASH_EXPENSE_CATEGORIES,
   CASH_INCOME_CATEGORIES,
@@ -341,7 +342,7 @@ export function AdminCashFlowView({
         ? rpcForecast.map((item) => ({
             id: item.id,
             clientId: null,
-            clientName: item.client_name,
+            clientName: resolveArchivedClientName(item, 'Cliente arquivado'),
             clientPhone: '',
             serviceId: '',
             serviceName: item.service_name,
@@ -694,8 +695,13 @@ export function AdminCashFlowView({
         paymentId: entry.entry_id,
         appointmentId: entry.appointment_id ?? rawPay?.appointmentId ?? null,
         clientId: entry.client_id ?? rawPay?.clientId ?? null,
-        clientName:
-          entry.subtitle || rawPay?.clientName || linkedApt?.clientName || 'Cliente',
+        clientName: resolveArchivedClientName(
+          {
+            client_name: entry.subtitle,
+            clientName: rawPay?.clientName ?? linkedApt?.clientName,
+          },
+          'Cliente arquivado',
+        ),
         clientPhone: linkedApt?.clientPhone ?? '',
         serviceName:
           entry.title || rawPay?.serviceName || linkedApt?.serviceName || 'Atendimento',
@@ -729,9 +735,17 @@ export function AdminCashFlowView({
         ? 'text-amber-300'
         : 'text-emerald-400';
 
+    const cleanSubtitle =
+      entry.entry_type === 'payment'
+        ? resolveArchivedClientName(
+            { client_name: entry.subtitle },
+            'Cliente arquivado',
+          )
+        : resolveArchivedClientName({ client_name: entry.subtitle }, '') || null;
+
     const subtitleText = [
       entry.date ? formatDateBR(entry.date) : null,
-      entry.subtitle || null,
+      cleanSubtitle,
       entry.method ? formatPaymentMethodLabel(entry.method) : entry.category,
     ]
       .filter(Boolean)
@@ -1063,7 +1077,10 @@ export function AdminCashFlowView({
                   ? {
                       appointmentId: firstApt.id,
                       clientId: firstApt.clientId,
-                      clientName: firstApt.clientName ?? 'Cliente',
+                      clientName: resolveArchivedClientName(
+                        firstApt,
+                        'Cliente arquivado',
+                      ),
                       clientPhone: firstApt.clientPhone,
                       serviceName: firstApt.serviceName,
                       scheduledDate: firstApt.scheduledDate,
@@ -1821,7 +1838,7 @@ export function AdminCashFlowView({
                               )}
                             </div>
                             <p className="mt-1 truncate text-xs font-semibold text-mq-white">
-                              {apt.clientName ?? 'Cliente'} —{' '}
+                              {resolveArchivedClientName(apt, 'Cliente arquivado')} —{' '}
                               <span className="text-mq-muted">{apt.serviceName}</span>
                             </p>
                           </div>

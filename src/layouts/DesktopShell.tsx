@@ -60,127 +60,130 @@ export function DesktopShell({
       data-user-role={user?.role ?? 'guest'}
       className="flex h-full w-full overflow-hidden bg-mq-black text-mq-white"
     >
-      {/* Barra lateral Desktop conforme referência oficial (100dvh, cards uniformes #222222 / ativo #1E1B12) */}
+      {/* Barra lateral Desktop adaptativa: todos os botões sempre visíveis sem cortes mesmo com Instalar App */}
       <aside
+        data-testid="desktop-sidebar"
         aria-label="Barra lateral de navegação"
-        className="flex h-full w-[280px] shrink-0 flex-col justify-between overflow-hidden border-r border-[#262626] bg-[#181818] xl:w-[300px]"
+        className="flex h-[100dvh] w-[240px] shrink-0 flex-col overflow-hidden border-r border-white/10 bg-[#1C1C1C]"
       >
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="flex h-[68px] shrink-0 items-center border-b border-[#262626] px-5">
-            <a
-              href={slots[0]?.path ?? '#servicos'}
-              onClick={(event) => {
-                event.preventDefault();
-                onSelectSlot(defaultSlotId);
-              }}
-              className="flex min-w-0 items-center gap-3"
-            >
-              <BrandLogo size="sm" />
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate font-display text-[17px] font-semibold leading-tight tracking-[0.1px] text-[#F5F5F5]">
-                  Mariane Quintiliano
-                </span>
-                <span className="truncate text-[12px] font-medium leading-[16px] tracking-[0.2px] text-[#D4AF37]">
-                  {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
-                </span>
-              </span>
-            </a>
-          </div>
-
-          <nav
-            data-testid="desktop-sidebar-nav"
-            className={`mq-scroll-isolated flex min-h-0 flex-1 flex-col px-4 ${
-              slots.length > 8
-                ? 'gap-1.5 py-3 xl:gap-2 xl:py-3.5'
-                : 'gap-2.5 py-4'
-            }`}
-            aria-label="Menu principal"
+        {/* Header compacto */}
+        <div className="shrink-0 border-b border-white/10 px-3.5 py-2.5">
+          <a
+            href={slots[0]?.path ?? '#servicos'}
+            onClick={(event) => {
+              event.preventDefault();
+              onSelectSlot(defaultSlotId);
+            }}
+            className="flex min-w-0 items-center gap-2.5"
           >
-            {slots.map((slot) => {
-              const Icon = NAV_ICON_MAP[slot.icon];
-              const isSettingsAlias =
-                slot.id === 'perfil' && activeSlotId === 'arquivos';
-              const isActive = slot.id === activeSlotId || isSettingsAlias;
-              const badgeCount =
-                slot.id === 'notificacoes'
-                  ? unreadNotifications
-                  : slot.id === 'mensagens'
-                    ? unreadClientMessages
-                    : 0;
-              const showUnreadBadge = badgeCount > 0;
-              const isDenseMenu = slots.length > 8;
-              return (
-                <button
-                  key={slot.id}
-                  type="button"
-                  data-testid={`sidebar-nav-${slot.id}`}
-                  onClick={() => onSelectSlot(slot.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`flex w-full shrink-0 items-center justify-between gap-3 rounded-[12px] border px-4 text-left text-[14px] font-medium leading-[20px] tracking-[0.1px] transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] whitespace-nowrap ${
-                    isDenseMenu ? 'py-2 xl:py-2.5' : 'py-3.5'
-                  } ${
-                    isActive
-                      ? 'border-[#D4AF37] bg-[#1E1B12] text-[#D4AF37]'
-                      : 'border-[#303030] bg-[#222222] text-[#F5F5F5] hover:bg-[#2A2A2A]'
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-3">
-                    <Icon
-                      size={19}
-                      strokeWidth={isActive ? 2.1 : 1.75}
-                      className={`shrink-0 ${
-                        isActive ? 'text-[#D4AF37]' : 'text-[#A8A298]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{slot.label}</span>
-                  </span>
-                  {showUnreadBadge && (
-                    <span
-                      data-testid={
-                        slot.id === 'mensagens'
-                          ? 'sidebar-messages-badge'
-                          : 'sidebar-notifications-badge'
-                      }
-                      className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-[#D4AF37] px-1.5 font-mono text-[11px] font-semibold text-[#1A1400] tabular-nums"
-                    >
-                      {badgeCount > 99 ? '99+' : badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+            <BrandLogo size="sm" />
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate font-display text-[14.5px] font-semibold leading-tight tracking-[0.1px] text-[#F7F7F5]">
+                Mariane Quintiliano
+              </span>
+              <span className="truncate text-[11px] font-medium leading-[14px] tracking-[0.2px] text-[#D4AF55]">
+                {staff ? `Gestão · ${roleLabel}` : 'Área do Cliente'}
+              </span>
+            </span>
+          </a>
         </div>
 
-        <footer className="flex shrink-0 flex-col gap-2 border-t border-[#262626] px-4 py-3">
+        {/* Lista de navegação adaptativa com fallback suave em telas muito baixas */}
+        <nav
+          data-testid="desktop-sidebar-nav"
+          className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-1.5 [scrollbar-width:thin] ${
+            slots.length > 8 ? 'justify-between' : 'justify-start gap-1'
+          }`}
+          aria-label="Menu principal"
+        >
+          {slots.map((slot) => {
+            const Icon = NAV_ICON_MAP[slot.icon];
+            const isSettingsAlias =
+              slot.id === 'perfil' && activeSlotId === 'arquivos';
+            const isActive = slot.id === activeSlotId || isSettingsAlias;
+            const badgeCount =
+              slot.id === 'notificacoes'
+                ? unreadNotifications
+                : slot.id === 'mensagens'
+                  ? unreadClientMessages
+                  : 0;
+            const showUnreadBadge = badgeCount > 0;
+            return (
+              <button
+                key={slot.id}
+                type="button"
+                data-testid={`sidebar-nav-${slot.id}`}
+                onClick={() => onSelectSlot(slot.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex w-full items-center justify-between gap-2.5 rounded-lg border px-2.5 text-left text-[12.5px] font-medium transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:text-[13px] ${
+                  slots.length > 8
+                    ? 'min-h-[26px] max-h-[36px] flex-1'
+                    : 'h-9 shrink-0'
+                } ${
+                  isActive
+                    ? 'border-[#D4AF55]/75 bg-[#2A2A2A] text-[#D4AF55]'
+                    : 'border-transparent bg-transparent text-[#F7F7F5]/85 hover:bg-[#2A2A2A]/75 hover:text-[#F7F7F5]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    size={15}
+                    strokeWidth={isActive ? 2.1 : 1.75}
+                    className={`shrink-0 ${
+                      isActive ? 'text-[#D4AF55]' : 'text-[#A8A298]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{slot.label}</span>
+                </span>
+                {showUnreadBadge && (
+                  <span
+                    data-testid={
+                      slot.id === 'mensagens'
+                        ? 'sidebar-messages-badge'
+                        : 'sidebar-notifications-badge'
+                    }
+                    className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-[#D4AF55] px-1 font-mono text-[10px] font-semibold text-[#1A1400] tabular-nums"
+                  >
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Footer compacto */}
+        <footer className="flex shrink-0 flex-col gap-1 border-t border-white/10 px-2.5 py-2">
           {user && (
-            <article className="flex flex-col gap-0.5 rounded-[12px] border border-[#303030] bg-[#222222] px-4 py-2.5">
-              <p className="truncate text-[13px] font-semibold leading-[18px] text-[#F5F5F5]">
-                {user.fullName}
-              </p>
-              <p className="truncate text-[12px] font-medium leading-[16px] text-[#D4AF37]">
-                {staff ? `Administrador (${roleLabel})` : 'Cliente'}
-              </p>
+            <article className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/80 px-2.5 py-1">
+              <div className="min-w-0">
+                <p className="truncate text-[11.5px] font-semibold leading-tight text-[#F7F7F5]">
+                  {user.fullName}
+                </p>
+                <p className="truncate text-[10px] font-medium leading-tight text-[#D4AF55]">
+                  {staff ? `Administrador (${roleLabel})` : 'Cliente'}
+                </p>
+              </div>
             </article>
           )}
 
-          <PWAInstallButton />
+          <PWAInstallButton compact fullWidth />
 
           {user ? (
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex w-full items-center justify-center gap-3 rounded-[12px] border border-[#303030] bg-[#222222] px-4 py-2.5 text-[14px] font-semibold leading-[20px] text-[#F5F5F5] transition-colors duration-150 ease-out hover:border-[#D4AF37]/60 hover:bg-[#2A2A2A] hover:text-[#D4AF37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] whitespace-nowrap"
+              className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#F7F7F5] transition-colors duration-150 ease-out hover:border-[#D4AF55]/60 hover:bg-[#2A2A2A] hover:text-[#D4AF55] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap"
             >
-              <LogOut size={18} aria-hidden="true" />
+              <LogOut size={14} aria-hidden="true" />
               <span>Sair da conta</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => onOpenAuth('signup')}
-              className="inline-flex w-full items-center justify-center rounded-[12px] border border-[#D4AF37]/60 bg-[#222222] px-4 py-2.5 text-[14px] font-semibold text-[#D4AF37] transition-colors duration-150 ease-out hover:bg-[#1E1B12] whitespace-nowrap"
+              className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-[#D4AF55]/60 bg-[#2A2A2A]/60 px-3 text-[12px] font-semibold text-[#D4AF55] transition-colors duration-150 ease-out hover:bg-[#2A2A2A] whitespace-nowrap"
             >
               Criar conta
             </button>

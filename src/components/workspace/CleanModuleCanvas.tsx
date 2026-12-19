@@ -56,9 +56,9 @@ const AdminInventoryView = lazy(() =>
     default: m.AdminInventoryView,
   })),
 );
-const AdminLoyaltyPromotionsView = lazy(() =>
-  import('../admin/AdminLoyaltyPromotionsView').then((m) => ({
-    default: m.AdminLoyaltyPromotionsView,
+const AdminLoyaltyPage = lazy(() =>
+  import('../admin/AdminLoyaltyPage').then((m) => ({
+    default: m.AdminLoyaltyPage,
   })),
 );
 const AdminReviewsView = lazy(() =>
@@ -426,7 +426,7 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-fidelizacao') {
-      return <AdminLoyaltyPromotionsView sessionToken={adminSessionToken} />;
+      return <AdminLoyaltyPage sessionToken={adminSessionToken} />;
     }
 
     if (activeSlotId === 'admin-avaliacoes') {

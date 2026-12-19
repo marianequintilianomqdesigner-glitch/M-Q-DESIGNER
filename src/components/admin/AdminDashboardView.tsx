@@ -232,17 +232,35 @@ export function AdminDashboardView({
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
       {/* Cabeçalho compacto + Relógio sincronizado + Ações rápidas */}
-      <header className="flex shrink-0 items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-            Dashboard Executivo
-          </h1>
-          <p
-            data-testid="dashboard-synced-date"
-            className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
+      <header className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
+              Dashboard Executivo
+            </h1>
+            <p
+              data-testid="dashboard-synced-date"
+              className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
+            >
+              {clock.weekdayAndDateLabel} · {clock.timeLabel} (Manaus)
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadDashboard(true);
+            }}
+            disabled={refreshing}
+            aria-label="Atualizar métricas do dashboard"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:hidden"
           >
-            {clock.weekdayAndDateLabel} · {clock.timeLabel} (Manaus)
-          </p>
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'animate-spin text-mq-gold' : ''}
+              aria-hidden="true"
+            />
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -252,10 +270,10 @@ export function AdminDashboardView({
               data-testid="dashboard-pendencies-badge-btn"
               onClick={onOpenPendencies}
               aria-label={`Abrir central de pendências (${openPendenciesCount} em aberto)`}
-              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap sm:h-[38px]"
             >
               <Bell size={14} className="text-mq-gold" aria-hidden="true" />
-              <span className="hidden sm:inline">Pendências</span>
+              <span>Pendências</span>
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
                 {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
               </span>
@@ -264,24 +282,23 @@ export function AdminDashboardView({
 
           <button
             type="button"
-            data-testid="dashboard-export-pdf-btn"
-            onClick={handleExportDashboardPdf}
-            disabled={loading || !payload}
-            aria-label="Exportar resumo executivo em PDF"
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+            onClick={() => onNavigateSlot('admin-caixa')}
+            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:h-[38px] sm:flex-none"
           >
-            <FileText size={14} aria-hidden="true" />
-            <span className="hidden sm:inline">Exportar PDF</span>
-            <span className="sm:hidden">PDF</span>
+            <Wallet size={14} aria-hidden="true" />
+            <span>Abrir Caixa</span>
           </button>
 
           <button
             type="button"
-            onClick={() => onNavigateSlot('admin-caixa')}
-            className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 sm:inline-flex whitespace-nowrap"
+            data-testid="dashboard-export-pdf-btn"
+            onClick={handleExportDashboardPdf}
+            disabled={loading || !payload}
+            aria-label="Exportar resumo executivo em PDF"
+            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:flex-none"
           >
-            <Wallet size={14} aria-hidden="true" />
-            <span>Abrir Caixa</span>
+            <FileText size={14} aria-hidden="true" />
+            <span>Exportar PDF</span>
           </button>
 
           <button
@@ -291,14 +308,14 @@ export function AdminDashboardView({
             }}
             disabled={refreshing}
             aria-label="Atualizar métricas do dashboard"
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap"
+            className="hidden h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap sm:inline-flex"
           >
             <RefreshCw
               size={14}
               className={refreshing ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
-            <span className="hidden sm:inline">Atualizar</span>
+            <span>Atualizar</span>
           </button>
         </div>
       </header>

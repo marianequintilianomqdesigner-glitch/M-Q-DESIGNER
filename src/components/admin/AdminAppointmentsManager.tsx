@@ -64,6 +64,7 @@ import {
   triggerBotWorkerSilently,
   type AgendaGridAppointmentItem,
 } from '../../services/studioRetentionService';
+import { isAppointmentActiveForManagement } from '../../utils/studioChannelsAndSchedule';
 import {
   whatsappService,
   type WhatsappMessageResult,
@@ -531,7 +532,7 @@ export function AdminAppointmentsManager({
     const q = searchQuery.trim().toLowerCase();
     return activeAppointments.filter((item) => {
       if (statusFilter === 'todos') {
-        if (item.status === 'completed') return false;
+        if (!isAppointmentActiveForManagement(item.status)) return false;
       } else if (item.status !== statusFilter) {
         return false;
       }
@@ -880,9 +881,11 @@ export function AdminAppointmentsManager({
       invalidateSmartCache(
         [
           'appointments',
+          'agenda_grid',
           'cash',
           'dashboard',
           'pendencies',
+          'archives',
           'admin:agenda',
           'admin:cash',
           'admin:dashboard',
@@ -892,7 +895,7 @@ export function AdminAppointmentsManager({
       );
       triggerFinancialRefresh(result.updatedCashOverview ?? undefined);
 
-      toast.success('Agendamento excluído e previsão do caixa atualizada.');
+      toast.success('Agendamento excluído com sucesso.');
       void loadData({ forceRefresh: true, silent: true });
     } catch (err) {
       // Nunca engole erro nem fecha o modal caso falhe no banco
@@ -1262,7 +1265,7 @@ export function AdminAppointmentsManager({
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
         {/* Linha 1: Título + KPIs à esquerda | Ações rápidas à direita */}
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
-          <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
+          <div className="flex min-w-0 items-start justify-between gap-2 sm:block">
             <div className="min-w-0">
               <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
                 Gestão de Agendamentos
@@ -1276,19 +1279,36 @@ export function AdminAppointmentsManager({
                 </strong>
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void loadData({ forceRefresh: true });
+              }}
+              disabled={loading}
+              aria-label="Atualizar agendamentos"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:hidden"
+            >
+              <RefreshCw
+                size={14}
+                className={loading ? 'animate-spin' : ''}
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:justify-end sm:gap-2">
             {openPendenciesCount > 0 && onOpenPendencies && (
               <button
                 type="button"
                 onClick={onOpenPendencies}
                 data-testid="agenda-pendencies-badge-btn"
                 aria-label={`Abrir ${openPendenciesCount} pendências do estúdio`}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/70 bg-mq-gold/15 px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/70 bg-mq-gold/15 px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
               >
                 <AlertTriangle size={14} aria-hidden="true" />
-                <span>Pendências ({openPendenciesCount})</span>
+                <span className="hidden sm:inline">Pendências ({openPendenciesCount})</span>
+                <span className="sm:hidden">{openPendenciesCount}</span>
               </button>
             )}
 
@@ -1297,7 +1317,7 @@ export function AdminAppointmentsManager({
               onClick={() => setPreRegModalOpen(true)}
               data-testid="open-prereg-modal-btn"
               aria-label="Pré-cadastro rápido"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap lg:h-10 lg:px-3"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
               <UserPlus size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Pré-cadastro</span>
@@ -1308,7 +1328,7 @@ export function AdminAppointmentsManager({
               onClick={() => setBlockModalOpen(true)}
               data-testid="open-quick-block-btn"
               aria-label="Bloqueios de agenda"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
               <CalendarOff size={14} aria-hidden="true" />
               <span className="hidden sm:inline">
@@ -1321,7 +1341,7 @@ export function AdminAppointmentsManager({
               onClick={handleExportAgendaPdf}
               data-testid="agenda-export-pdf-btn"
               aria-label="Exportar agenda em PDF"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
               <FileText size={14} aria-hidden="true" />
               <span className="hidden sm:inline">PDF</span>
@@ -1334,7 +1354,7 @@ export function AdminAppointmentsManager({
               }}
               disabled={loading}
               aria-label="Atualizar agendamentos"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
+              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:inline-flex lg:h-10 lg:w-10"
             >
               <RefreshCw
                 size={14}
@@ -1347,11 +1367,11 @@ export function AdminAppointmentsManager({
               type="button"
               data-testid="open-create-appointment-btn"
               onClick={() => openCreateModal()}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap lg:h-10 lg:px-3.5"
+              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:flex-none lg:h-10 lg:px-3.5"
             >
               <Plus size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Novo agendamento</span>
-              <span className="sm:hidden">Novo</span>
+              <span className="sm:hidden">Novo agendamento</span>
             </button>
           </div>
         </div>
@@ -3099,6 +3119,7 @@ export function AdminAppointmentsManager({
                 <AdminBookingCalendarPanel
                   selectedDate={form.scheduledDate}
                   appointments={appointments}
+                  blocks={blocks}
                   excludeAppointmentId={editingAppointment?.id ?? null}
                   conflictingIds={modalConflictIdSet}
                   onSelectDate={(iso) =>

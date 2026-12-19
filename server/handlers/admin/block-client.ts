@@ -15,6 +15,7 @@ interface BlockClientBody {
   violatedClauseCode?: string | null;
   violatedClause?: string | null;
   days?: number | null;
+  blockedUntilIso?: string | null;
   adminNote?: string | null;
   reason?: string | null;
   cancelFutureAppointments?: boolean;
@@ -75,9 +76,13 @@ export default async function handler(
       : typeof body.violatedClauseCode === 'string' &&
           body.violatedClauseCode.trim()
         ? body.violatedClauseCode.trim().toUpperCase()
-        : '';
+        : 'CL-03';
   const days =
     blockType === 'temporary' ? Math.floor(Number(body.days ?? 0)) : null;
+  const requestedBlockedUntil =
+    typeof body.blockedUntilIso === 'string'
+      ? body.blockedUntilIso.trim()
+      : '';
   const reason =
     typeof body.reason === 'string' && body.reason.trim()
       ? body.reason.trim().slice(0, 500)
@@ -95,14 +100,9 @@ export default async function handler(
       .json({ error: 'Informe o tipo de bloqueio (temporário ou indeterminado).' });
     return;
   }
-  if (!clause) {
-    res
-      .status(400)
-      .json({ error: 'Selecione a cláusula violada da Política de Privacidade.' });
-    return;
-  }
   if (
     blockType === 'temporary' &&
+    !requestedBlockedUntil &&
     (days === null || !Number.isFinite(days) || days < 1 || days > 3650)
   ) {
     res.status(400).json({
@@ -111,10 +111,25 @@ export default async function handler(
     return;
   }
 
-  const blockedUntilIso =
-    blockType === 'temporary' && days !== null
-      ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      : null;
+  let blockedUntilIso: string | null = null;
+  if (blockType === 'temporary') {
+    const parsedBlockedUntil = requestedBlockedUntil
+      ? Date.parse(requestedBlockedUntil)
+      : Date.now() + Number(days) * 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(parsedBlockedUntil)) {
+      res.status(400).json({
+        error: 'Informe uma data e hora válidas para o bloqueio temporário.',
+      });
+      return;
+    }
+    if (parsedBlockedUntil <= Date.now()) {
+      res.status(400).json({
+        error: 'O bloqueio temporário precisa terminar em uma data futura.',
+      });
+      return;
+    }
+    blockedUntilIso = new Date(parsedBlockedUntil).toISOString();
+  }
   const expectedStatus =
     blockType === 'temporary' ? 'blocked_temporary' : 'blocked_indefinite';
 

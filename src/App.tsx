@@ -33,7 +33,14 @@ import type { IdentityAccessCheckResult } from './services/moderationService';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { useSmartRealtimeSync } from './hooks/useSmartRealtimeSync';
-import { clearSmartDataCache } from './store/smartDataCache';
+import {
+  clearSmartDataCache,
+  setSmartCache,
+} from './store/smartDataCache';
+import { CLIENT_EXPERIENCE_CACHE_KEY } from './hooks/useClientExperienceConfig';
+import { STUDIO_CONTACT_LINKS_CACHE_KEY } from './services/clientExperienceService';
+import { normalizeClientExperienceConfig } from './utils/clientExperienceConfig';
+import { normalizeStudioContactLinks } from './utils/studioChannelsAndSchedule';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
   MobileShell,
@@ -72,7 +79,10 @@ import {
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
-import { unlinkCurrentDevicePushSubscription } from './services/pushService';
+import {
+  silentlySyncDevicePushSubscription,
+  unlinkCurrentDevicePushSubscription,
+} from './services/pushService';
 import {
   extractOtpFromSearch,
   savePendingAccessCode,
@@ -320,6 +330,7 @@ export default function App() {
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
   const lastHydratedSessionKeyRef = useRef<string | null>(null);
+  const inFlightSessionKeyRef = useRef<string | null>(null);
 
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
     const initialRole = initialPreviewUser?.role ?? 'client';
@@ -405,8 +416,24 @@ export default function App() {
     userSummary && isStaffRole(userSummary.role) && portalStatus.state === 'public',
   );
 
+  // Adia rotinas secundárias do Admin em 800ms após abrir a tela principal para boot instantâneo
+  const [deferredStaffBootReady, setDeferredStaffBootReady] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isStaffSessionActive) {
+      setDeferredStaffBootReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDeferredStaffBootReady(true);
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isStaffSessionActive]);
+
   const staffPendencies = useAdminPendencies({
-    enabled: isStaffSessionActive,
+    enabled: isStaffSessionActive && deferredStaffBootReady,
     sessionToken: null,
     autoOpenModal: true,
   });
@@ -418,7 +445,6 @@ export default function App() {
 
   useEffect(() => {
     if (!isStaffSessionActive) return;
-    void syncAdminRetentionAutomationsOnce(null);
     const handleExpired = () => {
       if (initialPreviewUser) return;
       setUserSummary(null);
@@ -429,6 +455,11 @@ export default function App() {
       window.removeEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
     };
   }, [isStaffSessionActive, initialPreviewUser]);
+
+  useEffect(() => {
+    if (!isStaffSessionActive || !deferredStaffBootReady) return;
+    void syncAdminRetentionAutomationsOnce(null);
+  }, [isStaffSessionActive, deferredStaffBootReady]);
 
   // Canal Realtime unificado de notificações (badge instantâneo + toast flutuante)
   useEffect(() => {
@@ -507,7 +538,7 @@ export default function App() {
       if (active) {
         setSupabaseBootReady(true);
       }
-    }, 4500);
+    }, 2600);
     void bootstrapSupabaseClient()
       .catch(() => null)
       .finally(() => {
@@ -583,23 +614,27 @@ export default function App() {
       if (active) {
         setAuthLoading(false);
       }
-    }, 5000);
+    }, 3000);
 
     const hydrateProfile = async (currentSession: Session | null) => {
       if (!active) return;
       try {
         if (!currentSession?.user) {
           lastHydratedSessionKeyRef.current = null;
+          inFlightSessionKeyRef.current = null;
           clearSmartDataCache({ includePublic: false });
           setUserSummary(null);
           return;
         }
 
         const sessionKey = `${currentSession.user.id}:${currentSession.access_token.slice(-16)}`;
-        if (lastHydratedSessionKeyRef.current === sessionKey) {
+        if (
+          lastHydratedSessionKeyRef.current === sessionKey ||
+          inFlightSessionKeyRef.current === sessionKey
+        ) {
           return;
         }
-        lastHydratedSessionKeyRef.current = sessionKey;
+        inFlightSessionKeyRef.current = sessionKey;
 
         const meta = currentSession.user.user_metadata ?? {};
         const appMeta = currentSession.user.app_metadata ?? {};
@@ -621,15 +656,79 @@ export default function App() {
           accessCodeVerified: fallbackRole !== 'client' ? true : undefined,
         };
 
-        const { data: profile } = await client
-          .from('profiles')
-          .select(
-            'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified',
-          )
-          .eq('id', currentSession.user.id)
-          .maybeSingle();
+        type ProfileBootRow = {
+          id: string;
+          role?: string | null;
+          full_name?: string | null;
+          email?: string | null;
+          cpf?: string | null;
+          phone?: string | null;
+          is_active?: boolean | null;
+          account_status?: string | null;
+          blocked_until?: string | null;
+          blocked_clause_code?: string | null;
+          ios_preferred_channel?: 'gmail' | 'pwa_push' | null;
+          access_code_verified?: boolean | null;
+        };
+
+        let profile: ProfileBootRow | null = null;
+
+        // Boot ultrarrápido via RPC única `get_fast_boot_context()` (< 30ms) com pré-aquecimento de cache
+        try {
+          const fastBootResult = await Promise.race([
+            client.rpc('get_fast_boot_context'),
+            new Promise<{ data: null; error: Error }>((resolve) =>
+              window.setTimeout(
+                () => resolve({ data: null, error: new Error('fast_boot_timeout') }),
+                2500,
+              ),
+            ),
+          ]);
+          if (
+            !fastBootResult.error &&
+            fastBootResult.data &&
+            typeof fastBootResult.data === 'object'
+          ) {
+            const ctx = fastBootResult.data as Record<string, unknown>;
+            if (ctx.profile && typeof ctx.profile === 'object') {
+              const p = ctx.profile as ProfileBootRow;
+              if (p.id === currentSession.user.id) {
+                profile = p;
+              }
+            }
+            if (ctx.experience_config && typeof ctx.experience_config === 'object') {
+              setSmartCache(
+                CLIENT_EXPERIENCE_CACHE_KEY,
+                normalizeClientExperienceConfig(ctx.experience_config),
+                { scope: 'public', realtimeTables: ['client_experience_config'] },
+              );
+            }
+            if (ctx.contact_links && typeof ctx.contact_links === 'object') {
+              setSmartCache(
+                STUDIO_CONTACT_LINKS_CACHE_KEY,
+                normalizeStudioContactLinks(ctx.contact_links),
+                { scope: 'public' },
+              );
+            }
+          }
+        } catch {
+          // Fallback transparente para consulta direta à tabela profiles
+        }
+
+        if (!profile) {
+          const { data: directProfile } = await client
+            .from('profiles')
+            .select(
+              'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified',
+            )
+            .eq('id', currentSession.user.id)
+            .maybeSingle();
+          profile = (directProfile as ProfileBootRow | null) ?? null;
+        }
 
         if (!active) return;
+        lastHydratedSessionKeyRef.current = sessionKey;
+        inFlightSessionKeyRef.current = null;
 
         if (profile && profile.is_active === false) {
           lastHydratedSessionKeyRef.current = null;
@@ -716,6 +815,8 @@ export default function App() {
         setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
+        // Sincronização silenciosa de push e canal iOS em background (nunca trava o login)
+        void silentlySyncDevicePushSubscription(2000);
         void syncPendingIosChannelPreference(
           hydrated.id,
           (profile as { ios_preferred_channel?: 'gmail' | 'pwa_push' | null } | null)
@@ -761,6 +862,7 @@ export default function App() {
           );
         }
       } catch {
+        inFlightSessionKeyRef.current = null;
         if (active) {
           setUserSummary(null);
         }

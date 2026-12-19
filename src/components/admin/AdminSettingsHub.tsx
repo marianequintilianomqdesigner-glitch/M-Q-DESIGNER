@@ -4,8 +4,8 @@ import {
   BellRing,
   Bot,
   DatabaseBackup,
+  LayoutDashboard,
   ShieldCheck,
-  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -13,12 +13,12 @@ import { ArchivesPage } from '../../pages/ArchivesPage';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
-import { AdminClientExperiencePanel } from './AdminClientExperiencePanel';
+import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 export type AdminSettingsTabId =
   | 'conta'
-  | 'personalizacao'
+  | 'dashboard'
   | 'robo'
   | 'arquivos'
   | 'alertas'
@@ -47,10 +47,10 @@ interface SettingsTabOption {
 const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
   { id: 'conta', label: 'Conta', shortLabel: 'Conta', icon: ShieldCheck },
   {
-    id: 'personalizacao',
-    label: 'Personalização do Cliente',
-    shortLabel: 'Personalização',
-    icon: SlidersHorizontal,
+    id: 'dashboard',
+    label: 'Dashboard',
+    shortLabel: 'Dashboard',
+    icon: LayoutDashboard,
   },
   {
     id: 'robo',
@@ -108,8 +108,8 @@ export function AdminSettingsHub({
           </h1>
           <p className="mt-0.5 truncate text-[11px] text-mq-muted">
             {isOwner
-              ? 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
-              : 'Conta, Personalização do Cliente, Robô Gmail e Push PWA, Arquivos e Alertas.'}
+              ? 'Conta, Dashboard do Cliente, Robô Gmail e Push PWA, Arquivos, Alertas e Backup.'
+              : 'Conta, Dashboard do Cliente, Robô Gmail e Push PWA, Arquivos e Alertas.'}
           </p>
         </div>
 
@@ -170,7 +170,7 @@ export function AdminSettingsHub({
           />
         )}
 
-        {activeTab === 'personalizacao' && <AdminClientExperiencePanel />}
+        {activeTab === 'dashboard' && <AdminClientDashboardConfigPage />}
 
         {activeTab === 'robo' && (
           <AdminGmailPushBotPanel

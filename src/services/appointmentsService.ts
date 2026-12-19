@@ -40,6 +40,11 @@ import {
   translateSupabaseError,
 } from '../lib/safeSupabaseCall';
 import { invalidateSmartCache } from '../store/smartDataCache';
+import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
+import {
+  extractUpdatedCashOverviewFromRpc,
+  resolveArchivedClientName,
+} from '../utils/clientModeration';
 import {
   normalizeCashOverview,
   type CashOverviewPayload,
@@ -100,13 +105,19 @@ function invalidateSchedulingCaches(): void {
   invalidateSmartCache(
     [
       'appointments',
+      'agenda_grid',
       'cash',
       'dashboard',
       'pendencies',
+      'archives',
+      'clients',
+      'pre_registered_clients',
       'admin:agenda',
       'admin:cash',
       'admin:dashboard',
       'admin:pendencies',
+      'admin:crm',
+      'finance:crm',
     ],
     { backgroundRefresh: true },
   );
@@ -363,7 +374,11 @@ function mapAppointment(row: RawAppointmentRow): AppointmentRecord {
     isPreRegistered:
       row.is_pre_registered ??
       Boolean(!row.client_id && row.pre_registered_client_id),
-    clientName: row.client_name ?? undefined,
+    clientName: row.client_name
+      ? resolveArchivedClientName(row.client_name, 'Cliente arquivado')
+      : !row.client_id && !row.pre_registered_client_id
+        ? resolveArchivedClientName(row, 'Cliente arquivado')
+        : undefined,
     clientPhone: row.client_phone ?? undefined,
     clientEmail: row.client_email ?? undefined,
     clientContactChannel:
@@ -1963,9 +1978,55 @@ function isActiveFuturePreviewAppointment(item: AppointmentRecord): boolean {
 }
 
 /**
- * Módulo 1 (Admin): cancela logicamente um pré-cadastro antes da ativação,
- * preservando a linha, os vínculos e o histórico. O resultado mantém as chaves
- * usadas pelo contrato histórico, sem transformar `deleted` em DELETE físico.
+ * Conta exclusivamente os agendamentos ativos futuros (`confirmed` ou `suspended`)
+ * de um cliente pré-cadastrado. Atendimentos concluídos, cancelados ou arquivados
+ * nunca entram nessa contagem nem bloqueiam a exclusão.
+ */
+export async function countPreRegisteredClientActiveFutureAppointments(
+  sessionToken: string | null,
+  preRegisteredClientId: string,
+): Promise<number> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    return previewAppointmentsStore.filter(
+      (item) =>
+        item.preRegisteredClientId === preRegisteredClientId &&
+        isActiveFuturePreviewAppointment(item),
+    ).length;
+  }
+
+  if (!client) return 0;
+  try {
+    const now = new Date();
+    const todayIso = getLocalIsoDate(now);
+    const nowMinutes = getManausMinutesNow(now);
+    const { data, error } = await client
+      .from('appointments')
+      .select('id, status, scheduled_date, start_time')
+      .eq('pre_registered_client_id', preRegisteredClientId)
+      .in('status', ['confirmed', 'suspended'])
+      .gte('scheduled_date', todayIso)
+      .is('deleted_at', null)
+      .is('archived_at', null);
+
+    if (error || !Array.isArray(data)) return 0;
+    return data.filter((row) => {
+      const scheduledDate = row.scheduled_date ?? '';
+      if (scheduledDate < todayIso) return false;
+      if (scheduledDate > todayIso) return true;
+      const startTime =
+        normalizeTimeHHMM(row.start_time ?? '') ?? row.start_time?.slice(0, 5) ?? '';
+      return timeToMinutes(startTime) > nowMinutes;
+    }).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Cancelamento lógico atômico de um pré-cadastro. A linha, os vínculos e o
+ * histórico são preservados; somente tokens ativos e, quando solicitado,
+ * agendamentos futuros confirmed/suspended são alterados.
  */
 export async function deleteAdminPreRegisteredClient(
   sessionToken: string | null,
@@ -2007,6 +2068,7 @@ export async function deleteAdminPreRegisteredClient(
           : item,
     );
     invalidateSchedulingCaches();
+    triggerFinancialRefresh();
     return {
       deleted: true,
       cancelled: true,
@@ -2049,6 +2111,9 @@ export async function deleteAdminPreRegisteredClient(
   }
 
   invalidateSchedulingCaches();
+  const updatedCashOverview = extractUpdatedCashOverviewFromRpc(data);
+  triggerFinancialRefresh(updatedCashOverview ?? undefined);
+  triggerBotWorker(sessionToken ?? null, 15);
   const cancelledCount = Number(data.cancelledFutureAppointmentsCount ?? 0);
   return {
     deleted: true,
@@ -2059,9 +2124,7 @@ export async function deleteAdminPreRegisteredClient(
       Number.isFinite(cancelledCount) && cancelledCount > 0
         ? Math.floor(cancelledCount)
         : 0,
-    updatedCashOverview: data.updatedCashOverview
-      ? normalizeCashOverview(data.updatedCashOverview)
-      : null,
+    updatedCashOverview,
   };
 }
 
@@ -2685,35 +2748,9 @@ export function removePreviewAppointment(appointmentId: string): void {
 export async function deleteAdminAppointment(
   sessionToken: string | null,
   appointmentId: string,
+  reason?: string | null,
 ): Promise<void> {
-  const client = await resolveActiveSupabase();
-  if (isLocalPreviewOnly(client, sessionToken)) {
-    previewAppointmentsStore = previewAppointmentsStore.filter(
-      (item) => item.id !== appointmentId,
-    );
-    invalidateSchedulingCaches();
-    return;
-  }
-
-  const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch(
-    `/api/admin/services?appointmentId=${encodeURIComponent(appointmentId)}`,
-    {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers,
-    },
-  );
-
-  const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
-    response,
-  );
-  if (!response.ok || !data?.ok) {
-    throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
-    );
-  }
-  invalidateSchedulingCaches();
+  await deleteAdminAppointmentStrict(sessionToken, appointmentId, reason);
 }
 
 export interface AdminDeleteAppointmentStrictResult {
@@ -2726,8 +2763,8 @@ export interface AdminDeleteAppointmentStrictResult {
 /**
  * Exclusão definitiva atômica de agendamento (cliente cadastrado ou pré-cadastrado):
  * chama exclusivamente a RPC `admin_delete_appointment(p_appointment_id, p_reason)`,
- * arquivando snapshot completo em `system_archives`, limpando dependências/caixa
- * e retornando o `updated_cash_overview` recalculado.
+ * arquivando snapshot completo em `system_archives`, limpando dependências/caixa,
+ * disparando o robô de lista de espera em background e retornando `updated_cash_overview`.
  */
 export async function deleteAdminAppointmentStrict(
   sessionToken: string | null,
@@ -2754,6 +2791,7 @@ export async function deleteAdminAppointmentStrict(
       (item) => item.id !== appointmentId,
     );
     invalidateSchedulingCaches();
+    triggerFinancialRefresh();
     return {
       deleted: true,
       appointmentId,
@@ -2766,12 +2804,7 @@ export async function deleteAdminAppointmentStrict(
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const { data, error } = await (
-    client.rpc as unknown as (
-      fn: string,
-      args: Record<string, unknown>,
-    ) => Promise<{ data: unknown; error: { message?: string } | null }>
-  )('admin_delete_appointment', {
+  const { data, error } = await client.rpc('admin_delete_appointment', {
     p_appointment_id: appointmentId,
     p_reason: trimmedReason,
   });
@@ -2786,7 +2819,7 @@ export async function deleteAdminAppointmentStrict(
   }
 
   const raw =
-    data && typeof data === 'object'
+    data && typeof data === 'object' && !Array.isArray(data)
       ? (data as Record<string, unknown>)
       : null;
 
@@ -2796,7 +2829,14 @@ export async function deleteAdminAppointmentStrict(
     );
   }
 
+  const updatedCashOverview = raw.updated_cash_overview
+    ? normalizeCashOverview(raw.updated_cash_overview)
+    : null;
+
   invalidateSchedulingCaches();
+  triggerFinancialRefresh(updatedCashOverview ?? undefined);
+  // Dispara worker em background (non-blocking) para eventual aviso de lista de espera
+  triggerBotWorker(sessionToken ?? null, 15);
 
   return {
     deleted: true,
@@ -2807,9 +2847,7 @@ export async function deleteAdminAppointmentStrict(
     removedForecastAmount: Number.isFinite(Number(raw.removed_forecast_amount))
       ? Number(raw.removed_forecast_amount)
       : 0,
-    updatedCashOverview: raw.updated_cash_overview
-      ? normalizeCashOverview(raw.updated_cash_overview)
-      : null,
+    updatedCashOverview,
   };
 }
 

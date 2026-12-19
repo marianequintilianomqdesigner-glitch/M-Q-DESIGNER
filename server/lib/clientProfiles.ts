@@ -21,7 +21,11 @@ export interface ClientProfileRow {
   readonly cpf: string;
   readonly role: string;
   readonly is_active: boolean;
-  readonly account_status: 'active' | 'blocked_temporary' | 'blocked_indefinite' | 'banned';
+  readonly account_status:
+    | 'active'
+    | 'blocked_temporary'
+    | 'blocked_indefinite'
+    | 'banned';
   readonly blocked_until: string | null;
   readonly blocked_clause_code: string | null;
   readonly blocked_reason_note: string | null;

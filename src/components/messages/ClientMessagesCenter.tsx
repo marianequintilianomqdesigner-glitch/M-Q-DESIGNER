@@ -9,6 +9,8 @@ import {
 import {
   ArrowLeft,
   CheckCheck,
+  ExternalLink,
+  Instagram,
   Loader2,
   MessageSquare,
   ReceiptText,
@@ -47,6 +49,16 @@ import {
 import { toast } from '../../utils/toastBus';
 import { ClientMessagesReceiptsView } from '../client/ClientMessagesReceiptsView';
 import { getSmartCacheEntry, setSmartCache } from '../../store/smartDataCache';
+import {
+  fetchPublicStudioContactLinks,
+  peekCachedStudioContactLinks,
+} from '../../services/clientExperienceService';
+import {
+  buildClientOfficialWhatsAppMessage,
+  buildOfficialWhatsAppLaunchUrl,
+  DEFAULT_STUDIO_CONTACT_LINKS,
+  type StudioContactLinks,
+} from '../../utils/studioChannelsAndSchedule';
 import { MessagesSkeleton } from '../ui/ScreenSkeleton';
 
 interface CachedClientMessagesInit {
@@ -103,6 +115,71 @@ export function ClientMessagesCenter({
     name: string;
   } | null>(null);
   const [deletingConversation, setDeletingConversation] = useState(false);
+  const [contactLinks, setContactLinks] = useState<StudioContactLinks>(
+    () => peekCachedStudioContactLinks() ?? DEFAULT_STUDIO_CONTACT_LINKS,
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicStudioContactLinks().then((links) => {
+      if (active) setContactLinks(links);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleOpenOfficialWhatsApp = useCallback(async () => {
+    const greeting = buildClientOfficialWhatsAppMessage(clientName);
+    let copied = false;
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(greeting);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const helper = document.createElement('textarea');
+        helper.value = greeting;
+        helper.setAttribute('readonly', 'true');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand('copy');
+        document.body.removeChild(helper);
+        copied = true;
+      } catch {
+        // segue abrindo o WhatsApp oficial mesmo sem permissão de clipboard
+      }
+    }
+
+    toast.success(
+      'Mensagem pronta copiada! Abrindo o WhatsApp oficial do estúdio...',
+    );
+
+    const launchUrl = buildOfficialWhatsAppLaunchUrl(
+      contactLinks.whatsappOfficialLink,
+      greeting,
+    );
+    if (typeof document !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = launchUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  }, [clientName, contactLinks.whatsappOfficialLink]);
 
   const { typingMap, notifyTyping, stopTyping } = useDirectTypingIndicator({
     viewerRole: 'client',
@@ -538,6 +615,54 @@ export function ClientMessagesCenter({
             />
           </button>
         )}
+      </div>
+
+      {/* Barra oficial de canais externos (WhatsApp Oficial e Instagram Oficial) */}
+      <div
+        data-testid="client-official-channels-bar"
+        className="flex shrink-0 flex-col gap-2 border-b border-white/10 bg-[#1C1C1C] px-3 py-2 sm:flex-row sm:items-center sm:justify-between lg:px-4"
+      >
+        <p className="text-[11px] font-medium text-[#F7F7F5]/85">
+          Prefere falar pelos nossos canais oficiais?
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="client-messages-whatsapp-btn"
+            onClick={() => {
+              void handleOpenOfficialWhatsApp();
+            }}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-950/55 px-3 text-[11px] font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-900/65 whitespace-nowrap"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+            </svg>
+            <span>WhatsApp Oficial</span>
+            <ExternalLink size={11} className="opacity-75" aria-hidden="true" />
+          </button>
+
+          <a
+            data-testid="client-messages-instagram-btn"
+            href={contactLinks.instagramOfficialUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-pink-400/40 bg-gradient-to-r from-[#2A2A2A] via-[#34202C] to-[#2A2A2A] px-3 text-[11px] font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/70 hover:text-[#D4AF55] whitespace-nowrap"
+          >
+            <Instagram size={14} className="text-pink-300" aria-hidden="true" />
+            <span>Instagram Oficial</span>
+            <ExternalLink size={11} className="opacity-75" aria-hidden="true" />
+          </a>
+        </div>
       </div>
 
       {sectionTab === 'receipts' ? (

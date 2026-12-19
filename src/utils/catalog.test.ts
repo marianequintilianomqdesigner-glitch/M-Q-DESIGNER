@@ -8,6 +8,7 @@ import {
   formatPriceBRL,
   isSafeMediaUrl,
   parseBookingIntent,
+  resolveValidCarouselMedia,
   serializeBookingIntent,
   validateServiceDraft,
   type CatalogServiceItem,
@@ -173,4 +174,67 @@ test('computeTargetDimensions e formatFileSize reduzem proporções corretamente
   });
   assert.equal(formatFileSize(1024 * 320), '320 KB');
   assert.equal(formatFileSize(1024 * 1024 * 2.5), '2,50 MB');
+});
+
+test('resolveValidCarouselMedia descarta mídias inválidas, duplicadas e quebradas sem exibir placeholder enquanto houver fotos reais', () => {
+  const mixed = [
+    {
+      id: 'bad-empty',
+      serviceId: 's1',
+      mediaUrl: '   ',
+      mediaType: 'image' as const,
+      sortOrder: 0,
+    },
+    {
+      id: 'failed-1',
+      serviceId: 's1',
+      mediaUrl: 'https://cdn.example.com/quebrada.webp',
+      mediaType: 'image' as const,
+      sortOrder: 1,
+    },
+    {
+      id: 'real-1',
+      serviceId: 's1',
+      mediaUrl: 'https://cdn.example.com/foto1.webp',
+      mediaType: 'image' as const,
+      sortOrder: 2,
+    },
+    {
+      id: 'dup-real-1',
+      serviceId: 's1',
+      mediaUrl: ' https://cdn.example.com/foto1.webp ',
+      mediaType: 'image' as const,
+      sortOrder: 3,
+    },
+    {
+      id: 'real-2',
+      serviceId: 's1',
+      mediaUrl: 'https://cdn.example.com/foto2.webp',
+      mediaType: 'image' as const,
+      sortOrder: 4,
+    },
+    {
+      id: 'vid-1',
+      serviceId: 's1',
+      mediaUrl: 'https://cdn.example.com/video.mp4',
+      mediaType: 'video' as const,
+      sortOrder: 5,
+    },
+  ];
+
+  const resolved = resolveValidCarouselMedia(mixed, {
+    allowVideo: false,
+    failedIds: { 'failed-1': true },
+  });
+  assert.deepEqual(
+    resolved.map((item) => item.id),
+    ['real-1', 'real-2'],
+  );
+
+  // Quando todas falham ou não há nenhuma foto real, retorna vazio (único caso para estado vazio)
+  const empty = resolveValidCarouselMedia(mixed, {
+    allowVideo: false,
+    failedIds: { 'failed-1': true, 'real-1': true, 'real-2': true },
+  });
+  assert.equal(empty.length, 0);
 });

@@ -1,8 +1,13 @@
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import { invalidateQueryCache } from '../utils/queryCache';
-import { removePreviewAppointment } from './appointmentsService';
+import { invalidateSmartCache } from '../store/smartDataCache';
+import {
+  deleteAdminAppointmentStrict,
+  removePreviewAppointment,
+} from './appointmentsService';
 
 /**
  * Camada das RPCs de arquivo e LGPD do contrato:
@@ -119,12 +124,7 @@ function toArchiveItem(raw: unknown): ArchiveItem {
         : typeof row.sourceRecordId === 'string'
           ? row.sourceRecordId
           : null,
-    clientLabel:
-      typeof row.client_display_label === 'string'
-        ? row.client_display_label
-        : typeof row.clientLabel === 'string'
-          ? row.clientLabel
-          : '',
+    clientLabel: resolveArchivedClientName(row, 'Cliente arquivado'),
     isAnonymized: Boolean(row.is_anonymized ?? row.isAnonymized),
     title: typeof row.title === 'string' ? row.title : 'Registro arquivado',
     subtitle: typeof row.subtitle === 'string' ? row.subtitle : null,
@@ -544,8 +544,88 @@ export async function loadArchives(
       );
     }
     const mapped = mapArchiveList(data);
+
+    // Enriquecimento via RPC `admin_list_archived_appointments` (garante visibilidade imediata de concluídos/cancelados)
+    let mergedItems = [...mapped.items];
+    try {
+      const sb = getSupabaseClient();
+      if (sb) {
+        const statusParam =
+          category === 'appointment_completed'
+            ? 'completed'
+            : category === 'appointment_cancelled'
+              ? 'cancelled'
+              : null;
+        const { data: rpcArchived } = await sb.rpc(
+          'admin_list_archived_appointments',
+          {
+            p_search: query.search?.trim() || null,
+            p_status_filter: statusParam,
+            p_limit: query.limit ?? 80,
+          },
+        );
+        const rows = Array.isArray(rpcArchived)
+          ? rpcArchived
+          : Array.isArray((rpcArchived as Record<string, unknown> | null)?.items)
+            ? ((rpcArchived as Record<string, unknown>).items as unknown[])
+            : [];
+        if (rows.length > 0) {
+          const existingRecordIds = new Set(
+            mergedItems
+              .map((it) => it.sourceRecordId || it.id)
+              .filter(Boolean),
+          );
+          for (const rawRow of rows) {
+            const r = asRecord(rawRow);
+            const recId = String(r.appointment_id ?? r.id ?? '');
+            if (!recId || existingRecordIds.has(recId)) continue;
+            const st = String(r.status ?? '').toLowerCase();
+            const isCompleted = st === 'completed';
+            const mappedCat = isCompleted
+              ? 'appointment_completed'
+              : 'appointment_cancelled';
+            if (category !== 'all' && category !== mappedCat) continue;
+            existingRecordIds.add(recId);
+            const dateStr = String(r.appointment_date ?? r.scheduled_date ?? '');
+            const startStr = String(r.start_time ?? '').slice(0, 5);
+            const codeStr = r.booking_code ? `${String(r.booking_code)} · ` : '';
+            mergedItems.push({
+              id: `rpc-apt-${recId}`,
+              category: mappedCat,
+              sourceTable: 'appointments',
+              sourceRecordId: recId,
+              clientLabel: resolveArchivedClientName(r, 'Cliente arquivado'),
+              isAnonymized: false,
+              title: String(r.service_name ?? 'Atendimento'),
+              subtitle: `${codeStr}${dateStr}${startStr ? ` às ${startStr}` : ''}`,
+              originalStatus: st || null,
+              archiveReason: String(
+                r.cancellation_reason ??
+                  (isCompleted
+                    ? 'Atendimento concluído e arquivado'
+                    : 'Atendimento cancelado e arquivado'),
+              ),
+              amount:
+                typeof r.price === 'number'
+                  ? r.price
+                  : typeof r.price === 'string'
+                    ? Number(r.price)
+                    : null,
+              referenceDate: dateStr || null,
+              archivedAt: String(
+                r.completed_at ?? r.cancelled_at ?? r.updated_at ?? dateStr,
+              ),
+              payload: r,
+            });
+          }
+        }
+      }
+    } catch {
+      // mantém lista principal de system_archives intacta
+    }
+
     if (category === 'other') {
-      const onlyOther = mapped.items.filter(
+      const onlyOther = mergedItems.filter(
         (item) =>
           item.category === 'payment_record' ||
           item.category === 'system_record',
@@ -556,7 +636,11 @@ export async function loadArchives(
         total: onlyOther.length,
       };
     }
-    return mapped;
+    return {
+      ...mapped,
+      items: mergedItems,
+      total: Math.max(mapped.total, mergedItems.length),
+    };
   }
 
   const client = await bootstrapSupabaseClient();
@@ -610,7 +694,7 @@ export async function softDeleteAppointment(
       category: 'appointment_deleted',
       sourceTable: 'appointments',
       sourceRecordId: appointmentId,
-      clientLabel: 'Cliente da Agenda',
+      clientLabel: 'Cliente arquivado',
       isAnonymized: false,
       title: 'Agendamento excluído pela agenda',
       subtitle: `Registro #${appointmentId.slice(0, 8)}`,
@@ -635,41 +719,27 @@ export async function softDeleteAppointment(
     return { archiveId, slotReleased: true };
   }
 
-  const headers = await staffHeaders(sessionToken, true);
-  const response = await fetch(
-    `/api/admin/services?appointmentId=${encodeURIComponent(appointmentId)}`,
-    {
-      method: 'DELETE',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify({ reason: reason ?? null }),
-    },
-  );
-
-  const data = await readApiJsonSafe<{
-    ok?: boolean;
-    archiveId?: string | null;
-    slotReleased?: boolean;
-    error?: unknown;
-  }>(response);
-
-  if (!response.ok || !data?.ok) {
-    throw new Error(
-      extractApiErrorMessage(data, 'Não foi possível excluir o agendamento.'),
-    );
-  }
+  await deleteAdminAppointmentStrict(sessionToken, appointmentId, reason ?? null);
 
   invalidateQueryCache('appointments:');
   invalidateQueryCache('slots:');
   invalidateQueryCache('finance:');
   invalidateQueryCache('reports:');
+  invalidateSmartCache([
+    'appointments',
+    'agenda_grid',
+    'cash',
+    'dashboard',
+    'pendencies',
+    'archives',
+  ]);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
   }
 
   return {
-    archiveId: typeof data.archiveId === 'string' ? data.archiveId : null,
-    slotReleased: data.slotReleased === true,
+    archiveId: null,
+    slotReleased: true,
   };
 }
 

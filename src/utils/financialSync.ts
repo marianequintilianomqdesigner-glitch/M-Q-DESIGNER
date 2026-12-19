@@ -144,6 +144,53 @@ function normalizeEntryType(raw: unknown): CashOverviewEntryType {
   return raw === 'payment' ? 'payment' : 'cash_transaction';
 }
 
+const INVALID_CASH_CLIENT_NAMES = new Set([
+  '',
+  'null',
+  'undefined',
+  'nan',
+  'sem nome',
+  'sem identificação',
+  'sem identificacao',
+  'desconhecido',
+  'desconhecida',
+  'n/a',
+  '-',
+  '—',
+]);
+
+function readValidCashClientName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (INVALID_CASH_CLIENT_NAMES.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
+function resolveCashSnapshotClientName(
+  obj: Record<string, unknown>,
+  fallback: string,
+): string {
+  const metadata =
+    obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
+      ? (obj.metadata as Record<string, unknown>)
+      : null;
+  const candidates: unknown[] = [
+    obj.client_name,
+    obj.clientName,
+    obj.client_name_snapshot,
+    obj.clientNameSnapshot,
+    obj.subtitle,
+    metadata?.client_name,
+    metadata?.client_name_snapshot,
+  ];
+  for (const candidate of candidates) {
+    const clean = readValidCashClientName(candidate);
+    if (clean) return clean;
+  }
+  return fallback;
+}
+
 export function normalizeCashOverviewEntry(
   raw: unknown,
 ): CashOverviewEntry | null {
@@ -157,8 +204,14 @@ export function normalizeCashOverviewEntry(
         : '';
   if (!entryId) return null;
 
+  const entryType = normalizeEntryType(obj.entry_type);
+  const resolvedSubtitle =
+    entryType === 'payment'
+      ? resolveCashSnapshotClientName(obj, 'Cliente arquivado')
+      : readValidCashClientName(obj.subtitle) ?? '';
+
   return {
-    entry_type: normalizeEntryType(obj.entry_type),
+    entry_type: entryType,
     entry_id: entryId,
     flow: normalizeEntryFlow(obj.flow),
     amount: toFiniteMoney(obj.amount),
@@ -167,7 +220,7 @@ export function normalizeCashOverviewEntry(
       typeof obj.title === 'string' && obj.title.trim()
         ? obj.title.trim()
         : 'Lançamento',
-    subtitle: typeof obj.subtitle === 'string' ? obj.subtitle.trim() : '',
+    subtitle: resolvedSubtitle,
     category:
       typeof obj.category === 'string' && obj.category.trim()
         ? obj.category.trim()
@@ -222,10 +275,7 @@ export function normalizeCashForecastAppointment(
       typeof obj.status === 'string' && obj.status.trim()
         ? obj.status.trim()
         : 'confirmed',
-    client_name:
-      typeof obj.client_name === 'string' && obj.client_name.trim()
-        ? obj.client_name.trim()
-        : 'Cliente',
+    client_name: resolveCashSnapshotClientName(obj, 'Cliente arquivado'),
     service_name:
       typeof obj.service_name === 'string' && obj.service_name.trim()
         ? obj.service_name.trim()

@@ -327,7 +327,7 @@ export function AdminInventoryView({
     >
       {/* Cabeçalho compacto + indicadores */}
       <header className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Package
@@ -353,7 +353,7 @@ export function AdminInventoryView({
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:items-center">
             <button
               type="button"
               data-testid="inventory-export-pdf-btn"
@@ -366,7 +366,7 @@ export function AdminInventoryView({
                 });
               }}
               disabled={loading}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:h-10"
             >
               <FileText size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Exportar PDF</span>
@@ -380,7 +380,7 @@ export function AdminInventoryView({
                 setModalError(null);
                 setModalOpen(true);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:h-10"
             >
               <Plus size={15} aria-hidden="true" />
               <span>Novo produto</span>
