@@ -7,6 +7,8 @@ import {
 
 export type ConveyorLayoutMode = 'hidden' | 'static' | 'conveyor';
 
+export const CONVEYOR_DRAG_THRESHOLD_PX = 8;
+
 /**
  * Define o modo de exibição da Esteira de Serviços conforme a quantidade de
  * serviços ativos cadastrados na Vitrine:
@@ -31,6 +33,114 @@ export function stepConveyorIndex(
   if (total <= 0) return 0;
   const safeCurrent = ((currentIndex % total) + total) % total;
   return (safeCurrent + direction + total) % total;
+}
+
+/**
+ * Envolve suavemente qualquer deslocamento horizontal (positivo ou negativo)
+ * para dentro da janela de loop infinito `[0, halfWidth)`.
+ */
+export function wrapConveyorScrollOffset(
+  offset: number,
+  halfWidth: number,
+): number {
+  if (!Number.isFinite(halfWidth) || halfWidth <= 0) return 0;
+  if (!Number.isFinite(offset)) return 0;
+  const mod = offset % halfWidth;
+  return mod < 0 ? mod + halfWidth : mod;
+}
+
+/**
+ * Determina se um movimento horizontal de ponteiro/dedo caracteriza arraste
+ * (swipe/drag) em vez de um clique/toque simples para pausar o serviço.
+ */
+export function isConveyorDragGesture(
+  deltaX: number,
+  thresholdPx: number = CONVEYOR_DRAG_THRESHOLD_PX,
+): boolean {
+  return Math.abs(deltaX) >= Math.max(1, thresholdPx);
+}
+
+/**
+ * Avança o índice do carrossel automático de fotos dentro de cada card de serviço.
+ */
+export function getNextMediaSlideIndex(
+  currentIndex: number,
+  total: number,
+): number {
+  if (!Number.isFinite(total) || total <= 1) return 0;
+  const safeCurrent = Number.isFinite(currentIndex)
+    ? ((Math.floor(currentIndex) % total) + total) % total
+    : 0;
+  return (safeCurrent + 1) % total;
+}
+
+export interface RawShowcaseMediaRow {
+  readonly id?: string | null;
+  readonly service_id?: string | null;
+  readonly media_url?: string | null;
+  readonly media_type?: string | null;
+  readonly sort_order?: number | null;
+}
+
+/**
+ * Hidrata todas as fotos válidas de `service_media` na lista de serviços da esteira,
+ * removendo duplicatas e preservando a capa original caso não haja linhas extras.
+ */
+export function mergeServiceMediaIntoShowcaseList(
+  services: readonly CatalogServiceItem[],
+  rawMediaRows: readonly RawShowcaseMediaRow[],
+): CatalogServiceItem[] {
+  if (services.length === 0 || rawMediaRows.length === 0) {
+    return [...services];
+  }
+
+  const byService = new Map<string, ServiceMediaItem[]>();
+  const seen = new Set<string>();
+
+  for (let i = 0; i < rawMediaRows.length; i += 1) {
+    const row = rawMediaRows[i];
+    const serviceId =
+      typeof row?.service_id === 'string' ? row.service_id.trim() : '';
+    const url =
+      typeof row?.media_url === 'string' ? row.media_url.trim() : '';
+    if (!serviceId || !url || !isSafeMediaUrl(url)) continue;
+
+    const dedupeKey = `${serviceId}::${url}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const bucket = byService.get(serviceId) ?? [];
+    bucket.push({
+      id:
+        typeof row.id === 'string' && row.id.trim().length > 0
+          ? row.id.trim()
+          : `${serviceId}-media-${bucket.length}`,
+      serviceId,
+      mediaUrl: url,
+      mediaType: row.media_type === 'video' ? 'video' : 'image',
+      sortOrder: typeof row.sort_order === 'number' ? row.sort_order : bucket.length,
+    });
+    byService.set(serviceId, bucket);
+  }
+
+  for (const list of byService.values()) {
+    list.sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+  return services.map((service) => {
+    const hydrated = byService.get(service.id);
+    if (!hydrated || hydrated.length === 0) {
+      return service;
+    }
+
+    // Garante que a capa inicial (se existir e não estiver nas linhas) também não se perca
+    const existingUrls = new Set(hydrated.map((m) => m.mediaUrl));
+    const extras = service.media.filter((m) => !existingUrls.has(m.mediaUrl));
+    return {
+      ...service,
+      media: [...hydrated, ...extras],
+    };
+  });
 }
 
 /**

@@ -161,8 +161,29 @@
   animation: mqSkeletonShimmer 1.75s ease-in-out infinite;
 }
 
+@keyframes mqGoldBorderPulse {
+  0%,
+  100% {
+    border-color: rgba(212, 175, 85, 0.95);
+    box-shadow:
+      0 0 0 2px rgba(212, 175, 85, 0.72),
+      0 0 22px rgba(212, 175, 85, 0.34);
+  }
+  50% {
+    border-color: rgba(242, 210, 122, 1);
+    box-shadow:
+      0 0 0 3px rgba(242, 210, 122, 0.95),
+      0 0 34px rgba(212, 175, 85, 0.62);
+  }
+}
+
+.mq-gold-border-pulse {
+  animation: mqGoldBorderPulse 1.55s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .mq-skeleton-shimmer {
+  .mq-skeleton-shimmer,
+  .mq-gold-border-pulse {
     animation: none;
   }
 }

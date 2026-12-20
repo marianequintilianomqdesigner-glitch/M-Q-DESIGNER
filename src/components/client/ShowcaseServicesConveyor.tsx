@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react';
 import {
   CalendarPlus,
   ChevronLeft,
@@ -15,11 +23,19 @@ import {
   getSmartCacheEntry,
   subscribeSmartCache,
 } from '../../store/smartDataCache';
-import { formatPriceBRL, type CatalogServiceItem } from '../../utils/catalog';
 import {
+  formatPriceBRL,
+  isSafeMediaUrl,
+  type CatalogServiceItem,
+} from '../../utils/catalog';
+import {
+  CONVEYOR_DRAG_THRESHOLD_PX,
   formatServiceDurationShort,
+  getNextMediaSlideIndex,
+  isConveyorDragGesture,
   resolveConveyorLayoutMode,
   stepConveyorIndex,
+  wrapConveyorScrollOffset,
 } from '../../utils/showcaseConveyor';
 import { SkeletonBlock } from '../ui/ScreenSkeleton';
 
@@ -28,42 +44,41 @@ interface ShowcaseServicesConveyorProps {
 }
 
 const CONVEYOR_SPEED_PX_PER_SEC = 34;
-const MANUAL_STEP_RESUME_DELAY_MS = 2200;
+const MANUAL_STEP_RESUME_DELAY_MS = 1800;
+const WHEEL_RESUME_DELAY_MS = 220;
+const PHOTO_AUTOPLAY_INTERVAL_MS = 3200;
 
 function ShowcaseConveyorSkeleton() {
   return (
     <section
       aria-label="Carregando serviços da vitrine"
       data-testid="showcase-conveyor-skeleton"
-      className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:p-4"
+      className="flex min-h-[300px] flex-1 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:min-h-[340px] sm:gap-3 sm:p-4 lg:min-h-[360px]"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="space-y-1">
           <SkeletonBlock className="h-4 w-44" />
           <SkeletonBlock className="h-3 w-56" />
         </div>
         <div className="flex items-center gap-1.5">
-          <SkeletonBlock className="h-8 w-8 rounded-lg" />
-          <SkeletonBlock className="h-8 w-8 rounded-lg" />
+          <SkeletonBlock className="h-9 w-9 rounded-lg" />
+          <SkeletonBlock className="h-9 w-9 rounded-lg" />
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
-            className={`flex flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-black ${
+            className={`flex h-full flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-black ${
               index >= 2 ? 'hidden lg:flex' : index === 1 ? 'hidden sm:flex' : 'flex'
             }`}
           >
-            <SkeletonBlock className="h-32 w-full rounded-none" />
-            <div className="space-y-2 p-3">
+            <SkeletonBlock className="min-h-[112px] flex-1 w-full rounded-none" />
+            <div className="shrink-0 space-y-2 p-2.5 sm:p-3">
               <SkeletonBlock className="h-4 w-3/4" />
-              <div className="flex items-center justify-between">
-                <SkeletonBlock className="h-3 w-14" />
-                <SkeletonBlock className="h-4 w-20" />
-              </div>
-              <SkeletonBlock className="h-8 w-full rounded-lg" />
+              <SkeletonBlock className="h-4 w-24" />
+              <SkeletonBlock className="h-9 w-full rounded-lg sm:h-10" />
             </div>
           </div>
         ))}
@@ -74,92 +89,153 @@ function ShowcaseConveyorSkeleton() {
 
 interface ServiceConveyorCardProps {
   readonly service: CatalogServiceItem;
+  readonly cardIndex: number;
   readonly isHighlighted: boolean;
   readonly isConveyorCard: boolean;
   readonly onHoverStart: () => void;
   readonly onHoverEnd: () => void;
-  readonly onSelectMobile: () => void;
+  readonly onCardClick: () => void;
   readonly onBook: () => void;
 }
 
 function ServiceConveyorCard({
   service,
+  cardIndex,
   isHighlighted,
   isConveyorCard,
   onHoverStart,
   onHoverEnd,
-  onSelectMobile,
+  onCardClick,
   onBook,
 }: ServiceConveyorCardProps) {
-  const [imageError, setImageError] = useState(false);
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const [photoIndex, setPhotoIndex] = useState(0);
 
-  const primaryImage = useMemo(() => {
-    const img = service.media.find((m) => m.mediaType === 'image');
-    return img?.mediaUrl ?? null;
-  }, [service.media]);
+  const validImages = useMemo(
+    () =>
+      service.media.filter(
+        (m) =>
+          m.mediaType === 'image' &&
+          isSafeMediaUrl(m.mediaUrl) &&
+          !failedUrls[m.mediaUrl],
+      ),
+    [service.media, failedUrls],
+  );
+
+  const imageCount = validImages.length;
+  const safePhotoIndex = imageCount > 0 ? photoIndex % imageCount : 0;
+
+  // Transição automática contínua das fotos (igual à Vitrine), funcionando tanto
+  // com a esteira em movimento quanto pausada, no Mobile e no Desktop.
+  useEffect(() => {
+    if (imageCount <= 1) return;
+
+    let intervalId: number | null = null;
+    const staggerMs = (cardIndex % 4) * 320;
+    const startTimer = window.setTimeout(() => {
+      intervalId = window.setInterval(() => {
+        setPhotoIndex((prev) => getNextMediaSlideIndex(prev, imageCount));
+      }, PHOTO_AUTOPLAY_INTERVAL_MS);
+    }, staggerMs);
+
+    return () => {
+      window.clearTimeout(startTimer);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, [imageCount, cardIndex]);
 
   return (
     <article
       data-testid={`showcase-conveyor-card-${service.id}`}
       data-highlighted={isHighlighted ? 'true' : 'false'}
+      data-active-photo-index={imageCount > 0 ? safePhotoIndex : -1}
+      data-photo-count={imageCount}
       onMouseEnter={onHoverStart}
       onMouseLeave={onHoverEnd}
-      onClick={onSelectMobile}
-      className={`group relative flex shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-mq-black transition-all duration-300 ${
+      onClick={onCardClick}
+      className={`group relative flex h-full shrink-0 cursor-pointer select-none flex-col overflow-hidden rounded-xl border bg-mq-black transition-[transform,border-color,box-shadow] duration-200 ${
         isConveyorCard
-          ? 'w-[228px] sm:w-[244px] lg:w-[254px]'
-          : 'w-full max-w-[280px]'
+          ? 'w-[252px] sm:w-[276px] lg:w-[294px] xl:w-[312px]'
+          : 'w-full max-w-[340px]'
       } ${
         isHighlighted
-          ? '-translate-y-1 border-mq-gold ring-2 ring-mq-gold/75 shadow-[0_0_24px_rgba(212,175,55,0.28)]'
-          : 'border-mq-border hover:border-mq-gold/60'
+          ? 'mq-gold-border-pulse -translate-y-1 border-mq-gold'
+          : 'border-mq-border hover:border-mq-gold/65'
       }`}
     >
-      {/* Pulso suave dourado quando focado/selecionado */}
-      {isHighlighted && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-mq-gold/55 animate-pulse"
-        />
-      )}
-
-      {/* Foto do serviço com fallback refinado */}
-      <div className="relative h-32 w-full shrink-0 overflow-hidden bg-gradient-to-br from-[#232018] via-[#191919] to-[#121212] sm:h-36">
-        {primaryImage && !imageError ? (
-          <img
-            src={primaryImage}
-            alt={service.name}
-            loading="lazy"
-            decoding="async"
-            onError={() => setImageError(true)}
-            className={`h-full w-full object-cover transition-transform duration-500 ${
-              isHighlighted ? 'scale-105' : 'group-hover:scale-105'
-            }`}
-          />
+      {/* Galeria adaptável ocupando todo o espaço vertical restante do card */}
+      <div className="relative min-h-[112px] w-full flex-1 overflow-hidden bg-gradient-to-br from-[#232018] via-[#191919] to-[#121212] sm:min-h-[160px] lg:min-h-[200px]">
+        {imageCount > 0 ? (
+          validImages.map((mediaItem, idx) => {
+            const isCurrent = idx === safePhotoIndex;
+            return (
+              <img
+                key={mediaItem.id}
+                src={mediaItem.mediaUrl}
+                alt={`${service.name} — foto ${idx + 1} de ${imageCount}`}
+                referrerPolicy="no-referrer"
+                draggable={false}
+                loading={idx === 0 ? 'eager' : 'lazy'}
+                decoding="async"
+                onError={() =>
+                  setFailedUrls((prev) => ({
+                    ...prev,
+                    [mediaItem.mediaUrl]: true,
+                  }))
+                }
+                className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-700 ease-out ${
+                  isCurrent ? 'opacity-100' : 'opacity-0'
+                } ${isHighlighted ? 'scale-[1.04]' : 'group-hover:scale-[1.03]'}`}
+              />
+            );
+          })
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-mq-gold/75">
-            <Sparkles size={22} aria-hidden="true" />
+            <Sparkles size={24} aria-hidden="true" />
             <span className="max-w-[80%] truncate text-[10px] font-medium tracking-wider text-mq-muted uppercase">
               {service.categoryName || 'Nail Design'}
             </span>
           </div>
         )}
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-mq-black/90 via-mq-black/35 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-mq-black/90 via-mq-black/35 to-transparent" />
 
-        <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-md border border-white/10 bg-mq-black/80 px-2 py-0.5 text-[10px] font-medium text-mq-white backdrop-blur-xs">
-          <Clock size={10} className="text-mq-gold" aria-hidden="true" />
-          <span>{formatServiceDurationShort(service.durationMinutes)}</span>
-        </span>
+        <div className="pointer-events-none absolute inset-x-2.5 bottom-2 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-mq-black/80 px-2 py-0.5 text-[10px] font-medium text-mq-white backdrop-blur-xs">
+            <Clock size={10} className="text-mq-gold" aria-hidden="true" />
+            <span>{formatServiceDurationShort(service.durationMinutes)}</span>
+          </span>
+
+          {/* Indicadores sutis de transição de fotos (quando o serviço tem 2+ fotos) */}
+          {imageCount > 1 && (
+            <span
+              aria-hidden="true"
+              className="inline-flex items-center gap-1 rounded-full bg-mq-black/65 px-2 py-1 backdrop-blur-xs"
+            >
+              {validImages.map((img, idx) => (
+                <span
+                  key={img.id}
+                  className={`h-1 rounded-full transition-all duration-300 ${
+                    idx === safePhotoIndex
+                      ? 'w-3.5 bg-mq-gold'
+                      : 'w-1 bg-mq-white/45'
+                  }`}
+                />
+              ))}
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Dados do serviço + CTA Agendar */}
-      <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
+      {/* Dados do serviço + CTA Agendar ancorado na base do card */}
+      <div className="flex shrink-0 flex-col justify-between gap-2 p-2.5 sm:gap-2.5 sm:p-3.5">
         <div className="min-w-0">
-          <h3 className="line-clamp-1 text-xs font-semibold text-mq-white sm:text-[13px]">
+          <h3 className="line-clamp-1 text-[13px] font-semibold text-mq-white sm:text-sm">
             {service.name}
           </h3>
-          <p className="mt-1 font-mono text-sm font-bold text-mq-gold tabular-nums">
+          <p className="mt-0.5 font-mono text-sm font-bold text-mq-gold tabular-nums sm:mt-1 sm:text-[15px]">
             {formatPriceBRL(service.price)}
           </p>
         </div>
@@ -167,17 +243,21 @@ function ServiceConveyorCard({
         <button
           type="button"
           data-testid={`showcase-conveyor-book-${service.id}`}
+          data-conveyor-book-btn="true"
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
           onClick={(event) => {
             event.stopPropagation();
             onBook();
           }}
-          className={`inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
+          className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all duration-200 whitespace-nowrap sm:min-h-[40px] ${
             isHighlighted
-              ? 'bg-mq-gold text-mq-black shadow-[0_0_16px_rgba(212,175,55,0.4)]'
+              ? 'bg-mq-gold text-mq-black shadow-[0_0_18px_rgba(212,175,55,0.45)]'
               : 'border border-mq-gold/50 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
           }`}
         >
-          <CalendarPlus size={13} aria-hidden="true" />
+          <CalendarPlus size={14} aria-hidden="true" />
           <span>Agendar</span>
         </button>
       </div>
@@ -196,16 +276,21 @@ export function ShowcaseServicesConveyor({
   );
   const [initialLoading, setInitialLoading] = useState<boolean>(!initialCached);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const [selectedMobileKey, setSelectedMobileKey] = useState<string | null>(
-    null,
-  );
+  const [lockedCardKey, setLockedCardKey] = useState<string | null>(null);
   const [manualPaused, setManualPaused] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
 
   const containerRef = useRef<HTMLElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const resumeTimerRef = useRef<number | null>(null);
+  const wheelResumeTimerRef = useRef<number | null>(null);
   const scrollPosRef = useRef<number>(0);
+  // 1 = fluxo padrão para a esquerda; -1 = fluxo invertido para a direita conforme gesto do usuário
+  const flowDirectionRef = useRef<1 | -1>(1);
+  const isDraggingRef = useRef<boolean>(false);
+  const suppressNextClickRef = useRef<boolean>(false);
+  const ignoreHoverUntilMoveRef = useRef<boolean>(false);
 
   const loadServices = useCallback(async (forceRefresh = false) => {
     try {
@@ -277,28 +362,31 @@ export function ShowcaseServicesConveyor({
     };
   }, [loadServices]);
 
-  // Toque fora da esteira no Mobile retoma movimento suave
+  // Clique ou toque fora da esteira (Mobile e Desktop) retoma movimento suave
   useEffect(() => {
-    if (!selectedMobileKey) return;
+    if (!lockedCardKey) return;
     const handleOutsidePointer = (event: PointerEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
       ) {
-        setSelectedMobileKey(null);
+        setLockedCardKey(null);
       }
     };
     document.addEventListener('pointerdown', handleOutsidePointer);
     return () => {
       document.removeEventListener('pointerdown', handleOutsidePointer);
     };
-  }, [selectedMobileKey]);
+  }, [lockedCardKey]);
 
   const layoutMode = resolveConveyorLayoutMode(services.length);
   const isPaused =
-    Boolean(hoveredKey) || Boolean(selectedMobileKey) || manualPaused;
+    isDragging ||
+    Boolean(lockedCardKey) ||
+    Boolean(hoveredKey) ||
+    manualPaused;
 
-  // Movimento contínuo suave (requestAnimationFrame) para 3+ serviços
+  // Movimento contínuo bidirecional suave (requestAnimationFrame) para 3+ serviços
   useEffect(() => {
     if (layoutMode !== 'conveyor' || isPaused) return;
     const track = trackRef.current;
@@ -314,11 +402,13 @@ export function ShowcaseServicesConveyor({
 
       const halfWidth = track.scrollWidth / 2;
       if (halfWidth > 0) {
-        scrollPosRef.current += CONVEYOR_SPEED_PX_PER_SEC * dtSeconds;
-        if (scrollPosRef.current >= halfWidth) {
-          scrollPosRef.current -= halfWidth;
-        }
-        track.scrollLeft = scrollPosRef.current;
+        const nextOffset = wrapConveyorScrollOffset(
+          scrollPosRef.current +
+            flowDirectionRef.current * CONVEYOR_SPEED_PX_PER_SEC * dtSeconds,
+          halfWidth,
+        );
+        scrollPosRef.current = nextOffset;
+        track.scrollLeft = nextOffset;
       }
 
       frameId = window.requestAnimationFrame(tick);
@@ -335,15 +425,147 @@ export function ShowcaseServicesConveyor({
       if (resumeTimerRef.current !== null) {
         window.clearTimeout(resumeTimerRef.current);
       }
+      if (wheelResumeTimerRef.current !== null) {
+        window.clearTimeout(wheelResumeTimerRef.current);
+      }
     };
   }, []);
+
+  // Arraste / swipe horizontal fluido para Mobile (dedo) e Desktop (mouse)
+  const handleTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (layoutMode !== 'conveyor') return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('[data-conveyor-book-btn="true"]')) {
+      return;
+    }
+
+    const track = trackRef.current;
+    if (!track) return;
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startScrollLeft = track.scrollLeft;
+    let lastX = startX;
+    let dragged = false;
+    let gestureAxis: 'undecided' | 'horizontal' | 'vertical' = 'undecided';
+
+    const onWindowPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+
+      if (gestureAxis === 'undecided') {
+        if (Math.abs(dy) > Math.abs(dx) * 1.15 && Math.abs(dy) >= 10) {
+          gestureAxis = 'vertical';
+          return;
+        }
+        if (isConveyorDragGesture(dx, CONVEYOR_DRAG_THRESHOLD_PX)) {
+          gestureAxis = 'horizontal';
+          dragged = true;
+          isDraggingRef.current = true;
+          setIsDragging(true);
+          setLockedCardKey(null);
+          setHoveredKey(null);
+          setManualPaused(false);
+          if (resumeTimerRef.current !== null) {
+            window.clearTimeout(resumeTimerRef.current);
+            resumeTimerRef.current = null;
+          }
+        }
+      }
+
+      if (gestureAxis !== 'horizontal') return;
+
+      const stepDx = moveEvent.clientX - lastX;
+      if (Math.abs(stepDx) >= 1) {
+        // Arrastar para a esquerda (stepDx < 0) => esteira flui para a esquerda (+1)
+        // Arrastar para a direita (stepDx > 0) => esteira flui para a direita (-1)
+        flowDirectionRef.current = stepDx < 0 ? 1 : -1;
+        lastX = moveEvent.clientX;
+      }
+
+      const halfWidth = track.scrollWidth / 2;
+      if (halfWidth > 0) {
+        const wrapped = wrapConveyorScrollOffset(startScrollLeft - dx, halfWidth);
+        scrollPosRef.current = wrapped;
+        track.scrollLeft = wrapped;
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+    };
+
+    const onWindowPointerEnd = () => {
+      cleanup();
+      if (dragged) {
+        suppressNextClickRef.current = true;
+        ignoreHoverUntilMoveRef.current = true;
+        isDraggingRef.current = false;
+        setIsDragging(false);
+        setHoveredKey(null);
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 90);
+      }
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    window.addEventListener('pointerup', onWindowPointerEnd, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerEnd, { passive: true });
+  };
+
+  // Suporte a gesto horizontal em trackpad / Shift+Scroll no Desktop (continua ao soltar)
+  const handleTrackWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if (layoutMode !== 'conveyor') return;
+    const track = trackRef.current;
+    if (!track) return;
+
+    const horizontalDelta =
+      Math.abs(event.deltaX) > Math.abs(event.deltaY)
+        ? event.deltaX
+        : event.shiftKey
+          ? event.deltaY
+          : 0;
+
+    if (Math.abs(horizontalDelta) < 1) return;
+
+    event.preventDefault();
+    setLockedCardKey(null);
+    setHoveredKey(null);
+    setManualPaused(true);
+
+    flowDirectionRef.current = horizontalDelta > 0 ? 1 : -1;
+
+    const halfWidth = track.scrollWidth / 2;
+    if (halfWidth > 0) {
+      const wrapped = wrapConveyorScrollOffset(
+        track.scrollLeft + horizontalDelta,
+        halfWidth,
+      );
+      scrollPosRef.current = wrapped;
+      track.scrollLeft = wrapped;
+    }
+
+    if (wheelResumeTimerRef.current !== null) {
+      window.clearTimeout(wheelResumeTimerRef.current);
+    }
+    wheelResumeTimerRef.current = window.setTimeout(() => {
+      setManualPaused(false);
+    }, WHEEL_RESUME_DELAY_MS);
+  };
 
   const handleManualStep = (direction: -1 | 1) => {
     if (services.length === 0) return;
     const nextIdx = stepConveyorIndex(activeIndex, direction, services.length);
     setActiveIndex(nextIdx);
-    setSelectedMobileKey(null);
+    setLockedCardKey(null);
+    setHoveredKey(null);
     setManualPaused(true);
+    flowDirectionRef.current = direction;
 
     if (resumeTimerRef.current !== null) {
       window.clearTimeout(resumeTimerRef.current);
@@ -351,25 +573,60 @@ export function ShowcaseServicesConveyor({
 
     const track = trackRef.current;
     if (track && layoutMode === 'conveyor') {
-      const cardStep = 264;
+      const cardStep = 290;
       const halfWidth = track.scrollWidth / 2;
-      let targetLeft = track.scrollLeft + direction * cardStep;
       if (halfWidth > 0) {
-        if (targetLeft < 0) {
-          targetLeft += halfWidth;
-          track.scrollLeft = targetLeft + cardStep;
-        } else if (targetLeft >= halfWidth) {
-          targetLeft -= halfWidth;
-          track.scrollLeft = Math.max(0, targetLeft - cardStep);
+        let baseLeft = track.scrollLeft;
+        if (direction < 0 && baseLeft < cardStep) {
+          baseLeft += halfWidth;
+          track.scrollLeft = baseLeft;
+        } else if (direction > 0 && baseLeft + cardStep >= halfWidth * 1.9) {
+          baseLeft -= halfWidth;
+          track.scrollLeft = Math.max(0, baseLeft);
         }
+        const targetLeft = wrapConveyorScrollOffset(
+          baseLeft + direction * cardStep,
+          halfWidth,
+        );
+        scrollPosRef.current = targetLeft;
+        track.scrollTo({ left: baseLeft + direction * cardStep, behavior: 'smooth' });
       }
-      scrollPosRef.current = targetLeft;
-      track.scrollTo({ left: targetLeft, behavior: 'smooth' });
     }
 
     resumeTimerRef.current = window.setTimeout(() => {
+      if (trackRef.current) {
+        const halfWidth = trackRef.current.scrollWidth / 2;
+        const normalized = wrapConveyorScrollOffset(
+          trackRef.current.scrollLeft,
+          halfWidth,
+        );
+        scrollPosRef.current = normalized;
+        trackRef.current.scrollLeft = normalized;
+      }
       setManualPaused(false);
     }, MANUAL_STEP_RESUME_DELAY_MS);
+  };
+
+  const canHoverPointer = () => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  };
+
+  const handleCardHoverStart = (key: string) => {
+    if (isDraggingRef.current || !canHoverPointer()) return;
+    if (ignoreHoverUntilMoveRef.current) return;
+    setHoveredKey(key);
+  };
+
+  const handleCardHoverEnd = (key: string) => {
+    ignoreHoverUntilMoveRef.current = false;
+    setHoveredKey((prev) => (prev === key ? null : prev));
+  };
+
+  const handleCardClick = (key: string) => {
+    if (suppressNextClickRef.current) return;
+    setHoveredKey(null);
+    setLockedCardKey((prev) => (prev === key ? null : key));
   };
 
   if (initialLoading) {
@@ -389,9 +646,15 @@ export function ShowcaseServicesConveyor({
       aria-label="Serviços da Vitrine"
       data-testid="showcase-services-conveyor"
       data-layout-mode={layoutMode}
-      className="flex shrink-0 flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:p-4"
+      data-paused={isPaused ? 'true' : 'false'}
+      onPointerMove={(event) => {
+        if (event.pointerType === 'mouse' && !isDraggingRef.current) {
+          ignoreHoverUntilMoveRef.current = false;
+        }
+      }}
+      className="flex min-h-[300px] flex-1 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:min-h-[340px] sm:gap-3 sm:p-4 lg:min-h-[360px]"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <Sparkles
@@ -405,7 +668,7 @@ export function ShowcaseServicesConveyor({
           </div>
           <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
             {layoutMode === 'conveyor'
-              ? 'Toque ou passe o mouse para pausar e agendar.'
+              ? 'Arraste ou clique para pausar e agendar.'
               : 'Escolha um procedimento para agendar seu próximo horário.'}
           </p>
         </div>
@@ -418,7 +681,7 @@ export function ShowcaseServicesConveyor({
               data-testid="conveyor-prev-btn"
               onClick={() => handleManualStep(-1)}
               aria-label="Voltar serviço anterior"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
             >
               <ChevronLeft size={16} aria-hidden="true" />
             </button>
@@ -427,7 +690,7 @@ export function ShowcaseServicesConveyor({
               data-testid="conveyor-next-btn"
               onClick={() => handleManualStep(1)}
               aria-label="Avançar próximo serviço"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
             >
               <ChevronRight size={16} aria-hidden="true" />
             </button>
@@ -436,58 +699,51 @@ export function ShowcaseServicesConveyor({
       </div>
 
       {layoutMode === 'static' ? (
-        <div className="flex flex-wrap items-stretch justify-center gap-3">
-          {services.map((service) => {
+        <div className="flex min-h-0 flex-1 flex-wrap items-stretch justify-center gap-3 py-1">
+          {services.map((service, index) => {
             const key = service.id;
             const isHighlighted =
-              hoveredKey === key || selectedMobileKey === key;
+              lockedCardKey === key || hoveredKey === key;
             return (
               <ServiceConveyorCard
                 key={key}
                 service={service}
+                cardIndex={index}
                 isHighlighted={isHighlighted}
                 isConveyorCard={false}
-                onHoverStart={() => setHoveredKey(key)}
-                onHoverEnd={() =>
-                  setHoveredKey((prev) => (prev === key ? null : prev))
-                }
-                onSelectMobile={() =>
-                  setSelectedMobileKey((prev) => (prev === key ? null : key))
-                }
+                onHoverStart={() => handleCardHoverStart(key)}
+                onHoverEnd={() => handleCardHoverEnd(key)}
+                onCardClick={() => handleCardClick(key)}
                 onBook={() => onBookService(service)}
               />
             );
           })}
         </div>
       ) : (
-        <div className="relative">
+        <div className="relative flex min-h-0 flex-1">
           <div
             ref={trackRef}
             data-testid="showcase-conveyor-track"
-            onScroll={() => {
-              if (trackRef.current && isPaused) {
-                scrollPosRef.current = trackRef.current.scrollLeft;
-              }
-            }}
-            className="flex touch-pan-y gap-3 overflow-x-auto px-1 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            onPointerDown={handleTrackPointerDown}
+            onWheel={handleTrackWheel}
+            className={`flex h-full min-h-0 w-full touch-pan-y select-none items-stretch gap-3 overflow-x-hidden px-1.5 py-2 sm:gap-3.5 ${
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
           >
             {duplicatedServices.map((service, index) => {
               const key = `${service.id}-${index}`;
               const isHighlighted =
-                hoveredKey === key || selectedMobileKey === key;
+                lockedCardKey === key || (!lockedCardKey && hoveredKey === key);
               return (
                 <ServiceConveyorCard
                   key={key}
                   service={service}
+                  cardIndex={index}
                   isHighlighted={isHighlighted}
                   isConveyorCard={true}
-                  onHoverStart={() => setHoveredKey(key)}
-                  onHoverEnd={() =>
-                    setHoveredKey((prev) => (prev === key ? null : prev))
-                  }
-                  onSelectMobile={() =>
-                    setSelectedMobileKey((prev) => (prev === key ? null : key))
-                  }
+                  onHoverStart={() => handleCardHoverStart(key)}
+                  onHoverEnd={() => handleCardHoverEnd(key)}
+                  onCardClick={() => handleCardClick(key)}
                   onBook={() => onBookService(service)}
                 />
               );

@@ -666,7 +666,7 @@ export function ClientDashboardView({
   return (
     <div
       data-testid="client-dashboard-view"
-      className="mq-scroll-isolated flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-2.5 pb-6 lg:gap-3.5 lg:px-6 lg:py-4"
+      className="mq-scroll-isolated flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-2.5 pb-3 lg:gap-3.5 lg:px-6 lg:py-4 lg:pb-4"
     >
       {/* Saudação dinâmica configurável pelo Admin */}
       <header className="flex shrink-0 items-center justify-between gap-2">

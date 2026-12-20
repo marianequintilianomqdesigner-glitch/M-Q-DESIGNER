@@ -34,7 +34,10 @@ import {
   invalidateSmartCache,
   setSmartCache,
 } from '../store/smartDataCache';
-import { normalizeShowcaseServicesFastPayload } from '../utils/showcaseConveyor';
+import {
+  mergeServiceMediaIntoShowcaseList,
+  normalizeShowcaseServicesFastPayload,
+} from '../utils/showcaseConveyor';
 
 const PUBLIC_CATALOG_CACHE_KEY = 'catalog:public';
 const ADMIN_CATALOG_CACHE_KEY = 'catalog:admin';
@@ -272,7 +275,24 @@ export async function fetchShowcaseServicesFast(
             'client_list_showcase_services_fast',
           );
           if (!rpcError && rpcData !== null && rpcData !== undefined) {
-            const parsed = normalizeShowcaseServicesFastPayload(rpcData);
+            let parsed = normalizeShowcaseServicesFastPayload(rpcData);
+            // Hidrata todas as fotos cadastradas em service_media em 1 consulta leve (sem N+1)
+            // para que cada serviço com múltiplas fotos faça transição contínua como na Vitrine.
+            if (parsed.length > 0) {
+              try {
+                const serviceIds = parsed.map((item) => item.id);
+                const { data: mediaRows, error: mediaError } = await client
+                  .from('service_media')
+                  .select('id, service_id, media_url, media_type, sort_order')
+                  .in('service_id', serviceIds)
+                  .order('sort_order', { ascending: true });
+                if (!mediaError && Array.isArray(mediaRows) && mediaRows.length > 0) {
+                  parsed = mergeServiceMediaIntoShowcaseList(parsed, mediaRows);
+                }
+              } catch {
+                // mantém imagem de capa retornada pela RPC rápida
+              }
+            }
             setSmartCache<CatalogServiceItem[]>(
               SHOWCASE_SERVICES_CACHE_KEY,
               parsed,

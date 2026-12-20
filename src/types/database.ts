@@ -1959,18 +1959,6 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
-      client_list_showcase_services_fast: {
-        Args: Record<PropertyKey, never>;
-        Returns: Json;
-      };
-      client_list_notifications_fast: {
-        Args: { p_limit?: number };
-        Returns: Json;
-      };
-      client_mark_notifications_read: {
-        Args: { p_notification_id?: string | null };
-        Returns: Json;
-      };
       compute_next_backup_run_at: {
         Args: {
           p_frequency: string;
