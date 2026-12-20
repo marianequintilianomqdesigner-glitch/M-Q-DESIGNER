@@ -51,6 +51,7 @@ import {
   cleanCpf,
   formatCpf,
   isMaskedCpfValue,
+  isPendingCpfMarker,
   normalizeEditableCpfInput,
   resolveProfileCpfUpdate,
 } from '../../utils/cpf';
@@ -150,6 +151,7 @@ export function AccountProfileView({
   const [editPhoneInput, setEditPhoneInput] = useState('');
   const [initialEditPhoneDigits, setInitialEditPhoneDigits] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [cpfInputError, setCpfInputError] = useState<string | null>(null);
 
   // Modal Alterar Senha (Cliente)
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
@@ -321,11 +323,13 @@ export function AccountProfileView({
     setInitialEditCpfDigits(cleanCpf(editableCpf));
     setEditPhoneInput(editablePhone);
     setInitialEditPhoneDigits(stripDigits(editablePhone));
+    setCpfInputError(null);
     setEditProfileOpen(true);
   };
 
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
+    setCpfInputError(null);
     const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
     const phoneDigits = stripDigits(editPhoneInput);
     const phoneChanged = phoneDigits !== initialEditPhoneDigits;
@@ -351,12 +355,19 @@ export function AccountProfileView({
       isStaff,
     });
     if (!cpfResolution.ok) {
-      toast.error(
+      const cpfError =
         cpfResolution.error ||
-          'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
-      );
+        'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.';
+      setCpfInputError(cpfError);
+      toast.error(cpfError);
       return;
     }
+    const requestedCpfDigits =
+      cpfResolution.cpfChanged &&
+      typeof cpfResolution.rpcCpf === 'string' &&
+      cpfResolution.rpcCpf.length === 11
+        ? cpfResolution.rpcCpf
+        : null;
 
     setSavingProfile(true);
     try {
@@ -385,10 +396,11 @@ export function AccountProfileView({
         );
 
         if (rpcError) {
-          toast.error(
+          const rpcMessage =
             rpcError.message ||
-              'Não foi possível salvar os dados cadastrais. Verifique se o CPF ou telefone já está em uso.',
-          );
+            'Não foi possível salvar os dados cadastrais. Verifique se o CPF ou telefone já está em uso.';
+          if (/cpf/i.test(rpcMessage)) setCpfInputError(rpcMessage);
+          toast.error(rpcMessage);
           return;
         }
 
@@ -407,11 +419,32 @@ export function AccountProfileView({
         const profilePayload = payload?.profile ?? payload;
 
         if (payload?.ok === false || payload?.success === false) {
-          toast.error(
+          const payloadError =
             payload.error ||
-              'Não foi possível atualizar seus dados cadastrais.',
-          );
+            'Não foi possível atualizar seus dados cadastrais.';
+          if (/cpf/i.test(payloadError)) setCpfInputError(payloadError);
+          toast.error(payloadError);
           return;
+        }
+
+        // Garante que um CPF válido digitado foi realmente gravado no servidor.
+        if (requestedCpfDigits) {
+          const rawReturnedCpf =
+            profilePayload && 'cpf' in profilePayload
+              ? profilePayload.cpf
+              : undefined;
+          const returnedCpfDigits =
+            typeof rawReturnedCpf === 'string' &&
+            !isMaskedCpfValue(rawReturnedCpf)
+              ? cleanCpf(rawReturnedCpf)
+              : '';
+          if (returnedCpfDigits !== requestedCpfDigits) {
+            const confirmError =
+              'O CPF não foi confirmado pelo servidor. Tente salvar novamente.';
+            setCpfInputError(confirmError);
+            toast.error(confirmError);
+            return;
+          }
         }
 
         if (typeof profilePayload?.full_name === 'string' && profilePayload.full_name.trim()) {
@@ -1288,7 +1321,7 @@ export function AccountProfileView({
                     <dt className="shrink-0 text-mq-muted">CPF</dt>
                     <dd className="flex min-w-0 items-center justify-end gap-2 text-right font-mono text-xs text-mq-white tabular-nums">
                       <span data-testid="account-cpf-value" className="truncate">
-                        {effectiveCpf
+                        {effectiveCpf && !isPendingCpfMarker(effectiveCpf)
                           ? maskCpfDisplay(effectiveCpf)
                           : 'Não informado'}
                       </span>
@@ -1662,12 +1695,24 @@ export function AccountProfileView({
                     inputMode="numeric"
                     maxLength={24}
                     value={editCpfInput}
-                    onChange={(e) =>
-                      setEditCpfInput(formatCpf(e.target.value))
-                    }
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      setCpfInputError(null);
+                      setEditCpfInput(formatCpf(e.target.value));
+                    }}
                     placeholder="000.000.000-00"
+                    aria-invalid={Boolean(cpfInputError)}
                     className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
+                  {cpfInputError && (
+                    <p
+                      data-testid="edit-profile-cpf-error"
+                      role="alert"
+                      className="mt-1 text-[11px] font-medium text-red-300"
+                    >
+                      {cpfInputError}
+                    </p>
+                  )}
                   {isStaff && isMaskedCpfValue(effectiveCpf) && (
                     <p className="mt-1 text-[11px] text-mq-muted">
                       Nenhum CPF completo disponível neste perfil. Deixe em branco para manter o cadastro atual ou informe um CPF válido para atualizá-lo.

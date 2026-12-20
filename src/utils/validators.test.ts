@@ -31,6 +31,11 @@ test('isValidCpf rejeita dígitos verificadores inválidos e sequências repetid
 test('formatCpf e maskCpfDisplay formatam e mascaram corretamente', () => {
   assert.equal(formatCpf('52998224725'), '529.982.247-25');
   assert.equal(maskCpfDisplay('529.982.247-25'), '***.982.247-**');
+  assert.equal(
+    maskCpfDisplay('PENDENTE-036154ee-d65b-47b4-b6c7-237193cf7089'),
+    '***.***.***-**',
+  );
+  assert.equal(maskCpfDisplay('***.456.789-**'), '***.456.789-**');
 });
 
 test('formatPhone e isValidPhone cobrem telefones nacionais e internacionais', () => {

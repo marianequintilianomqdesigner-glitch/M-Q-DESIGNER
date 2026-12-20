@@ -5,4 +5,4 @@
  * O build do Vite sincroniza este valor automaticamente em `public/version.json`
  * e `dist/version.json`.
  */
-export const APP_VERSION = '1.6.3';
+export const APP_VERSION = '1.6.4';

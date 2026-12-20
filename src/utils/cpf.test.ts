@@ -4,6 +4,7 @@ import {
   cleanCpf,
   formatCpf,
   isMaskedCpfValue,
+  isPendingCpfMarker,
   isValidCpf,
   normalizeEditableCpfInput,
   resolveAdminOwnProfilePayload,
@@ -313,4 +314,29 @@ test('fluxo compartilhado preserva CPF pendente e valida apenas novo CPF', () =>
     else if (inputCpf.endsWith('25')) assert.equal(result.rpcCpf, '52998224725');
     else assert.equal(result.ok, false);
   }
+});
+
+test('CPF valido digitado sempre e enviado quando o cadastro esta com marcador PENDENTE/BAN, mesmo com estado inicial igual', () => {
+  for (const storedCpf of [
+    'PENDENTE-036154ee-d65b-47b4-b6c7-237193cf7089',
+    '***.982.247-**',
+  ]) {
+    const result = resolveProfileCpfUpdate({
+      inputCpf: '529.982.247-25',
+      initialCpfDigits: '52998224725',
+      storedCpf,
+      isStaff: true,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.rpcCpf, '52998224725');
+    assert.equal(result.cpfChanged, true);
+    assert.equal(result.displayCpf, '529.982.247-25');
+  }
+});
+
+test('isPendingCpfMarker identifica marcadores tecnicos e ignora CPF real', () => {
+  assert.equal(isPendingCpfMarker('PENDENTE-036154ee-d65b-47b4-b6c7-237193cf7089'), true);
+  assert.equal(isPendingCpfMarker('BAN-12345678-90ab'), true);
+  assert.equal(isPendingCpfMarker('529.982.247-25'), false);
+  assert.equal(isPendingCpfMarker(''), false);
 });

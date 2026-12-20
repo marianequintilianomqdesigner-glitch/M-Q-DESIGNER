@@ -27,6 +27,14 @@ export function isMaskedCpfValue(value: string | null | undefined): boolean {
 }
 
 /**
+ * Indica se o valor é um marcador técnico interno (PENDENTE-<uuid> ou BAN-<uuid>)
+ * que representa "sem CPF cadastrado" e nunca deve ser exibido ao usuário.
+ */
+export function isPendingCpfMarker(value: string | null | undefined): boolean {
+  return typeof value === 'string' && /^(PENDENTE|BAN)-/i.test(value.trim());
+}
+
+/**
  * Formata até 11 dígitos numéricos no padrão brasileiro 000.000.000-00.
  */
 export function formatCpf(value: string | null | undefined): string {
@@ -113,9 +121,11 @@ export function resolveProfileCpfUpdate(params: {
   const inputDigits = cleanCpf(params.inputCpf);
   const initialDigits = cleanCpf(params.initialCpfDigits);
   const storedDisplay = normalizeEditableCpfInput(params.storedCpf);
+  const storedDigits = cleanCpf(params.storedCpf);
+  const storedIsRealCpf =
+    !isMaskedCpfValue(params.storedCpf) && storedDigits.length === 11;
 
   // CPF falso derivado dos digitos do marcador PENDENTE-/BAN- (prefill legado): nunca bloqueia.
-  const storedDigits = cleanCpf(params.storedCpf);
   if (
     isMaskedCpfValue(params.storedCpf) &&
     inputDigits.length === 11 &&
@@ -129,18 +139,17 @@ export function resolveProfileCpfUpdate(params: {
     };
   }
 
-  // CPF não foi alterado pelo usuário: não valida nem sobrescreve no banco
-  if (inputDigits === initialDigits) {
-    return {
-      ok: true,
-      rpcCpf: null,
-      cpfChanged: false,
-      displayCpf: storedDisplay,
-    };
-  }
-
   // Usuário limpou o campo de CPF
   if (inputDigits.length === 0) {
+    // Campo vazio e já vazio ao abrir: nada a alterar
+    if (inputDigits === initialDigits) {
+      return {
+        ok: true,
+        rpcCpf: null,
+        cpfChanged: false,
+        displayCpf: storedDisplay,
+      };
+    }
     if (params.isStaff) {
       return {
         ok: true,
@@ -150,6 +159,17 @@ export function resolveProfileCpfUpdate(params: {
       };
     }
     // Cliente deixou vazio ao editar outros campos: preserva o CPF atual no banco
+    return {
+      ok: true,
+      rpcCpf: null,
+      cpfChanged: false,
+      displayCpf: storedDisplay,
+    };
+  }
+
+  // CPF não foi alterado em relação ao valor inicial E já existe CPF real salvo: preserva.
+  // Se o cadastro ainda está com marcador/máscara, um CPF válido digitado SEMPRE é enviado.
+  if (inputDigits === initialDigits && storedIsRealCpf) {
     return {
       ok: true,
       rpcCpf: null,

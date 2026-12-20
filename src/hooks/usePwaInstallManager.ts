@@ -292,12 +292,35 @@ export function usePwaInstallManager(): PwaInstallManagerState {
         const data = (await response.json()) as { version?: string };
         const remoteVersion = typeof data.version === 'string' ? data.version.trim() : '';
         if (shouldTriggerSilentUpdate(APP_VERSION, remoteVersion)) {
-          const reloadGuardKey = 'mq_pwa_reloaded_version';
+          // Evita recarregamentos em sequência: só tenta de novo após alguns segundos
+          // se o bundle antigo ainda estiver rodando.
+          const attemptKey = 'mq_pwa_update_attempt_v2';
+          const retryIntervalMs = 15_000;
           try {
-            if (window.sessionStorage.getItem(reloadGuardKey) === remoteVersion) {
-              return;
+            const rawAttempt = window.sessionStorage.getItem(attemptKey);
+            if (rawAttempt) {
+              const attempt = JSON.parse(rawAttempt) as {
+                from?: string;
+                to?: string;
+                at?: number;
+              };
+              if (
+                attempt.from === APP_VERSION &&
+                attempt.to === remoteVersion &&
+                typeof attempt.at === 'number' &&
+                now - attempt.at < retryIntervalMs
+              ) {
+                return;
+              }
             }
-            window.sessionStorage.setItem(reloadGuardKey, remoteVersion);
+            window.sessionStorage.setItem(
+              attemptKey,
+              JSON.stringify({
+                from: APP_VERSION,
+                to: remoteVersion,
+                at: now,
+              }),
+            );
           } catch {
             // Segue com a atualização mesmo se sessionStorage estiver restrito
           }
@@ -317,14 +340,18 @@ export function usePwaInstallManager(): PwaInstallManagerState {
             );
           }
           if ('serviceWorker' in navigator) {
-            const registration = await navigator.serviceWorker
-              .getRegistration()
-              .catch(() => undefined);
-            if (registration) {
-              if (registration.waiting) {
-                registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-              }
-              await registration.update().catch(() => undefined);
+            // Remove Service Workers antigos para garantir que o HTML novo venha da rede.
+            try {
+              const registrations = await navigator.serviceWorker
+                .getRegistrations()
+                .catch(() => [] as readonly ServiceWorkerRegistration[]);
+              await Promise.all(
+                registrations.map((registration) =>
+                  registration.unregister().catch(() => false),
+                ),
+              );
+            } catch {
+              // Segue com o recarregamento mesmo sem acesso ao Service Worker
             }
           }
           window.location.reload();

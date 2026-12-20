@@ -7,6 +7,7 @@ import {
   cleanCpf,
   formatCpf,
   isMaskedCpfValue,
+  isPendingCpfMarker,
   isValidCpf,
   normalizeEditableCpfInput,
 } from './cpf.ts';
@@ -15,6 +16,7 @@ export {
   cleanCpf,
   formatCpf,
   isMaskedCpfValue,
+  isPendingCpfMarker,
   isValidCpf,
   normalizeEditableCpfInput,
 };
@@ -27,8 +29,13 @@ export function stripDigits(value: string): string {
  * Mascara parcialmente o CPF para exibição segura (ex: ***.456.789-**).
  */
 export function maskCpfDisplay(value: string): string {
-  if (isMaskedCpfValue(value)) {
+  // Máscaras de privacidade (***) podem ser exibidas como estão.
+  if (typeof value === 'string' && value.includes('*')) {
     return value;
+  }
+  // Marcadores internos (PENDENTE-/BAN-) nunca são exibidos como CPF.
+  if (isMaskedCpfValue(value) || isPendingCpfMarker(value)) {
+    return '***.***.***-**';
   }
   const digits = cleanCpf(value);
   if (digits.length !== 11) {
