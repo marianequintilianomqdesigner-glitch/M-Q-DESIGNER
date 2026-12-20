@@ -610,6 +610,14 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     return;
   }
 
+  // Reforço idempotente: o trigger do perfil também notifica o cadastro normal.
+  await supabaseAdmin.rpc('register_client_signup_notification', {
+    p_client_id: userId,
+    p_origin: 'normal',
+    p_pre_client_name: null,
+    p_migrated_appointments_count: 0,
+  }).then(() => undefined, () => undefined);
+
   let termsVersionId: string | null = null;
   if (
     typeof body.termsVersionId === 'string' &&
