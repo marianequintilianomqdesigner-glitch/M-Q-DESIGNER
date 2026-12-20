@@ -80,6 +80,24 @@ function getTopicIcon(iconKey: string): LucideIcon {
   return HELP_ICON_MAP[iconKey] ?? HelpCircle;
 }
 
+function copyTextFallback(text: string): void {
+  if (typeof document === 'undefined') return;
+  const temporaryInput = document.createElement('textarea');
+  temporaryInput.value = text;
+  temporaryInput.setAttribute('readonly', '');
+  temporaryInput.style.position = 'fixed';
+  temporaryInput.style.opacity = '0';
+  document.body.appendChild(temporaryInput);
+  temporaryInput.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    // Alguns navegadores bloqueiam a cópia sem interação adicional.
+  } finally {
+    temporaryInput.remove();
+  }
+}
+
 export interface HelpCenterViewProps {
   readonly scope: HelpCenterScope;
   readonly embedded?: boolean;
@@ -151,31 +169,61 @@ export function HelpCenterView({
     closeTopic();
   };
 
-  const handleWhatsappSupportClick = () => {
-    const textToCopy = buildWhatsappSupportCopyMessage(
-      scope,
-      activeTopic?.title ?? null,
-    );
+  const handleWhatsappSupportClick = (topicTitle?: string | null) => {
+    const textToCopy = buildWhatsappSupportCopyMessage(scope, topicTitle);
+    // O aviso é síncrono para aparecer antes de o link oficial abrir em outra aba.
+    toast.info('Abrindo o WhatsApp. A mensagem de dúvida está sendo copiada.');
     if (
       typeof navigator !== 'undefined' &&
       navigator.clipboard &&
       typeof navigator.clipboard.writeText === 'function'
     ) {
-      void navigator.clipboard
-        .writeText(textToCopy)
-        .then(() => {
-          toast.success(
-            'Mensagem pronta copiada. Cole no WhatsApp oficial se preferir.',
-          );
-        })
-        .catch(() => {
-          // Navegador pode bloquear clipboard em contextos restritos
-        });
+      void navigator.clipboard.writeText(textToCopy).catch(() => {
+        copyTextFallback(textToCopy);
+      });
+    } else {
+      copyTextFallback(textToCopy);
     }
   };
 
   const showStudioFooter =
     (scope === 'login' || scope === 'client') && Boolean(contactLinks);
+
+  const renderStudioContactFooter = (topicTitle?: string | null) => (
+    <footer
+      data-testid="help-studio-contact-footer"
+      className="flex flex-col items-start justify-between gap-3 rounded-xl border border-white/10 bg-[#232323] p-3.5 sm:flex-row sm:items-center sm:px-4"
+    >
+      <p className="text-xs font-medium text-[#D6D6D0]">
+        Ainda precisa falar com o estúdio?
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <a
+          href={contactLinks?.whatsapp_official_link}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="help-whatsapp-official-link"
+          onClick={() => handleWhatsappSupportClick(topicTitle)}
+          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#D4AF55] px-3.5 text-xs font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90"
+        >
+          <MessageCircle size={14} aria-hidden="true" />
+          <span>WhatsApp Oficial</span>
+          <ExternalLink size={12} aria-hidden="true" />
+        </a>
+        <a
+          href={contactLinks?.instagram_official_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="help-instagram-official-link"
+          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/50 bg-[#1C1C1C] px-3.5 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55]/10"
+        >
+          <Instagram size={14} aria-hidden="true" />
+          <span>Instagram</span>
+          <ExternalLink size={12} aria-hidden="true" />
+        </a>
+      </div>
+    </footer>
+  );
 
   return (
     <SmartScreenGate
@@ -305,6 +353,7 @@ export function HelpCenterView({
                     </div>
                   </div>
                 </article>
+                {showStudioFooter && renderStudioContactFooter(activeTopic.title)}
               </div>
             </div>
 
@@ -520,41 +569,7 @@ export function HelpCenterView({
               )}
 
               {/* Rodapé discreto com canais oficiais do estúdio (Login e Cliente) */}
-              {showStudioFooter && contactLinks && (
-                <footer
-                  data-testid="help-studio-contact-footer"
-                  className="mt-auto flex flex-col items-start justify-between gap-3 rounded-xl border border-white/10 bg-[#232323] p-3.5 sm:flex-row sm:items-center sm:px-4"
-                >
-                  <p className="text-xs font-medium text-[#D6D6D0]">
-                    Ainda precisa falar com o estúdio?
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={contactLinks.whatsapp_official_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="help-whatsapp-official-link"
-                      onClick={handleWhatsappSupportClick}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#D4AF55] px-3.5 text-xs font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90"
-                    >
-                      <MessageCircle size={14} aria-hidden="true" />
-                      <span>WhatsApp Oficial</span>
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                    <a
-                      href={contactLinks.instagram_official_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="help-instagram-official-link"
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D4AF55]/50 bg-[#1C1C1C] px-3.5 text-xs font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55]/10"
-                    >
-                      <Instagram size={14} aria-hidden="true" />
-                      <span>Instagram</span>
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  </div>
-                </footer>
-              )}
+              {showStudioFooter && contactLinks && renderStudioContactFooter()}
             </div>
           </>
         )}
