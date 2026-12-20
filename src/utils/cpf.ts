@@ -208,8 +208,8 @@ export function resolveAdminOwnProfilePayload(params: {
   if (cleanedCpf.length === 0) {
     return {
       ok: true,
-      cpfChanged: originalCleanedCpf.length > 0,
-      displayCpf: '',
+      cpfChanged: false,
+      displayCpf: storedDisplay,
       rpcParams: {
         p_full_name: cleanedName || null,
         p_phone: params.phoneChanged ? cleanPhone || null : null,
