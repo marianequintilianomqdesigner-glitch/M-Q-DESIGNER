@@ -236,8 +236,8 @@ export function ClientMessagesReceiptsView({
     >
       {/* Cabeçalho + Canal Direto Oficial do Estúdio */}
       <header className="flex shrink-0 flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3.5">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+          <div className="flex w-full min-w-0 items-center gap-3 md:w-auto">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-mq-gold/50 bg-mq-black text-mq-gold">
               <Mail size={18} aria-hidden="true" />
             </span>
@@ -248,7 +248,7 @@ export function ClientMessagesReceiptsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-nowrap items-center gap-2 md:w-auto">
             {unreadIds.length > 0 && (
               <button
                 type="button"
@@ -256,10 +256,10 @@ export function ClientMessagesReceiptsView({
                 onClick={() => {
                   void handleMarkAllRead();
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap md:flex-none"
               >
-                <CheckCheck size={14} aria-hidden="true" />
-                <span>Marcar todas como lidas ({unreadIds.length})</span>
+                <CheckCheck size={14} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">Marcar todas como lidas ({unreadIds.length})</span>
               </button>
             )}
 
@@ -269,13 +269,18 @@ export function ClientMessagesReceiptsView({
                 void fetchMessages(true);
               }}
               aria-label="Atualizar mensagens"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+              className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black text-xs font-semibold text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold md:w-9 ${
+                unreadIds.length > 0 ? 'w-9' : 'w-full px-3 md:px-0'
+              }`}
             >
               <RefreshCw
                 size={14}
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
+              {unreadIds.length === 0 && (
+                <span className="md:hidden">Atualizar</span>
+              )}
             </button>
           </div>
         </div>

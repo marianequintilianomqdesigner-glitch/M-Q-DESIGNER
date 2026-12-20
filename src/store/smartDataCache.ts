@@ -116,6 +116,7 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'finance:crm',
   ],
   pre_registered_clients: [
+    'pre_registered_clients',
     'admin:crm',
     'admin:agenda',
     'admin:dashboard',
@@ -212,6 +213,7 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
     'pendencies:',
   ],
   clients: [
+    'pre_registered_clients',
     'admin:crm',
     'admin:agenda',
     'admin:dashboard',
@@ -219,6 +221,14 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
     'appointments:',
     'finance:crm',
   ],
+  pre_registered_clients: [
+    'pre_registered_clients',
+    'admin:crm',
+    'admin:agenda',
+    'admin:dashboard',
+    'finance:crm',
+  ],
+  dashboard: ['admin:dashboard', 'finance:dashboard', 'client:dashboard'],
   services: ['public:catalog', 'admin:services', 'client:booking', 'catalog:'],
   cash: [
     'admin:cash',
@@ -363,6 +373,38 @@ function matchesPrefixOrKey(cacheKey: string, pattern: string): boolean {
   return false;
 }
 
+export function patchSmartCache<T>(
+  key: string,
+  updater: (prev: T | undefined) => T,
+  options?: {
+    readonly realtimeTables?: readonly string[];
+    readonly scope?: SmartCacheScope;
+  },
+): SmartCacheEntry<T> {
+  const existing = getSmartCacheEntry<T>(key);
+  const next = updater(existing?.data);
+  return setSmartCache(key, next, {
+    realtimeTables: options?.realtimeTables ?? existing?.realtimeTables,
+    scope: options?.scope ?? existing?.scope,
+  });
+}
+
+function expandDomainAliases(patterns: readonly string[]): string[] {
+  const expanded = new Set<string>();
+  for (const raw of patterns) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    expanded.add(trimmed);
+    const mapped = VERSION_DOMAIN_TO_CACHE_PREFIXES[trimmed];
+    if (mapped) {
+      for (const prefix of mapped) {
+        expanded.add(prefix);
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+
 /**
  * Marca os domínios/chaves como desatualizados SEM apagar os dados em tela e
  * dispara atualização silenciosa em segundo plano para as telas montadas.
@@ -371,9 +413,7 @@ export function invalidateSmartCache(
   keysOrPrefixes: readonly string[],
   options?: { readonly backgroundRefresh?: boolean },
 ): string[] {
-  const normalizedPatterns = Array.from(
-    new Set(keysOrPrefixes.map((p) => p.trim()).filter(Boolean)),
-  );
+  const normalizedPatterns = expandDomainAliases(keysOrPrefixes);
   if (normalizedPatterns.length === 0) return [];
 
   const backgroundRefresh = options?.backgroundRefresh !== false;

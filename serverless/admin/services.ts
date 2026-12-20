@@ -271,19 +271,31 @@ async function handleAdminServices(
     if (resource === 'clients') {
       const [profilesBundle, preRegisteredResult] = await Promise.all([
         fetchAllProfilesWithAuthBackfill(supabaseAdmin),
-        supabaseAdmin.rpc('admin_list_pre_registered_clients_fast'),
+        supabaseAdmin.rpc('admin_list_pre_registered_clients_fast', {}),
       ]);
       const preRegisteredPayload = preRegisteredResult.data as
         | { items?: Record<string, unknown>[] }
         | null;
-      const preRegistered = Array.isArray(preRegisteredPayload?.items)
-        ? preRegisteredPayload.items
-        : null;
+      let preRegistered =
+        !preRegisteredResult.error && Array.isArray(preRegisteredPayload?.items)
+          ? preRegisteredPayload.items
+          : null;
+
+      if (!preRegistered) {
+        const { data: fallbackRows } = await supabaseAdmin
+          .from('pre_registered_clients')
+          .select('*')
+          .is('claimed_user_id', null)
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        preRegistered = (fallbackRows ?? []) as Record<string, unknown>[];
+      }
 
       res.status(200).json({
         ok: true,
         clients: profilesBundle.selectableClients,
-        preRegisteredClients: (preRegistered ?? []).map((row) =>
+        preRegisteredClients: preRegistered.map((row) =>
           normalizePreRegisteredClientDbRow(row),
         ),
       });
@@ -470,14 +482,73 @@ async function handleAdminServices(
     }
 
     if (resource === 'notifications') {
-      // RPC get_my_notifications com as claims da administradora.
       const scope = (readQueryParam(req, 'scope') || 'full').toLowerCase();
       const filter = (readQueryParam(req, 'filter') || 'all').toLowerCase();
       const category = (readQueryParam(req, 'category') || 'all').toLowerCase();
       const search = readQueryParam(req, 'search').trim();
       const limit = Number(readQueryParam(req, 'limit')) || 0;
       const offset = Number(readQueryParam(req, 'offset')) || 0;
+      const safeLimit = limit > 0 ? limit : scope === 'popover' ? 15 : 40;
 
+      // RPC rápida oficial validada no Supabase: admin_list_notifications_fast
+      const { data: fastNotifData, error: fastNotifErr } =
+        await supabaseAdmin.rpc('admin_list_notifications_fast', {
+          p_limit: Math.max(40, safeLimit + offset),
+        });
+
+      if (!fastNotifErr && fastNotifData && typeof fastNotifData === 'object') {
+        const fastPayload = toEnginePayload(fastNotifData);
+        const rawItems = Array.isArray(fastPayload.items)
+          ? (fastPayload.items as Array<Record<string, unknown>>)
+          : [];
+        const rpcUnreadCount =
+          typeof fastPayload.unread_count === 'number' &&
+          Number.isFinite(fastPayload.unread_count)
+            ? fastPayload.unread_count
+            : rawItems.filter((item) => !Boolean(item.is_read)).length;
+
+        const unreadPopoverCount = rawItems.filter(
+          (item) =>
+            !Boolean(item.is_read) && !Boolean(item.cleared_from_popover),
+        ).length;
+
+        const filtered = rawItems.filter((item) => {
+          if (scope === 'popover' && Boolean(item.cleared_from_popover)) {
+            return false;
+          }
+          const isRead = Boolean(item.is_read);
+          if (filter === 'unread' && isRead) return false;
+          if (filter === 'read' && !isRead) return false;
+          if (
+            category !== 'all' &&
+            String(item.category ?? '').toLowerCase() !== category
+          ) {
+            return false;
+          }
+          if (search) {
+            const hay =
+              `${String(item.title ?? '')} ${String(item.message ?? '')} ${String(item.summary_short ?? '')}`.toLowerCase();
+            if (!hay.includes(search.toLowerCase())) return false;
+          }
+          return true;
+        });
+
+        const sliced = filtered.slice(offset, offset + safeLimit);
+        res.status(200).json({
+          ok: true,
+          items: sliced,
+          total: filtered.length,
+          unreadCount: filtered.filter((item) => !Boolean(item.is_read)).length,
+          unreadPopoverCount,
+          totalUnreadCount: rpcUnreadCount,
+          scope,
+          filter,
+          category,
+        });
+        return;
+      }
+
+      // Fallback legado: RPC staff_get_my_notifications
       const { data: notifData, error: notifErr } = await supabaseAdmin.rpc(
         'staff_get_my_notifications',
         {
@@ -486,7 +557,7 @@ async function handleAdminServices(
           p_filter: filter,
           p_category: category,
           p_search: search || null,
-          p_limit: limit > 0 ? limit : scope === 'popover' ? 15 : 50,
+          p_limit: safeLimit,
           p_offset: offset,
         },
       );
@@ -2906,6 +2977,19 @@ async function handleAdminServices(
         return;
       }
 
+      const { data: fastReadData, error: fastReadErr } =
+        await supabaseAdmin.rpc('admin_mark_notifications_read', {
+          p_notification_id: notificationId,
+        });
+      const fastReadPayload = toEnginePayload(fastReadData);
+      if (
+        !fastReadErr &&
+        (fastReadPayload.success === true || fastReadData === true)
+      ) {
+        res.status(200).json({ ok: true });
+        return;
+      }
+
       const { data: readData, error: readErr } = await supabaseAdmin.rpc(
         'staff_mark_notification_read',
         {
@@ -2925,6 +3009,19 @@ async function handleAdminServices(
     }
 
     if (action === 'mark-all-notifications-read') {
+      const { data: fastReadAllData, error: fastReadAllErr } =
+        await supabaseAdmin.rpc('admin_mark_notifications_read', {
+          p_notification_id: null,
+        });
+      const fastReadAllPayload = toEnginePayload(fastReadAllData);
+      if (
+        !fastReadAllErr &&
+        (fastReadAllPayload.success === true || fastReadAllData === true)
+      ) {
+        res.status(200).json({ ok: true });
+        return;
+      }
+
       const { data: readAllData, error: readAllErr } = await supabaseAdmin.rpc(
         'staff_mark_notification_read',
         {

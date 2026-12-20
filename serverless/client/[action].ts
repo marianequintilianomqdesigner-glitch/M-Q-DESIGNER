@@ -495,12 +495,20 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   const cpfDigitsOnly = stripDigits(normalizedCpf);
   const phoneDigitsOnly = stripDigits(normalizedPhone);
 
-  const { data: cpfOwner } = await supabaseAdmin
-    .from('profiles')
-    .select('id')
-    .or(`cpf.eq.${normalizedCpf},cpf.eq.${cpfDigitsOnly}`)
-    .limit(1)
-    .maybeSingle();
+  const [{ data: cpfOwner }, { data: phoneOwner }] = await Promise.all([
+    supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .or(`cpf.eq.${normalizedCpf},cpf.eq.${cpfDigitsOnly}`)
+      .limit(1)
+      .maybeSingle(),
+    supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .or(`phone.eq.${normalizedPhone},phone.eq.${phoneDigitsOnly}`)
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
   if (cpfOwner) {
     res.status(409).json({
@@ -509,13 +517,6 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     });
     return;
   }
-
-  const { data: phoneOwner } = await supabaseAdmin
-    .from('profiles')
-    .select('id')
-    .or(`phone.eq.${normalizedPhone},phone.eq.${phoneDigitsOnly}`)
-    .limit(1)
-    .maybeSingle();
 
   if (phoneOwner) {
     res.status(409).json({
@@ -626,22 +627,27 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     termsVersionId = body.termsVersionId;
   }
 
-  if (!termsVersionId) {
-    const { data: currentTerms } = await supabaseAdmin
-      .from('terms_versions')
-      .select('id')
-      .eq('is_current', true)
-      .order('published_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    termsVersionId = currentTerms?.id ?? null;
-  }
+  const requestIp = extractRequestIp(req.headers ?? {});
+  const ipHashValue = hashClientIp(requestIp);
 
-  const ipHashValue = hashClientIp(extractRequestIp(req.headers ?? {}));
-  const { data: legalDocs } = await supabaseAdmin
-    .from('legal_documents')
-    .select('id, doc_type')
-    .eq('is_current', true);
+  const [currentTermsResult, legalDocsResult] = await Promise.all([
+    termsVersionId
+      ? Promise.resolve({ data: { id: termsVersionId } })
+      : supabaseAdmin
+          .from('terms_versions')
+          .select('id')
+          .eq('is_current', true)
+          .order('published_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+    supabaseAdmin
+      .from('legal_documents')
+      .select('id, doc_type')
+      .eq('is_current', true),
+  ]);
+
+  termsVersionId = currentTermsResult.data?.id ?? termsVersionId;
+  const legalDocs = legalDocsResult.data;
 
   const lgpdDocId =
     (typeof body.lgpdDocumentId === 'string' && UUID_PATTERN.test(body.lgpdDocumentId)
@@ -657,9 +663,8 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
     legalDocs?.find((d) => d.doc_type === 'privacy_policy')?.id ??
     null;
 
-  const { error: consentError } = await supabaseAdmin
-    .from('consent_records')
-    .insert([
+  const [consentResult, , signupNotifResult] = await Promise.all([
+    supabaseAdmin.from('consent_records').insert([
       {
         user_id: userId,
         terms_version_id: termsVersionId,
@@ -676,25 +681,37 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
         consent_given: true,
         ip_hash: ipHashValue,
       },
-    ]);
+    ]),
+    supabaseAdmin.from('audit_logs').insert({
+      user_id: userId,
+      action: 'client_signup',
+      resource: 'profiles',
+      details: {
+        terms_version_id: termsVersionId,
+        origin: 'normal',
+        first_login_code_required: true,
+      },
+      ip_address: requestIp,
+    }),
+    supabaseAdmin.rpc('register_client_signup_notification', {
+      p_client_id: userId,
+      p_origin: 'normal',
+      p_pre_client_name: null,
+      p_migrated_appointments_count: 0,
+    }),
+  ]);
 
-  await supabaseAdmin.from('audit_logs').insert({
-    user_id: userId,
-    action: 'client_signup',
-    resource: 'profiles',
-    details: {
-      terms_version_id: termsVersionId,
-      consent_recorded: !consentError,
-      first_login_code_required: true,
-    },
-    ip_address: extractRequestIp(req.headers ?? {}),
-  });
+  const consentError = consentResult.error;
+  const signupNotifPayload = toEnginePayload(signupNotifResult.data);
+  const notificationCreated =
+    !signupNotifResult.error && signupNotifPayload.notified === true;
 
   res.status(201).json({
     ok: true,
     userId,
     email,
     consentRecorded: !consentError,
+    notificationCreated,
     emailConfirmationRequired: false,
     firstLoginCodeRequired: true,
     message:

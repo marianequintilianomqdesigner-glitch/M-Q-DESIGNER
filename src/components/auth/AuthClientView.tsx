@@ -24,7 +24,9 @@ import {
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { triggerBotWorker } from '../../services/gmailPushBotService';
 import { silentlySyncDevicePushSubscription } from '../../services/pushService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   formatDuration,
   formatPriceBRL,
@@ -391,6 +393,8 @@ export function AuthClientView({
 
       const signupData = (await signupResponse.json().catch(() => ({}))) as {
         ok?: boolean;
+        userId?: string;
+        notificationCreated?: boolean;
         error?: string;
         restriction?: IdentityAccessCheckResult;
       };
@@ -409,6 +413,25 @@ export function AuthClientView({
         });
         return;
       }
+
+      if (signupData.userId && !signupData.notificationCreated && supabase) {
+        void supabase
+          .rpc('register_client_signup_notification', {
+            p_client_id: signupData.userId,
+            p_origin: 'normal',
+            p_pre_client_name: null,
+            p_migrated_appointments_count: 0,
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+      }
+
+      triggerBotWorker(null, 15);
+      invalidateSmartCache(['clients', 'notifications', 'dashboard'], {
+        backgroundRefresh: false,
+      });
 
       setLoginEmail(normalizedEmail);
       setLoginPassword('');

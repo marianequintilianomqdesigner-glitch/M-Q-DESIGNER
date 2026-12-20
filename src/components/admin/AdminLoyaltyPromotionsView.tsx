@@ -483,36 +483,21 @@ export function AdminLoyaltyPromotionsView({
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
       {/* Cabeçalho fixo */}
-      <header className="flex shrink-0 flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-3">
-        <div className="flex min-w-0 items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Award size={18} className="shrink-0 text-mq-gold" aria-hidden="true" />
-              <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
-                Fidelização e Promoções
-              </h1>
-            </div>
+      <header className="flex shrink-0 flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2.5 md:flex-row md:items-center md:justify-between md:px-4 md:py-3">
+        <div className="w-full min-w-0 md:w-auto">
+          <div className="flex items-center gap-2">
+            <Award size={18} className="shrink-0 text-mq-gold" aria-hidden="true" />
+            <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
+              Fidelização e Promoções
+            </h1>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            disabled={loading}
-            aria-label="Atualizar dados de fidelização"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:hidden"
-          >
-            <RefreshCw
-              size={14}
-              className={loading ? 'animate-spin' : ''}
-              aria-hidden="true"
-            />
-          </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-nowrap items-center gap-1.5 md:w-auto md:gap-2">
           <div
             role="tablist"
             aria-label="Seções de fidelização"
-            className="grid w-full grid-cols-3 rounded-lg border border-mq-border bg-mq-black p-1 sm:inline-flex sm:w-auto"
+            className="grid min-w-0 flex-1 grid-cols-3 rounded-lg border border-mq-border bg-mq-black p-1 md:inline-flex md:w-auto md:flex-none"
           >
             <button
               type="button"
@@ -520,7 +505,7 @@ export function AdminLoyaltyPromotionsView({
               data-testid="loyalty-tab-card"
               aria-selected={activeTab === 'card'}
               onClick={() => setActiveTab('card')}
-              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
+              className={`min-h-[34px] truncate rounded-md px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
                 activeTab === 'card'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -534,7 +519,7 @@ export function AdminLoyaltyPromotionsView({
               data-testid="loyalty-tab-campaigns"
               aria-selected={activeTab === 'campaigns'}
               onClick={() => setActiveTab('campaigns')}
-              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
+              className={`min-h-[34px] truncate rounded-md px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
                 activeTab === 'campaigns'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -548,7 +533,7 @@ export function AdminLoyaltyPromotionsView({
               data-testid="loyalty-tab-redemptions"
               aria-selected={activeTab === 'redemptions'}
               onClick={() => setActiveTab('redemptions')}
-              className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
+              className={`min-h-[34px] truncate rounded-md px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-xs ${
                 activeTab === 'redemptions'
                   ? 'bg-mq-gold text-mq-black'
                   : 'text-mq-muted hover:text-mq-white'
@@ -563,11 +548,11 @@ export function AdminLoyaltyPromotionsView({
             onClick={() => void loadAll()}
             disabled={loading}
             aria-label="Atualizar dados de fidelização"
-            className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:inline-flex"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
           >
             <RefreshCw
               size={14}
-              className={loading ? 'animate-spin' : ''}
+              className={loading ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
           </button>

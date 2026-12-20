@@ -328,8 +328,8 @@ export function AdminClientExperiencePanel() {
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
       {/* Cabeçalho fixo */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
-        <div className="min-w-0">
+      <header className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3 md:flex-row md:items-center md:justify-between">
+        <div className="w-full min-w-0 md:w-auto">
           <div className="flex items-center gap-2">
             <SlidersHorizontal
               size={17}
@@ -347,7 +347,7 @@ export function AdminClientExperiencePanel() {
           onClick={() => void refetch({ force: true })}
           disabled={isInitialLoading || savingSection !== null}
           aria-label="Recarregar personalização"
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
+          className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 md:w-auto"
         >
           <RefreshCw
             size={13}

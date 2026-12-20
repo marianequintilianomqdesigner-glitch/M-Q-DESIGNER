@@ -166,49 +166,36 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
       >
         {/* Cabeçalho com botão Voltar para Clientes */}
         <header className="flex shrink-0 flex-col gap-2.5 border-b border-white/10 bg-[#2A2A2A]/70 px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between lg:px-6">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-              <button
-                type="button"
-                data-testid="client-flows-back-btn"
-                onClick={onBack}
-                aria-label="Voltar para Clientes"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-2.5 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:h-10 sm:px-3"
-              >
-                <ArrowLeft size={15} aria-hidden="true" />
-                <span className="hidden sm:inline">Voltar para Clientes</span>
-                <span className="sm:hidden">Voltar</span>
-              </button>
-              <div className="min-w-0">
-                <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
-                  Fluxo de Clientes
-                </h1>
-              </div>
-            </div>
-
+          <div className="flex w-full min-w-0 items-center gap-2.5 sm:gap-3 lg:w-auto">
             <button
               type="button"
-              onClick={() => {
-                void refetch({ force: true });
-              }}
-              aria-label="Atualizar configurações do fluxo de clientes"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#1C1C1C] text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] lg:hidden"
+              data-testid="client-flows-back-btn"
+              onClick={onBack}
+              aria-label="Voltar para Clientes"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-2.5 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:h-10 sm:px-3"
             >
-              <RefreshCw size={14} aria-hidden="true" />
+              <ArrowLeft size={15} aria-hidden="true" />
+              <span className="hidden sm:inline">Voltar para Clientes</span>
+              <span className="sm:hidden">Voltar</span>
             </button>
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
+                Fluxo de Clientes
+              </h1>
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex w-full shrink-0 flex-nowrap items-center gap-2 lg:w-auto">
             <button
               type="button"
               onClick={() => {
                 void refetch({ force: true });
               }}
               aria-label="Atualizar configurações do fluxo de clientes"
-              className="hidden h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] lg:inline-flex"
+              className="order-last inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] lg:order-first lg:w-auto lg:px-3"
             >
               <RefreshCw size={14} aria-hidden="true" />
-              <span>Atualizar</span>
+              <span className="hidden lg:inline">Atualizar</span>
             </button>
             <button
               type="button"
@@ -217,14 +204,14 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
               onClick={() => {
                 void handleSave();
               }}
-              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-10 lg:w-auto"
+              className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap lg:flex-none lg:w-auto"
             >
               {saving ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
               ) : (
-                <Save size={14} aria-hidden="true" />
+                <Save size={14} className="shrink-0" aria-hidden="true" />
               )}
-              <span>{saving ? 'Salvando...' : 'Salvar Fluxo'}</span>
+              <span className="truncate">{saving ? 'Salvando...' : 'Salvar Fluxo'}</span>
             </button>
           </div>
         </header>

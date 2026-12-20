@@ -39,7 +39,7 @@ import {
   safeSupabaseRpc,
   translateSupabaseError,
 } from '../lib/safeSupabaseCall';
-import { invalidateSmartCache } from '../store/smartDataCache';
+import { invalidateSmartCache, setSmartCache } from '../store/smartDataCache';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import {
   extractUpdatedCashOverviewFromRpc,
@@ -1704,13 +1704,40 @@ export async function fetchAdminAppointments(
 
 /**
  * Lista pré-cadastros pendentes para uso na aba Clientes (CRM) e Agenda.
+ * Usa a RPC rápida `admin_list_pre_registered_clients_fast({})` sem N+1 com fallback seguro via API.
  */
 export async function fetchAdminPreRegisteredClients(
   sessionToken: string | null,
 ): Promise<PreRegisteredClientRecord[]> {
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
-    return [...previewPreRegisteredClientsStore];
+    const previewList = [...previewPreRegisteredClientsStore];
+    setSmartCache('pre_registered_clients', previewList, {
+      realtimeTables: ['pre_registered_clients'],
+    });
+    return previewList;
+  }
+
+  // Tenta RPC rápida direta quando há sessão Supabase Auth ativa
+  if (client && !sessionToken) {
+    try {
+      const { data: rpcData, error: rpcError } = await client.rpc(
+        'admin_list_pre_registered_clients_fast',
+        {},
+      );
+      if (!rpcError && rpcData && typeof rpcData === 'object') {
+        const payload = rpcData as { items?: RawPreRegisteredClientRow[] };
+        if (Array.isArray(payload.items)) {
+          const mapped = payload.items.map(mapPreRegisteredClient);
+          setSmartCache('pre_registered_clients', mapped, {
+            realtimeTables: ['pre_registered_clients'],
+          });
+          return mapped;
+        }
+      }
+    } catch {
+      // Fallback transparente para a API administrativa
+    }
   }
 
   const headers = await buildAuthHeaders(sessionToken);
@@ -1732,7 +1759,11 @@ export async function fetchAdminPreRegisteredClients(
     );
   }
 
-  return (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
+  const mapped = (data.preRegisteredClients ?? []).map(mapPreRegisteredClient);
+  setSmartCache('pre_registered_clients', mapped, {
+    realtimeTables: ['pre_registered_clients'],
+  });
+  return mapped;
 }
 
 /**

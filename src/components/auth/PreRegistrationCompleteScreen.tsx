@@ -16,6 +16,8 @@ import {
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { apiFetch } from '../../lib/apiFetch';
 import { getSupabaseClient } from '../../lib/supabase';
+import { triggerBotWorker } from '../../services/gmailPushBotService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
@@ -366,6 +368,9 @@ export function PreRegistrationCompleteScreen({
 
       const data = await readApiJsonSafe<{
         ok?: boolean;
+        clientId?: string;
+        converted?: boolean;
+        preClientDeleted?: boolean;
         message?: string;
         restriction?: IdentityAccessCheckResult;
         migratedAppointments?: number;
@@ -393,6 +398,32 @@ export function PreRegistrationCompleteScreen({
         );
         return;
       }
+
+      if (!data.converted) {
+        const sbClient = getSupabaseClient();
+        if (sbClient) {
+          void sbClient
+            .rpc('complete_preregistration_conversion', {
+              p_token: token,
+              p_client_id: data.clientId ?? null,
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
+        }
+      }
+
+      // Nunca chama register_client_signup_notification com 'normal' neste fluxo:
+      // complete_preregistration_conversion já deduplica, exclui o pré-cadastro e notifica.
+      triggerBotWorker(null, 15);
+      invalidateSmartCache([
+        'clients',
+        'pre_registered_clients',
+        'notifications',
+        'appointments',
+        'dashboard',
+      ]);
 
       setMigrationStats({
         appointments: Number(data.migratedAppointments ?? 0),

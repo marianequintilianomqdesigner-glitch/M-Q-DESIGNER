@@ -628,44 +628,26 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
       {/* Cabeçalho fixo com seletor de período e exportação PDF/CSV */}
       <header className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <BarChart3
-                  size={18}
-                  className="shrink-0 text-mq-gold"
-                  aria-hidden="true"
-                />
-                <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
-                  Relatórios — {activeModuleMeta.label}
-                </h1>
-              </div>
-              {activeModule === 'consolidated' && (
-                <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                  <span className="font-mono tabular-nums">
-                    Período {report.periodLabel}: {formatDateBR(report.startDate)} a{' '}
-                    {formatDateBR(report.endDate)} · {report.totalAppointments}{' '}
-                    atendimentos
-                  </span>
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void loadModuleDataset(activeModule, true);
-              }}
-              disabled={loading}
-              aria-label="Atualizar dados do relatório"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:hidden"
-            >
-              <RefreshCw
-                size={14}
-                className={loading ? 'animate-spin' : ''}
+          <div className="w-full min-w-0 lg:w-auto">
+            <div className="flex items-center gap-2">
+              <BarChart3
+                size={18}
+                className="shrink-0 text-mq-gold"
                 aria-hidden="true"
               />
-            </button>
+              <h1 className="truncate font-display text-lg font-semibold text-mq-white lg:text-xl">
+                Relatórios — {activeModuleMeta.label}
+              </h1>
+            </div>
+            {activeModule === 'consolidated' && (
+              <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                <span className="font-mono tabular-nums">
+                  Período {report.periodLabel}: {formatDateBR(report.startDate)} a{' '}
+                  {formatDateBR(report.endDate)} · {report.totalAppointments}{' '}
+                  atendimentos
+                </span>
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
@@ -698,11 +680,7 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
               </div>
             )}
 
-            <div
-              className={`grid items-center gap-1.5 sm:flex sm:items-center sm:gap-2 ${
-                activeModule === 'consolidated' ? 'grid-cols-3' : 'grid-cols-2'
-              }`}
-            >
+            <div className="flex w-full flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -710,11 +688,11 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                 }}
                 disabled={loading}
                 aria-label="Atualizar dados do relatório"
-                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold lg:inline-flex"
+                className="order-last inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 lg:order-first"
               >
                 <RefreshCw
                   size={14}
-                  className={loading ? 'animate-spin' : ''}
+                  className={loading ? 'animate-spin text-mq-gold' : ''}
                   aria-hidden="true"
                 />
               </button>
@@ -725,11 +703,11 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                 onClick={() => {
                   void handleExportCsv();
                 }}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:px-3"
+                className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:flex-none sm:px-3"
               >
                 <FileSpreadsheet size={14} className="shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Exportar CSV</span>
-                <span className="sm:hidden">CSV</span>
+                <span className="truncate sm:hidden">CSV</span>
               </button>
 
               {activeModule === 'consolidated' && (
@@ -740,13 +718,13 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                   onClick={() => {
                     void handleExportFullSystemPdf();
                   }}
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap disabled:opacity-60 sm:px-3"
+                  className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap disabled:opacity-60 sm:flex-none sm:px-3"
                 >
                   <Layers size={14} className="shrink-0" aria-hidden="true" />
                   <span className="hidden sm:inline">
                     {exportingAll ? 'Montando...' : 'PDF Geral'}
                   </span>
-                  <span className="sm:hidden">
+                  <span className="truncate sm:hidden">
                     {exportingAll ? '...' : 'Geral'}
                   </span>
                 </button>
@@ -758,11 +736,11 @@ export function AdminReportsView({ sessionToken = null }: AdminReportsViewProps)
                 onClick={() => {
                   void handleExportPdf();
                 }}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:px-3.5"
+                className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:flex-none sm:px-3.5"
               >
                 <FileText size={14} className="shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Exportar PDF</span>
-                <span className="sm:hidden">PDF</span>
+                <span className="truncate sm:hidden">PDF</span>
               </button>
             </div>
           </div>

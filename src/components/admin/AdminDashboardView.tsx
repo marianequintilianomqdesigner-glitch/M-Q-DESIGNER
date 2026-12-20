@@ -194,10 +194,23 @@ export function AdminDashboardView({
   const recentNotifications = payload?.recentNotifications ?? [];
 
   const handleMarkAllRead = async () => {
+    const previousPayload = payload;
+    if (payload) {
+      setPayload({
+        ...payload,
+        recentNotifications: payload.recentNotifications.map((item) => ({
+          ...item,
+          isRead: true,
+        })),
+      });
+    }
     try {
       await markAllAdminNotificationsRead(sessionToken);
-      await loadDashboard(true);
+      void loadDashboard(true);
     } catch (err) {
+      if (previousPayload) {
+        setPayload(previousPayload);
+      }
       setErrorMsg(
         translateSupabaseError(
           err,
@@ -240,45 +253,27 @@ export function AdminDashboardView({
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
       {/* Cabeçalho compacto + Relógio sincronizado + Ações rápidas */}
-      <header className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h1
-              data-testid="admin-dashboard-greeting"
-              className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl"
-            >
-              {dashboardGreeting}
-            </h1>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              void loadDashboard(true);
-            }}
-            disabled={refreshing}
-            aria-label="Atualizar métricas do dashboard"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:hidden"
+      <header className="flex shrink-0 flex-col gap-2 md:flex-row md:items-center md:justify-between">
+        <div className="w-full min-w-0 md:w-auto">
+          <h1
+            data-testid="admin-dashboard-greeting"
+            className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl"
           >
-            <RefreshCw
-              size={14}
-              className={refreshing ? 'animate-spin text-mq-gold' : ''}
-              aria-hidden="true"
-            />
-          </button>
+            {dashboardGreeting}
+          </h1>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 md:w-auto md:gap-2">
           {openPendenciesCount > 0 && onOpenPendencies && (
             <button
               type="button"
               data-testid="dashboard-pendencies-badge-btn"
               onClick={onOpenPendencies}
               aria-label={`Abrir central de pendências (${openPendenciesCount} em aberto)`}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap sm:h-[38px]"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap md:h-[38px]"
             >
-              <Bell size={14} className="text-mq-gold" aria-hidden="true" />
-              <span>Pendências</span>
+              <Bell size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
+              <span className="hidden md:inline">Pendências</span>
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
                 {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
               </span>
@@ -288,10 +283,10 @@ export function AdminDashboardView({
           <button
             type="button"
             onClick={() => onNavigateSlot('admin-caixa')}
-            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap sm:h-[38px] sm:flex-none"
+            className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
           >
-            <Wallet size={14} aria-hidden="true" />
-            <span>Abrir Caixa</span>
+            <Wallet size={14} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Abrir Caixa</span>
           </button>
 
           <button
@@ -300,10 +295,10 @@ export function AdminDashboardView({
             onClick={handleExportDashboardPdf}
             disabled={loading || !payload}
             aria-label="Exportar resumo executivo em PDF"
-            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap sm:h-[38px] sm:flex-none"
+            className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
           >
-            <FileText size={14} aria-hidden="true" />
-            <span>Exportar PDF</span>
+            <FileText size={14} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Exportar PDF</span>
           </button>
 
           <button
@@ -313,14 +308,14 @@ export function AdminDashboardView({
             }}
             disabled={refreshing}
             aria-label="Atualizar métricas do dashboard"
-            className="hidden h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap sm:inline-flex"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap md:h-[38px] md:w-auto md:px-3"
           >
             <RefreshCw
               size={14}
               className={refreshing ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
-            <span>Atualizar</span>
+            <span className="hidden md:inline">Atualizar</span>
           </button>
         </div>
       </header>

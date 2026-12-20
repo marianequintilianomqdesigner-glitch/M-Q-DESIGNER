@@ -273,31 +273,17 @@ export function AdminLoyaltyPage({ sessionToken = null }: AdminLoyaltyPageProps)
         className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#1C1C1C] text-[#F7F7F5]"
       >
         {/* Cabeçalho fixo limpo */}
-        <header className="flex shrink-0 flex-col gap-2.5 border-b border-white/10 bg-[#2A2A2A]/70 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between lg:px-6">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Award size={18} className="shrink-0 text-[#D4AF55]" aria-hidden="true" />
-                <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
-                  Fidelidade
-                </h1>
-              </div>
+        <header className="flex shrink-0 flex-col gap-2.5 border-b border-white/10 bg-[#2A2A2A]/70 px-4 py-3.5 md:flex-row md:items-center md:justify-between lg:px-6">
+          <div className="w-full min-w-0 md:w-auto">
+            <div className="flex items-center gap-2">
+              <Award size={18} className="shrink-0 text-[#D4AF55]" aria-hidden="true" />
+              <h1 className="truncate font-display text-lg font-semibold text-[#F7F7F5] sm:text-xl">
+                Fidelidade
+              </h1>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void refetch({ force: true });
-                void refetchClients({ force: true });
-              }}
-              aria-label="Atualizar dados de fidelidade"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#1C1C1C] text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:hidden"
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-            </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex w-full shrink-0 flex-nowrap items-center gap-2 md:w-auto">
             <button
               type="button"
               onClick={() => {
@@ -305,10 +291,10 @@ export function AdminLoyaltyPage({ sessionToken = null }: AdminLoyaltyPageProps)
                 void refetchClients({ force: true });
               }}
               aria-label="Atualizar dados de fidelidade"
-              className="hidden h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] px-3 text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] sm:inline-flex"
+              className="order-last inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#1C1C1C] text-xs font-semibold text-[#F7F7F5] transition-colors hover:border-[#D4AF55]/60 hover:text-[#D4AF55] md:order-first md:w-auto md:px-3"
             >
               <RefreshCw size={14} aria-hidden="true" />
-              <span>Atualizar</span>
+              <span className="hidden md:inline">Atualizar</span>
             </button>
             <button
               type="button"
@@ -317,14 +303,14 @@ export function AdminLoyaltyPage({ sessionToken = null }: AdminLoyaltyPageProps)
               onClick={() => {
                 void handleSave();
               }}
-              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-10 sm:w-auto"
+              className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-2 rounded-xl bg-[#D4AF55] px-4 text-xs font-bold text-[#1C1C1C] transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap md:flex-none md:w-auto"
             >
               {saving ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
               ) : (
-                <Save size={14} aria-hidden="true" />
+                <Save size={14} className="shrink-0" aria-hidden="true" />
               )}
-              <span>{saving ? 'Salvando...' : 'Salvar Fidelidade'}</span>
+              <span className="truncate">{saving ? 'Salvando...' : 'Salvar Fidelidade'}</span>
             </button>
           </div>
         </header>

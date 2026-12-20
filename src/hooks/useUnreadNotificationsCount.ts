@@ -40,9 +40,24 @@ export function useUnreadNotificationsCount(
 
   useEffect(() => {
     if (!isAuthenticated) return undefined;
-    return subscribeNotificationsSync(() => {
+    const unsubscribeSync = subscribeNotificationsSync(() => {
       void refresh();
     });
+    const onFocus = () => {
+      void refresh();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refresh();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      unsubscribeSync();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [isAuthenticated, refresh]);
 
   return unreadCount;

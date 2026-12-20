@@ -53,6 +53,7 @@ import {
   getSupabaseClient,
   supabase,
 } from './lib/supabase';
+import { clearCachedBearerToken } from './utils/adminAuthHeaders';
 import {
   getDefaultSlotForRole,
   getSlotsForRole,
@@ -893,6 +894,7 @@ export default function App() {
 
     const { data: subscription } = client.auth.onAuthStateChange(
       (_event, nextSession) => {
+        clearCachedBearerToken();
         void hydrateProfile(nextSession);
       },
     );

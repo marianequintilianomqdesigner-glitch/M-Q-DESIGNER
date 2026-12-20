@@ -46,10 +46,15 @@ import {
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
+  cleanCpf,
   formatCpf,
-  formatPhone,
   isValidCpf,
+  normalizeEditableCpfInput,
+} from '../../utils/cpf';
+import {
+  formatPhone,
   isValidPhone,
   maskCpfDisplay,
   maskPhoneDisplay,
@@ -304,7 +309,7 @@ export function AccountProfileView({
 
   const openEditProfileModal = () => {
     setEditNameInput(displayName);
-    setEditCpfInput(effectiveCpf ? formatCpf(stripDigits(effectiveCpf)) : '');
+    setEditCpfInput(normalizeEditableCpfInput(effectiveCpf));
     setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
     setEditProfileOpen(true);
   };
@@ -312,7 +317,7 @@ export function AccountProfileView({
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
     const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
-    const cpfDigits = stripDigits(editCpfInput);
+    const cpfDigits = cleanCpf(editCpfInput);
     const phoneDigits = stripDigits(editPhoneInput);
 
     if (cleanedName.length < 3 || cleanedName.includes('@')) {
@@ -330,7 +335,14 @@ export function AccountProfileView({
       return;
     }
 
-    const formattedCpf = cpfDigits ? formatCpf(cpfDigits) : '';
+    const existingCleanCpf = cleanCpf(normalizeEditableCpfInput(effectiveCpf));
+    const finalCpfDigits =
+      cpfDigits.length > 0
+        ? cpfDigits
+        : !isStaff && isValidCpf(existingCleanCpf)
+          ? existingCleanCpf
+          : '';
+    const formattedCpf = finalCpfDigits ? formatCpf(finalCpfDigits) : '';
     const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
 
     setSavingProfile(true);
@@ -381,13 +393,14 @@ export function AccountProfileView({
           savedName = payload.full_name.trim();
         }
         if (typeof payload?.cpf === 'string') {
-          savedCpf = payload.cpf;
+          savedCpf = normalizeEditableCpfInput(payload.cpf);
         }
         if (typeof payload?.phone === 'string') {
           savedPhone = payload.phone;
         }
 
-        await supabase.auth
+        // Atualiza metadados do Supabase Auth em segundo plano sem travar o botão salvar
+        void supabase.auth
           .updateUser({
             data: {
               full_name: savedName,
@@ -401,6 +414,9 @@ export function AccountProfileView({
       setLocalFullName(savedName);
       setLocalCpf(savedCpf);
       setLocalPhone(savedPhone);
+      invalidateSmartCache(['client:profile', 'admin:crm', 'admin:team'], {
+        backgroundRefresh: false,
+      });
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('mq:user-profile-updated', {

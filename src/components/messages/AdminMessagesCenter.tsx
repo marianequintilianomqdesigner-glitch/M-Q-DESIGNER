@@ -707,23 +707,23 @@ export function AdminMessagesCenter({
           }`}
         >
           <header className="flex shrink-0 flex-col gap-2.5 border-b border-mq-border bg-mq-black/70 px-3.5 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
+            <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+              <div className="w-full min-w-0 md:w-auto">
                 <h1 className="truncate font-display text-base font-semibold text-mq-white lg:text-lg">
                   Central de Mensagens
                 </h1>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 md:w-auto">
                 <button
                   type="button"
                   data-testid="admin-messages-new-chat-btn"
                   onClick={() => {
                     void openNewChatPicker();
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                  className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap md:flex-none"
                 >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>Nova</span>
+                  <Plus size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">Nova</span>
                 </button>
                 <button
                   type="button"
@@ -731,7 +731,7 @@ export function AdminMessagesCenter({
                     void loadConversations(true);
                   }}
                   aria-label="Atualizar conversas"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold"
                 >
                   <RefreshCw
                     size={14}

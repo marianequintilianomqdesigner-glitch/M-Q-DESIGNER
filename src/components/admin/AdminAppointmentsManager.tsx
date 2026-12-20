@@ -1264,40 +1264,22 @@ export function AdminAppointmentsManager({
       {/* Cabeçalho executivo em 2 faixas organizadas e zero overflow */}
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
         {/* Linha 1: Título + KPIs à esquerda | Ações rápidas à direita */}
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
-          <div className="flex min-w-0 items-start justify-between gap-2 sm:block">
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
-                Gestão de Agendamentos
-              </h1>
-              <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
-                Hoje: <strong className="text-mq-white">{stats.todayCount}</strong> · Pend:{' '}
-                <strong className="text-mq-white">{stats.pendingCount}</strong> · Conf:{' '}
-                <strong className="text-mq-white">{stats.confirmedCount}</strong> ·{' '}
-                <strong className="text-mq-gold">
-                  {formatPriceBRL(stats.activeRevenue)}
-                </strong>
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void loadData({ forceRefresh: true });
-              }}
-              disabled={loading}
-              aria-label="Atualizar agendamentos"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:hidden"
-            >
-              <RefreshCw
-                size={14}
-                className={loading ? 'animate-spin' : ''}
-                aria-hidden="true"
-              />
-            </button>
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-2.5">
+          <div className="w-full min-w-0 md:w-auto">
+            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+              Gestão de Agendamentos
+            </h1>
+            <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted tabular-nums">
+              Hoje: <strong className="text-mq-white">{stats.todayCount}</strong> · Pend:{' '}
+              <strong className="text-mq-white">{stats.pendingCount}</strong> · Conf:{' '}
+              <strong className="text-mq-white">{stats.confirmedCount}</strong> ·{' '}
+              <strong className="text-mq-gold">
+                {formatPriceBRL(stats.activeRevenue)}
+              </strong>
+            </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:justify-end sm:gap-2">
+          <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 md:w-auto md:justify-end md:gap-2">
             {openPendenciesCount > 0 && onOpenPendencies && (
               <button
                 type="button"
@@ -1306,7 +1288,7 @@ export function AdminAppointmentsManager({
                 aria-label={`Abrir ${openPendenciesCount} pendências do estúdio`}
                 className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/70 bg-mq-gold/15 px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap lg:h-10 lg:px-3"
               >
-                <AlertTriangle size={14} aria-hidden="true" />
+                <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Pendências ({openPendenciesCount})</span>
                 <span className="sm:hidden">{openPendenciesCount}</span>
               </button>
@@ -1319,7 +1301,7 @@ export function AdminAppointmentsManager({
               aria-label="Pré-cadastro rápido"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
-              <UserPlus size={14} aria-hidden="true" />
+              <UserPlus size={14} className="shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Pré-cadastro</span>
             </button>
 
@@ -1330,7 +1312,7 @@ export function AdminAppointmentsManager({
               aria-label="Bloqueios de agenda"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
-              <CalendarOff size={14} aria-hidden="true" />
+              <CalendarOff size={14} className="shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">
                 Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}
               </span>
@@ -1343,7 +1325,7 @@ export function AdminAppointmentsManager({
               aria-label="Exportar agenda em PDF"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
             >
-              <FileText size={14} aria-hidden="true" />
+              <FileText size={14} className="shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">PDF</span>
             </button>
 
@@ -1354,11 +1336,11 @@ export function AdminAppointmentsManager({
               }}
               disabled={loading}
               aria-label="Atualizar agendamentos"
-              className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold sm:inline-flex lg:h-10 lg:w-10"
+              className="order-last inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 md:order-none lg:h-10 lg:w-10"
             >
               <RefreshCw
                 size={14}
-                className={loading ? 'animate-spin' : ''}
+                className={loading ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
             </button>
@@ -1367,11 +1349,10 @@ export function AdminAppointmentsManager({
               type="button"
               data-testid="open-create-appointment-btn"
               onClick={() => openCreateModal()}
-              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:flex-none lg:h-10 lg:px-3.5"
+              className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap md:flex-none lg:h-10 lg:px-3.5"
             >
-              <Plus size={14} aria-hidden="true" />
-              <span className="hidden sm:inline">Novo agendamento</span>
-              <span className="sm:hidden">Novo agendamento</span>
+              <Plus size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Novo agendamento</span>
             </button>
           </div>
         </div>

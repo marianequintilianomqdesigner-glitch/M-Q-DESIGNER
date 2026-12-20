@@ -2773,6 +2773,44 @@ export interface Database {
         };
         Returns: Json;
       };
+      is_valid_cpf: {
+        Args: {
+          p_cpf: string;
+        };
+        Returns: boolean;
+      };
+      admin_list_pre_registered_clients_fast: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      register_client_signup_notification: {
+        Args: {
+          p_client_id: string;
+          p_origin: string;
+          p_pre_client_name: string | null;
+          p_migrated_appointments_count: number;
+        };
+        Returns: Json;
+      };
+      complete_preregistration_conversion: {
+        Args: {
+          p_token: string;
+          p_client_id: string | null;
+        };
+        Returns: Json;
+      };
+      admin_list_notifications_fast: {
+        Args: {
+          p_limit?: number;
+        };
+        Returns: Json;
+      };
+      admin_mark_notifications_read: {
+        Args: {
+          p_notification_id: string | null;
+        };
+        Returns: Json;
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

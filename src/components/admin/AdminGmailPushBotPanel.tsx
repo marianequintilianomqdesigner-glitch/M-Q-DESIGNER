@@ -428,8 +428,8 @@ export function AdminGmailPushBotPanel({
 
       {/* Cabeçalho e ações imediatas */}
       <div className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 sm:p-4">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
+        <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+          <div className="w-full min-w-0 md:w-auto">
             <div className="flex items-center gap-2">
               <Bot size={16} className="shrink-0 text-mq-gold" aria-hidden="true" />
               <h2 className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
@@ -438,21 +438,24 @@ export function AdminGmailPushBotPanel({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+          <div className="flex w-full flex-nowrap items-center gap-1.5 md:w-auto md:shrink-0">
             <button
               type="button"
               data-testid="bot-run-test-btn"
               disabled={runningTest || processingQueue}
               onClick={() => void handleRunTest()}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
+              className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55 whitespace-nowrap md:flex-none md:px-3"
             >
               {runningTest ? (
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
               ) : (
-                <Send size={13} aria-hidden="true" />
+                <Send size={13} className="shrink-0" aria-hidden="true" />
               )}
-              <span>
+              <span className="hidden sm:inline">
                 {runningTest ? 'Testando...' : 'Testar Envio (Gmail e Push)'}
+              </span>
+              <span className="truncate sm:hidden">
+                {runningTest ? 'Testando...' : 'Testar Envio'}
               </span>
             </button>
 
@@ -461,15 +464,18 @@ export function AdminGmailPushBotPanel({
               data-testid="bot-process-queue-btn"
               disabled={processingQueue || runningTest}
               onClick={() => void handleProcessQueue()}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-55"
+              className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-black px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 disabled:opacity-55 whitespace-nowrap md:flex-none md:px-3"
             >
               {processingQueue ? (
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
               ) : (
-                <Play size={13} aria-hidden="true" />
+                <Play size={13} className="shrink-0" aria-hidden="true" />
               )}
-              <span>
+              <span className="hidden sm:inline">
                 {processingQueue ? 'Processando...' : 'Processar Fila Agora'}
+              </span>
+              <span className="truncate sm:hidden">
+                {processingQueue ? 'Processando...' : 'Processar Fila'}
               </span>
             </button>
 
@@ -479,14 +485,14 @@ export function AdminGmailPushBotPanel({
               disabled={refreshing}
               onClick={() => void loadStatus('refresh')}
               aria-label="Atualizar status do Robô Gmail e Push PWA"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold/50 disabled:opacity-55"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black text-[11px] font-semibold text-mq-white transition-colors hover:border-mq-gold/50 disabled:opacity-55 md:w-auto md:px-2.5"
             >
               <RefreshCw
                 size={13}
                 className={refreshing ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
-              <span className="hidden sm:inline">Atualizar</span>
+              <span className="hidden md:inline">Atualizar</span>
             </button>
           </div>
         </div>

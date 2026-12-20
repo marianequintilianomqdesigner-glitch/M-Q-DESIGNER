@@ -208,8 +208,8 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
       className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-3 py-3 lg:px-6 lg:py-4"
     >
       {/* Cabeçalho fixo */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3">
-        <div className="min-w-0">
+      <header className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-4 py-3 md:flex-row md:items-center md:justify-between">
+        <div className="w-full min-w-0 md:w-auto">
           <div className="flex items-center gap-2">
             <Target
               size={18}
@@ -222,24 +222,24 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-mq-border bg-mq-black p-1">
+        <div className="flex w-full flex-nowrap items-center gap-2 md:w-auto">
+          <div className="flex min-w-0 flex-1 items-center justify-between rounded-lg border border-mq-border bg-mq-black p-1 md:inline-flex md:flex-none">
             <button
               type="button"
               onClick={() => setMonthKey((m) => shiftMonthKey(m, -1))}
               aria-label="Mês anterior"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
             >
               <ChevronLeft size={15} aria-hidden="true" />
             </button>
-            <span className="min-w-[138px] px-2 text-center text-xs font-semibold text-mq-white">
+            <span className="min-w-0 truncate px-2 text-center text-xs font-semibold text-mq-white md:min-w-[138px]">
               {formatMonthKeyLabelPT(monthKey)}
             </span>
             <button
               type="button"
               onClick={() => setMonthKey((m) => shiftMonthKey(m, 1))}
               aria-label="Próximo mês"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-mq-muted hover:text-mq-gold"
             >
               <ChevronRight size={15} aria-hidden="true" />
             </button>
@@ -250,11 +250,11 @@ export function AdminGoalsView({ sessionToken = null }: AdminGoalsViewProps) {
             onClick={() => void loadMonth(monthKey)}
             disabled={loading}
             aria-label="Atualizar metas"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/60 hover:text-mq-gold"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
           >
             <RefreshCw
               size={14}
-              className={loading ? 'animate-spin' : ''}
+              className={loading ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
           </button>
