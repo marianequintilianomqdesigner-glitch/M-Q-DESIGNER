@@ -1782,6 +1782,63 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      compute_next_backup_run_at: {
+        Args: {
+          p_frequency: string;
+          p_scheduled_time: string;
+          p_timezone: string;
+          p_day_of_week: number;
+          p_day_of_month: number;
+          p_from?: string;
+        };
+        Returns: string;
+      };
+      system_backup_module_map: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      system_backup_table_order: {
+        Args: Record<PropertyKey, never>;
+        Returns: string[];
+      };
+      system_backup_normalize_row: {
+        Args: { p_table: string; p_row: Json };
+        Returns: Json;
+      };
+      admin_get_backup_config_and_logs: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      admin_save_backup_schedule: {
+        Args: {
+          p_enabled: boolean;
+          p_frequency?: string;
+          p_scheduled_time?: string;
+          p_timezone?: string;
+          p_day_of_week?: number;
+          p_day_of_month?: number;
+          p_retention_count?: number;
+          p_notify_on_success?: boolean;
+          p_notify_on_failure?: boolean;
+        };
+        Returns: Json;
+      };
+      admin_export_system_backup_snapshot: {
+        Args: { p_modules?: string[] | null };
+        Returns: Json;
+      };
+      admin_restore_system_backup_selective: {
+        Args: {
+          p_backup_data: Json;
+          p_modules: string[];
+          p_acting_admin_id?: string | null;
+        };
+        Returns: Json;
+      };
+      gatilho_backup_agendado: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
       get_public_whatsapp_config: {
         Args: Record<PropertyKey, never>;
         Returns: Record<string, unknown>;

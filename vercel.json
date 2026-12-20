@@ -1,4 +1,10 @@
 {
+  "crons": [
+    {
+      "path": "/api/admin/backup",
+      "schedule": "0 7 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!api(?:/|$)|assets(?:/|$)|.*\\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff|woff2|json|webmanifest|map)$).*)",
