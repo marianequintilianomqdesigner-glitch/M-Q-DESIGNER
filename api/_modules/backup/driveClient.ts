@@ -61,6 +61,26 @@ function classifyOAuthValue(v: string): string {
 }
 
 /**
+ * Extrai o trecho com formato reconhecível do Google quando o valor foi colado
+ * com lixo ao redor (vírgulas, texto de rótulo, aspas, pontuação). Sem padrão
+ * reconhecível, devolve o valor limpo como está.
+ */
+function extractOAuthPattern(value: string): string {
+  const padroes: RegExp[] = [
+    /[0-9]{6,}-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com/,
+    /GOCSPX-[A-Za-z0-9_-]+/,
+    /1\/\/[A-Za-z0-9_/-]*[A-Za-z0-9_]/,
+    /ya29\.[A-Za-z0-9_-]+/,
+    /4\/[A-Za-z0-9_-]+/,
+  ];
+  for (const padrao of padroes) {
+    const m = value.match(padrao);
+    if (m) return m[0];
+  }
+  return value;
+}
+
+/**
  * Reorganiza os três valores OAuth quando foram colados nos campos trocados
  * (ex.: ID no campo do Segredo e Segredo no campo do ID — o Google responde
  * "internal_failure" nesses casos). Só reorganiza quando o formato de cada
@@ -114,20 +134,36 @@ function describeCredentialFormats(
   clientSecret: string,
   refreshToken: string,
 ): string[] {
+  const rotulo = (v: string): string => {
+    const cls = classifyOAuthValue(v);
+    if (cls === 'client_id') return 'ID de cliente OAuth';
+    if (cls === 'client_secret') return 'Segredo de cliente';
+    if (cls === 'refresh_token') return 'Refresh Token';
+    if (cls === 'access_token') return 'Access Token (campo errado)';
+    if (cls === 'auth_code') return 'código de autorização (campo errado)';
+    if (/\.iam\.gserviceaccount\.com$/.test(v)) {
+      return 'e-mail de conta de serviço (para essa opção, cole o JSON completo em GOOGLE_SERVICE_ACCOUNT_JSON)';
+    }
+    return 'formato desconhecido';
+  };
+  const impressao = (nome: string, valor: string): string =>
+    `${nome} [${valor.length} caracteres, começa "${valor.slice(0, 3)}…", termina "…${valor.slice(-3)}"] parece ser: ${rotulo(valor)}.`;
   const avisos: string[] = [];
-  if (clientId && !clientId.includes('.apps.googleusercontent.com')) {
-    avisos.push(
-      'GOOGLE_DRIVE_CLIENT_ID não parece um ID de cliente OAuth (o esperado termina com .apps.googleusercontent.com).',
-    );
+  if (classifyOAuthValue(clientId) !== 'client_id') {
+    avisos.push(impressao('GOOGLE_DRIVE_CLIENT_ID', clientId));
   }
-  if (clientSecret && (clientSecret.length < 8 || clientSecret.includes('='))) {
-    avisos.push(
-      'GOOGLE_DRIVE_CLIENT_SECRET parece truncado ou inválido (confira se copiou o valor inteiro).',
-    );
+  if (
+    classifyOAuthValue(clientSecret) !== 'client_secret' &&
+    classifyOAuthValue(clientSecret) !== 'unknown'
+  ) {
+    avisos.push(impressao('GOOGLE_DRIVE_CLIENT_SECRET', clientSecret));
   }
-  if (refreshToken && !refreshToken.startsWith('1//')) {
+  if (classifyOAuthValue(refreshToken) !== 'refresh_token') {
+    avisos.push(impressao('GOOGLE_DRIVE_REFRESH_TOKEN', refreshToken));
+  }
+  if (avisos.length === 0) {
     avisos.push(
-      'GOOGLE_DRIVE_REFRESH_TOKEN não começa com "1//" (formato esperado de Refresh Token de aplicativo desktop).',
+      'os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado/expirado.',
     );
   }
   return avisos;
@@ -260,9 +296,9 @@ async function fetchServiceAccountToken(
 
 async function fetchRefreshTokenToken(): Promise<string> {
   const brutos = {
-    id: cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_ID ?? ''),
-    secret: cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? ''),
-    token: cleanEnvValue(process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? ''),
+    id: extractOAuthPattern(cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_ID ?? '')),
+    secret: extractOAuthPattern(cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? '')),
+    token: extractOAuthPattern(cleanEnvValue(process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? '')),
   };
   if (!brutos.id || !brutos.secret || !brutos.token) {
     throw new Error(
