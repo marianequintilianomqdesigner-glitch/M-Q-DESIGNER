@@ -8,7 +8,7 @@
  * Remove todos os caracteres não numéricos de uma string de CPF.
  */
 export function cleanCpf(value: string | null | undefined): string {
-  return (value || '').replace(/\D/g, '');
+  return String(value ?? '').replace(/\D/g, '');
 }
 
 /**
@@ -36,7 +36,7 @@ export function formatCpf(value: string | null | undefined): string {
   if (digits.length <= 9) {
     return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
   }
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
+  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
 }
 
 /**
@@ -160,5 +160,101 @@ export function resolveProfileCpfUpdate(params: {
     rpcCpf: inputDigits,
     cpfChanged: true,
     displayCpf: formatCpf(inputDigits),
+  };
+}
+
+export interface AdminOwnProfileRpcParams {
+  readonly p_full_name: string | null;
+  readonly p_phone: string | null;
+  readonly p_cpf: string | null;
+  readonly p_email: string | null;
+}
+
+export interface AdminOwnProfileResolution {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly rpcParams: AdminOwnProfileRpcParams | null;
+  readonly cpfChanged: boolean;
+  readonly displayCpf: string;
+}
+
+/**
+ * Monta e valida o payload da RPC oficial `public.admin_update_own_profile`
+ * exclusivamente para o Administrador (admin/owner):
+ * - CPF vazio: permitido (envia p_cpf: null);
+ * - CPF igual ao original: permitido sem travar alteração de nome/telefone (envia p_cpf: null);
+ * - Novo CPF informado: valida com isValidCpf e envia 11 dígitos limpos (nunca undefined).
+ */
+export function resolveAdminOwnProfilePayload(params: {
+  readonly fullName: string;
+  readonly inputCpf: string;
+  readonly initialCpfDigits: string;
+  readonly storedCpf?: string | null;
+  readonly phoneDigits: string;
+  readonly phoneChanged: boolean;
+  readonly email?: string | null;
+}): AdminOwnProfileResolution {
+  const cleanedName = params.fullName.trim().replace(/\s+/g, ' ');
+  const cleanedCpf = cleanCpf(params.inputCpf);
+  const originalCleanedCpf = cleanCpf(params.initialCpfDigits);
+  const storedDisplay = normalizeEditableCpfInput(params.storedCpf);
+  const cleanPhone = String(params.phoneDigits ?? '').replace(/\D/g, '');
+  const trimmedEmail =
+    typeof params.email === 'string' && params.email.trim()
+      ? params.email.trim()
+      : null;
+
+  // CPF vazio -> opcional para admin (envia null)
+  if (cleanedCpf.length === 0) {
+    return {
+      ok: true,
+      cpfChanged: originalCleanedCpf.length > 0,
+      displayCpf: '',
+      rpcParams: {
+        p_full_name: cleanedName || null,
+        p_phone: params.phoneChanged ? cleanPhone || null : null,
+        p_cpf: null,
+        p_email: trimmedEmail,
+      },
+    };
+  }
+
+  // CPF inalterado -> libera alteração de nome/telefone sem travar em CPF legado
+  if (cleanedCpf === originalCleanedCpf) {
+    return {
+      ok: true,
+      cpfChanged: false,
+      displayCpf: storedDisplay,
+      rpcParams: {
+        p_full_name: cleanedName || null,
+        p_phone: params.phoneChanged ? cleanPhone || null : null,
+        p_cpf: null,
+        p_email: trimmedEmail,
+      },
+    };
+  }
+
+  // Novo CPF alterado -> valida com a fórmula oficial da Receita Federal
+  if (!isValidCpf(cleanedCpf)) {
+    return {
+      ok: false,
+      error:
+        'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
+      cpfChanged: true,
+      displayCpf: storedDisplay,
+      rpcParams: null,
+    };
+  }
+
+  return {
+    ok: true,
+    cpfChanged: true,
+    displayCpf: formatCpf(cleanedCpf),
+    rpcParams: {
+      p_full_name: cleanedName || null,
+      p_phone: params.phoneChanged ? cleanPhone || null : null,
+      p_cpf: cleanedCpf.length === 11 ? cleanedCpf : null,
+      p_email: trimmedEmail,
+    },
   };
 }

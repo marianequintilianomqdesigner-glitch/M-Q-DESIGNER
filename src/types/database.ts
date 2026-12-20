@@ -2153,6 +2153,15 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_update_own_profile: {
+        Args: {
+          p_full_name: string | null;
+          p_phone: string | null;
+          p_cpf: string | null;
+          p_email: string | null;
+        };
+        Returns: Json;
+      };
       list_system_archives: {
         Args: {
           p_category?: string;
