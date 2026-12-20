@@ -144,6 +144,9 @@ function describeCredentialFormats(
     if (/\.iam\.gserviceaccount\.com$/.test(v)) {
       return 'e-mail de conta de serviço (para essa opção, cole o JSON completo em GOOGLE_SERVICE_ACCOUNT_JSON)';
     }
+    if (/^\d{18,22}$/.test(v)) {
+      return 'ID numérico de conta de serviço (NÃO é o ID de cliente OAuth; o ID de cliente OAuth termina com .apps.googleusercontent.com)';
+    }
     return 'formato desconhecido';
   };
   const impressao = (nome: string, valor: string): string =>
