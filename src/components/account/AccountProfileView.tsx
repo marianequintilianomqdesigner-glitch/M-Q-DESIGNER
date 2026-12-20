@@ -50,8 +50,9 @@ import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   cleanCpf,
   formatCpf,
-  isValidCpf,
+  isMaskedCpfValue,
   normalizeEditableCpfInput,
+  resolveProfileCpfUpdate,
 } from '../../utils/cpf';
 import {
   formatPhone,
@@ -145,7 +146,9 @@ export function AccountProfileView({
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editNameInput, setEditNameInput] = useState('');
   const [editCpfInput, setEditCpfInput] = useState('');
+  const [initialEditCpfDigits, setInitialEditCpfDigits] = useState('');
   const [editPhoneInput, setEditPhoneInput] = useState('');
+  const [initialEditPhoneDigits, setInitialEditPhoneDigits] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Modal Alterar Senha (Cliente)
@@ -198,8 +201,8 @@ export function AccountProfileView({
     user.role,
   );
   const displayInitials = getAccountInitials(displayName);
-  const effectiveCpf = localCpf || user.cpf || '';
-  const effectivePhone = localPhone || user.phone || '';
+  const effectiveCpf = localCpf;
+  const effectivePhone = localPhone;
 
   const openLegalDoc = (tab: LegalDocumentTab) => {
     setLegalModalTab(tab);
@@ -308,56 +311,64 @@ export function AccountProfileView({
   };
 
   const openEditProfileModal = () => {
+    const editableCpf = normalizeEditableCpfInput(effectiveCpf);
+    const editablePhone =
+      effectivePhone && !/^(PENDENTE|BAN)-/i.test(effectivePhone.trim())
+        ? formatPhone(effectivePhone)
+        : '';
     setEditNameInput(displayName);
-    setEditCpfInput(normalizeEditableCpfInput(effectiveCpf));
-    setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
+    setEditCpfInput(editableCpf);
+    setInitialEditCpfDigits(cleanCpf(editableCpf));
+    setEditPhoneInput(editablePhone);
+    setInitialEditPhoneDigits(stripDigits(editablePhone));
     setEditProfileOpen(true);
   };
 
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
     const cleanedName = editNameInput.trim().replace(/\s+/g, ' ');
-    const cpfDigits = cleanCpf(editCpfInput);
     const phoneDigits = stripDigits(editPhoneInput);
+    const phoneChanged = phoneDigits !== initialEditPhoneDigits;
 
     if (cleanedName.length < 3 || cleanedName.includes('@')) {
       toast.error('Informe seu nome completo válido (sem e-mail).');
       return;
     }
-    if (cpfDigits.length > 0 && !isValidCpf(cpfDigits)) {
+
+    const cpfResolution = resolveProfileCpfUpdate({
+      inputCpf: editCpfInput,
+      initialCpfDigits: initialEditCpfDigits,
+      storedCpf: effectiveCpf,
+      isStaff,
+    });
+    if (!cpfResolution.ok) {
       toast.error(
-        'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
+        cpfResolution.error ||
+          'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
       );
       return;
     }
-    if (phoneDigits.length > 0 && !isValidPhone(phoneDigits)) {
+
+    if (phoneChanged && phoneDigits.length > 0 && !isValidPhone(phoneDigits)) {
       toast.error('Informe um telefone/WhatsApp válido com DDD.');
       return;
     }
 
-    const existingCleanCpf = cleanCpf(normalizeEditableCpfInput(effectiveCpf));
-    const finalCpfDigits =
-      cpfDigits.length > 0
-        ? cpfDigits
-        : !isStaff && isValidCpf(existingCleanCpf)
-          ? existingCleanCpf
-          : '';
-    const formattedCpf = finalCpfDigits ? formatCpf(finalCpfDigits) : '';
     const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
 
     setSavingProfile(true);
     try {
       const supabase = await bootstrapSupabaseClient();
       let savedName = cleanedName;
-      let savedCpf = formattedCpf;
-      let savedPhone = formattedPhone;
+      let savedCpf = cpfResolution.displayCpf || (cpfResolution.cpfChanged ? '' : effectiveCpf);
+      let savedPhone = phoneChanged ? formattedPhone : effectivePhone;
 
       if (supabase) {
         const { data: rpcData, error: rpcError } = await supabase.rpc(
           'update_my_account_identity',
           {
-            p_cpf: formattedCpf || null,
-            p_phone: formattedPhone || null,
+            p_cpf: cpfResolution.rpcCpf,
+            p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
             p_full_name: cleanedName,
           },
         );
@@ -392,11 +403,17 @@ export function AccountProfileView({
         if (typeof payload?.full_name === 'string' && payload.full_name.trim()) {
           savedName = payload.full_name.trim();
         }
-        if (typeof payload?.cpf === 'string') {
-          savedCpf = normalizeEditableCpfInput(payload.cpf);
+        if (payload && 'cpf' in payload) {
+          if (payload.cpf === null) {
+            savedCpf = '';
+          } else if (typeof payload.cpf === 'string') {
+            savedCpf = isMaskedCpfValue(payload.cpf)
+              ? ''
+              : normalizeEditableCpfInput(payload.cpf);
+          }
         }
-        if (typeof payload?.phone === 'string') {
-          savedPhone = payload.phone;
+        if (payload && 'phone' in payload) {
+          savedPhone = typeof payload.phone === 'string' ? payload.phone : '';
         }
 
         // Atualiza metadados do Supabase Auth em segundo plano sem travar o botão salvar
@@ -1629,7 +1646,7 @@ export function AccountProfileView({
                     data-testid="edit-profile-cpf-input"
                     type="text"
                     inputMode="numeric"
-                    maxLength={14}
+                    maxLength={24}
                     value={editCpfInput}
                     onChange={(e) =>
                       setEditCpfInput(formatCpf(e.target.value))

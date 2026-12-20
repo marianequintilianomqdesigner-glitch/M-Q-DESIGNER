@@ -13,10 +13,17 @@ export function cleanCpf(value: string | null | undefined): string {
 
 /**
  * Indica se o valor contém máscara de privacidade (ex.: ***.456.789-**),
- * que nunca deve ser tratada como dígitos editáveis de CPF.
+ * ou marcador interno de sistema (ex.: PENDENTE-uuid, BAN-uuid),
+ * que nunca deve ser tratado como dígitos editáveis de CPF.
  */
 export function isMaskedCpfValue(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.includes('*');
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('*')) return true;
+  if (/^(PENDENTE|BAN)-/i.test(trimmed)) return true;
+  if (/[A-Za-z]/.test(trimmed)) return true;
+  return false;
 }
 
 /**
@@ -63,7 +70,8 @@ export function isValidCpf(value: string | null | undefined): boolean {
 
 /**
  * Extrai um CPF inicial limpo e formatado para preencher inputs editáveis,
- * ignorando máscaras de privacidade ("***") para nunca corromper a edição.
+ * ignorando máscaras de privacidade ("***") e marcadores internos ("PENDENTE-", "BAN-")
+ * para nunca corromper a edição com dígitos falsos.
  */
 export function normalizeEditableCpfInput(
   value: string | null | undefined,
@@ -73,4 +81,84 @@ export function normalizeEditableCpfInput(
   }
   const clean = cleanCpf(value);
   return clean.length > 0 ? formatCpf(clean) : '';
+}
+
+export interface ProfileCpfUpdateResolution {
+  readonly ok: boolean;
+  readonly error?: string;
+  /**
+   * Valor exato para enviar em p_cpf na RPC update_my_account_identity:
+   * - null: não alterar CPF no banco (permite editar nome/telefone sem travar em CPF inalterado/legado)
+   * - '': limpar CPF (permitido para owner/admin)
+   * - 11 dígitos numéricos: atualizar para novo CPF válido
+   */
+  readonly rpcCpf: string | null;
+  readonly cpfChanged: boolean;
+  readonly displayCpf: string;
+}
+
+/**
+ * Resolve de forma determinística a validação e o payload p_cpf ao editar dados cadastrais
+ * de Administrador ou Cliente, alinhado à RPC public.update_my_account_identity:
+ * - Se o CPF não foi alterado em relação ao valor inicial, nunca bloqueia a edição de outros campos.
+ * - Se Administrador limpar o CPF, envia '' para permitir remoção.
+ * - Se um novo CPF foi informado, valida pela fórmula oficial da Receita Federal e envia 11 dígitos limpos.
+ */
+export function resolveProfileCpfUpdate(params: {
+  readonly inputCpf: string;
+  readonly initialCpfDigits: string;
+  readonly storedCpf?: string | null;
+  readonly isStaff: boolean;
+}): ProfileCpfUpdateResolution {
+  const inputDigits = cleanCpf(params.inputCpf);
+  const initialDigits = cleanCpf(params.initialCpfDigits);
+  const storedDisplay = normalizeEditableCpfInput(params.storedCpf);
+
+  // CPF não foi alterado pelo usuário: não valida nem sobrescreve no banco
+  if (inputDigits === initialDigits) {
+    return {
+      ok: true,
+      rpcCpf: null,
+      cpfChanged: false,
+      displayCpf: storedDisplay,
+    };
+  }
+
+  // Usuário limpou o campo de CPF
+  if (inputDigits.length === 0) {
+    if (params.isStaff) {
+      return {
+        ok: true,
+        rpcCpf: '',
+        cpfChanged: true,
+        displayCpf: '',
+      };
+    }
+    // Cliente deixou vazio ao editar outros campos: preserva o CPF atual no banco
+    return {
+      ok: true,
+      rpcCpf: null,
+      cpfChanged: false,
+      displayCpf: storedDisplay,
+    };
+  }
+
+  // Novo CPF informado: valida obrigatoriamente com a fórmula oficial da Receita Federal
+  if (!isValidCpf(inputDigits)) {
+    return {
+      ok: false,
+      error:
+        'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
+      rpcCpf: null,
+      cpfChanged: true,
+      displayCpf: storedDisplay,
+    };
+  }
+
+  return {
+    ok: true,
+    rpcCpf: inputDigits,
+    cpfChanged: true,
+    displayCpf: formatCpf(inputDigits),
+  };
 }
