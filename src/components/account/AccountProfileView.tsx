@@ -364,14 +364,18 @@ export function AccountProfileView({
       let savedPhone = phoneChanged ? formattedPhone : effectivePhone;
 
       if (supabase) {
-        const { data: rpcData, error: rpcError } = await supabase.rpc(
-          'update_my_account_identity',
-          {
-            p_cpf: cpfResolution.rpcCpf,
-            p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
-            p_full_name: cleanedName,
-          },
-        );
+        const { data: rpcData, error: rpcError } = isStaff
+          ? await supabase.rpc('admin_update_own_profile', {
+              p_full_name: cleanedName,
+              p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
+              p_cpf: cpfResolution.rpcCpf,
+              p_email: null,
+            })
+          : await supabase.rpc('update_my_account_identity', {
+              p_cpf: cpfResolution.rpcCpf,
+              p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
+              p_full_name: cleanedName,
+            });
 
         if (rpcError) {
           toast.error(
@@ -385,14 +389,17 @@ export function AccountProfileView({
           rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
             ? (rpcData as {
                 ok?: boolean;
+                success?: boolean;
                 error?: string;
                 full_name?: string | null;
                 cpf?: string | null;
                 phone?: string | null;
+                profile?: { full_name?: string | null; cpf?: string | null; phone?: string | null };
               })
             : null;
+        const profilePayload = payload?.profile ?? payload;
 
-        if (payload?.ok === false) {
+        if (payload?.ok === false || payload?.success === false) {
           toast.error(
             payload.error ||
               'Não foi possível atualizar seus dados cadastrais.',
@@ -400,20 +407,20 @@ export function AccountProfileView({
           return;
         }
 
-        if (typeof payload?.full_name === 'string' && payload.full_name.trim()) {
-          savedName = payload.full_name.trim();
+        if (typeof profilePayload?.full_name === 'string' && profilePayload.full_name.trim()) {
+          savedName = profilePayload.full_name.trim();
         }
-        if (payload && 'cpf' in payload) {
-          if (payload.cpf === null) {
+        if (profilePayload && 'cpf' in profilePayload) {
+          if (profilePayload.cpf === null) {
             savedCpf = '';
-          } else if (typeof payload.cpf === 'string') {
-            savedCpf = isMaskedCpfValue(payload.cpf)
+          } else if (typeof profilePayload.cpf === 'string') {
+            savedCpf = isMaskedCpfValue(profilePayload.cpf)
               ? ''
-              : normalizeEditableCpfInput(payload.cpf);
+              : normalizeEditableCpfInput(profilePayload.cpf);
           }
         }
-        if (payload && 'phone' in payload) {
-          savedPhone = typeof payload.phone === 'string' ? payload.phone : '';
+        if (profilePayload && 'phone' in profilePayload) {
+          savedPhone = typeof profilePayload.phone === 'string' ? profilePayload.phone : '';
         }
 
         // Atualiza metadados do Supabase Auth em segundo plano sem travar o botão salvar
