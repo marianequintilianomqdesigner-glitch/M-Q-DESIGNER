@@ -30,8 +30,84 @@ interface TokenCache {
 
 let tokenCache: TokenCache | null = null;
 
+/** Remove aspas externas acidentais de valores colados no painel de variáveis. */
+function cleanEnvValue(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    if ((first === '"' || first === "'") && trimmed.endsWith(first)) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+/** Interpreta o erro do endpoint de token do Google e monta mensagem útil em pt-BR. */
+function describeTokenFailure(
+  status: number,
+  bodyText: string,
+  json: Record<string, unknown> | null,
+  context: 'renovar token' | 'autenticar conta de serviço',
+): string {
+  const code = typeof json?.error === 'string' ? json.error : '';
+  const description =
+    typeof json?.error_description === 'string'
+      ? json.error_description
+      : bodyText.trim().slice(0, 180);
+  const detalhe = description ? ` Detalhe do Google: ${description}.` : '';
+  const prefixo = `Falha ao ${context} do Google Drive (${status})`;
+  if (status >= 500) {
+    return `${prefixo}: o Google retornou um erro temporário de servidor mesmo após 2 tentativas. Tente novamente em alguns minutos.${detalhe}`;
+  }
+  if (code === 'invalid_grant') {
+    return `${prefixo}: invalid_grant. O Refresh Token é inválido, expirou ou foi revogado, ou não combina com este ID/Segredo de cliente. Gere um novo no OAuth Playground usando o MESMO cliente OAuth (em "Configurar suas próprias credenciais"), copie o campo "Refresh token" e confirme que a tela de consentimento OAuth está publicada (Em produção).${detalhe}`;
+  }
+  if (code === 'invalid_client') {
+    return `${prefixo}: invalid_client. O GOOGLE_DRIVE_CLIENT_ID e o GOOGLE_DRIVE_CLIENT_SECRET não combinam entre si. Confira se os dois valores vieram do MESMO cliente OAuth do tipo "Aplicativo para desktop".${detalhe}`;
+  }
+  if (code === 'unauthorized_client') {
+    return `${prefixo}: unauthorized_client. Este cliente OAuth não pode trocar refresh tokens. Crie o cliente como "Aplicativo para desktop".${detalhe}`;
+  }
+  return `${prefixo}.${code ? ` Código: ${code}.` : ''}${detalhe}`;
+}
+
+/**
+ * POST no endpoint de token do Google. Erros 5xx são transitórios às vezes:
+ * tenta 2 vezes antes de falhar. Retorna o corpo para diagnóstico.
+ */
+async function postTokenRequest(body: URLSearchParams): Promise<{
+  ok: boolean;
+  status: number;
+  bodyText: string;
+  json: Record<string, unknown> | null;
+}> {
+  let lastStatus = 0;
+  let lastBody = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await fetch(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const bodyText = await res.text();
+    lastStatus = res.status;
+    lastBody = bodyText;
+    if (res.ok || res.status < 500) {
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = JSON.parse(bodyText) as Record<string, unknown>;
+      } catch {
+        json = null;
+      }
+      return { ok: res.ok, status: res.status, bodyText, json };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  return { ok: false, status: lastStatus, bodyText: lastBody, json: null };
+}
+
 function readServiceAccount(): { clientEmail: string; privateKey: string } | null {
-  const raw = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? '').trim();
+  const raw = cleanEnvValue(process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? '');
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as {
@@ -69,51 +145,55 @@ async function fetchServiceAccountToken(
   signer.update(`${header}.${claims}`);
   const assertion = `${header}.${claims}.${signer.sign(account.privateKey, 'base64url')}`;
 
-  const res = await fetch(OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
+  const result = await postTokenRequest(
+    new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion,
     }),
-  });
-  if (!res.ok) {
-    throw new Error(`Falha ao autenticar conta de serviço do Drive (${res.status}).`);
+  );
+  const accessToken = result.json?.access_token;
+  if (!result.ok || typeof accessToken !== 'string') {
+    throw new Error(
+      describeTokenFailure(result.status, result.bodyText, result.json, 'autenticar conta de serviço'),
+    );
   }
-  const json = (await res.json()) as { access_token?: string; expires_in?: number };
-  if (!json.access_token) {
-    throw new Error('Resposta de autenticação do Drive sem access_token.');
-  }
-  return json.access_token;
+  return accessToken;
 }
 
 async function fetchRefreshTokenToken(): Promise<string> {
-  const clientId = (process.env.GOOGLE_DRIVE_CLIENT_ID ?? '').trim();
-  const clientSecret = (process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? '').trim();
-  const refreshToken = (process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? '').trim();
+  const clientId = cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_ID ?? '');
+  const clientSecret = cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? '');
+  const refreshToken = cleanEnvValue(process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? '');
   if (!clientId || !clientSecret || !refreshToken) {
     throw new Error(
       'Credenciais do Google Drive ausentes. Configure GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET e GOOGLE_DRIVE_REFRESH_TOKEN (ou GOOGLE_SERVICE_ACCOUNT_JSON).',
     );
   }
-  const res = await fetch(OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
+  if (refreshToken.startsWith('ya29.')) {
+    throw new Error(
+      'GOOGLE_DRIVE_REFRESH_TOKEN parece ser um Access Token (começa com ya29.), não um Refresh Token. No OAuth Playground, copie o campo "Refresh token" (começa com 1//), não o "Access token".',
+    );
+  }
+  if (refreshToken.startsWith('4/')) {
+    throw new Error(
+      'GOOGLE_DRIVE_REFRESH_TOKEN parece ser um código de autorização (começa com 4/), não um Refresh Token. Conclua o passo "Exchange authorization code for tokens" no OAuth Playground e copie o campo "Refresh token".',
+    );
+  }
+  const result = await postTokenRequest(
+    new URLSearchParams({
       grant_type: 'refresh_token',
       client_id: clientId,
       client_secret: clientSecret,
       refresh_token: refreshToken,
     }),
-  });
-  if (!res.ok) {
-    throw new Error(`Falha ao renovar token do Google Drive (${res.status}).`);
+  );
+  const accessToken = result.json?.access_token;
+  if (!result.ok || typeof accessToken !== 'string') {
+    throw new Error(
+      describeTokenFailure(result.status, result.bodyText, result.json, 'renovar token'),
+    );
   }
-  const json = (await res.json()) as { access_token?: string; expires_in?: number };
-  if (!json.access_token) {
-    throw new Error('Resposta de refresh do Drive sem access_token.');
-  }
-  return json.access_token;
+  return accessToken;
 }
 
 export async function getDriveAccessToken(): Promise<string> {
