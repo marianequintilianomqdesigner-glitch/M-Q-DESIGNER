@@ -44,6 +44,7 @@ import {
   buildOwnerBackupPdfSpec,
 } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import { isPendingPlaceholder } from '../../utils/authCallback';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
 import {
@@ -193,8 +194,11 @@ export function AccountProfileView({
     user.role,
   );
   const displayInitials = getAccountInitials(displayName);
-  const effectiveCpf = localCpf || user.cpf || '';
-  const effectivePhone = localPhone || user.phone || '';
+  // Placeholders tecnicos (PENDENTE-<uuid>) nunca sao tratados como CPF/telefone reais.
+  const rawCpf = localCpf || user.cpf || '';
+  const rawPhone = localPhone || user.phone || '';
+  const effectiveCpf = isPendingPlaceholder(rawCpf) ? '' : rawCpf;
+  const effectivePhone = isPendingPlaceholder(rawPhone) ? '' : rawPhone;
 
   const openLegalDoc = (tab: LegalDocumentTab) => {
     setLegalModalTab(tab);
@@ -304,8 +308,16 @@ export function AccountProfileView({
 
   const openEditProfileModal = () => {
     setEditNameInput(displayName);
-    setEditCpfInput(effectiveCpf ? formatCpf(stripDigits(effectiveCpf)) : '');
-    setEditPhoneInput(effectivePhone ? formatPhone(effectivePhone) : '');
+    setEditCpfInput(
+      !isPendingPlaceholder(effectiveCpf)
+        ? formatCpf(stripDigits(effectiveCpf))
+        : '',
+    );
+    setEditPhoneInput(
+      !isPendingPlaceholder(effectivePhone)
+        ? formatPhone(effectivePhone)
+        : '',
+    );
     setEditProfileOpen(true);
   };
 
@@ -381,10 +393,10 @@ export function AccountProfileView({
           savedName = payload.full_name.trim();
         }
         if (typeof payload?.cpf === 'string') {
-          savedCpf = payload.cpf;
+          savedCpf = isPendingPlaceholder(payload.cpf) ? '' : payload.cpf;
         }
         if (typeof payload?.phone === 'string') {
-          savedPhone = payload.phone;
+          savedPhone = isPendingPlaceholder(payload.phone) ? '' : payload.phone;
         }
 
         await supabase.auth
