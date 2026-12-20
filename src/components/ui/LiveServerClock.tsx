@@ -34,31 +34,48 @@ function ShiftIcon({
   );
 }
 
-/**
- * Relógio ao vivo sincronizado com o servidor.
- * Exibe apenas ícone do turno, data ("Sábado, 19/12/2026") e hora ao vivo ("HH:MM:SS") centralizados.
- * NUNCA exibe nome de cidade, estado, fuso horário ou papel duplicado no topo.
- */
-export function LiveServerClock({ variant }: LiveServerClockProps) {
+function getFirstName(fullName?: string | null): string {
+  const firstName = fullName?.trim().split(/\s+/)[0];
+  return firstName || 'Olá';
+}
+
+function getProfileLabel(user?: AuthenticatedUserSummary | null): string {
+  if (!user) return '';
+  if (user.role === 'owner') return 'Proprietária';
+  if (user.role === 'admin') return 'Administradora';
+  return 'Cliente';
+}
+
+/** Relógio ao vivo. O fuso é usado apenas para formatar e nunca é exibido. */
+export function LiveServerClock({ user, variant }: LiveServerClockProps) {
   const clock = useServerClock();
+  const firstName = getFirstName(user?.fullName);
+  const greeting = `${clock.greeting}, ${firstName}`;
+  const profileLabel = getProfileLabel(user);
 
   if (variant === 'mobile') {
     return (
       <div
         data-testid="mobile-live-server-clock"
-        aria-label={`${clock.dateWeekdayNumeric}, ${clock.timeWithSeconds}`}
-        className="flex h-[30px] shrink-0 items-center justify-center gap-2 border-b border-white/10 bg-[#181818] pl-[calc(0.75rem+var(--safe-left))] pr-[calc(0.75rem+var(--safe-right))] text-[11px]"
+        aria-label={`${greeting}, ${clock.dateShortDayMonth}, ${clock.timeWithSeconds}`}
+        className="flex h-[30px] min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#181818] pl-[calc(0.75rem+var(--safe-left))] pr-[calc(0.75rem+var(--safe-right))] text-[10px]"
       >
-        <ShiftIcon shift={clock.shift} size={13} />
-        <span className="truncate font-medium text-[#F7F7F5]">
-          {clock.dateWeekdayNumeric}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ShiftIcon shift={clock.shift} size={13} />
+          <span className="truncate font-medium text-[#F7F7F5]">
+            {greeting}
+          </span>
         </span>
-        <span
-          aria-hidden="true"
-          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4AF55]"
-        />
-        <span className="shrink-0 font-mono text-[11px] font-semibold text-[#F7F7F5] tabular-nums whitespace-nowrap">
-          {clock.timeWithSeconds}
+        <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+          <span className="text-[#C8C8C1]">{clock.dateShortDayMonth}</span>
+          <span aria-hidden="true" className="text-[#D4AF55]">·</span>
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4AF55]"
+          />
+          <span className="font-mono text-[10px] font-semibold text-[#F7F7F5] tabular-nums">
+            {clock.timeWithSeconds}
+          </span>
         </span>
       </div>
     );
@@ -67,15 +84,23 @@ export function LiveServerClock({ variant }: LiveServerClockProps) {
   return (
     <div
       data-testid="desktop-live-server-clock"
-      aria-label={`${clock.dateWeekdayNumeric}, ${clock.timeWithSeconds}`}
-      className="inline-flex min-w-0 items-center justify-center gap-2.5 rounded-lg border border-white/10 bg-[#222222] px-3.5 py-1.5 text-xs whitespace-nowrap"
+      aria-label={`${greeting}, ${profileLabel}, ${clock.dateFull}, ${clock.timeWithSeconds}`}
+      className="inline-flex min-w-0 max-w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#222222] px-3 py-1.5 text-xs whitespace-nowrap"
     >
       <ShiftIcon shift={clock.shift} size={14} />
-      <span className="font-medium text-[#F7F7F5]">
-        {clock.dateWeekdayNumeric}
+      <span className="max-w-[150px] truncate font-medium text-[#F7F7F5]">
+        {greeting}
       </span>
+      {profileLabel && (
+        <span className="shrink-0 rounded-md border border-[#D4AF55]/25 bg-[#D4AF55]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#D4AF55]">
+          {profileLabel}
+        </span>
+      )}
       <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-white/15" />
-      <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-[#F7F7F5] tabular-nums">
+      <span className="max-w-[150px] truncate font-medium text-[#D6D6D0]">
+        {clock.dateFull}
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs font-semibold text-[#F7F7F5] tabular-nums">
         <span
           aria-hidden="true"
           className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4AF55]"
