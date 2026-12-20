@@ -161,11 +161,6 @@ function describeCredentialFormats(
   if (classifyOAuthValue(refreshToken) !== 'refresh_token') {
     avisos.push(impressao('GOOGLE_DRIVE_REFRESH_TOKEN', refreshToken));
   }
-  if (avisos.length === 0) {
-    avisos.push(
-      'os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado/expirado.',
-    );
-  }
   return avisos;
 }
 
@@ -320,6 +315,18 @@ async function fetchRefreshTokenToken(): Promise<string> {
       'GOOGLE_DRIVE_REFRESH_TOKEN parece ser um código de autorização (começa com 4/), não um Refresh Token. Conclua o passo "Exchange authorization code for tokens" no OAuth Playground e copie o campo "Refresh token".',
     );
   }
+  // Valida o formato antes de chamar o Google. Um ID malformado faz o Google
+  // responder 500 internal_failure, o que parece erro temporário mas nunca se
+  // resolve sozinho.
+  const avisosFormato = describeCredentialFormats(clientId, clientSecret, refreshToken);
+  if (avisosFormato.length > 0) {
+    const orientacao = clientId.endsWith('.apps.googleusercontent.com')
+      ? ''
+      : ' O GOOGLE_DRIVE_CLIENT_ID precisa ser o "ID do cliente" OAuth (tipo Aplicativo para desktop) criado em Google Cloud > APIs e serviços > Credenciais; ele termina com .apps.googleusercontent.com e tem cerca de 72 caracteres.';
+    throw new Error(
+      `Credenciais do Google Drive com formato inválido — corrija antes de tentar novamente. Verificação de formato dos valores: ${avisosFormato.join(' ')}${orientacao}`,
+    );
+  }
   const result = await postTokenRequest(
     new URLSearchParams({
       grant_type: 'refresh_token',
@@ -338,7 +345,7 @@ async function fetchRefreshTokenToken(): Promise<string> {
     }
     const verificacao = avisos.length
       ? ` Verificação de formato dos valores: ${avisos.join(' ')}`
-      : ' Verificação de formato dos valores: os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado.';
+      : ' Verificação de formato dos valores: os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado/expirado.';
     throw new Error(
       describeTokenFailure(result.status, result.bodyText, result.json, 'renovar token') +
         verificacao,
