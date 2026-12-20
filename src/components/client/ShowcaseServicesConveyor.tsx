@@ -53,16 +53,16 @@ function ShowcaseConveyorSkeleton() {
     <section
       aria-label="Carregando serviços da vitrine"
       data-testid="showcase-conveyor-skeleton"
-      className="flex min-h-[300px] flex-1 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:min-h-[340px] sm:gap-3 sm:p-4 lg:min-h-[360px]"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-2.5 sm:gap-2.5 sm:p-3.5 lg:p-4"
     >
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="space-y-1">
           <SkeletonBlock className="h-4 w-44" />
-          <SkeletonBlock className="h-3 w-56" />
+          <SkeletonBlock className="h-3 w-52" />
         </div>
         <div className="flex items-center gap-1.5">
-          <SkeletonBlock className="h-9 w-9 rounded-lg" />
-          <SkeletonBlock className="h-9 w-9 rounded-lg" />
+          <SkeletonBlock className="h-8 w-8 rounded-lg sm:h-9 sm:w-9" />
+          <SkeletonBlock className="h-8 w-8 rounded-lg sm:h-9 sm:w-9" />
         </div>
       </div>
 
@@ -70,12 +70,12 @@ function ShowcaseConveyorSkeleton() {
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
-            className={`flex h-full flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-black ${
+            className={`flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-black ${
               index >= 2 ? 'hidden lg:flex' : index === 1 ? 'hidden sm:flex' : 'flex'
             }`}
           >
-            <SkeletonBlock className="min-h-[112px] flex-1 w-full rounded-none" />
-            <div className="shrink-0 space-y-2 p-2.5 sm:p-3">
+            <SkeletonBlock className="min-h-0 flex-1 w-full rounded-none" />
+            <div className="shrink-0 space-y-1.5 p-2 sm:space-y-2 sm:p-3">
               <SkeletonBlock className="h-4 w-3/4" />
               <SkeletonBlock className="h-4 w-24" />
               <SkeletonBlock className="h-9 w-full rounded-lg sm:h-10" />
@@ -155,18 +155,18 @@ function ServiceConveyorCard({
       onMouseEnter={onHoverStart}
       onMouseLeave={onHoverEnd}
       onClick={onCardClick}
-      className={`group relative flex h-full shrink-0 cursor-pointer select-none flex-col overflow-hidden rounded-xl border bg-mq-black transition-[transform,border-color,box-shadow] duration-200 ${
+      className={`group relative flex h-full min-h-0 shrink-0 cursor-pointer select-none flex-col overflow-hidden rounded-xl border bg-mq-black transition-[transform,border-color,box-shadow] duration-200 ${
         isConveyorCard
-          ? 'w-[252px] sm:w-[276px] lg:w-[294px] xl:w-[312px]'
+          ? 'w-[244px] sm:w-[272px] lg:w-[292px] xl:w-[310px]'
           : 'w-full max-w-[340px]'
       } ${
         isHighlighted
-          ? 'mq-gold-border-pulse -translate-y-1 border-mq-gold'
+          ? 'mq-gold-border-pulse -translate-y-0.5 border-mq-gold'
           : 'border-mq-border hover:border-mq-gold/65'
       }`}
     >
       {/* Galeria adaptável ocupando todo o espaço vertical restante do card */}
-      <div className="relative min-h-[112px] w-full flex-1 overflow-hidden bg-gradient-to-br from-[#232018] via-[#191919] to-[#121212] sm:min-h-[160px] lg:min-h-[200px]">
+      <div className="relative min-h-0 w-full flex-1 overflow-hidden bg-gradient-to-br from-[#232018] via-[#191919] to-[#121212]">
         {imageCount > 0 ? (
           validImages.map((mediaItem, idx) => {
             const isCurrent = idx === safePhotoIndex;
@@ -230,12 +230,12 @@ function ServiceConveyorCard({
       </div>
 
       {/* Dados do serviço + CTA Agendar ancorado na base do card */}
-      <div className="flex shrink-0 flex-col justify-between gap-2 p-2.5 sm:gap-2.5 sm:p-3.5">
+      <div className="flex shrink-0 flex-col justify-between gap-1.5 p-2 sm:gap-2 sm:p-3">
         <div className="min-w-0">
-          <h3 className="line-clamp-1 text-[13px] font-semibold text-mq-white sm:text-sm">
+          <h3 className="line-clamp-1 text-xs font-semibold text-mq-white sm:text-sm">
             {service.name}
           </h3>
-          <p className="mt-0.5 font-mono text-sm font-bold text-mq-gold tabular-nums sm:mt-1 sm:text-[15px]">
+          <p className="mt-0.5 font-mono text-[13px] font-bold text-mq-gold tabular-nums sm:text-[15px]">
             {formatPriceBRL(service.price)}
           </p>
         </div>
@@ -251,7 +251,7 @@ function ServiceConveyorCard({
             event.stopPropagation();
             onBook();
           }}
-          className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all duration-200 whitespace-nowrap sm:min-h-[40px] ${
+          className={`inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all duration-200 whitespace-nowrap sm:min-h-[40px] ${
             isHighlighted
               ? 'bg-mq-gold text-mq-black shadow-[0_0_18px_rgba(212,175,55,0.45)]'
               : 'border border-mq-gold/50 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
@@ -652,7 +652,7 @@ export function ShowcaseServicesConveyor({
           ignoreHoverUntilMoveRef.current = false;
         }
       }}
-      className="flex min-h-[300px] flex-1 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-3 sm:min-h-[340px] sm:gap-3 sm:p-4 lg:min-h-[360px]"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-2.5 sm:gap-2.5 sm:p-3.5 lg:p-4"
     >
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="min-w-0">
@@ -666,7 +666,7 @@ export function ShowcaseServicesConveyor({
               Serviços da Vitrine
             </h2>
           </div>
-          <p className="mt-0.5 text-[11px] leading-snug text-mq-muted">
+          <p className="mt-0.5 truncate text-[11px] leading-snug text-mq-muted">
             {layoutMode === 'conveyor'
               ? 'Arraste ou clique para pausar e agendar.'
               : 'Escolha um procedimento para agendar seu próximo horário.'}
@@ -681,7 +681,7 @@ export function ShowcaseServicesConveyor({
               data-testid="conveyor-prev-btn"
               onClick={() => handleManualStep(-1)}
               aria-label="Voltar serviço anterior"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold sm:h-9 sm:w-9"
             >
               <ChevronLeft size={16} aria-hidden="true" />
             </button>
@@ -690,7 +690,7 @@ export function ShowcaseServicesConveyor({
               data-testid="conveyor-next-btn"
               onClick={() => handleManualStep(1)}
               aria-label="Avançar próximo serviço"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white transition-colors hover:border-mq-gold hover:text-mq-gold sm:h-9 sm:w-9"
             >
               <ChevronRight size={16} aria-hidden="true" />
             </button>
@@ -726,7 +726,7 @@ export function ShowcaseServicesConveyor({
             data-testid="showcase-conveyor-track"
             onPointerDown={handleTrackPointerDown}
             onWheel={handleTrackWheel}
-            className={`flex h-full min-h-0 w-full touch-pan-y select-none items-stretch gap-3 overflow-x-hidden px-1.5 py-2 sm:gap-3.5 ${
+            className={`flex h-full min-h-0 w-full touch-pan-y select-none items-stretch gap-2.5 overflow-hidden px-1.5 py-1.5 sm:gap-3.5 sm:py-2 ${
               isDragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >

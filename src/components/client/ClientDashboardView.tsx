@@ -479,23 +479,23 @@ export function ClientDashboardView({
           key="section-countdown"
           aria-label="Próximo agendamento"
           data-testid="client-next-appointment-card"
-          className="flex shrink-0 flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-3.5 lg:p-4"
+          className="flex shrink-0 flex-col justify-center rounded-xl border border-mq-gold/55 bg-mq-charcoal p-2.5 sm:p-3 lg:p-3.5"
         >
           {loading ? (
             <p className="text-xs text-mq-muted">
               Consultando seu próximo horário...
             </p>
           ) : nextAppointment && countdown ? (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                  <Timer size={14} aria-hidden="true" />
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-mq-gold uppercase sm:text-[11px]">
+                  <Timer size={13} aria-hidden="true" />
                   <span>Próximo atendimento</span>
                 </div>
-                <h2 className="mt-1 truncate text-base font-semibold text-mq-white lg:text-lg">
+                <h2 className="mt-0.5 truncate text-sm font-semibold text-mq-white sm:text-base lg:text-lg">
                   {nextAppointment.serviceName}
                 </h2>
-                <p className="mt-0.5 text-xs text-mq-muted">
+                <p className="mt-0.5 truncate text-[11px] text-mq-muted sm:text-xs">
                   {formatDateBR(nextAppointment.scheduledDate)} ·{' '}
                   {nextAppointment.period
                     ? SERVICE_PERIOD_LABELS[nextAppointment.period]
@@ -505,7 +505,7 @@ export function ClientDashboardView({
                     {formatTimeShort(nextAppointment.startTime)}
                   </span>
                   {nextAppointment.bookingCode && (
-                    <span className="ml-2 font-mono text-[11px] text-mq-gold">
+                    <span className="ml-1.5 font-mono text-[10px] text-mq-gold sm:text-[11px]">
                       #{nextAppointment.bookingCode}
                     </span>
                   )}
@@ -523,32 +523,32 @@ export function ClientDashboardView({
                 )}
               </div>
 
-              <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-gold/40 bg-mq-black px-3.5 py-2 sm:flex-col sm:items-end">
+              <div className="flex shrink-0 items-center justify-between gap-2.5 rounded-lg border border-mq-gold/40 bg-mq-black px-3 py-1.5 sm:flex-col sm:items-end sm:px-3.5 sm:py-2">
                 <span className="text-[10px] tracking-wider text-mq-muted uppercase">
                   Faltam
                 </span>
                 <span
                   data-testid="client-countdown-value"
-                  className="font-mono text-lg font-semibold text-mq-gold tabular-nums lg:text-xl"
+                  className="font-mono text-sm font-semibold text-mq-gold tabular-nums sm:text-lg lg:text-xl"
                 >
                   {countdown.label}
                 </span>
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
+            <div className="flex flex-col items-start justify-between gap-2 sm:flex-row sm:items-center">
               <div>
                 <p className="text-xs font-semibold text-mq-gold">
                   Nenhum atendimento futuro marcado
                 </p>
-                <p className="mt-0.5 text-xs text-mq-muted">
+                <p className="mt-0.5 text-[11px] text-mq-muted sm:text-xs">
                   Reserve seu próximo horário diretamente pelo agendador.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigateSlot('agendar')}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-mq-gold px-4 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black hover:opacity-90 whitespace-nowrap sm:min-h-[40px]"
               >
                 <CalendarPlus size={14} aria-hidden="true" />
                 <span>Escolher horário</span>
@@ -629,7 +629,7 @@ export function ClientDashboardView({
         <section
           key="section-shortcuts"
           aria-label="Atalhos rápidos"
-          className={`grid shrink-0 gap-2 ${gridCols}`}
+          className={`grid shrink-0 gap-1.5 sm:gap-2 ${gridCols}`}
         >
           {enabledShortcuts.map((shortcut) => {
             const Icon = shortcut.icon;
@@ -639,14 +639,14 @@ export function ClientDashboardView({
                 type="button"
                 data-testid={shortcut.testId}
                 onClick={() => onNavigateSlot(shortcut.slot)}
-                className={`flex min-h-[42px] items-center gap-2 rounded-lg border px-3 text-left text-xs font-semibold transition-colors ${
+                className={`flex min-h-[36px] items-center gap-2 rounded-lg border px-2.5 text-left text-xs font-semibold transition-colors sm:min-h-[40px] sm:px-3 ${
                   shortcut.highlight
                     ? 'border-mq-gold/45 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
                     : 'border-mq-border bg-mq-charcoal text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
                 }`}
               >
                 <Icon
-                  size={15}
+                  size={14}
                   className={
                     shortcut.highlight ? 'shrink-0' : 'shrink-0 text-mq-gold'
                   }
@@ -666,14 +666,14 @@ export function ClientDashboardView({
   return (
     <div
       data-testid="client-dashboard-view"
-      className="mq-scroll-isolated flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-2.5 pb-3 lg:gap-3.5 lg:px-6 lg:py-4 lg:pb-4"
+      className="flex h-full min-h-0 w-full flex-col gap-2 overflow-hidden px-3 py-2 sm:gap-2.5 sm:px-4 sm:py-2.5 lg:gap-3 lg:px-6 lg:py-3.5"
     >
       {/* Saudação dinâmica configurável pelo Admin */}
       <header className="flex shrink-0 items-center justify-between gap-2">
         <div className="min-w-0">
           <h1
             data-testid="client-dashboard-welcome-title"
-            className="truncate font-display text-lg font-semibold text-mq-white lg:text-2xl"
+            className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-2xl"
           >
             {welcomeTitle}
           </h1>
@@ -682,15 +682,15 @@ export function ClientDashboardView({
         <button
           type="button"
           onClick={() => onNavigateSlot('agendar')}
-          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap sm:min-h-[40px] sm:px-3.5"
         >
-          <CalendarPlus size={15} aria-hidden="true" />
+          <CalendarPlus size={14} aria-hidden="true" />
           <span>Agendar</span>
         </button>
       </header>
 
       {/* Seções ordenadas dinamicamente conforme sections_order do Admin */}
-      <div className="flex shrink-0 flex-col gap-2.5">
+      <div className="flex shrink-0 flex-col gap-2 lg:gap-2.5">
         {clientDashCfg.sections_order.map((sectionKey) =>
           renderConfigurableSection(sectionKey),
         )}
