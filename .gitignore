@@ -11,3 +11,4 @@ coverage/
 .env.production
 .env*
 !.env.example
+package-lock.json
