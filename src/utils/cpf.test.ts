@@ -277,6 +277,33 @@ test('CPF interno pendente não vira CPF editável e não bloqueia atualização
   assert.equal(result.rpcParams?.p_cpf, null);
 });
 
+test('CPF falso derivado do marcador PENDENTE nunca bloqueia o salvamento', () => {
+  const storedCpf = 'PENDENTE-036154ee-d65b-47b4-b6c7-237193cf7089';
+  const fakeDigits = cleanCpf(storedCpf).slice(0, 11);
+  const fakeFormatted = formatCpf(fakeDigits);
+  const shared = resolveProfileCpfUpdate({
+    inputCpf: fakeFormatted,
+    initialCpfDigits: '',
+    storedCpf,
+    isStaff: true,
+  });
+  assert.equal(shared.ok, true);
+  assert.equal(shared.rpcCpf, null);
+  assert.equal(shared.cpfChanged, false);
+
+  const adminPayload = resolveAdminOwnProfilePayload({
+    fullName: 'Mariane',
+    inputCpf: fakeFormatted,
+    initialCpfDigits: '',
+    storedCpf,
+    phoneDigits: '',
+    phoneChanged: false,
+  });
+  assert.equal(adminPayload.ok, true);
+  assert.equal(adminPayload.cpfChanged, false);
+  assert.equal(adminPayload.rpcParams?.p_cpf, null);
+});
+
 test('fluxo compartilhado preserva CPF pendente e valida apenas novo CPF', () => {
   const storedCpf = 'PENDENTE-9f8e7d6c-5b4a-3210-9876-543210fedcba';
   for (const inputCpf of ['', '529.982.247-25', '529.982.247-26']) {

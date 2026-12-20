@@ -348,7 +348,7 @@ export function AccountProfileView({
       inputCpf: editCpfInput,
       initialCpfDigits: initialEditCpfDigits,
       storedCpf: effectiveCpf,
-      isStaff: false,
+      isStaff,
     });
     if (!cpfResolution.ok) {
       toast.error(

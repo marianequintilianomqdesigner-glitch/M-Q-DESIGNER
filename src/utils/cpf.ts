@@ -114,6 +114,21 @@ export function resolveProfileCpfUpdate(params: {
   const initialDigits = cleanCpf(params.initialCpfDigits);
   const storedDisplay = normalizeEditableCpfInput(params.storedCpf);
 
+  // CPF falso derivado dos digitos do marcador PENDENTE-/BAN- (prefill legado): nunca bloqueia.
+  const storedDigits = cleanCpf(params.storedCpf);
+  if (
+    isMaskedCpfValue(params.storedCpf) &&
+    inputDigits.length === 11 &&
+    inputDigits === storedDigits.slice(0, 11)
+  ) {
+    return {
+      ok: true,
+      rpcCpf: null,
+      cpfChanged: false,
+      displayCpf: storedDisplay,
+    };
+  }
+
   // CPF não foi alterado pelo usuário: não valida nem sobrescreve no banco
   if (inputDigits === initialDigits) {
     return {
@@ -198,14 +213,19 @@ export function resolveAdminOwnProfilePayload(params: {
   const cleanedCpf = cleanCpf(params.inputCpf);
   const originalCleanedCpf = cleanCpf(params.initialCpfDigits);
   const storedDisplay = normalizeEditableCpfInput(params.storedCpf);
+  const storedDigits = cleanCpf(params.storedCpf);
+  const inputFromPlaceholder =
+    isMaskedCpfValue(params.storedCpf) &&
+    cleanedCpf.length === 11 &&
+    cleanedCpf === storedDigits.slice(0, 11);
   const cleanPhone = String(params.phoneDigits ?? '').replace(/\D/g, '');
   const trimmedEmail =
     typeof params.email === 'string' && params.email.trim()
       ? params.email.trim()
       : null;
 
-  // CPF vazio -> opcional para admin (envia null)
-  if (cleanedCpf.length === 0) {
+  // CPF vazio ou derivado do marcador tecnico -> opcional para admin (envia null)
+  if (cleanedCpf.length === 0 || inputFromPlaceholder) {
     return {
       ok: true,
       cpfChanged: false,
