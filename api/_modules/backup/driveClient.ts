@@ -30,16 +30,49 @@ interface TokenCache {
 
 let tokenCache: TokenCache | null = null;
 
-/** Remove aspas externas acidentais de valores colados no painel de variáveis. */
+/**
+ * Remove aspas externas e caracteres invisíveis (BOM, zero-width, backticks,
+ * espaços colados) de valores de credenciais — o Google rejeita esses resíduos
+ * com erros crípticos como "internal_failure". Segredos e tokens do Google
+ * nunca contêm espaços nem esses caracteres.
+ */
 function cleanEnvValue(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.length >= 2) {
-    const first = trimmed[0];
-    if ((first === '"' || first === "'") && trimmed.endsWith(first)) {
-      return trimmed.slice(1, -1).trim();
+  let cleaned = value.trim();
+  if (cleaned.length >= 2) {
+    const first = cleaned[0];
+    if ((first === '"' || first === "'") && cleaned.endsWith(first)) {
+      cleaned = cleaned.slice(1, -1).trim();
     }
   }
-  return trimmed;
+  return cleaned.replace(
+    /[\s\u00A0\u1680\u2000-\u200D\u2028\u2029\u202F\u205F\u3000\uFEFF`'‘’“”]/g,
+    '',
+  );
+}
+
+/** Verifica o formato dos três valores OAuth e devolve avisos em pt-BR. */
+function describeCredentialFormats(
+  clientId: string,
+  clientSecret: string,
+  refreshToken: string,
+): string[] {
+  const avisos: string[] = [];
+  if (clientId && !clientId.includes('.apps.googleusercontent.com')) {
+    avisos.push(
+      'GOOGLE_DRIVE_CLIENT_ID não parece um ID de cliente OAuth (o esperado termina com .apps.googleusercontent.com).',
+    );
+  }
+  if (clientSecret && (clientSecret.length < 8 || clientSecret.includes('='))) {
+    avisos.push(
+      'GOOGLE_DRIVE_CLIENT_SECRET parece truncado ou inválido (confira se copiou o valor inteiro).',
+    );
+  }
+  if (refreshToken && !refreshToken.startsWith('1//')) {
+    avisos.push(
+      'GOOGLE_DRIVE_REFRESH_TOKEN não começa com "1//" (formato esperado de Refresh Token de aplicativo desktop).',
+    );
+  }
+  return avisos;
 }
 
 /** Interpreta o erro do endpoint de token do Google e monta mensagem útil em pt-BR. */
@@ -56,6 +89,9 @@ function describeTokenFailure(
       : bodyText.trim().slice(0, 180);
   const detalhe = description ? ` Detalhe do Google: ${description}.` : '';
   const prefixo = `Falha ao ${context} do Google Drive (${status})`;
+  if (code === 'internal_failure') {
+    return `${prefixo}: internal_failure. O Google rejeitou as credenciais por erro interno dele. Causas mais comuns: (1) algum valor foi colado com caracteres invisíveis ou truncado (a limpeza automática já remove esses resíduos — reconfira os três campos mesmo assim); (2) o Segredo do cliente foi REDEFINIDO depois que o Refresh Token foi gerado — gere um novo Refresh Token no OAuth Playground com o Segredo atual; (3) valores trocados entre os campos. Correção definitiva e sem nunca mais expirar: use a conta de serviço (GOOGLE_SERVICE_ACCOUNT_JSON).${detalhe}`;
+  }
   if (status >= 500) {
     return `${prefixo}: o Google retornou um erro temporário de servidor mesmo após 2 tentativas. Tente novamente em alguns minutos.${detalhe}`;
   }
@@ -107,7 +143,11 @@ async function postTokenRequest(body: URLSearchParams): Promise<{
 }
 
 function readServiceAccount(): { clientEmail: string; privateKey: string } | null {
-  const raw = cleanEnvValue(process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? '');
+  // Limpeza suave apenas: o JSON da conta de serviço contém espaços legítimos
+  // (chave PEM) e não pode passar pela limpeza agressiva das credenciais OAuth.
+  const raw = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? '')
+    .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, '')
+    .trim();
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as {
@@ -189,8 +229,13 @@ async function fetchRefreshTokenToken(): Promise<string> {
   );
   const accessToken = result.json?.access_token;
   if (!result.ok || typeof accessToken !== 'string') {
+    const avisos = describeCredentialFormats(clientId, clientSecret, refreshToken);
+    const verificacao = avisos.length
+      ? ` Verificação de formato dos valores: ${avisos.join(' ')}`
+      : ' Verificação de formato dos valores: os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado.';
     throw new Error(
-      describeTokenFailure(result.status, result.bodyText, result.json, 'renovar token'),
+      describeTokenFailure(result.status, result.bodyText, result.json, 'renovar token') +
+        verificacao,
     );
   }
   return accessToken;
