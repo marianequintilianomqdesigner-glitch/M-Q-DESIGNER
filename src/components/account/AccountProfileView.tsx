@@ -372,6 +372,9 @@ export function AccountProfileView({
           (adminResolution.cpfChanged ? '' : effectiveCpf);
         let savedPhone = phoneChanged ? formattedPhone : effectivePhone;
 
+        if (!supabase) {
+          throw new Error('Não foi possível conectar ao servidor. Tente novamente.');
+        }
         if (supabase) {
           let rpcData: unknown = null;
           let rpcError: { code?: string; message?: string } | null = null;
@@ -396,11 +399,7 @@ export function AccountProfileView({
             const fallbackRes = await supabase.rpc(
               'update_my_account_identity',
               {
-                p_cpf:
-                  adminResolution.cpfChanged &&
-                  cleanCpf(editCpfInput).length === 0
-                    ? ''
-                    : adminResolution.rpcParams.p_cpf,
+                p_cpf: adminResolution.rpcParams.p_cpf,
                 p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
                 p_full_name: cleanedName,
               },
@@ -1852,6 +1851,11 @@ export function AccountProfileView({
                     placeholder="000.000.000-00"
                     className="mt-1.5 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-xs text-mq-white tabular-nums placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                   />
+                  {isStaff && isMaskedCpfValue(effectiveCpf) && (
+                    <p className="mt-1 text-[11px] text-mq-muted">
+                      Nenhum CPF completo disponível neste perfil. Deixe em branco para manter o cadastro atual ou informe um CPF válido para atualizá-lo.
+                    </p>
+                  )}
                 </div>
 
                 <div>

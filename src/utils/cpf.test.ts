@@ -221,6 +221,8 @@ test('resolveAdminOwnProfilePayload alinha 100% com public.admin_update_own_prof
     email: null,
   });
   assert.equal(withEmptyCpf.ok, true);
+  assert.equal(withEmptyCpf.cpfChanged, false);
+  assert.equal(withEmptyCpf.displayCpf, '000.000.000-00');
   assert.deepEqual(withEmptyCpf.rpcParams, {
     p_full_name: 'Mariane Quintiliano',
     p_phone: null,
@@ -259,4 +261,18 @@ test('resolveAdminOwnProfilePayload alinha 100% com public.admin_update_own_prof
   assert.equal(invalidNewCpf.ok, false);
   assert.equal(invalidNewCpf.rpcParams, null);
   assert.match(invalidNewCpf.error ?? '', /CPF inválido/i);
+});
+
+
+test('CPF interno pendente não vira CPF editável e não bloqueia atualização do administrador', () => {
+  const storedCpf = 'PENDENTE-9f8e7d6c-5b4a-3210-9876-543210fedcba';
+  const inputCpf = normalizeEditableCpfInput(storedCpf);
+  const result = resolveAdminOwnProfilePayload({
+    fullName: 'Nome atualizado', inputCpf, initialCpfDigits: cleanCpf(inputCpf),
+    storedCpf, phoneDigits: '', phoneChanged: false,
+  });
+  assert.equal(inputCpf, '');
+  assert.equal(result.ok, true);
+  assert.equal(result.cpfChanged, false);
+  assert.equal(result.rpcParams?.p_cpf, null);
 });
