@@ -627,7 +627,7 @@ export default async function backupDomainRouter(
 
         // Passo D: restauração atômica (tudo-ou-nada) via RPC oficial.
         const restoreRes = await supabaseAdmin.rpc('admin_restore_system_backup_selective', {
-          p_backup_data: checked.envelope.data as unknown as Record<string, unknown>,
+          p_backup_data: checked.envelope as unknown as Record<string, unknown>,
           p_modules: modules,
           p_acting_admin_id: actor.id,
         });
