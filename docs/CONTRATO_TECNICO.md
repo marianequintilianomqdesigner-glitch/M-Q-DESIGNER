@@ -71,6 +71,7 @@ RPCs (SECURITY DEFINER, só owner/admin/service_role):
 - `admin_save_backup_schedule(...)` → valida tudo e recalcula `next_run_at`
 - `admin_export_system_backup_snapshot(p_modules text[]|null)` (já existente, intacta)
 - `admin_restore_system_backup_selective(p_backup_data jsonb, p_modules text[], p_acting_admin_id uuid)` (já existente, intacta)
+  — ATENÇÃO: `p_backup_data` recebe o ENVELOPE COMPLETO (com `data` dentro), não apenas o mapa de tabelas.
 - `compute_next_backup_run_at(...)` (já existente, intacta — NÃO alterar)
 
 ### 1.5 Regras de restauração (INALTERADAS)
