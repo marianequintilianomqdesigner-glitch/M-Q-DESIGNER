@@ -18,6 +18,7 @@ import {
   uploadBackupFileToDrive,
 } from './driveClient.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
+import type { Database, Json } from '../../../src/types/database.ts';
 
 export interface ScheduledBackupOutcome {
   readonly ran: boolean;
@@ -126,7 +127,7 @@ async function notifyBackupResult(options: {
 }
 
 async function markSettings(
-  patch: Record<string, unknown>,
+  patch: Database['public']['Tables']['system_backup_settings']['Update'],
 ): Promise<void> {
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) return;
@@ -177,8 +178,8 @@ async function logBackupOperation(entry: {
     drive_web_view_link: entry.drive_web_view_link ?? null,
     file_size_bytes: entry.file_size_bytes ?? null,
     checksum_sha256: entry.checksum_sha256 ?? null,
-    modules_included: entry.modules_included ?? [],
-    record_counts: entry.record_counts ?? {},
+    modules_included: (entry.modules_included ?? []) as Json,
+    record_counts: (entry.record_counts ?? {}) as Json,
     total_records: entry.total_records ?? 0,
     error_message: entry.error_message ?? null,
     executed_by: entry.executed_by ?? null,

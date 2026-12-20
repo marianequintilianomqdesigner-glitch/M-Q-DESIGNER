@@ -22,6 +22,7 @@ import {
   type ApiResponse,
 } from '../../../server/lib/http.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
+import type { Json } from '../../../src/types/database.ts';
 import {
   buildBackupEnvelope,
   buildBackupFileName,
@@ -127,8 +128,8 @@ async function logOperation(entry: {
     drive_web_view_link: entry.drive_web_view_link ?? null,
     file_size_bytes: entry.file_size_bytes ?? null,
     checksum_sha256: entry.checksum_sha256 ?? null,
-    modules_included: entry.modules_included ?? [],
-    record_counts: entry.record_counts ?? {},
+    modules_included: (entry.modules_included ?? []) as Json,
+    record_counts: (entry.record_counts ?? {}) as Json,
     total_records: entry.total_records ?? 0,
     pre_restore_backup_file_id: entry.pre_restore_backup_file_id ?? null,
     error_message: entry.error_message ?? null,
@@ -305,7 +306,7 @@ export default async function backupDomainRouter(
 
       case 'backup_list_drive': {
         const files = await listSystemBackupFilesInDrive();
-        const list = [];
+        const list: Array<Record<string, unknown>> = [];
         for (const file of files) {
           let integrity: Record<string, unknown> = {
             recognized: false,
@@ -455,7 +456,7 @@ export default async function backupDomainRouter(
         const { data: restoreData, error: restoreErr } = await supabaseAdmin.rpc(
           'admin_restore_system_backup_selective',
           {
-            p_backup_data: verified.envelope.data,
+            p_backup_data: verified.envelope.data as unknown as Json,
             p_modules: modules,
             p_acting_admin_id: actor.id,
           },
@@ -512,7 +513,7 @@ export default async function backupDomainRouter(
             total_restored: restore.total_restored,
             skipped_rows: restore.skipped_rows,
             pre_restore_backup_file_id: preRestore.file.id,
-          },
+          } as unknown as Json,
         });
 
         res.status(200).json({

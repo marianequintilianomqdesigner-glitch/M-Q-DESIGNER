@@ -862,6 +862,8 @@ export interface Database {
           metadata: Json | null;
           is_read: boolean;
           push_dispatched_at: string | null;
+          origin?: string | null;
+          deduplication_key?: string | null;
           created_at: string;
         },
         {
@@ -880,6 +882,8 @@ export interface Database {
           metadata?: Json | null;
           is_read?: boolean;
           push_dispatched_at?: string | null;
+          origin?: string | null;
+          deduplication_key?: string | null;
           created_at?: string;
         }
       >;
@@ -1777,6 +1781,128 @@ export interface Database {
           appointments_goal?: number;
           notes?: string;
           updated_at?: string;
+        }
+      >;
+      system_backup_settings: TableSchema<
+        {
+          id: number;
+          enabled: boolean;
+          frequency: 'daily' | 'weekly' | 'monthly';
+          scheduled_time: string;
+          timezone: string;
+          day_of_week: number | null;
+          day_of_month: number | null;
+          retention_count: number;
+          notify_on_success: boolean;
+          notify_on_failure: boolean;
+          drive_folder_name: string;
+          last_run_at: string | null;
+          next_run_at: string | null;
+          last_status: 'success' | 'error' | 'running' | null;
+          last_error: string | null;
+          updated_by: string | null;
+          updated_at: string;
+        },
+        {
+          id?: number;
+          enabled?: boolean;
+          frequency?: 'daily' | 'weekly' | 'monthly';
+          scheduled_time?: string;
+          timezone?: string;
+          day_of_week?: number | null;
+          day_of_month?: number | null;
+          retention_count?: number;
+          notify_on_success?: boolean;
+          notify_on_failure?: boolean;
+          drive_folder_name?: string;
+          last_run_at?: string | null;
+          next_run_at?: string | null;
+          last_status?: 'success' | 'error' | 'running' | null;
+          last_error?: string | null;
+          updated_by?: string | null;
+          updated_at?: string;
+        },
+        {
+          id?: number;
+          enabled?: boolean;
+          frequency?: 'daily' | 'weekly' | 'monthly';
+          scheduled_time?: string;
+          timezone?: string;
+          day_of_week?: number | null;
+          day_of_month?: number | null;
+          retention_count?: number;
+          notify_on_success?: boolean;
+          notify_on_failure?: boolean;
+          drive_folder_name?: string;
+          last_run_at?: string | null;
+          next_run_at?: string | null;
+          last_status?: 'success' | 'error' | 'running' | null;
+          last_error?: string | null;
+          updated_by?: string | null;
+          updated_at?: string;
+        }
+      >;
+      system_backup_logs: TableSchema<
+        {
+          id: string;
+          operation_type: 'backup' | 'restore';
+          origin: 'manual' | 'scheduled' | 'pre_restore';
+          status: 'running' | 'success' | 'error';
+          file_name: string | null;
+          drive_file_id: string | null;
+          drive_web_view_link: string | null;
+          file_size_bytes: number | null;
+          format_version: number;
+          checksum_sha256: string | null;
+          modules_included: Json;
+          record_counts: Json;
+          total_records: number;
+          pre_restore_backup_file_id: string | null;
+          error_message: string | null;
+          executed_by: string | null;
+          executed_by_email: string | null;
+          created_at: string;
+          completed_at: string | null;
+        },
+        {
+          id?: string;
+          operation_type: 'backup' | 'restore';
+          origin: 'manual' | 'scheduled' | 'pre_restore';
+          status: 'running' | 'success' | 'error';
+          file_name?: string | null;
+          drive_file_id?: string | null;
+          drive_web_view_link?: string | null;
+          file_size_bytes?: number | null;
+          format_version?: number;
+          checksum_sha256?: string | null;
+          modules_included?: Json;
+          record_counts?: Json;
+          total_records?: number;
+          pre_restore_backup_file_id?: string | null;
+          error_message?: string | null;
+          executed_by?: string | null;
+          executed_by_email?: string | null;
+          created_at?: string;
+          completed_at?: string | null;
+        },
+        {
+          operation_type?: 'backup' | 'restore';
+          origin?: 'manual' | 'scheduled' | 'pre_restore';
+          status?: 'running' | 'success' | 'error';
+          file_name?: string | null;
+          drive_file_id?: string | null;
+          drive_web_view_link?: string | null;
+          file_size_bytes?: number | null;
+          format_version?: number;
+          checksum_sha256?: string | null;
+          modules_included?: Json;
+          record_counts?: Json;
+          total_records?: number;
+          pre_restore_backup_file_id?: string | null;
+          error_message?: string | null;
+          executed_by?: string | null;
+          executed_by_email?: string | null;
+          completed_at?: string | null;
         }
       >;
     };

@@ -15,6 +15,7 @@ import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { HelpCenterView } from '../help/HelpCenterView';
+import { AdminBackupCenter } from './AdminBackupCenter';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
@@ -68,7 +69,6 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     label: 'Backup',
     shortLabel: 'Backup',
     icon: DatabaseBackup,
-    ownerOnly: true,
   },
   {
     id: 'ajuda',
@@ -91,18 +91,19 @@ export function AdminSettingsHub({
 }: AdminSettingsHubProps) {
   const [activeTab, setActiveTab] = useState<AdminSettingsTabId>(initialTab);
   const isOwner = user.role === 'owner';
+  const canAccessBackup = user.role === 'owner' || user.role === 'admin';
 
   const visibleTabs = ADMIN_SETTINGS_TABS.filter(
     (tab) => !tab.ownerOnly || isOwner,
   );
 
   useEffect(() => {
-    if (initialTab === 'backup' && !isOwner) {
+    if (initialTab === 'backup' && !canAccessBackup) {
       setActiveTab('conta');
     } else {
       setActiveTab(initialTab);
     }
-  }, [initialTab, isOwner]);
+  }, [initialTab, canAccessBackup]);
 
   return (
     <div
@@ -159,18 +160,16 @@ export function AdminSettingsHub({
             embeddedSection="profile"
             onSignOut={onSignOut}
             onOpenTeamInvites={isOwner ? onOpenTeam : undefined}
-            onOpenBackup={isOwner ? () => setActiveTab('backup') : undefined}
+            onOpenBackup={
+              canAccessBackup ? () => setActiveTab('backup') : undefined
+            }
           />
         )}
 
-        {activeTab === 'backup' && isOwner && (
-          <AccountProfileView
+        {activeTab === 'backup' && canAccessBackup && (
+          <AdminBackupCenter
             user={user}
-            terms={terms}
-            termsLoading={termsLoading}
             adminSessionToken={adminSessionToken}
-            embeddedSection="privacy"
-            onSignOut={onSignOut}
           />
         )}
 
