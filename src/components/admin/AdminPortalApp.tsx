@@ -366,8 +366,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
     let cancelled = false;
     const loadProfileIdentity = async () => {
-      const client = getSupabaseClient();
+      const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
       if (!client) return;
+      const { data: authData, error: authError } = await client.auth.getUser();
+      if (cancelled || authError || authData.user?.id !== adminUser.id) return;
       const { data } = await client
         .from('profiles')
         .select('full_name, cpf, phone')
