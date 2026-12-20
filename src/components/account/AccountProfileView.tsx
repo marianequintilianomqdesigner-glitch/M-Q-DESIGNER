@@ -52,7 +52,6 @@ import {
   formatCpf,
   isMaskedCpfValue,
   normalizeEditableCpfInput,
-  resolveAdminOwnProfilePayload,
   resolveProfileCpfUpdate,
 } from '../../utils/cpf';
 import {
@@ -343,193 +342,8 @@ export function AccountProfileView({
 
     const formattedPhone = phoneDigits ? formatPhone(phoneDigits) : '';
 
-    // Fluxo exclusivo do Administrador (admin/owner) alinhado à RPC oficial public.admin_update_own_profile
-    if (isStaff) {
-      const adminResolution = resolveAdminOwnProfilePayload({
-        fullName: cleanedName,
-        inputCpf: editCpfInput,
-        initialCpfDigits: initialEditCpfDigits,
-        storedCpf: effectiveCpf,
-        phoneDigits,
-        phoneChanged,
-        email: null,
-      });
-
-      if (!adminResolution.ok || !adminResolution.rpcParams) {
-        toast.error(
-          adminResolution.error ||
-            'CPF inválido. Verifique os 11 dígitos e os dígitos verificadores.',
-        );
-        return;
-      }
-
-      setSavingProfile(true);
-      try {
-        const supabase = await bootstrapSupabaseClient();
-        let savedName = cleanedName;
-        let savedCpf =
-          adminResolution.displayCpf ||
-          (adminResolution.cpfChanged ? '' : effectiveCpf);
-        let savedPhone = phoneChanged ? formattedPhone : effectivePhone;
-
-        if (!supabase) {
-          throw new Error('Não foi possível conectar ao servidor. Tente novamente.');
-        }
-        if (supabase) {
-          let rpcData: unknown = null;
-          let rpcError: { code?: string; message?: string } | null = null;
-
-          const primaryRes = await supabase.rpc(
-            'admin_update_own_profile',
-            adminResolution.rpcParams,
-          );
-          rpcData = primaryRes.data;
-          rpcError = primaryRes.error;
-
-          // Fallback seguro apenas caso o ambiente ainda não tenha a RPC admin_update_own_profile
-          const isMissingAdminRpc =
-            Boolean(rpcError) &&
-            (rpcError?.code === 'PGRST202' ||
-              rpcError?.code === '42883' ||
-              String(rpcError?.message ?? '').includes(
-                'Could not find the function',
-              ));
-
-          if (isMissingAdminRpc) {
-            const fallbackRes = await supabase.rpc(
-              'update_my_account_identity',
-              {
-                p_cpf: adminResolution.rpcParams.p_cpf,
-                p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
-                p_full_name: cleanedName,
-              },
-            );
-            rpcData = fallbackRes.data;
-            rpcError = fallbackRes.error;
-          }
-
-          if (rpcError) {
-            console.error('[admin_update_own_profile]', {
-              code: rpcError.code,
-              message: rpcError.message,
-            });
-            toast.error(
-              rpcError.message ||
-                'Não foi possível salvar os dados do administrador.',
-            );
-            return;
-          }
-
-          const payload =
-            rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
-              ? (rpcData as {
-                  success?: boolean;
-                  ok?: boolean;
-                  error?: string;
-                  message?: string;
-                  profile?: {
-                    full_name?: string | null;
-                    cpf?: string | null;
-                    phone?: string | null;
-                  } | null;
-                  full_name?: string | null;
-                  cpf?: string | null;
-                  phone?: string | null;
-                })
-              : null;
-
-          if (payload?.success === false || payload?.ok === false) {
-            const realError =
-              payload.error ||
-              payload.message ||
-              'Não foi possível atualizar os dados do administrador.';
-            console.error('[admin_update_own_profile] rejected payload', {
-              payload,
-            });
-            toast.error(realError);
-            return;
-          }
-
-          const updatedProfile =
-            payload?.profile && typeof payload.profile === 'object'
-              ? payload.profile
-              : payload;
-
-          if (
-            typeof updatedProfile?.full_name === 'string' &&
-            updatedProfile.full_name.trim()
-          ) {
-            savedName = updatedProfile.full_name.trim();
-          }
-          if (updatedProfile && 'cpf' in updatedProfile) {
-            if (updatedProfile.cpf === null) {
-              savedCpf = '';
-            } else if (typeof updatedProfile.cpf === 'string') {
-              savedCpf = isMaskedCpfValue(updatedProfile.cpf)
-                ? ''
-                : normalizeEditableCpfInput(updatedProfile.cpf);
-            }
-          }
-          if (updatedProfile && 'phone' in updatedProfile) {
-            savedPhone =
-              typeof updatedProfile.phone === 'string'
-                ? updatedProfile.phone
-                : '';
-          }
-
-          // Atualiza metadados do Supabase Auth em segundo plano sem travar o botão salvar
-          void supabase.auth
-            .updateUser({
-              data: {
-                full_name: savedName,
-                cpf: savedCpf || null,
-                phone: savedPhone || null,
-              },
-            })
-            .catch(() => undefined);
-        }
-
-        setLocalFullName(savedName);
-        setLocalCpf(savedCpf);
-        setLocalPhone(savedPhone);
-        invalidateSmartCache(
-          [
-            'profile',
-            'admin_profile',
-            'boot',
-            'client:profile',
-            'admin:crm',
-            'admin:team',
-          ],
-          { backgroundRefresh: false },
-        );
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('mq:user-profile-updated', {
-              detail: {
-                fullName: savedName,
-                cpf: savedCpf,
-                phone: savedPhone,
-              },
-            }),
-          );
-        }
-        setEditProfileOpen(false);
-        toast.success('Dados atualizados com sucesso.');
-      } catch (err) {
-        console.error('[admin_update_own_profile] unexpected error', err);
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : 'Erro ao salvar as alterações dos dados cadastrais.',
-        );
-      } finally {
-        setSavingProfile(false);
-      }
-      return;
-    }
-
-    // Fluxo do Cliente (preservado integralmente)
+    // Administradores e clientes usam a mesma validação e RPC.
+    // CPF vazio ou inalterado preserva o valor existente no banco.
     const cpfResolution = resolveProfileCpfUpdate({
       inputCpf: editCpfInput,
       initialCpfDigits: initialEditCpfDigits,
@@ -553,19 +367,22 @@ export function AccountProfileView({
         (cpfResolution.cpfChanged ? '' : effectiveCpf);
       let savedPhone = phoneChanged ? formattedPhone : effectivePhone;
 
-      if (supabase) {
-        const { data: rpcData, error: rpcError } = isStaff
-          ? await supabase.rpc('admin_update_own_profile', {
-              p_full_name: cleanedName,
-              p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
-              p_cpf: cpfResolution.rpcCpf,
-              p_email: null,
-            })
-          : await supabase.rpc('update_my_account_identity', {
-              p_cpf: cpfResolution.rpcCpf,
-              p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
-              p_full_name: cleanedName,
-            });
+      if (!supabase) {
+        throw new Error('Não foi possível conectar ao servidor. Tente novamente.');
+      }
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || authData.user?.id !== user.id) {
+        throw new Error('Sua sessão não corresponde a esta conta. Saia e entre novamente antes de salvar.');
+      }
+      {
+        const { data: rpcData, error: rpcError } = await supabase.rpc(
+          'update_my_account_identity',
+          {
+            p_cpf: cpfResolution.rpcCpf,
+            p_phone: phoneChanged && formattedPhone ? formattedPhone : null,
+            p_full_name: cleanedName,
+          },
+        );
 
         if (rpcError) {
           toast.error(
@@ -628,7 +445,7 @@ export function AccountProfileView({
       setLocalFullName(savedName);
       setLocalCpf(savedCpf);
       setLocalPhone(savedPhone);
-      invalidateSmartCache(['client:profile', 'admin:crm', 'admin:team'], {
+      invalidateSmartCache(['profile', 'admin_profile', 'boot', 'client:profile', 'admin:crm', 'admin:team'], {
         backgroundRefresh: false,
       });
       if (typeof window !== 'undefined') {

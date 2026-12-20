@@ -276,3 +276,14 @@ test('CPF interno pendente não vira CPF editável e não bloqueia atualização
   assert.equal(result.cpfChanged, false);
   assert.equal(result.rpcParams?.p_cpf, null);
 });
+
+test('fluxo compartilhado preserva CPF pendente e valida apenas novo CPF', () => {
+  const storedCpf = 'PENDENTE-9f8e7d6c-5b4a-3210-9876-543210fedcba';
+  for (const inputCpf of ['', '529.982.247-25', '529.982.247-26']) {
+    const params = { inputCpf, initialCpfDigits: '', storedCpf };
+    const result = resolveProfileCpfUpdate({ ...params, isStaff: false });
+    if (!inputCpf) assert.equal(result.rpcCpf, null);
+    else if (inputCpf.endsWith('25')) assert.equal(result.rpcCpf, '52998224725');
+    else assert.equal(result.ok, false);
+  }
+});
