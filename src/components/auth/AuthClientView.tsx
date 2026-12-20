@@ -6,6 +6,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Loader2,
   Smartphone,
@@ -23,7 +24,9 @@ import {
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
+import { triggerBotWorker } from '../../services/gmailPushBotService';
 import { silentlySyncDevicePushSubscription } from '../../services/pushService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   formatDuration,
   formatPriceBRL,
@@ -47,6 +50,7 @@ import {
   LegalDocumentsModal,
   type LegalDocumentTab,
 } from '../legal/LegalDocumentsModal';
+import { LoginHelpModal } from '../help/LoginHelpModal';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
 import { PushPermissionGateCard } from './PushPermissionGateCard';
@@ -86,12 +90,13 @@ export function AuthClientView({
   onAuthenticated,
 }: AuthClientViewProps) {
   const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: false });
-  const pushGate = useMandatoryPushGate();
+  const pushGate = useMandatoryPushGate({ allowGmailFallback: true });
 
   const [mode, setMode] = useState<ClientAuthMode>(initialMode);
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
   const [legalModalOpen, setLegalModalOpen] = useState<boolean>(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocumentTab>('lgpd');
+  const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
   const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(
     null,
   );
@@ -388,6 +393,8 @@ export function AuthClientView({
 
       const signupData = (await signupResponse.json().catch(() => ({}))) as {
         ok?: boolean;
+        userId?: string;
+        notificationCreated?: boolean;
         error?: string;
         restriction?: IdentityAccessCheckResult;
       };
@@ -406,6 +413,25 @@ export function AuthClientView({
         });
         return;
       }
+
+      if (signupData.userId && !signupData.notificationCreated && supabase) {
+        void supabase
+          .rpc('register_client_signup_notification', {
+            p_client_id: signupData.userId,
+            p_origin: 'normal',
+            p_pre_client_name: null,
+            p_migrated_appointments_count: 0,
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+      }
+
+      triggerBotWorker(null, 15);
+      invalidateSmartCache(['clients', 'notifications', 'dashboard'], {
+        backgroundRefresh: false,
+      });
 
       setLoginEmail(normalizedEmail);
       setLoginPassword('');
@@ -579,14 +605,21 @@ export function AuthClientView({
               </div>
 
               <div className="mt-2.5">
-                <PushPermissionGateCard
-                  gate={pushGate}
-                  contextLabel={
-                    mode === 'login'
-                      ? 'obrigatório para liberar o acesso'
-                      : 'obrigatório para concluir o cadastro'
-                  }
-                />
+                {pushGate.isGmailFallback ? (
+                  <p className="rounded-lg border border-mq-border bg-mq-black/60 px-3 py-2 text-xs text-mq-muted">
+                    Este navegador não oferece Push. Seu código de acesso será
+                    enviado por Gmail.
+                  </p>
+                ) : (
+                  <PushPermissionGateCard
+                    gate={pushGate}
+                    contextLabel={
+                      mode === 'login'
+                        ? 'obrigatório para liberar o acesso'
+                        : 'obrigatório para concluir o cadastro'
+                    }
+                  />
+                )}
               </div>
             </>
           )}
@@ -1028,10 +1061,17 @@ export function AuthClientView({
                 </div>
               </div>
 
-              <PushPermissionGateCard
-                gate={pushGate}
-                contextLabel="obrigatório para receber seu código"
-              />
+              {pushGate.isGmailFallback ? (
+                <p className="text-xs text-mq-muted">
+                  Push não está disponível neste navegador; use o código enviado
+                  por Gmail.
+                </p>
+              ) : (
+                <PushPermissionGateCard
+                  gate={pushGate}
+                  contextLabel="obrigatório para receber seu código"
+                />
+              )}
 
               <button
                 type="button"
@@ -1123,9 +1163,24 @@ export function AuthClientView({
             >
               Política de Privacidade
             </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="login-help-btn"
+              onClick={() => setHelpModalOpen(true)}
+              className="inline-flex items-center gap-1 font-medium text-mq-gold hover:underline"
+            >
+              <HelpCircle size={11} aria-hidden="true" />
+              <span>Precisa de ajuda?</span>
+            </button>
           </div>
         </div>
       </main>
+
+      <LoginHelpModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+      />
 
       <LegalDocumentsModal
         isOpen={legalModalOpen}

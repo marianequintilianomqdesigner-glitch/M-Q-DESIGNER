@@ -17,6 +17,7 @@ import {
   type AppointmentRecord,
 } from '../utils/scheduling';
 import type { Json } from '../types/database';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 
 const ADMIN_RETENTION_SYNC_KEY = 'mq_admin_retention_sync_v1';
 
@@ -1007,9 +1008,12 @@ function normalizeMonthlyClosingReport(
               ? row.description.trim()
               : 'Lançamento',
           client_name:
-            typeof row.client_name === 'string' && row.client_name.trim()
-              ? row.client_name.trim()
-              : null,
+            row.row_type === 'manual_transaction'
+              ? (() => {
+                  const candidate = resolveArchivedClientName(row, '');
+                  return candidate || null;
+                })()
+              : resolveArchivedClientName(row, 'Cliente arquivado'),
           category:
             typeof row.category === 'string' && row.category.trim()
               ? row.category.trim()

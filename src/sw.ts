@@ -24,7 +24,12 @@ self.addEventListener('activate', (event: ExtendableEvent) => {
         const names = await caches.keys();
         await Promise.all(
           names
-            .filter((name) => name === 'mq-pages-cache')
+            .filter(
+              (name) =>
+                name === 'mq-pages-cache' ||
+                name === 'mq-pages-v2' ||
+                name.startsWith('mq-pages-'),
+            )
             .map((name) => caches.delete(name)),
         );
       } catch {
@@ -49,7 +54,7 @@ registerRoute(
   ({ url }) => url.pathname === '/manifest.webmanifest',
   new NetworkFirst({
     cacheName: 'mq-manifest-cache',
-    networkTimeoutSeconds: 3,
+    networkTimeoutSeconds: 4,
     fetchOptions: { cache: 'no-store' },
   }),
 );
@@ -58,8 +63,8 @@ registerRoute(
 registerRoute(
   ({ request }) => request.mode === 'navigate',
   new NetworkFirst({
-    cacheName: 'mq-pages-v2',
-    networkTimeoutSeconds: 3,
+    cacheName: 'mq-pages-v3',
+    networkTimeoutSeconds: 10,
     fetchOptions: { cache: 'no-store' },
     plugins: [
       new CacheableResponsePlugin({

@@ -11,12 +11,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Lock,
   Mail,
   Moon,
   ShieldCheck,
   Sparkles,
   Sun,
   Sunset,
+  X,
 } from 'lucide-react';
 import {
   fetchPublicCatalog,
@@ -27,6 +29,12 @@ import {
   fetchServiceAvailableSlots,
   SchedulingApiError,
 } from '../../services/appointmentsService';
+import { fetchDayScheduleSlotsDetailed } from '../../services/schedulingEngineService';
+import {
+  isStudioDateInPast,
+  isStudioSlotTimeInPast,
+  type DetailedScheduleSlot,
+} from '../../utils/studioChannelsAndSchedule';
 import {
   formatDuration,
   formatPriceBRL,
@@ -125,6 +133,11 @@ export function ClientBookingView({
     DEFAULT_BUSINESS_SETTINGS,
   );
   const [slots, setSlots] = useState<AvailableTimeSlot[]>([]);
+  const [detailedSlots, setDetailedSlots] = useState<DetailedScheduleSlot[]>([]);
+  const [isFullDayBlocked, setIsFullDayBlocked] = useState<boolean>(false);
+  const [fullDayBlockReason, setFullDayBlockReason] = useState<string | null>(null);
+  const [inspectedBlockedSlot, setInspectedBlockedSlot] =
+    useState<DetailedScheduleSlot | null>(null);
   const [availabilityLoading, setAvailabilityLoading] = useState<boolean>(false);
   const [activePeriod, setActivePeriod] = useState<ServicePeriod>('morning');
   const [selectedSlot, setSelectedSlot] = useState<AvailableTimeSlot | null>(null);
@@ -202,26 +215,42 @@ export function ClientBookingView({
     if (!activeService) return;
     setAvailabilityLoading(true);
     setSelectedSlot(null);
+    setInspectedBlockedSlot(null);
     try {
-      const res = await fetchServiceAvailableSlots({
-        date: selectedDate,
-        serviceId: activeService.id,
-        durationMinutes: activeService.durationMinutes,
-        bufferMinutes: activeService.bufferMinutes,
-        allowedPeriods: activeService.allowedPeriods,
-      });
+      const [res, detailed] = await Promise.all([
+        fetchServiceAvailableSlots({
+          date: selectedDate,
+          serviceId: activeService.id,
+          durationMinutes: activeService.durationMinutes,
+          bufferMinutes: activeService.bufferMinutes,
+          allowedPeriods: activeService.allowedPeriods,
+        }),
+        fetchDayScheduleSlotsDetailed(selectedDate, activeService.id),
+      ]);
       setSettings(res.settings);
-      setSlots(res.slots);
+      const filteredAvailable = isStudioDateInPast(selectedDate)
+        ? []
+        : res.slots.filter((slot) => !isStudioSlotTimeInPast(selectedDate, slot.startTime));
+      setSlots(filteredAvailable);
+      setDetailedSlots([...(detailed?.slots ?? [])]);
+      setIsFullDayBlocked(Boolean(detailed?.isFullDayBlocked));
+      setFullDayBlockReason(detailed?.fullDayBlockReason ?? null);
 
-      // Seleciona automaticamente o primeiro turno que possui horários livres
+      // Seleciona automaticamente o primeiro turno com horários disponíveis ou bloqueios visíveis
       const firstPeriodWithSlots = PERIOD_OPTIONS.find((p) =>
-        res.slots.some((slot) => slot.period === p.id),
+        filteredAvailable.some((slot) => slot.period === p.id),
       );
-      if (firstPeriodWithSlots) {
+      const firstPeriodWithAny =
+        firstPeriodWithSlots ??
+        PERIOD_OPTIONS.find((p) =>
+          (detailed?.slots ?? []).some((slot) => slot.period === p.id),
+        );
+      if (firstPeriodWithAny) {
         setActivePeriod((current) =>
-          res.slots.some((slot) => slot.period === current)
+          filteredAvailable.some((slot) => slot.period === current) ||
+          (detailed?.slots ?? []).some((slot) => slot.period === current)
             ? current
-            : firstPeriodWithSlots.id,
+            : firstPeriodWithAny.id,
         );
       }
     } catch (err) {
@@ -231,6 +260,9 @@ export function ClientBookingView({
           : 'Não foi possível consultar os horários livres desta data.',
       );
       setSlots([]);
+      setDetailedSlots([]);
+      setIsFullDayBlocked(false);
+      setFullDayBlockReason(null);
     } finally {
       setAvailabilityLoading(false);
     }
@@ -254,7 +286,48 @@ export function ClientBookingView({
     return grouped;
   }, [slots]);
 
-  const visibleSlots = slotsByPeriod[activePeriod];
+  const combinedSlotsByPeriod = useMemo(() => {
+    const grouped: Record<ServicePeriod, DetailedScheduleSlot[]> = {
+      morning: [],
+      afternoon: [],
+      night: [],
+    };
+    const seenByPeriod: Record<ServicePeriod, Set<string>> = {
+      morning: new Set<string>(),
+      afternoon: new Set<string>(),
+      night: new Set<string>(),
+    };
+
+    for (const slot of slots) {
+      seenByPeriod[slot.period].add(slot.startTime);
+      grouped[slot.period].push({
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        period: slot.period,
+        status: 'available',
+        blockReason: null,
+        blockType: null,
+      });
+    }
+
+    for (const dSlot of detailedSlots) {
+      if (dSlot.status === 'available') continue;
+      if (seenByPeriod[dSlot.period].has(dSlot.startTime)) continue;
+      seenByPeriod[dSlot.period].add(dSlot.startTime);
+      grouped[dSlot.period].push(dSlot);
+    }
+
+    for (const period of ['morning', 'afternoon', 'night'] as const) {
+      grouped[period].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    }
+    return grouped;
+  }, [slots, detailedSlots]);
+
+  const visibleCombinedSlots = combinedSlotsByPeriod[activePeriod];
+  const hasAnyBlockedSlotsInDay = useMemo(
+    () => detailedSlots.some((s) => s.status === 'blocked'),
+    [detailedSlots],
+  );
 
   const visibleWeekDates = useMemo(
     () => upcomingDates.slice(dateWeekIndex * 7, dateWeekIndex * 7 + 7),
@@ -752,6 +825,7 @@ export function ClientBookingView({
               <div className="grid flex-1 grid-cols-7 gap-1">
                 {visibleWeekDates.map((d) => {
                   const isSelected = d.iso === selectedDate;
+                  const isSelectedBlockedDay = isSelected && isFullDayBlocked;
                   return (
                     <button
                       key={d.iso}
@@ -761,9 +835,11 @@ export function ClientBookingView({
                         setErrorMessage(null);
                       }}
                       className={`flex h-11 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
-                        isSelected
-                          ? 'border-mq-gold bg-mq-gold text-mq-black'
-                          : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                        isSelectedBlockedDay
+                          ? 'border-red-500 bg-red-600/85 text-white'
+                          : isSelected
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
                       }`}
                     >
                       <span className="text-[9px] font-semibold uppercase">
@@ -822,15 +898,38 @@ export function ClientBookingView({
             </div>
           </div>
 
-          {/* Grade responsiva de horários livres com scroll interno isolado */}
-          <div className="mq-scroll-isolated mt-2.5 min-h-0 flex-1 pr-0.5">
+          {/* Grade responsiva de horários livres + bloqueios em vermelho com scroll interno isolado */}
+          <div className="mq-scroll-isolated mt-2.5 min-h-0 flex-1 space-y-2.5 pr-0.5">
             {availabilityLoading ? (
               <div className="flex h-full min-h-[120px] items-center justify-center">
                 <p className="text-center text-xs text-mq-muted">
                   Consultando horários livres para {formatDateBR(selectedDate)}...
                 </p>
               </div>
-            ) : slots.length === 0 ? (
+            ) : isFullDayBlocked ? (
+              <div
+                data-testid="blocked-slot-detail-panel"
+                className="rounded-xl border border-red-500/70 bg-red-950/60 p-4 text-left text-red-100"
+              >
+                <div className="flex items-start gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/50 bg-red-900/60 text-red-200">
+                    <Lock size={15} aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold uppercase tracking-wide text-red-200">
+                      Dia Inteiro Bloqueado
+                    </p>
+                    <p className="mt-1 text-xs text-red-100/90">
+                      <strong className="font-semibold text-white">Intervalo:</strong> Dia inteiro ({formatDateBR(selectedDate)})
+                    </p>
+                    <p className="mt-1 text-xs text-red-100/90">
+                      <strong className="font-semibold text-white">Motivo:</strong>{' '}
+                      {fullDayBlockReason?.trim() || 'Indisponível na agenda do estúdio'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : slots.length === 0 && !hasAnyBlockedSlotsInDay ? (
               <div
                 data-testid="booking-smart-waitlist-card"
                 className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-xl border border-mq-gold/45 bg-mq-black/80 px-4 py-5 text-center"
@@ -916,7 +1015,7 @@ export function ClientBookingView({
                   </div>
                 )}
               </div>
-            ) : visibleSlots.length === 0 ? (
+            ) : visibleCombinedSlots.length === 0 ? (
               <div className="flex h-full min-h-[120px] flex-col items-center justify-center rounded-xl border border-dashed border-mq-border bg-mq-black/50 px-4 py-6 text-center">
                 <p className="text-xs font-semibold text-mq-white">
                   Sem horários disponíveis no turno da{' '}
@@ -928,32 +1027,130 @@ export function ClientBookingView({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                {visibleSlots.map((slot) => {
-                  const isSelected = selectedSlot?.startTime === slot.startTime;
-                  return (
-                    <button
-                      key={`${slot.period}-${slot.startTime}`}
-                      type="button"
-                      data-testid={`slot-${slot.startTime}`}
-                      onClick={() => {
-                        setSelectedSlot(slot);
-                        setErrorMessage(null);
-                      }}
-                      className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 font-mono transition-colors tabular-nums ${
-                        isSelected
-                          ? 'border-mq-gold bg-mq-gold text-mq-black'
-                          : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
-                      }`}
-                    >
-                      <span className="text-xs font-bold lg:text-sm">{slot.startTime}</span>
-                      <span className="text-[10px] opacity-80">
-                        até {slot.endTime}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                  {visibleCombinedSlots.map((slot) => {
+                    if (slot.status === 'blocked') {
+                      const isInspected =
+                        inspectedBlockedSlot?.startTime === slot.startTime &&
+                        inspectedBlockedSlot?.period === slot.period;
+                      return (
+                        <button
+                          key={`blocked-${slot.period}-${slot.startTime}`}
+                          type="button"
+                          data-testid={`slot-blocked-${slot.startTime}`}
+                          onClick={() => {
+                            setSelectedSlot(null);
+                            setInspectedBlockedSlot(slot);
+                            setErrorMessage(null);
+                          }}
+                          className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 font-mono transition-colors tabular-nums ${
+                            isInspected
+                              ? 'border-red-400 bg-red-900/75 text-white ring-1 ring-red-400/70'
+                              : 'border-red-500/70 bg-red-950/60 text-red-200 hover:border-red-400 hover:bg-red-950/80'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 text-xs font-bold lg:text-sm">
+                            <Lock size={11} aria-hidden="true" />
+                            <span>{slot.startTime}</span>
+                          </span>
+                          <span className="text-[10px] font-sans font-semibold text-red-200/90">
+                            Bloqueado
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    if (slot.status === 'booked' || slot.status === 'past') {
+                      return (
+                        <button
+                          key={`${slot.status}-${slot.period}-${slot.startTime}`}
+                          type="button"
+                          disabled
+                          className="flex min-h-[48px] cursor-not-allowed flex-col items-center justify-center rounded-lg border border-mq-border bg-mq-black/50 px-2 py-1.5 font-mono text-mq-muted opacity-45 tabular-nums"
+                        >
+                          <span className="text-xs font-semibold lg:text-sm">
+                            {slot.startTime}
+                          </span>
+                          <span className="text-[10px] font-sans">
+                            {slot.status === 'booked' ? 'Ocupado' : 'Encerrado'}
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    const isSelected = selectedSlot?.startTime === slot.startTime;
+                    return (
+                      <button
+                        key={`${slot.period}-${slot.startTime}`}
+                        type="button"
+                        data-testid={`slot-${slot.startTime}`}
+                        onClick={() => {
+                          setInspectedBlockedSlot(null);
+                          setSelectedSlot({
+                            startTime: slot.startTime,
+                            endTime: slot.endTime,
+                            period: slot.period,
+                          });
+                          setErrorMessage(null);
+                        }}
+                        className={`flex min-h-[48px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 font-mono transition-colors tabular-nums ${
+                          isSelected
+                            ? 'border-mq-gold bg-mq-gold text-mq-black'
+                            : 'border-mq-border bg-mq-black text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
+                        }`}
+                      >
+                        <span className="text-xs font-bold lg:text-sm">{slot.startTime}</span>
+                        <span className="text-[10px] opacity-80">
+                          até {slot.endTime}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Painel de detalhes do horário bloqueado clicado (vermelho, abaixo dos slots) */}
+                {inspectedBlockedSlot && (
+                  <div
+                    data-testid="blocked-slot-detail-panel"
+                    className="rounded-xl border border-red-500/70 bg-red-950/60 p-3 text-left text-red-100"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <Lock
+                          size={14}
+                          className="mt-0.5 shrink-0 text-red-300"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold uppercase tracking-wide text-red-200">
+                            {inspectedBlockedSlot.blockType === 'full_day'
+                              ? 'Dia Inteiro Bloqueado'
+                              : 'Horário Bloqueado'}
+                          </p>
+                          <p className="mt-1 text-[11px] text-red-100/95">
+                            <strong className="font-semibold text-white">Intervalo:</strong>{' '}
+                            {inspectedBlockedSlot.startTime} às {inspectedBlockedSlot.endTime}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-red-100/95">
+                            <strong className="font-semibold text-white">Motivo:</strong>{' '}
+                            {inspectedBlockedSlot.blockReason?.trim() ||
+                              'Indisponível na agenda do estúdio'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectedBlockedSlot(null)}
+                        aria-label="Fechar detalhes do bloqueio"
+                        className="rounded p-1 text-red-200 hover:bg-red-900/60 hover:text-white"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

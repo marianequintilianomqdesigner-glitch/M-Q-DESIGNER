@@ -9,6 +9,11 @@ import type {
   Json,
   ServicePeriod,
 } from '../types/database';
+import {
+  normalizeDayScheduleDetailedRpc,
+  type DetailedDaySchedulePayload,
+  type DetailedScheduleSlot,
+} from '../utils/studioChannelsAndSchedule';
 
 /**
  * Camada de conexão única entre Frontend/Backend e o motor transacional de
@@ -342,4 +347,49 @@ export async function fetchBlockedTimes() {
   }
 
   return data ?? [];
+}
+
+/**
+ * RPC `get_day_schedule_slots_detailed(p_date, p_service_id)`
+ * Retorna slots detalhados com status explícito:
+ * `available` | `booked` | `blocked` | `past`, além de `isFullDayBlocked` e `fullDayBlockReason`.
+ */
+export async function fetchDayScheduleSlotsDetailed(
+  date: string,
+  serviceId?: string | null,
+): Promise<DetailedDaySchedulePayload | null> {
+  const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!client) {
+    if (!import.meta.env.DEV) return null;
+    // Preview local: demonstra um horário bloqueado em vermelho (12:00 às 13:00)
+    // para validação visual do painel de detalhes de bloqueio.
+    const previewBlockedSlot: DetailedScheduleSlot = {
+      startTime: '12:00',
+      endTime: '13:00',
+      period: 'morning',
+      status: 'blocked',
+      blockReason: 'Intervalo reservado pela profissional (almoço e esterilização)',
+      blockType: 'time_range',
+    };
+    return {
+      date,
+      isPastDate: false,
+      isFullDayBlocked: false,
+      fullDayBlockReason: null,
+      slots: [previewBlockedSlot],
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('get_day_schedule_slots_detailed', {
+      p_date: date,
+      p_service_id: serviceId ?? null,
+    });
+    if (error || !data) {
+      return null;
+    }
+    return normalizeDayScheduleDetailedRpc(data, date);
+  } catch {
+    return null;
+  }
 }

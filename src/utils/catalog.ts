@@ -287,10 +287,120 @@ export function isSafeMediaUrl(url: string): boolean {
   }
 }
 
+export interface ResolveCarouselMediaOptions {
+  readonly allowVideo?: boolean;
+  readonly maxItems?: number;
+  readonly failedIds?: Readonly<Record<string, boolean>>;
+}
+
+/**
+ * Filtra, deduplica e ordena mídias reais válidas de um serviço.
+ * Remove URLs vazias/inválidas e itens que falharam ao carregar (`failedIds`),
+ * garantindo que nenhum placeholder apareça quando houver fotos reais válidas.
+ */
+export function resolveValidCarouselMedia(
+  media: readonly ServiceMediaItem[],
+  options: ResolveCarouselMediaOptions = {},
+): ServiceMediaItem[] {
+  const { allowVideo = true, maxItems, failedIds } = options;
+  const failedUrls = new Set<string>();
+  if (failedIds) {
+    for (const item of media) {
+      if (item && failedIds[item.id] && typeof item.mediaUrl === 'string') {
+        const trimmed = item.mediaUrl.trim();
+        if (trimmed) failedUrls.add(trimmed);
+      }
+    }
+  }
+
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const valid: ServiceMediaItem[] = [];
+
+  for (const item of media) {
+    if (!item || typeof item.mediaUrl !== 'string') continue;
+    const normalizedUrl = item.mediaUrl.trim();
+    if (!normalizedUrl || !isSafeMediaUrl(normalizedUrl)) continue;
+    if (!allowVideo && item.mediaType === 'video') continue;
+    if ((failedIds && failedIds[item.id]) || failedUrls.has(normalizedUrl)) {
+      continue;
+    }
+    if (seenIds.has(item.id) || seenUrls.has(normalizedUrl)) continue;
+
+    seenIds.add(item.id);
+    seenUrls.add(normalizedUrl);
+    valid.push(
+      normalizedUrl === item.mediaUrl
+        ? item
+        : { ...item, mediaUrl: normalizedUrl },
+    );
+  }
+
+  if (typeof maxItems === 'number' && maxItems > 0) {
+    return valid.slice(0, maxItems);
+  }
+  return valid;
+}
+
+export interface PortfolioGalleryAlbum {
+  readonly serviceId: string;
+  readonly serviceName: string;
+  readonly categoryName: string;
+  readonly coverUrl: string;
+  readonly coverMediaId: string;
+  readonly photos: readonly ServiceMediaItem[];
+  readonly photoCount: number;
+  readonly service: CatalogServiceItem;
+}
+
+/**
+ * Agrupa automaticamente as fotos reais de cada serviço em pastas individuais.
+ * - Cada serviço com ao menos 1 foto válida gera uma pasta com o nome do serviço.
+ * - A primeira foto (menor `sortOrder`) é sempre a capa da pasta.
+ * - Serviços sem fotos válidas não geram pastas nem placeholders.
+ */
+export function buildPortfolioGalleryAlbums(
+  services: readonly CatalogServiceItem[],
+  options: { readonly failedIds?: Readonly<Record<string, boolean>> } = {},
+): PortfolioGalleryAlbum[] {
+  const albums: PortfolioGalleryAlbum[] = [];
+
+  for (const service of services) {
+    if (!service || !Array.isArray(service.media) || service.media.length === 0) {
+      continue;
+    }
+
+    const orderedMedia = [...service.media].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+    );
+    const photos = resolveValidCarouselMedia(orderedMedia, {
+      allowVideo: false,
+      failedIds: options.failedIds,
+    });
+    if (photos.length === 0) continue;
+
+    const cover = photos[0]!;
+    albums.push({
+      serviceId: service.id,
+      serviceName: service.name,
+      categoryName: service.categoryName,
+      coverUrl: cover.mediaUrl,
+      coverMediaId: cover.id,
+      photos,
+      photoCount: photos.length,
+      service,
+    });
+  }
+
+  return albums;
+}
+
 export function buildBookingIntentFromService(
   service: CatalogServiceItem,
 ): PendingBookingIntent {
-  const firstImage = service.media.find((item) => item.mediaType === 'image');
+  const firstImage = resolveValidCarouselMedia(service.media, {
+    allowVideo: false,
+  })[0];
   return {
     serviceId: service.id,
     serviceName: service.name,

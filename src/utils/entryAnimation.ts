@@ -56,13 +56,14 @@ export function shouldShowEntrySplash(input: EntrySplashDecisionInput): boolean 
  * quando o sistema prefere movimento reduzido.
  */
 export function resolveEntrySplashDurationMs(reducedMotion: boolean): number {
-  return reducedMotion ? 450 : 1150;
+  return reducedMotion ? 380 : 920;
 }
 
 /**
  * Calcula o percentual real (0 a 100) do sistema de carregamento com curva
  * suave. Enquanto o app ainda estiver inicializando (appReady = false), segura
- * em 92% e conclui para 100% assim que o sistema estiver pronto.
+ * em 92% durante a janela inicial e progride suavemente até 99% se exceder,
+ * concluindo para 100% assim que o sistema estiver pronto.
  */
 export function computeSplashProgress(
   elapsedMs: number,
@@ -77,6 +78,10 @@ export function computeSplashProgress(
   const eased = 1 - Math.pow(1 - linear, 2.4);
   const rawPercent = Math.round(eased * 100);
   if (!appReady) {
+    if (elapsedMs > durationMs) {
+      const extraSteps = Math.floor((elapsedMs - durationMs) / 220);
+      return Math.min(99, 92 + extraSteps);
+    }
     return Math.min(92, rawPercent);
   }
   return Math.min(100, rawPercent);

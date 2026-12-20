@@ -55,7 +55,10 @@ begin
     v_cpf_digits := regexp_replace(coalesce(p_cpf, ''), '[^0-9]', '', 'g');
     v_old_cpf_digits := regexp_replace(coalesce(v_profile.cpf, ''), '[^0-9]', '', 'g');
 
-    if v_cpf_input_placeholder and v_profile.role in ('owner', 'admin') then
+    if left(upper(btrim(p_cpf)), 4) = 'BAN-'
+      and left(upper(coalesce(v_profile.cpf, '')), 4) = 'BAN-' then
+      v_cpf_changed := false;
+    elsif v_cpf_input_placeholder and v_profile.role in ('owner', 'admin') then
       v_new_cpf := v_cpf_placeholder;
       v_cpf_changed := v_profile.cpf is distinct from v_new_cpf;
     elsif v_cpf_input_placeholder then

@@ -8,6 +8,7 @@ import { isCachedValueFresh } from '../../utils/queryCache';
 import {
   AlertCircle,
   CheckCircle2,
+  Image as ImageIcon,
   Pencil,
   Plus,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   fetchAdminCatalog,
   peekCachedAdminCatalog,
   updateAdminService,
+  updateAdminServiceVisibility,
   uploadAdminServiceMedia,
 } from '../../services/catalogService';
 import {
@@ -32,6 +34,7 @@ import {
   formatPriceBRL,
   OFFICIAL_CATEGORIES,
   PERIOD_LABELS,
+  resolveValidCarouselMedia,
   type CatalogServiceItem,
   type ServiceCategoryItem,
   type ServiceDraftInput,
@@ -150,13 +153,15 @@ export function AdminServicesManager({
     );
 
     try {
-      const updated = await updateAdminService(sessionToken, targetId, {
-        [field]: nextValue,
-      });
+      const updated = await updateAdminServiceVisibility(
+        sessionToken,
+        targetId,
+        {
+          [field]: nextValue,
+        },
+      );
       const confirmedValue =
-        field === 'isFeatured'
-          ? Boolean(updated.is_featured)
-          : Boolean(updated.is_published);
+        field === 'isFeatured' ? updated.isFeatured : updated.isPublished;
       setServices((prev) =>
         prev.map((item) =>
           item.id === targetId ? { ...item, [field]: confirmedValue } : item,
@@ -307,25 +312,14 @@ export function AdminServicesManager({
     >
       {/* Barra fixa superior: categorias, busca e criação rápida */}
       <div className="flex shrink-0 flex-col gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-3 lg:px-4 lg:py-3.5">
-        <div
-          className={`flex gap-2.5 ${
-            isDesktop ? 'items-center justify-between' : 'flex-col'
-          }`}
-        >
-          <div className="min-w-0">
-            <h1 className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+        <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+          <div className="w-full min-w-0 md:w-auto">
+            <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
               Gestão de Serviços e Mídia
             </h1>
-            <p className="text-xs text-mq-muted">
-              Publique, destaque e atualize preços, períodos e galeria da vitrine.
-            </p>
           </div>
 
-          <div
-            className={`flex shrink-0 items-center gap-2 ${
-              isDesktop ? 'justify-end' : 'justify-between'
-            }`}
-          >
+          <div className="flex w-full shrink-0 flex-nowrap items-center gap-2 md:w-auto md:justify-end">
             <button
               type="button"
               onClick={() => {
@@ -333,11 +327,11 @@ export function AdminServicesManager({
               }}
               disabled={loading}
               aria-label="Atualizar catálogo de serviços"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold lg:h-10 lg:w-10"
+              className="order-last inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors duration-150 hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 md:order-first lg:h-10 lg:w-10"
             >
               <RefreshCw
                 size={14}
-                className={loading ? 'animate-spin' : ''}
+                className={loading ? 'animate-spin text-mq-gold' : ''}
                 aria-hidden="true"
               />
             </button>
@@ -348,12 +342,10 @@ export function AdminServicesManager({
                 setEditingService(null);
                 setModalOpen(true);
               }}
-              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap lg:h-10 lg:px-4 ${
-                isDesktop ? 'shrink-0' : 'flex-1'
-              }`}
+              className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap md:flex-none md:w-auto md:shrink-0 lg:h-10 lg:px-4"
             >
-              <Plus size={14} aria-hidden="true" />
-              <span>Novo serviço</span>
+              <Plus size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Novo serviço</span>
             </button>
           </div>
         </div>
@@ -492,9 +484,9 @@ export function AdminServicesManager({
               </thead>
               <tbody className="divide-y divide-mq-border">
                 {filteredServices.map((service) => {
-                  const cover = service.media.find(
-                    (item) => item.mediaType === 'image',
-                  );
+                  const cover = resolveValidCarouselMedia(service.media, {
+                    allowVideo: false,
+                  })[0];
                   const isBusy = busyRowId === service.id;
 
                     return (
@@ -513,17 +505,28 @@ export function AdminServicesManager({
                                   className="h-full w-full object-cover"
                                 />
                               ) : (
-                                <Sparkles
+                                <ImageIcon
                                   size={14}
-                                  className="text-mq-gold/70"
+                                  className="text-mq-muted"
                                   aria-hidden="true"
                                 />
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-mq-white">
-                                {service.name}
-                              </p>
+                              <div className="flex items-center gap-2">
+                                <p className="truncate text-sm font-semibold text-mq-white">
+                                  {service.name}
+                                </p>
+                                {service.isFeatured && (
+                                  <span
+                                    data-testid={`service-featured-badge-${service.id}`}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D4AF55]/55 bg-[#D4AF55]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF55]"
+                                  >
+                                    <Sparkles size={10} aria-hidden="true" />
+                                    <span>Em Destaque</span>
+                                  </span>
+                                )}
+                              </div>
                               <p className="mt-0.5 text-[11px] text-mq-muted">
                                 {service.categoryName} · {service.media.length}{' '}
                                 {service.media.length === 1 ? 'mídia' : 'mídias'}
@@ -653,9 +656,20 @@ export function AdminServicesManager({
                             ? ` · Retorno ${service.maintenanceIntervalDays}d`
                             : ''}
                         </p>
-                        <h3 className="truncate text-sm font-semibold text-mq-white">
-                          {service.name}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="truncate text-sm font-semibold text-mq-white">
+                            {service.name}
+                          </h3>
+                          {service.isFeatured && (
+                            <span
+                              data-testid={`service-featured-badge-${service.id}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D4AF55]/55 bg-[#D4AF55]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#D4AF55]"
+                            >
+                              <Sparkles size={9} aria-hidden="true" />
+                              <span>Em Destaque</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <span className="shrink-0 font-mono text-sm font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                         {formatPriceBRL(service.price)}

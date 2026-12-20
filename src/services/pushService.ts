@@ -117,13 +117,63 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
   }
 }
 
+async function resolveSwRegistrationForPush(
+  timeoutMs = 4000,
+): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing?.pushManager) {
+      return existing;
+    }
+    const registered = await navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .catch(() => null);
+    if (registered?.pushManager) {
+      return registered;
+    }
+    const ready = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready.catch(() => null),
+      new Promise<null>((resolve) =>
+        window.setTimeout(() => resolve(null), timeoutMs),
+      ),
+    ]);
+    return ready?.pushManager ? ready : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePushSubscriptionDeviceType(
+  userAgent: string,
+  standalone: boolean,
+): string {
+  const ua = (userAgent || '').toLowerCase();
+  if (!standalone) {
+    const isSafariBrowser =
+      /safari/.test(ua) &&
+      !/chrome|crios|chromium|edg|edga|edgios|opr|opera|firefox|fxios/.test(ua);
+    if (isSafariBrowser) {
+      return 'safari_browser';
+    }
+    const isChromeBrowser =
+      (/chrome|crios|chromium/.test(ua) && !/edg|opr|opera/.test(ua));
+    if (isChromeBrowser) {
+      return 'chrome_browser';
+    }
+  }
+  return toCanonicalPushDeviceType(userAgent);
+}
+
 /**
  * Garante uma PushSubscription válida no navegador para a chave pública VAPID atual.
- * Se houver uma assinatura antiga criada com outra chave VAPID, faz unsubscribe()
- * e recria automaticamente para evitar falhas silenciosas de entrega.
+ * Registra `/sw.js` automaticamente quando ainda não houver Service Worker ativo (timeout 4s).
  */
 export async function ensureBrowserPushSubscription(
   vapidPublicKey: string,
+  timeoutMs = 4000,
 ): Promise<PushSubscription | null> {
   if (
     typeof window === 'undefined' ||
@@ -134,7 +184,10 @@ export async function ensureBrowserPushSubscription(
   }
 
   const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await resolveSwRegistrationForPush(timeoutMs);
+  if (!registration?.pushManager) {
+    return null;
+  }
   let subscription = await registration.pushManager.getSubscription();
 
   if (subscription) {
@@ -239,9 +292,11 @@ export async function verifyDevicePushReady(
 
 /**
  * Sincroniza silenciosamente a inscrição Web Push deste dispositivo na conta logada
- * sempre que `Notification.permission === 'granted'`, sem exibir prompts intrusivos.
+ * sempre que `Notification.permission === 'granted'`, com timeout não bloqueante.
  */
-export async function silentlySyncDevicePushSubscription(): Promise<boolean> {
+export async function silentlySyncDevicePushSubscription(
+  timeoutMs = 2000,
+): Promise<boolean> {
   if (
     typeof window === 'undefined' ||
     typeof Notification === 'undefined' ||
@@ -255,49 +310,80 @@ export async function silentlySyncDevicePushSubscription(): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;
 
-  try {
-    const { data: sessionData } = await client.auth.getSession();
-    if (!sessionData.session) return false;
+  const syncTask = (async (): Promise<boolean> => {
+    try {
+      const { data: sessionData } = await client.auth.getSession();
+      if (!sessionData.session) return false;
 
-    const vapidKey = await resolvePublicVapidKey();
-    if (!vapidKey) return false;
+      const vapidKey = await resolvePublicVapidKey();
+      if (!vapidKey) return false;
 
-    const subscription = await Promise.race<PushSubscription | null>([
-      ensureBrowserPushSubscription(vapidKey).catch(() => null),
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
-    ]);
-    if (!subscription) return false;
+      const subscription = await ensureBrowserPushSubscription(
+        vapidKey,
+        Math.max(2000, timeoutMs),
+      ).catch(() => null);
+      if (!subscription) return false;
 
-    const endpoint = subscription.endpoint;
-    const p256dh = encodePushKey(subscription.getKey('p256dh'));
-    const auth = encodePushKey(subscription.getKey('auth'));
-    if (!endpoint || !p256dh || !auth) return false;
+      const endpoint = subscription.endpoint;
+      const p256dh = encodePushKey(subscription.getKey('p256dh'));
+      const auth = encodePushKey(subscription.getKey('auth'));
+      if (!endpoint || !p256dh || !auth) return false;
 
-    const deviceFingerprint = getOrCreateDeviceFingerprint();
-    const detectedType = detectPushDeviceType(navigator.userAgent, isStandaloneMode());
-    const canonicalDeviceType = toCanonicalPushDeviceType(navigator.userAgent);
-    const deviceLabel = getDefaultDeviceLabel(detectedType);
+      const deviceFingerprint = getOrCreateDeviceFingerprint();
+      const standalone = isStandaloneMode();
+      const detectedType = detectPushDeviceType(navigator.userAgent, standalone);
+      const deviceTypeForRpc = resolvePushSubscriptionDeviceType(
+        navigator.userAgent,
+        standalone,
+      );
+      const deviceLabel = getDefaultDeviceLabel(detectedType);
 
-    const { error } = await client.rpc('upsert_push_subscription', {
-      p_device_fingerprint: deviceFingerprint,
-      p_device_type: canonicalDeviceType,
-      p_device_label: deviceLabel,
-      p_endpoint: endpoint,
-      p_p256dh: p256dh,
-      p_auth: auth,
-      p_preferences: { ...DEFAULT_PUSH_PREFERENCES },
-      p_sound_enabled: true,
-      p_user_agent: navigator.userAgent || null,
-    });
+      const { error } = await client.rpc('upsert_push_subscription', {
+        p_device_fingerprint: deviceFingerprint,
+        p_device_type: deviceTypeForRpc,
+        p_device_label: deviceLabel,
+        p_endpoint: endpoint,
+        p_p256dh: p256dh,
+        p_auth: auth,
+        p_preferences: { ...DEFAULT_PUSH_PREFERENCES },
+        p_sound_enabled: true,
+        p_user_agent: navigator.userAgent || null,
+      });
 
-    if (error) return false;
+      if (error) {
+        // Fallback para canonicalDeviceType se algum ambiente ainda restringir o enum antigo
+        const fallbackType = toCanonicalPushDeviceType(navigator.userAgent);
+        if (fallbackType !== deviceTypeForRpc) {
+          const { error: retryErr } = await client.rpc('upsert_push_subscription', {
+            p_device_fingerprint: deviceFingerprint,
+            p_device_type: fallbackType,
+            p_device_label: deviceLabel,
+            p_endpoint: endpoint,
+            p_p256dh: p256dh,
+            p_auth: auth,
+            p_preferences: { ...DEFAULT_PUSH_PREFERENCES },
+            p_sound_enabled: true,
+            p_user_agent: navigator.userAgent || null,
+          });
+          if (retryErr) return false;
+        } else {
+          return false;
+        }
+      }
 
-    // Confirma imediatamente no banco se o aparelho está pronto para Push PWA
-    const verifyCheck = await verifyDevicePushReady(deviceFingerprint, endpoint);
-    return verifyCheck.ok && verifyCheck.pushRegistered;
-  } catch {
-    return false;
-  }
+      const verifyCheck = await verifyDevicePushReady(deviceFingerprint, endpoint);
+      return verifyCheck.ok && verifyCheck.pushRegistered;
+    } catch {
+      return false;
+    }
+  })();
+
+  return Promise.race<boolean>([
+    syncTask,
+    new Promise<boolean>((resolve) =>
+      window.setTimeout(() => resolve(false), timeoutMs),
+    ),
+  ]);
 }
 
 /**

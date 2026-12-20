@@ -49,6 +49,7 @@ import {
   type ArchivePeriodPreset,
 } from '../utils/archivesNotifications';
 import { formatPriceBRL } from '../utils/catalog';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import { useAdaptiveDeviceShell } from '../hooks/useAdaptiveDeviceShell';
 import { useStudioClock } from '../hooks/useStudioClock';
 import {
@@ -195,7 +196,10 @@ function buildReceiptFallbackFromArchive(
     fallback: {
       paymentId,
       appointmentId: readString(p, 'appointment_id') ?? item.sourceRecordId,
-      clientName: readString(p, 'client_name', 'full_name') ?? item.clientLabel,
+      clientName: resolveArchivedClientName(
+        { ...p, clientLabel: item.clientLabel },
+        'Cliente arquivado',
+      ),
       serviceName: readString(p, 'service_name') ?? item.title,
       appointmentDate: readString(p, 'scheduled_date', 'appointment_date'),
       appointmentTime: readString(p, 'start_time'),
@@ -477,8 +481,8 @@ export function ArchivesPage({
       {/* Cabeçalho fixo: Título, busca, seletor de período e abas com contadores */}
       <header className="shrink-0 border-b border-mq-border bg-mq-charcoal px-3 py-3 sm:px-5 sm:py-3.5">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+            <div className="flex w-full min-w-0 flex-1 items-center gap-2.5 md:w-auto">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-black text-mq-gold">
                 <Archive size={18} aria-hidden="true" />
               </span>
@@ -486,26 +490,20 @@ export function ArchivesPage({
                 <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
                   {isStaff ? 'Arquivos do Sistema' : 'Meus Arquivos'}
                 </h1>
-                <p className="truncate text-[11px] text-mq-muted sm:text-xs">
-                  {isStaff
-                    ? 'Histórico permanente de atendimentos, exclusões e dossiês anonimizados LGPD'
-                    : 'Seu histórico de atendimentos concluídos, cancelados e comprovantes'}
-                </p>
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex w-full shrink-0 flex-nowrap items-center gap-2 md:w-auto">
               <button
                 type="button"
                 onClick={handleExportArchivesPdf}
                 disabled={loading || result.items.length === 0}
                 data-testid="archives-export-pdf-btn"
                 aria-label="Exportar arquivos em PDF"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 sm:px-3"
+                className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50 whitespace-nowrap md:flex-none"
               >
-                <FileText size={13} aria-hidden="true" />
-                <span className="hidden sm:inline">Exportar PDF</span>
-                <span className="sm:hidden">PDF</span>
+                <FileText size={13} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">Exportar PDF</span>
               </button>
 
               <button
@@ -513,14 +511,14 @@ export function ArchivesPage({
                 onClick={() => void fetchArchives()}
                 disabled={loading}
                 aria-label="Atualizar arquivos"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-medium text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 sm:px-3"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black text-xs font-medium text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 md:w-auto md:px-3"
               >
                 <RefreshCw
                   size={13}
                   className={loading ? 'animate-spin text-mq-gold' : ''}
                   aria-hidden="true"
                 />
-                <span className="hidden sm:inline">Atualizar</span>
+                <span className="hidden md:inline">Atualizar</span>
               </button>
             </div>
           </div>
@@ -739,7 +737,7 @@ export function ArchivesPage({
                           />
                         )}
                         <span className="truncate font-medium text-mq-white/90">
-                          {item.clientLabel || 'Sem identificação'}
+                          {resolveArchivedClientName(item, 'Cliente arquivado')}
                         </span>
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">

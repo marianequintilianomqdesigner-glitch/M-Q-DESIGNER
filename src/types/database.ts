@@ -2012,6 +2012,44 @@ export interface Database {
         };
         Returns: Json;
       };
+      complete_preregistration_conversion: {
+        Args: {
+          p_token: string;
+          p_client_id?: string | null;
+        };
+        Returns: Json;
+      };
+      register_client_signup_notification: {
+        Args: {
+          p_client_id: string;
+          p_origin?: string;
+          p_pre_client_name?: string | null;
+          p_migrated_appointments_count?: number;
+        };
+        Returns: Json;
+      };
+      admin_list_pre_registered_clients_fast: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      admin_list_notifications_fast: {
+        Args: {
+          p_limit?: number;
+        };
+        Returns: Json;
+      };
+      admin_mark_notifications_read: {
+        Args: {
+          p_notification_id?: string | null;
+        };
+        Returns: Json;
+      };
+      is_valid_cpf: {
+        Args: {
+          p_cpf: string;
+        };
+        Returns: boolean;
+      };
       book_from_missed_deadline_queue: {
         Args: {
           p_client_id: string;
@@ -2112,6 +2150,15 @@ export interface Database {
           p_cpf?: string | null;
           p_phone?: string | null;
           p_full_name?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_update_own_profile: {
+        Args: {
+          p_full_name: string | null;
+          p_phone: string | null;
+          p_cpf: string | null;
+          p_email: string | null;
         };
         Returns: Json;
       };
@@ -2328,28 +2375,30 @@ export interface Database {
         };
         Returns: Json;
       };
-      admin_block_client: {
+      admin_delete_pre_registered_client: {
         Args: {
-          p_client_id: string;
-          p_block_type: string;
-          p_violated_clause_code: string;
-          p_days?: number | null;
-          p_admin_note?: string | null;
+          p_pre_client_id: string;
+          p_reason: string;
+          p_cancel_future_appointments: boolean;
         };
         Returns: Json;
       };
-      admin_unblock_client: {
+      admin_set_client_block_status: {
         Args: {
           p_client_id: string;
-          p_admin_note?: string | null;
+          p_action: 'block_temporary' | 'block_indefinite' | 'unblock';
+          p_reason: string | null;
+          p_violated_clause: string | null;
+          p_blocked_until: string | null;
+          p_cancel_future_appointments: boolean;
         };
         Returns: Json;
       };
       admin_ban_and_erase_client: {
         Args: {
           p_client_id: string;
-          p_violated_clause_code: string;
-          p_admin_note?: string | null;
+          p_reason: string;
+          p_violated_clause: string | null;
         };
         Returns: Json;
       };
@@ -2680,6 +2729,57 @@ export interface Database {
       };
       owner_export_operational_backup: {
         Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_fast_boot_context: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_public_studio_contact_links: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_client_code_delivery_policy: {
+        Args: {
+          p_user_id: string;
+          p_device_fingerprint?: string | null;
+          p_browser_supports_push?: boolean;
+        };
+        Returns: Json;
+      };
+      get_public_showcase_catalog: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_update_service_visibility: {
+        Args: {
+          p_service_id: string;
+          p_is_published?: boolean | null;
+          p_is_featured?: boolean | null;
+        };
+        Returns: Json;
+      };
+      get_day_schedule_slots_detailed: {
+        Args: {
+          p_date: string;
+          p_service_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_list_archived_appointments: {
+        Args: {
+          p_limit?: number | null;
+        };
+        Returns: Json;
+      };
+      get_server_clock_context: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_help_center_topics: {
+        Args: {
+          p_scope?: string;
+        };
         Returns: Json;
       };
     };

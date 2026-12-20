@@ -26,6 +26,7 @@ import {
   enforcePersistentRateLimits,
   extractIpFromRequest,
 } from '../../api/_utils/rateLimit.ts';
+import { shouldUseGmailAccessCodeFallback } from '../../src/utils/accessCodePushPolicy.ts';
 
 type ClientAccessPurpose = 'first_login' | 'password_reset';
 
@@ -105,6 +106,9 @@ export default async function sendClientAccessCodeHandler(
       purpose?: string;
       deviceFingerprint?: string;
       device_fingerprint?: string;
+      browserSupportsPush?: boolean;
+      pushSupported?: boolean;
+      isIosBrowser?: boolean;
     }>(req) ?? {};
 
   const purpose: ClientAccessPurpose =
@@ -116,7 +120,9 @@ export default async function sendClientAccessCodeHandler(
         ? body.device_fingerprint
         : '';
   const deviceFingerprint = rawDeviceFingerprint.trim().slice(0, 128);
-
+  const requestUserAgent = Array.isArray(req.headers?.['user-agent'])
+    ? req.headers['user-agent'][0]
+    : req.headers?.['user-agent'];
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
     res.status(503).json({
@@ -211,6 +217,52 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
+    // Política de entrega de código: consulta RPC oficial `get_client_code_delivery_policy`
+    // com fallback seguro para `shouldUseGmailAccessCodeFallback`. Nunca bloqueia com 412
+    // clientes em navegadores sem Web Push (como Safari iOS ou quando `browserSupportsPush === false`).
+    const effectivePushSupported =
+      typeof body.browserSupportsPush === 'boolean'
+        ? body.browserSupportsPush
+        : body.pushSupported;
+
+    let gmailFallback =
+      purpose === 'first_login' &&
+      shouldUseGmailAccessCodeFallback({
+        role: profile.role,
+        pushSupported: effectivePushSupported,
+        isIosBrowser: body.isIosBrowser,
+        userAgent: requestUserAgent,
+      });
+
+    if (purpose === 'first_login' && profile.role === 'client') {
+      try {
+        const { data: policyData, error: policyErr } = await supabaseAdmin.rpc(
+          'get_client_code_delivery_policy',
+          {
+            p_user_id: profile.id,
+            p_device_fingerprint: deviceFingerprint || null,
+            p_browser_supports_push:
+              typeof effectivePushSupported === 'boolean'
+                ? effectivePushSupported
+                : !body.isIosBrowser,
+          },
+        );
+        if (!policyErr && policyData && typeof policyData === 'object') {
+          const policy = policyData as Record<string, unknown>;
+          if (
+            policy.allow_gmail_only === true ||
+            policy.require_push === false ||
+            policy.delivery_mode === 'gmail_only' ||
+            policy.can_send_gmail_immediately === true
+          ) {
+            gmailFallback = true;
+          }
+        }
+      } catch {
+        // mantém decisão local segura de `shouldUseGmailAccessCodeFallback`
+      }
+    }
+
     const targetEmail = (profile.email ?? resolvedEmail).trim().toLowerCase();
     if (!EMAIL_PATTERN.test(targetEmail)) {
       if (purpose === 'password_reset') {
@@ -244,9 +296,9 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
-    // Trava de servidor: o código de 1º login só é emitido quando este aparelho
-    // já tem inscrição Push ativa gravada em push_subscriptions (HTTP 412 caso contrário).
-    if (purpose === 'first_login') {
+    // Trava de servidor: quando Push existe, o aparelho precisa ter inscrição
+    // ativa. Dispositivos sem Web Push usam Gmail, mas ainda exigem Bearer + OTP.
+    if (purpose === 'first_login' && !gmailFallback) {
       if (!deviceFingerprint) {
         res.status(412).json({
           ok: false,
@@ -395,7 +447,7 @@ export default async function sendClientAccessCodeHandler(
         text: `${bodyText}\n\nCódigo: ${code}\nVálido por 1 hora.\nConfirmar automaticamente: ${baseUrl}${actionPath}`,
         senderName,
       }),
-      isVapidConfigured()
+      !gmailFallback && isVapidConfigured()
         ? dispatchPushInternal(supabaseAdmin, {
             event_type: botFlow,
             category: 'access_codes',

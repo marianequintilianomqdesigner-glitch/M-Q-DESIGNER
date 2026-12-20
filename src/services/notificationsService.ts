@@ -184,7 +184,7 @@ export function mapNotificationList(payload: unknown): NotificationListResult {
   );
 
   return {
-    ok: data.ok === true,
+    ok: data.ok !== false && (data.ok === true || Array.isArray(data.items)),
     items,
     total: asNumber(data.total, items.length),
     unreadCount,
@@ -722,13 +722,67 @@ export async function loadNotifications(
       : 'all';
 
   if (actor.isStaff) {
+    const requestedLimit = query.limit ?? (scope === 'popover' ? 15 : 40);
+    const requestedOffset = query.offset ?? 0;
+
+    // Quando o admin está autenticado com JWT Supabase direto (sem token 2FA legado),
+    // consulta a RPC rápida admin_list_notifications_fast diretamente sem hop extra.
+    if (!actor.sessionToken) {
+      try {
+        const directClient = getSupabaseClient();
+        if (directClient) {
+          const { data: fastData, error: fastError } = await directClient.rpc(
+            'admin_list_notifications_fast',
+            { p_limit: Math.max(40, requestedLimit + requestedOffset) },
+          );
+          if (!fastError && fastData && typeof fastData === 'object') {
+            const mapped = mapNotificationList(fastData);
+            const searchLower = (query.search ?? '').trim().toLowerCase();
+            const filtered = mapped.items.filter((item) => {
+              if (scope === 'popover' && item.clearedFromPopover) return false;
+              if (filter === 'unread' && item.isRead) return false;
+              if (filter === 'read' && !item.isRead) return false;
+              if (
+                category !== 'all' &&
+                !matchesNotificationCategoryOption(item, category, true)
+              ) {
+                return false;
+              }
+              if (searchLower) {
+                const hay =
+                  `${item.title} ${item.message} ${item.summaryShort ?? ''}`.toLowerCase();
+                if (!hay.includes(searchLower)) return false;
+              }
+              return true;
+            });
+            const sliced = filtered.slice(
+              requestedOffset,
+              requestedOffset + requestedLimit,
+            );
+            return {
+              ok: true,
+              items: sliced,
+              total: filtered.length,
+              unreadCount: filtered.filter((item) => !item.isRead).length,
+              unreadPopoverCount: mapped.items.filter(
+                (item) => !item.isRead && !item.clearedFromPopover,
+              ).length,
+              totalUnreadCount: mapped.totalUnreadCount,
+            };
+          }
+        }
+      } catch {
+        // Fallback transparente para /api/admin/services
+      }
+    }
+
     const params = new URLSearchParams({
       resource: 'notifications',
       scope,
       filter,
       category: serverCategory,
-      limit: String(query.limit ?? (scope === 'popover' ? 15 : 80)),
-      offset: String(query.offset ?? 0),
+      limit: String(requestedLimit),
+      offset: String(requestedOffset),
     });
     if (query.search) params.set('search', query.search);
 
@@ -857,6 +911,28 @@ export async function markNotificationRead(
   }
 
   if (actor.isStaff) {
+    if (!actor.sessionToken) {
+      try {
+        const directClient = getSupabaseClient();
+        if (directClient) {
+          const { data: fastReadData, error: fastReadErr } =
+            await directClient.rpc('admin_mark_notifications_read', {
+              p_notification_id: markAll ? null : (options.id ?? null),
+            });
+          const payload = asRecord(fastReadData);
+          if (
+            !fastReadErr &&
+            (payload.success === true || fastReadData === true)
+          ) {
+            emitNotificationsSync();
+            return true;
+          }
+        }
+      } catch {
+        // Fallback transparente para /api/admin/services
+      }
+    }
+
     const response = await fetch('/api/admin/services', {
       method: 'PATCH',
       credentials: 'same-origin',

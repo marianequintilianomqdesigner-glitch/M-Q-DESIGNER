@@ -45,8 +45,8 @@ const INVALID_TOKEN_MESSAGE =
  * 1. Valida token único via SHA-256 (`status = 'active'`, `used_at IS NULL`, `expires_at > now()`).
  * 2. Valida Nome Completo, CPF (dígitos verificadores), Telefone, E-mail, Senha forte e LGPD.
  * 3. Cria o usuário no Supabase Auth (`email_confirm: false`), grava perfil e consentimento.
- * 4. Executa `claim_pre_registered_account(p_token_hash, p_new_user_id)` invalidando o link
- *    atomicamente e migrando os agendamentos pré-cadastrados para o perfil definitivo.
+ * 4. Executa `complete_preregistration_conversion(p_token, p_client_id)` para migrar
+ *    atomicamente os dados e excluir o pré-cadastro e os tokens após criar os snapshots.
  * 5. Dispara e-mail de confirmação via Gmail SMTP (com link oficial gerado no servidor).
  */
 export default async function handler(
@@ -149,11 +149,11 @@ export default async function handler(
 
   const { data: preClient } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, contact_channel, claimed_user_id')
+    .select('id, contact_channel, claimed_user_id, status')
     .eq('id', tokenRow.pre_registered_client_id)
     .maybeSingle();
 
-  if (!preClient || preClient.claimed_user_id) {
+  if (!preClient || preClient.claimed_user_id || preClient.status === 'cancelled') {
     res.status(410).json({ error: INVALID_TOKEN_MESSAGE });
     return;
   }
@@ -231,6 +231,7 @@ export default async function handler(
       },
       app_metadata: {
         role: 'client',
+        signup_origin: 'preregistration_link',
       },
     });
 
@@ -301,12 +302,12 @@ export default async function handler(
     return;
   }
 
-  // Reivindica atomicamente o pré-cadastro e migra todos os agendamentos para a nova conta
+  // A RPC grava snapshots, migra vínculos, exclui o pré-cadastro e notifica em uma transação.
   const { data: claimData, error: claimError } = await supabaseAdmin.rpc(
-    'claim_pre_registered_account',
+    'complete_preregistration_conversion',
     {
-      p_token_hash: tokenHash,
-      p_new_user_id: newUserId,
+      p_token: tokenHash,
+      p_client_id: newUserId,
     },
   );
 
@@ -338,49 +339,7 @@ export default async function handler(
   const migratedAppointments = Number(claimPayload.migrated_appointments ?? 0);
   const migratedPayments = Number(claimPayload.migrated_payments ?? 0);
   const migratedReceipts = Number(claimPayload.migrated_receipts ?? 0);
-  let preClientDeleted = claimPayload.pre_client_deleted === true;
-
-  // Garante migração integral de eventuais vínculos remanescentes (agendamentos, pagamentos,
-  // recibos e pendências) e exclusão definitiva do pré-cadastro (WhatsApp ou Instagram)
-  const preClientId = tokenRow.pre_registered_client_id;
-  await Promise.allSettled([
-    supabaseAdmin
-      .from('appointments')
-      .update({ client_id: newUserId, pre_registered_client_id: null })
-      .eq('pre_registered_client_id', preClientId),
-    supabaseAdmin
-      .from('payments')
-      .update({ client_id: newUserId, pre_client_id: null })
-      .eq('pre_client_id', preClientId),
-    supabaseAdmin
-      .from('admin_pendencies')
-      .update({ client_id: newUserId, pre_client_id: null })
-      .eq('pre_client_id', preClientId),
-  ]);
-
-  // Vincula eventuais recibos dos agendamentos migrados que ainda estavam sem client_id
-  const { data: userAppointments } = await supabaseAdmin
-    .from('appointments')
-    .select('id')
-    .eq('client_id', newUserId);
-  const migratedAptIds = (userAppointments ?? []).map((row) => row.id);
-  if (migratedAptIds.length > 0) {
-    await supabaseAdmin
-      .from('payment_receipts')
-      .update({ client_id: newUserId })
-      .in('appointment_id', migratedAptIds)
-      .is('client_id', null);
-  }
-
-  if (!preClientDeleted) {
-    const { error: cleanupPreErr } = await supabaseAdmin
-      .from('pre_registered_clients')
-      .delete()
-      .eq('id', preClientId);
-    if (!cleanupPreErr) {
-      preClientDeleted = true;
-    }
-  }
+  const preClientDeleted = claimPayload.pre_client_deleted === true;
 
   // Mensagem de boas-vindas automática em "Mensagens e Recibos" do Portal da Cliente
   await supabaseAdmin

@@ -27,6 +27,7 @@ import {
 } from '../../services/notificationsService';
 import {
   formatNotificationRelativeTime,
+  getClientSignupNotificationBadge,
 } from '../../utils/archivesNotifications';
 import {
   isStaffRole,
@@ -337,16 +338,19 @@ export function NotificationsButton({
 
   const handleSelectItem = (item: NotificationEventRecord) => {
     setOpen(false);
-    if (onOpenNotificationDetail) {
-      onOpenNotificationDetail(item.id);
-      return;
-    }
     if (!item.isRead) {
       setNotifications((prev) =>
         prev.map((row) =>
           row.id === item.id ? { ...row, isRead: true } : row,
         ),
       );
+      setTotalUnread((prev) => Math.max(0, prev - 1));
+    }
+    if (onOpenNotificationDetail) {
+      onOpenNotificationDetail(item.id);
+      return;
+    }
+    if (!item.isRead) {
       void markNotificationRead(actor, { id: item.id }).catch(() => undefined);
     }
     onOpenAgenda?.();
@@ -556,41 +560,55 @@ export function NotificationsButton({
               </div>
             ) : (
               <ul className="space-y-2">
-                {notifications.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      data-testid="popover-notification-item"
-                      onClick={() => handleSelectItem(item)}
-                      className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
-                        item.isRead
-                          ? 'border-mq-border bg-mq-black/55 opacity-80 hover:border-mq-gold/50 hover:opacity-100'
-                          : 'border-mq-gold/50 bg-mq-black hover:border-mq-gold'
-                      }`}
-                    >
-                      {renderEventIcon(item.eventType)}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="truncate text-xs font-semibold text-mq-white">
-                            {item.title}
+                {notifications.map((item) => {
+                  const signupBadge = getClientSignupNotificationBadge(item);
+                  const isHighlightedLink =
+                    signupBadge?.origin === 'preregistration_link';
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        data-testid="popover-notification-item"
+                        onClick={() => handleSelectItem(item)}
+                        className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
+                          isHighlightedLink && !item.isRead
+                            ? 'border-mq-gold bg-mq-gold/10 hover:bg-mq-gold/15'
+                            : item.isRead
+                              ? 'border-mq-border bg-mq-black/55 opacity-80 hover:border-mq-gold/50 hover:opacity-100'
+                              : 'border-mq-gold/50 bg-mq-black hover:border-mq-gold'
+                        }`}
+                      >
+                        {renderEventIcon(item.eventType)}
+                        <div className="min-w-0 flex-1">
+                          {signupBadge && (
+                            <span
+                              className={`mb-1 inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold ${signupBadge.badgeClass}`}
+                            >
+                              {signupBadge.badgeLabel}
+                            </span>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="truncate text-xs font-semibold text-mq-white">
+                              {signupBadge ? signupBadge.displayTitle : item.title}
+                            </p>
+                            <span className="shrink-0 font-mono text-[10px] text-mq-muted tabular-nums">
+                              {formatNotificationRelativeTime(item.createdAt)}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
+                            {signupBadge ? signupBadge.displayMessage : item.message}
                           </p>
-                          <span className="shrink-0 font-mono text-[10px] text-mq-muted tabular-nums">
-                            {formatNotificationRelativeTime(item.createdAt)}
-                          </span>
                         </div>
-                        <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
-                          {item.message}
-                        </p>
-                      </div>
-                      {!item.isRead && (
-                        <span
-                          aria-hidden="true"
-                          className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-mq-gold"
-                        />
-                      )}
-                    </button>
-                  </li>
-                ))}
+                        {!item.isRead && (
+                          <span
+                            aria-hidden="true"
+                            className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-mq-gold"
+                          />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

@@ -795,7 +795,7 @@ export function AuthEmailActionScreen({
                 value={cpfAnswer}
                 onChange={(e) => setCpfAnswer(formatCpf(e.target.value))}
                 placeholder="000.000.000-00"
-                maxLength={14}
+                maxLength={24}
                 required
                 className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none sm:h-11"
               />
@@ -891,7 +891,7 @@ export function AuthEmailActionScreen({
                     value={completionCpf}
                     onChange={(e) => setCompletionCpf(formatCpf(e.target.value))}
                     placeholder="000.000.000-00"
-                    maxLength={14}
+                    maxLength={24}
                     className="h-10 w-full rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs text-mq-white focus:border-mq-gold focus:outline-none"
                   />
                 </label>

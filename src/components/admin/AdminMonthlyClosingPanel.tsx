@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { fetchAdminMonthlyClosing } from '../../services/studioRetentionService';
 import { formatPriceBRL } from '../../utils/catalog';
+import { resolveArchivedClientName } from '../../utils/clientModeration';
 import type { StudioPdfDocumentSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
@@ -154,7 +155,9 @@ function buildMonthlyClosingPdfSpec(
           formatDateBR(row.date),
           row.flow === 'expense' ? 'Saída' : 'Entrada',
           row.description || 'Lançamento',
-          row.client_name ?? '—',
+          row.row_type === 'service_payment'
+            ? resolveArchivedClientName(row, 'Cliente arquivado')
+            : resolveArchivedClientName(row, '') || '—',
           row.method || '—',
           `${row.flow === 'expense' ? '- ' : '+ '}${formatPriceBRL(row.amount)}`,
         ]),
@@ -288,18 +291,18 @@ export function AdminMonthlyClosingPanel({
     >
       {/* Seletor de Mês/Ano + Botões 1-Clique CSV e PDF */}
       <div className="flex flex-col gap-2.5 rounded-xl border border-mq-gold/45 bg-mq-black p-3.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold">
+        <div className="flex w-full flex-nowrap items-center gap-1.5 sm:w-auto sm:gap-2">
+          <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-gold/45 bg-mq-charcoal text-mq-gold sm:flex">
             <CalendarRange size={16} aria-hidden="true" />
           </span>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 sm:flex-none">
             <select
               aria-label="Selecionar mês do fechamento"
               data-testid="monthly-closing-month-select"
               value={month}
               onChange={(e) => setMonth(Number(e.target.value))}
-              className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-white focus:border-mq-gold focus:outline-none"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-white focus:border-mq-gold focus:outline-none sm:flex-none"
             >
               {MONTH_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -313,7 +316,7 @@ export function AdminMonthlyClosingPanel({
               data-testid="monthly-closing-year-select"
               value={year}
               onChange={(e) => setYear(Number(e.target.value))}
-              className="h-9 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs font-semibold text-mq-white focus:border-mq-gold focus:outline-none"
+              className="h-9 shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-2.5 font-mono text-xs font-semibold text-mq-white focus:border-mq-gold focus:outline-none"
             >
               {yearOptions.map((y) => (
                 <option key={y} value={y}>
@@ -329,7 +332,7 @@ export function AdminMonthlyClosingPanel({
               }}
               disabled={loading}
               aria-label="Recarregar fechamento mensal"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold hover:text-mq-gold disabled:opacity-50"
             >
               <RefreshCw
                 size={13}
@@ -340,20 +343,20 @@ export function AdminMonthlyClosingPanel({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex w-full flex-nowrap items-center gap-1.5 sm:w-auto">
           <button
             type="button"
             data-testid="monthly-closing-export-csv-btn"
             disabled={loading || !report || exportingCsv}
             onClick={handleExportCsv}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-400/55 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500 hover:text-mq-black disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/55 bg-emerald-950/35 px-2.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500 hover:text-mq-black disabled:opacity-50 whitespace-nowrap sm:flex-none sm:px-3"
           >
             {exportingCsv ? (
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
             ) : (
-              <FileSpreadsheet size={14} aria-hidden="true" />
+              <FileSpreadsheet size={14} className="shrink-0" aria-hidden="true" />
             )}
-            <span>Exportar CSV Contábil</span>
+            <span className="truncate">Exportar CSV Contábil</span>
           </button>
 
           <button
@@ -361,14 +364,14 @@ export function AdminMonthlyClosingPanel({
             data-testid="monthly-closing-export-pdf-btn"
             disabled={loading || !report || exportingPdf}
             onClick={handleExportPdf}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap sm:flex-none sm:px-3.5"
           >
             {exportingPdf ? (
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
             ) : (
-              <Download size={14} aria-hidden="true" />
+              <Download size={14} className="shrink-0" aria-hidden="true" />
             )}
-            <span>Exportar PDF Contábil</span>
+            <span className="truncate">Exportar PDF Contábil</span>
           </button>
 
           {isDesktop && (
@@ -607,7 +610,13 @@ export function AdminMonthlyClosingPanel({
                             {row.description}
                           </td>
                           <td className="px-3 py-2 text-[11px] text-mq-muted">
-                            {row.client_name ? `${row.client_name} · ` : ''}
+                            {(() => {
+                              const resolvedClient =
+                                row.row_type === 'service_payment'
+                                  ? resolveArchivedClientName(row, 'Cliente arquivado')
+                                  : resolveArchivedClientName(row, '');
+                              return resolvedClient ? `${resolvedClient} · ` : '';
+                            })()}
                             {row.category}
                           </td>
                           <td className="px-3 py-2 text-[11px] text-mq-white/90 whitespace-nowrap">
@@ -644,8 +653,11 @@ export function AdminMonthlyClosingPanel({
                           {row.description}
                         </p>
                         <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-                          {formatDateBR(row.date)} · {row.client_name ?? row.category} ·{' '}
-                          {row.method}
+                          {formatDateBR(row.date)} ·{' '}
+                          {row.row_type === 'service_payment'
+                            ? resolveArchivedClientName(row, 'Cliente arquivado')
+                            : resolveArchivedClientName(row, '') || row.category}{' '}
+                          · {row.method}
                         </p>
                       </div>
                       <span

@@ -12,6 +12,7 @@ import type {
   PaymentType,
 } from '../types/database';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
+import { resolveArchivedClientName } from '../utils/clientModeration';
 import {
   computeAppointmentPaymentStateFromPayments,
   computeDailyCashSummary,
@@ -35,6 +36,7 @@ import {
   invalidateQueryCache,
   peekCachedValue,
 } from '../utils/queryCache';
+import { invalidateSmartCache } from '../store/smartDataCache';
 import {
   getLocalIsoDate,
   getManausDateParts,
@@ -108,7 +110,12 @@ export interface AdminClientDetailPayload {
     readonly phone: string;
     readonly email: string;
     readonly isActiveAccount: boolean;
-    readonly accountStatus?: 'active' | 'blocked_temporary' | 'blocked_indefinite';
+    readonly accountStatus?:
+      | 'active'
+      | 'blocked'
+      | 'blocked_temporary'
+      | 'blocked_indefinite'
+      | 'banned';
     readonly blockedUntil?: string | null;
     readonly blockedClauseCode?: string | null;
     readonly blockedReasonNote?: string | null;
@@ -175,6 +182,14 @@ export function invalidateFinanceCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('goals:');
   invalidateQueryCache('pendencies:');
+  invalidateSmartCache([
+    'appointments',
+    'agenda_grid',
+    'cash',
+    'dashboard',
+    'pendencies',
+    'archives',
+  ]);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
     window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));
@@ -882,7 +897,12 @@ function mapRawAppointment(raw: RawApiAppointment): DashboardQueueItem {
     id: raw.id,
     clientId: raw.client_id,
     preRegisteredClientId: raw.pre_registered_client_id ?? null,
-    clientName: raw.client_name ?? 'Cliente',
+    clientName: resolveArchivedClientName(
+      raw,
+      !raw.client_id && !raw.pre_registered_client_id
+        ? 'Cliente arquivado'
+        : 'Cliente',
+    ),
     clientPhone: raw.client_phone ?? '',
     isPreRegistered: Boolean(raw.is_pre_registered),
     serviceId: raw.service_id,
@@ -1025,6 +1045,7 @@ export async function fetchAdminCrm(
           first_name: string;
           phone?: string | null;
           contact_channel?: string | null;
+          status?: 'pending' | 'converted' | 'cancelled' | null;
           notes?: string | null;
           claimed_user_id?: string | null;
           claimed_at?: string | null;
@@ -1045,6 +1066,7 @@ export async function fetchAdminCrm(
           phone: p.phone ?? null,
           contactChannel:
             p.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
+          status: p.status ?? 'pending',
           notes: p.notes ?? '',
           claimedUserId: p.claimed_user_id ?? null,
           claimedAt: p.claimed_at ?? null,

@@ -32,6 +32,7 @@ import {
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { LiveServerClock } from '../components/ui/LiveServerClock';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { UserRole } from '../types/database';
@@ -227,6 +228,9 @@ export function MobileShell({
           )}
         </div>
       </header>
+
+      {/* Faixa compacta de 1 linha do Relógio ao Vivo sincronizado com o servidor */}
+      {user && <LiveServerClock variant="mobile" user={user} />}
 
       {/* Barra lateral (Drawer) inteligente para Mobile */}
       {drawerOpen && (

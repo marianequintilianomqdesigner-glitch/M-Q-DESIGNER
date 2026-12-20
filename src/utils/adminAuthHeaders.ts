@@ -62,6 +62,16 @@ export async function resolveBearerTokenWithDeps(
   }
 }
 
+let cachedBrowserToken: string | null = null;
+let cachedBrowserTokenExpiresAtSec = 0;
+let cachedBrowserTokenFetchedAtMs = 0;
+
+export function clearCachedBearerToken(): void {
+  cachedBrowserToken = null;
+  cachedBrowserTokenExpiresAtSec = 0;
+  cachedBrowserTokenFetchedAtMs = 0;
+}
+
 async function getBrowserSupabaseAuth(): Promise<SupabaseAuthLike | null> {
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   return client ? client.auth : null;
@@ -70,9 +80,51 @@ async function getBrowserSupabaseAuth(): Promise<SupabaseAuthLike | null> {
 export async function resolveActiveBearerToken(
   explicitToken?: string | null,
 ): Promise<string | null> {
-  return resolveBearerTokenWithDeps(explicitToken, {
-    getAuthClient: getBrowserSupabaseAuth,
-  });
+  const trimmed =
+    typeof explicitToken === 'string' ? explicitToken.trim() : '';
+  if (trimmed.length > 0) {
+    return trimmed;
+  }
+
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  if (
+    cachedBrowserToken &&
+    nowMs - cachedBrowserTokenFetchedAtMs < 30_000 &&
+    (cachedBrowserTokenExpiresAtSec === 0 ||
+      cachedBrowserTokenExpiresAtSec - nowSec > 90)
+  ) {
+    return cachedBrowserToken;
+  }
+
+  const authClient = await getBrowserSupabaseAuth().catch(() => null);
+  if (!authClient) {
+    clearCachedBearerToken();
+    return null;
+  }
+
+  try {
+    const { data } = await authClient.getSession();
+    let accessToken = data.session?.access_token ?? null;
+    let expiresAt = data.session?.expires_at ?? 0;
+
+    if (accessToken && expiresAt > 0 && expiresAt - nowSec < 60) {
+      const refreshed = await authClient.refreshSession().catch(() => null);
+      if (refreshed?.data.session?.access_token) {
+        accessToken = refreshed.data.session.access_token;
+        expiresAt = refreshed.data.session.expires_at ?? expiresAt;
+      }
+    }
+
+    const finalToken =
+      accessToken && accessToken.trim().length > 0 ? accessToken.trim() : null;
+    cachedBrowserToken = finalToken;
+    cachedBrowserTokenExpiresAtSec = expiresAt;
+    cachedBrowserTokenFetchedAtMs = Date.now();
+    return finalToken;
+  } catch {
+    return null;
+  }
 }
 
 export async function buildAuthenticatedHeaders(
@@ -98,6 +150,7 @@ export function notifyIfAdminUnauthorized(
   message?: string,
 ): void {
   if (response.status === 401) {
+    clearCachedBearerToken();
     emitAdminSessionExpired(
       message ??
         'Sua sessão administrativa expirou. Faça login novamente para continuar.',

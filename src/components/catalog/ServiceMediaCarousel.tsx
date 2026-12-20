@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
-import { ChevronLeft, ChevronRight, Film, Sparkles } from 'lucide-react';
-import type { ServiceMediaItem } from '../../utils/catalog';
+import { ChevronLeft, ChevronRight, Film, Image as ImageIcon } from 'lucide-react';
+import {
+  resolveValidCarouselMedia,
+  type ServiceMediaItem,
+} from '../../utils/catalog';
 
 interface ServiceMediaCarouselProps {
   readonly media: readonly ServiceMediaItem[];
@@ -10,6 +13,7 @@ interface ServiceMediaCarouselProps {
   readonly allowVideo?: boolean;
   readonly maxItems?: number;
   readonly autoplay?: boolean;
+  readonly autoplayIntervalMs?: number;
   readonly showCaptions?: boolean;
   readonly onOpenDetail?: () => void;
 }
@@ -21,55 +25,92 @@ export function ServiceMediaCarousel({
   interactiveVideo = false,
   allowVideo = true,
   maxItems,
-  autoplay = false,
+  autoplay = true,
+  autoplayIntervalMs = 3500,
   showCaptions = false,
   onOpenDetail,
 }: ServiceMediaCarouselProps) {
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
+  const [manualInteractionTick, setManualInteractionTick] = useState<number>(0);
 
-  const visibleMedia = useMemo(() => {
-    const filtered = allowVideo
-      ? media
-      : media.filter((item) => item.mediaType !== 'video');
-    if (typeof maxItems === 'number' && maxItems > 0) {
-      return filtered.slice(0, maxItems);
-    }
-    return filtered;
-  }, [media, allowVideo, maxItems]);
-
-  const total = visibleMedia.length;
-  const safeIndex = total > 0 ? Math.min(activeIndex, total - 1) : 0;
-  const current = total > 0 ? visibleMedia[safeIndex] : null;
-  const hasFailed = current ? Boolean(failedIds[current.id]) : false;
+  // Mantém a assinatura da lista de mídias para reiniciar índice ao trocar de serviço
+  const mediaSignature = useMemo(
+    () => media.map((item) => `${item.id}:${item.mediaUrl}`).join('|'),
+    [media],
+  );
 
   useEffect(() => {
-    if (!autoplay || interactiveVideo || total <= 1) return;
+    setActiveIndex(0);
+    setFailedIds({});
+    setIsVideoPlaying(false);
+  }, [mediaSignature]);
+
+  // Filtra estritamente mídias válidas e descarta automaticamente qualquer item quebrado (`failedIds`)
+  // para que o fallback nunca apareça enquanto existir pelo menos 1 foto/vídeo real válido.
+  const visibleMedia = useMemo(
+    () =>
+      resolveValidCarouselMedia(media, {
+        allowVideo,
+        maxItems,
+        failedIds,
+      }),
+    [media, allowVideo, maxItems, failedIds],
+  );
+
+  const total = visibleMedia.length;
+  const safeIndex = total > 0 ? activeIndex % total : 0;
+  const current = total > 0 ? visibleMedia[safeIndex] : null;
+
+  useEffect(() => {
+    if (!autoplay || total <= 1 || isPaused || isVideoPlaying) return;
+
     const timer = window.setInterval(() => {
       setActiveIndex((prev) => (prev + 1) % total);
-    }, 4500);
+    }, Math.max(2000, autoplayIntervalMs));
+
     return () => window.clearInterval(timer);
-  }, [autoplay, interactiveVideo, total]);
+  }, [
+    autoplay,
+    autoplayIntervalMs,
+    total,
+    isPaused,
+    isVideoPlaying,
+    manualInteractionTick,
+  ]);
 
   const handlePrev = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (total <= 1) return;
+    setIsVideoPlaying(false);
     setActiveIndex((prev) => (prev - 1 + total) % total);
+    setManualInteractionTick((tick) => tick + 1);
   };
 
   const handleNext = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (total <= 1) return;
+    setIsVideoPlaying(false);
     setActiveIndex((prev) => (prev + 1) % total);
+    setManualInteractionTick((tick) => tick + 1);
   };
 
   return (
     <div
+      data-testid="service-media-carousel"
+      data-active-index={total > 0 ? safeIndex : -1}
+      data-media-count={total}
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      onFocusCapture={() => setIsPaused(true)}
+      onBlurCapture={() => setIsPaused(false)}
       className={`group relative w-full overflow-hidden bg-mq-black ${aspectClass}`}
     >
-      {current && !hasFailed ? (
+      {current ? (
         current.mediaType === 'video' ? (
-          <div className="relative h-full w-full bg-mq-black">
+          <div key={current.id} className="relative h-full w-full bg-mq-black">
             <video
               src={current.mediaUrl}
               controls={interactiveVideo}
@@ -77,9 +118,13 @@ export function ServiceMediaCarousel({
               playsInline
               preload="metadata"
               className="h-full w-full object-cover"
-              onError={() =>
-                setFailedIds((prev) => ({ ...prev, [current.id]: true }))
-              }
+              onPlay={() => setIsVideoPlaying(true)}
+              onPause={() => setIsVideoPlaying(false)}
+              onEnded={() => setIsVideoPlaying(false)}
+              onError={() => {
+                setIsVideoPlaying(false);
+                setFailedIds((prev) => ({ ...prev, [current.id]: true }));
+              }}
             />
             {!interactiveVideo && (
               <span className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded bg-mq-black/80 px-2 py-1 text-[11px] font-medium text-mq-gold">
@@ -90,38 +135,48 @@ export function ServiceMediaCarousel({
           </div>
         ) : (
           <img
+            key={current.id}
             src={current.mediaUrl}
             alt={`${serviceName} — foto ${safeIndex + 1} de ${total}`}
             referrerPolicy="no-referrer"
-            loading="lazy"
+            loading="eager"
             onClick={onOpenDetail}
             onError={() =>
               setFailedIds((prev) => ({ ...prev, [current.id]: true }))
             }
-            className={`h-full w-full object-cover transition-transform duration-300 ${
+            className={`h-full w-full object-cover transition-all duration-500 ease-out ${
               onOpenDetail ? 'cursor-pointer group-hover:scale-[1.03]' : ''
             }`}
           />
         )
       ) : (
         <div
+          data-testid="service-media-empty-state"
           onClick={onOpenDetail}
-          className={`flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#232323] via-[#1C1C1C] to-[#2B2518] px-4 text-center ${
+          className={`flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#232323] via-[#1C1C1C] to-[#262219] px-4 text-center ${
             onOpenDetail ? 'cursor-pointer' : ''
           }`}
         >
-          <Sparkles size={22} className="text-mq-gold/80" aria-hidden="true" />
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-mq-gold/30 bg-mq-black/70 text-mq-gold/75">
+            <ImageIcon size={18} aria-hidden="true" />
+          </span>
           <span className="mt-2 line-clamp-1 font-display text-sm font-medium text-mq-white/85">
             {serviceName}
+          </span>
+          <span className="mt-0.5 text-[11px] text-mq-muted">
+            Sem foto cadastrada
           </span>
         </div>
       )}
 
       {/* Legenda opcional controlada pelo Admin */}
-      {showCaptions && current && !hasFailed && (
+      {showCaptions && current && (
         <div className="pointer-events-none absolute inset-x-0 bottom-7 px-3 text-center">
           <span className="inline-block max-w-full truncate rounded bg-mq-black/80 px-2 py-0.5 text-[10px] font-medium text-mq-white/90">
-            {serviceName} · {current.mediaType === 'video' ? 'Vídeo' : `Foto ${safeIndex + 1} de ${total}`}
+            {serviceName} ·{' '}
+            {current.mediaType === 'video'
+              ? 'Vídeo'
+              : `Foto ${safeIndex + 1} de ${total}`}
           </span>
         </div>
       )}
@@ -134,7 +189,7 @@ export function ServiceMediaCarousel({
         />
       )}
 
-      {/* Controles Anterior / Próximo do carrossel */}
+      {/* Controles Anterior / Próximo do carrossel (exibidos apenas com 2+ mídias reais válidas) */}
       {total > 1 && (
         <>
           <button
@@ -167,7 +222,9 @@ export function ServiceMediaCarousel({
                 aria-pressed={idx === safeIndex}
                 onClick={(event) => {
                   event.stopPropagation();
+                  setIsVideoPlaying(false);
                   setActiveIndex(idx);
+                  setManualInteractionTick((tick) => tick + 1);
                 }}
                 className={`h-1.5 rounded-full transition-all duration-150 ${
                   idx === safeIndex

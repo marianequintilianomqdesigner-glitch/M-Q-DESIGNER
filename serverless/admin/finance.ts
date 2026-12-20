@@ -536,12 +536,7 @@ async function handleAdminFinance(
             .from('client_notes')
             .select('id, client_id')
             .limit(2000),
-          supabaseAdmin
-            .from('pre_registered_clients')
-            .select('*')
-            .is('claimed_user_id', null)
-            .order('created_at', { ascending: false })
-            .limit(500),
+          supabaseAdmin.rpc('admin_list_pre_registered_clients_fast', {}),
         ]);
 
       const appointmentsByClient = new Map<
@@ -631,8 +626,26 @@ async function handleAdminFinance(
         };
       });
 
-      const preRegisteredClients = (preRegRes.data ?? []).map((row) =>
-        normalizePreRegisteredClientDbRow(row as Record<string, unknown>),
+      const preRegPayload = preRegRes.data as
+        | { items?: Record<string, unknown>[] }
+        | null;
+      let rawPreRows =
+        !preRegRes.error && Array.isArray(preRegPayload?.items)
+          ? preRegPayload.items
+          : null;
+      if (!rawPreRows) {
+        const { data: fallbackPre } = await supabaseAdmin
+          .from('pre_registered_clients')
+          .select('*')
+          .is('claimed_user_id', null)
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        rawPreRows = (fallbackPre ?? []) as Record<string, unknown>[];
+      }
+
+      const preRegisteredClients = rawPreRows.map((row) =>
+        normalizePreRegisteredClientDbRow(row),
       );
 
       res.status(200).json({
@@ -697,8 +710,10 @@ async function handleAdminFinance(
       const profileFullName = safeProfileString(profileRow, 'full_name') || 'Cliente';
       const rawAccountStatus = safeProfileString(profileRow, 'account_status');
       const accountStatus =
+        rawAccountStatus === 'blocked' ||
         rawAccountStatus === 'blocked_temporary' ||
-        rawAccountStatus === 'blocked_indefinite'
+        rawAccountStatus === 'blocked_indefinite' ||
+        rawAccountStatus === 'banned'
           ? rawAccountStatus
           : 'active';
 

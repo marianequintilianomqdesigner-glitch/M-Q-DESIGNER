@@ -3,6 +3,7 @@ import {
   Archive,
   Award,
   BellRing,
+  HelpCircle,
   Lock,
   Smartphone,
   Sparkles,
@@ -21,6 +22,7 @@ import type { LoyaltyProgressSummary } from '../../utils/loyaltyPrivacy';
 import { AccountProfileView } from '../account/AccountProfileView';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
+import { HelpCenterView } from '../help/HelpCenterView';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { PwaInstallBar } from '../pwa/PwaInstallBar';
@@ -32,7 +34,8 @@ export type ClientSettingsTabId =
   | 'fidelidade'
   | 'privacidade'
   | 'arquivos'
-  | 'aplicativo';
+  | 'aplicativo'
+  | 'ajuda';
 
 interface ClientSettingsHubProps {
   readonly user: AuthenticatedUserSummary;
@@ -77,6 +80,12 @@ const BASE_CLIENT_SETTINGS_TABS: readonly ClientSettingsTabOption[] = [
     label: 'Aplicativo (PWA)',
     shortLabel: 'App',
     icon: Smartphone,
+  },
+  {
+    id: 'ajuda',
+    label: 'Central de Ajuda',
+    shortLabel: 'Ajuda',
+    icon: HelpCircle,
   },
 ];
 
@@ -186,9 +195,6 @@ export function ClientSettingsHub({
           <h1 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
             Configurações
           </h1>
-          <p className="mt-0.5 truncate text-[11px] text-mq-muted">
-            Minha Conta, Alertas Push, Privacidade e LGPD, Meus Arquivos e Aplicativo PWA.
-          </p>
         </div>
 
         <div
@@ -322,6 +328,8 @@ export function ClientSettingsHub({
             </div>
           </div>
         )}
+
+        {activeTab === 'ajuda' && <HelpCenterView scope="client" />}
       </div>
 
       <IosPwaChoiceModal

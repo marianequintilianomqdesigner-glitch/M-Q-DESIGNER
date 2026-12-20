@@ -3,7 +3,6 @@ import {
   Calendar,
   Clock,
   Expand,
-  Images,
   Megaphone,
   Sparkles,
   Star,
@@ -24,6 +23,7 @@ import {
   CatalogServicesSkeleton,
   SmartScreenGate,
 } from '../ui/ScreenSkeleton';
+import { PortfolioGalleryFolders } from './PortfolioGalleryFolders';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
@@ -45,7 +45,7 @@ export function PublicServicesShowcase({
     refetch,
   } = useSmartQuery('public:catalog', () => fetchPublicCatalog(), {
     scope: 'public',
-    realtimeTables: ['services'],
+    realtimeTables: ['services', 'service_media'],
   });
 
   const { data: publicReviewsPayload } = useSmartQuery(
@@ -74,28 +74,10 @@ export function PublicServicesShowcase({
     [services, effectiveCategorySlug],
   );
 
-  const featuredServices = useMemo(
-    () => services.filter((s) => s.isFeatured).slice(0, 3),
-    [services],
-  );
-
-  const portfolioGallery = useMemo(() => {
-    if (!mediaCfg.show_portfolio_gallery) return [];
-    const items: Array<{
-      readonly id: string;
-      readonly mediaUrl: string;
-      readonly service: CatalogServiceItem;
-    }> = [];
-    for (const svc of services) {
-      for (const m of svc.media) {
-        if (m.mediaType === 'image' && m.mediaUrl) {
-          items.push({ id: `${svc.id}-${m.id}`, mediaUrl: m.mediaUrl, service: svc });
-          if (items.length >= 6) return items;
-        }
-      }
-    }
-    return items;
-  }, [mediaCfg.show_portfolio_gallery, services]);
+  const featuredServices = useMemo(() => {
+    const source = catalogData?.featuredServices ?? services;
+    return source.filter((s) => s.isPublished && s.isFeatured);
+  }, [catalogData?.featuredServices, services]);
 
   const countBySlug = useMemo(() => {
     const counts: Record<string, number> = { todos: services.length };
@@ -364,7 +346,7 @@ export function PublicServicesShowcase({
                         aspectClass="aspect-[16/10]"
                         allowVideo={showcase.show_video_media}
                         maxItems={mediaCfg.max_photos_per_service_display}
-                        autoplay={mediaCfg.allow_carousel_autoplay}
+                        autoplay
                         showCaptions={mediaCfg.show_media_captions}
                         onOpenDetail={() => setSelectedService(service)}
                       />
@@ -435,41 +417,13 @@ export function PublicServicesShowcase({
             </div>
           )}
 
-          {/* Galeria de Portfólio controlada pelo Admin */}
-          {mediaCfg.show_portfolio_gallery && portfolioGallery.length > 0 && (
-            <section
-              data-testid="public-showcase-portfolio"
-              aria-label="Galeria de trabalhos do estúdio"
-              className="space-y-2.5 border-t border-mq-border pt-4"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-mq-gold uppercase">
-                <Images size={14} aria-hidden="true" />
-                <span>Galeria de Trabalhos</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-                {portfolioGallery.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSelectedService(item.service)}
-                    className="group relative aspect-square overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-                  >
-                    <img
-                      src={item.mediaUrl}
-                      alt={item.service.name}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    />
-                    {mediaCfg.show_media_captions && (
-                      <span className="absolute inset-x-0 bottom-0 truncate bg-mq-black/80 px-2 py-1 text-[10px] font-medium text-mq-white">
-                        {item.service.name}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </section>
+          {/* Galeria de Trabalhos organizada em pastas por serviço */}
+          {mediaCfg.show_portfolio_gallery && (
+            <PortfolioGalleryFolders
+              services={services}
+              onBookService={onBookService}
+              ctaLabel={ctaLabel}
+            />
           )}
 
           {/* Avaliações Públicas Aprovadas pelo Admin (get_public_reviews) */}

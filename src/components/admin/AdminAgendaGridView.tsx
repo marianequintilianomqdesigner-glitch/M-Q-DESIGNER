@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Users,
+  X,
 } from 'lucide-react';
 import {
   fetchAdminAgendaGrid,
@@ -30,6 +31,10 @@ import {
   shiftIsoDateByDays,
   type AppointmentRecord,
 } from '../../utils/scheduling';
+import {
+  isStudioDateInPast,
+  isStudioSlotTimeInPast,
+} from '../../utils/studioChannelsAndSchedule';
 
 export interface QuickBookSlotPayload {
   readonly date: string;
@@ -128,6 +133,12 @@ export function AdminAgendaGridView({
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mobileFocusIso, setMobileFocusIso] = useState<string | 'all'>('all');
+  const [inspectedGridBlock, setInspectedGridBlock] = useState<{
+    readonly date: string;
+    readonly title: string;
+    readonly interval: string;
+    readonly reason: string;
+  } | null>(null);
 
   const { startDate, endDate } = useMemo(() => {
     if (mode === 'grid_day') {
@@ -213,13 +224,49 @@ export function AdminAgendaGridView({
     onChangeReferenceDate(shiftIsoDateByDays(referenceDate, delta));
   };
 
-  const renderDayDetail = (day: AgendaGridDay) => {
-    const freeWindows = computeFreeWindowsForDay({
+  const computeActiveFreeWindows = (day: AgendaGridDay, minWindowMinutes: number) => {
+    if (isStudioDateInPast(day.date, todayIso)) {
+      return [];
+    }
+    const raw = computeFreeWindowsForDay({
       availabilityPeriods: day.availability_periods,
       blockedTimes: day.blocked_times,
       appointments: day.appointments,
-      minWindowMinutes: 30,
+      minWindowMinutes,
     });
+    if (day.date === todayIso) {
+      return raw.filter((win) => !isStudioSlotTimeInPast(day.date, win.endTime));
+    }
+    return raw;
+  };
+
+  const describeBlockedItem = (
+    dayDate: string,
+    blk: AgendaGridDay['blocked_times'][number],
+  ) => {
+    const title =
+      blk.block_type === 'full_day'
+        ? 'Dia Inteiro Bloqueado'
+        : blk.block_type === 'period' && blk.period_name
+          ? `Turno Bloqueado (${SERVICE_PERIOD_LABELS[blk.period_name]})`
+          : 'Horário Bloqueado';
+    const interval =
+      blk.block_type === 'full_day'
+        ? `Dia inteiro (${formatDateBR(dayDate)})`
+        : blk.block_type === 'period' && blk.period_name
+          ? `Turno da ${SERVICE_PERIOD_LABELS[blk.period_name].toLowerCase()} (${formatDateBR(dayDate)})`
+          : `${blk.start_time ?? '--:--'} às ${blk.end_time ?? '--:--'} (${formatDateBR(dayDate)})`;
+    return {
+      date: dayDate,
+      title,
+      interval,
+      reason: blk.reason?.trim() || 'Indisponível na agenda do estúdio',
+    };
+  };
+
+  const renderDayDetail = (day: AgendaGridDay) => {
+    const isPastDay = isStudioDateInPast(day.date, todayIso);
+    const freeWindows = computeActiveFreeWindows(day, 30);
     const isToday = day.date === todayIso;
     const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
 
@@ -250,12 +297,21 @@ export function AdminAgendaGridView({
                   Hoje
                 </span>
               )}
+              {isPastDay && (
+                <span
+                  data-testid={`grid-day-closed-${day.date}`}
+                  className="rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[9px] font-semibold uppercase text-mq-muted"
+                >
+                  Data encerrada
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-[11px] text-mq-muted">
               {day.appointments_count}{' '}
-              {day.appointments_count === 1 ? 'atendimento' : 'atendimentos'} ·{' '}
-              {freeWindows.length}{' '}
-              {freeWindows.length === 1 ? 'janela livre' : 'janelas livres'}
+              {day.appointments_count === 1 ? 'atendimento' : 'atendimentos'}
+              {!isPastDay
+                ? ` · ${freeWindows.length} ${freeWindows.length === 1 ? 'janela livre' : 'janelas livres'}`
+                : ' · Somente histórico'}
             </p>
           </div>
 
@@ -421,36 +477,82 @@ export function AdminAgendaGridView({
             <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
               {day.blocked_times.length > 0 && (
                 <div className="space-y-1.5">
-                  {day.blocked_times.map((blk) => (
-                    <div
-                      key={blk.id}
-                      className="flex items-start gap-2 rounded-lg border border-amber-400/40 bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-200"
-                    >
-                      <Lock
-                        size={13}
-                        className="mt-0.5 shrink-0 text-amber-300"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0">
-                        <p className="font-semibold">
-                          {blk.block_type === 'full_day'
-                            ? 'Dia inteiro bloqueado'
-                            : blk.block_type === 'period' && blk.period_name
-                              ? `Turno bloqueado: ${SERVICE_PERIOD_LABELS[blk.period_name]}`
-                              : `Bloqueio ${blk.start_time ?? ''}–${blk.end_time ?? ''}`}
-                        </p>
-                        {blk.reason && (
-                          <p className="truncate text-[10px] text-amber-100/80">
-                            {blk.reason}
+                  {day.blocked_times.map((blk) => {
+                    const details = describeBlockedItem(day.date, blk);
+                    return (
+                      <button
+                        key={blk.id}
+                        type="button"
+                        data-testid={`grid-blocked-btn-${blk.id}`}
+                        onClick={() => setInspectedGridBlock(details)}
+                        className="flex w-full items-start gap-2 rounded-lg border border-red-500/70 bg-red-950/60 px-2.5 py-2 text-left text-[11px] text-red-200 transition-colors hover:border-red-400 hover:bg-red-950/80"
+                      >
+                        <Lock
+                          size={13}
+                          className="mt-0.5 shrink-0 text-red-300"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-red-100">
+                            {blk.block_type === 'full_day'
+                              ? 'Dia inteiro bloqueado'
+                              : blk.block_type === 'period' && blk.period_name
+                                ? `Turno bloqueado: ${SERVICE_PERIOD_LABELS[blk.period_name]}`
+                                : `Bloqueio ${blk.start_time ?? ''}–${blk.end_time ?? ''}`}
                           </p>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                          {blk.reason && (
+                            <p className="truncate text-[10px] text-red-200/85">
+                              {blk.reason}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
-              {freeWindows.length === 0 ? (
+              {inspectedGridBlock && inspectedGridBlock.date === day.date && (
+                <div
+                  data-testid="grid-blocked-detail-panel"
+                  className="rounded-lg border border-red-500/75 bg-red-950/70 p-2.5 text-[11px] text-red-100"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold uppercase tracking-wide text-red-200">
+                        {inspectedGridBlock.title}
+                      </p>
+                      <p className="mt-1 text-red-100/95">
+                        <strong className="font-semibold text-white">Intervalo:</strong>{' '}
+                        {inspectedGridBlock.interval}
+                      </p>
+                      <p className="mt-0.5 text-red-100/95">
+                        <strong className="font-semibold text-white">Motivo:</strong>{' '}
+                        {inspectedGridBlock.reason}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedGridBlock(null)}
+                      aria-label="Fechar detalhes do bloqueio"
+                      className="rounded p-0.5 text-red-200 hover:bg-red-900/60 hover:text-white"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isPastDay ? (
+                <div
+                  data-testid={`grid-day-closed-notice-${day.date}`}
+                  className="flex min-h-[100px] flex-1 items-center justify-center rounded-lg border border-dashed border-mq-border p-3 text-center"
+                >
+                  <p className="text-xs text-mq-muted">
+                    Data encerrada. Não há horários livres disponíveis para agendamento retroativo.
+                  </p>
+                </div>
+              ) : freeWindows.length === 0 ? (
                 <div className="flex min-h-[100px] flex-1 items-center justify-center rounded-lg border border-dashed border-mq-border p-3 text-center">
                   <p className="text-xs text-mq-muted">
                     {day.availability_periods.length === 0
@@ -594,84 +696,89 @@ export function AdminAgendaGridView({
         ) : null
       ) : isDesktop ? (
         /* GRADE SEMANAL DESKTOP: 7 colunas lado a lado com rolagem interna isolada por dia */
-        <div className="grid min-h-0 flex-1 grid-cols-7 gap-2 overflow-hidden p-2.5">
-          {days.map((day) => {
-            const isToday = day.date === todayIso;
-            const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
-            const freeWindows = computeFreeWindowsForDay({
-              availabilityPeriods: day.availability_periods,
-              blockedTimes: day.blocked_times,
-              appointments: day.appointments,
-              minWindowMinutes: 45,
-            });
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="grid min-h-0 flex-1 grid-cols-7 gap-2 overflow-hidden p-2.5">
+            {days.map((day) => {
+              const isToday = day.date === todayIso;
+              const isPastDay = isStudioDateInPast(day.date, todayIso);
+              const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
+              const freeWindows = computeActiveFreeWindows(day, 45);
 
-            return (
-              <section
-                key={day.date}
-                data-testid={`grid-week-col-${day.date}`}
-                className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2 ${
-                  isToday
-                    ? 'border-mq-gold/70 bg-mq-black'
-                    : 'border-mq-border bg-mq-black/65'
-                }`}
-              >
-                <header className="mb-1.5 shrink-0 border-b border-mq-border pb-1.5">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="flex items-center gap-1 text-[10px] font-bold uppercase text-mq-gold">
-                      <span>{weekday}</span>
-                      {isToday && (
-                        <span className="rounded bg-mq-gold px-1 py-0.5 text-[8px] font-bold text-mq-black">
-                          HOJE
-                        </span>
-                      )}
-                    </span>
-                    <span className="font-mono text-[11px] font-bold text-mq-white tabular-nums">
-                      {formatShortDayMonth(day.date)}
-                    </span>
-                  </div>
-
-                  {/* Barra de ocupação diária */}
-                  <div className="mt-1.5">
-                    <div className="flex items-center justify-between text-[9px]">
-                      <span
-                        data-testid={`grid-occupancy-label-${day.date}`}
-                        className="font-mono font-semibold text-mq-gold tabular-nums"
-                      >
-                        {formatOccupancyLabel(day.occupancy_percent)}
+              return (
+                <section
+                  key={day.date}
+                  data-testid={`grid-week-col-${day.date}`}
+                  className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2 ${
+                    isToday
+                      ? 'border-mq-gold/70 bg-mq-black'
+                      : isPastDay
+                        ? 'border-mq-border/60 bg-mq-black/40 opacity-85'
+                        : 'border-mq-border bg-mq-black/65'
+                  }`}
+                >
+                  <header className="mb-1.5 shrink-0 border-b border-mq-border pb-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1 text-[10px] font-bold uppercase text-mq-gold">
+                        <span>{weekday}</span>
+                        {isToday && (
+                          <span className="rounded bg-mq-gold px-1 py-0.5 text-[8px] font-bold text-mq-black">
+                            HOJE
+                          </span>
+                        )}
                       </span>
-                      {day.waitlist_count > 0 && (
-                        <span
-                          data-testid={`grid-waitlist-badge-${day.date}`}
-                          className="rounded border border-mq-gold/45 bg-mq-gold/10 px-1 py-0.5 font-mono text-[9px] font-semibold text-mq-gold"
-                        >
-                          {day.waitlist_count} esp.
-                        </span>
-                      )}
+                      <span className="font-mono text-[11px] font-bold text-mq-white tabular-nums">
+                        {formatShortDayMonth(day.date)}
+                      </span>
                     </div>
-                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-mq-charcoal">
-                      <div
-                        className={`h-full rounded-full ${occupancyBarColor(day.occupancy_percent)}`}
-                        style={{
-                          width: `${Math.min(100, Math.max(0, day.occupancy_percent))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                </header>
 
-                <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
-                  {day.blocked_times.map((blk) => (
-                    <div
-                      key={blk.id}
-                      className="shrink-0 rounded-md border border-amber-400/35 bg-amber-950/30 px-1.5 py-1 text-[9px] font-medium text-amber-200"
-                    >
-                      {blk.block_type === 'full_day'
-                        ? 'Dia bloqueado'
-                        : blk.start_time && blk.end_time
-                          ? `Bloq. ${blk.start_time}–${blk.end_time}`
-                          : 'Turno bloqueado'}
+                    {/* Barra de ocupação diária */}
+                    <div className="mt-1.5">
+                      <div className="flex items-center justify-between text-[9px]">
+                        <span
+                          data-testid={`grid-occupancy-label-${day.date}`}
+                          className="font-mono font-semibold text-mq-gold tabular-nums"
+                        >
+                          {formatOccupancyLabel(day.occupancy_percent)}
+                        </span>
+                        {day.waitlist_count > 0 && (
+                          <span
+                            data-testid={`grid-waitlist-badge-${day.date}`}
+                            className="rounded border border-mq-gold/45 bg-mq-gold/10 px-1 py-0.5 font-mono text-[9px] font-semibold text-mq-gold"
+                          >
+                            {day.waitlist_count} esp.
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-mq-charcoal">
+                        <div
+                          className={`h-full rounded-full ${occupancyBarColor(day.occupancy_percent)}`}
+                          style={{
+                            width: `${Math.min(100, Math.max(0, day.occupancy_percent))}%`,
+                          }}
+                        />
+                      </div>
                     </div>
-                  ))}
+                  </header>
+
+                  <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-1.5">
+                    {day.blocked_times.map((blk) => (
+                      <button
+                        key={blk.id}
+                        type="button"
+                        data-testid={`grid-blocked-btn-${blk.id}`}
+                        onClick={() => setInspectedGridBlock(describeBlockedItem(day.date, blk))}
+                        className="flex w-full shrink-0 items-center gap-1 rounded-md border border-red-500/70 bg-red-950/60 px-1.5 py-1 text-left text-[9px] font-semibold text-red-200 transition-colors hover:border-red-400"
+                      >
+                        <Lock size={9} className="shrink-0 text-red-300" aria-hidden="true" />
+                        <span className="truncate">
+                          {blk.block_type === 'full_day'
+                            ? 'Dia bloqueado'
+                            : blk.start_time && blk.end_time
+                              ? `Bloq. ${blk.start_time}–${blk.end_time}`
+                              : 'Turno bloqueado'}
+                        </span>
+                      </button>
+                    ))}
 
                   {day.appointments.map((apt) => {
                     const allergy = apt.client_id
@@ -748,6 +855,15 @@ export function AdminAgendaGridView({
                         </button>
                       ))}
                     </div>
+                  ) : isPastDay && day.appointments.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center">
+                      <p
+                        data-testid={`grid-day-closed-${day.date}`}
+                        className="text-[10px] text-mq-muted/75"
+                      >
+                        Data encerrada
+                      </p>
+                    </div>
                   ) : day.appointments.length === 0 ? (
                     <div className="flex flex-1 items-center justify-center">
                       <p className="text-[10px] text-mq-muted/70">Fechado</p>
@@ -757,6 +873,39 @@ export function AdminAgendaGridView({
               </section>
             );
           })}
+          </div>
+
+          {inspectedGridBlock && (
+            <div
+              data-testid="grid-blocked-detail-panel"
+              className="mx-2.5 mb-2.5 shrink-0 rounded-xl border border-red-500/75 bg-red-950/70 px-3 py-2 text-xs text-red-100"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <Lock size={14} className="mt-0.5 shrink-0 text-red-300" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="font-bold uppercase tracking-wide text-red-200">
+                      {inspectedGridBlock.title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-red-100/95">
+                      <strong className="font-semibold text-white">Intervalo:</strong>{' '}
+                      {inspectedGridBlock.interval} ·{' '}
+                      <strong className="font-semibold text-white">Motivo:</strong>{' '}
+                      {inspectedGridBlock.reason}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedGridBlock(null)}
+                  aria-label="Fechar detalhes do bloqueio"
+                  className="rounded p-0.5 text-red-200 hover:bg-red-900/60 hover:text-white"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* GRADE SEMANAL MOBILE: Faixa de 7 dias + cards verticais sem vazamento horizontal */
@@ -813,13 +962,9 @@ export function AdminAgendaGridView({
           <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 p-2.5">
             {visibleMobileWeekDays.map((day) => {
               const isToday = day.date === todayIso;
+              const isPastDay = isStudioDateInPast(day.date, todayIso);
               const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
-              const freeWindows = computeFreeWindowsForDay({
-                availabilityPeriods: day.availability_periods,
-                blockedTimes: day.blocked_times,
-                appointments: day.appointments,
-                minWindowMinutes: 45,
-              });
+              const freeWindows = computeActiveFreeWindows(day, 45);
 
               return (
                 <section
@@ -839,6 +984,14 @@ export function AdminAgendaGridView({
                       <span className="font-mono text-xs font-semibold text-mq-white tabular-nums">
                         {formatShortDayMonth(day.date)}
                       </span>
+                      {isPastDay && (
+                        <span
+                          data-testid={`grid-day-closed-${day.date}`}
+                          className="rounded border border-mq-border bg-mq-black px-1.5 py-0.5 text-[9px] font-semibold text-mq-muted"
+                        >
+                          Data encerrada
+                        </span>
+                      )}
                       {day.waitlist_count > 0 && (
                         <span className="rounded border border-mq-gold/45 bg-mq-gold/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-mq-gold">
                           {day.waitlist_count} na espera
@@ -851,6 +1004,60 @@ export function AdminAgendaGridView({
                   </header>
 
                   <div className="space-y-2 p-2.5">
+                    {day.blocked_times.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {day.blocked_times.map((blk) => (
+                          <button
+                            key={blk.id}
+                            type="button"
+                            onClick={() =>
+                              setInspectedGridBlock(describeBlockedItem(day.date, blk))
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-red-500/70 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200"
+                          >
+                            <Lock size={10} className="text-red-300" aria-hidden="true" />
+                            <span>
+                              {blk.block_type === 'full_day'
+                                ? 'Dia bloqueado'
+                                : blk.start_time && blk.end_time
+                                  ? `Bloq. ${blk.start_time}–${blk.end_time}`
+                                  : 'Turno bloqueado'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {inspectedGridBlock && inspectedGridBlock.date === day.date && (
+                      <div
+                        data-testid="grid-blocked-detail-panel"
+                        className="rounded-lg border border-red-500/75 bg-red-950/70 p-2 text-[11px] text-red-100"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-bold uppercase text-red-200">
+                              {inspectedGridBlock.title}
+                            </p>
+                            <p className="mt-0.5 text-[10px]">
+                              <strong className="text-white">Intervalo:</strong>{' '}
+                              {inspectedGridBlock.interval}
+                            </p>
+                            <p className="text-[10px]">
+                              <strong className="text-white">Motivo:</strong>{' '}
+                              {inspectedGridBlock.reason}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setInspectedGridBlock(null)}
+                            aria-label="Fechar detalhes do bloqueio"
+                            className="rounded p-0.5 text-red-200"
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {day.appointments.map((apt) => {
                       const allergy = apt.client_id
                         ? allergyMap.get(apt.client_id)

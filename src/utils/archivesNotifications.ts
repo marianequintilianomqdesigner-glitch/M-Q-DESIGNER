@@ -27,6 +27,7 @@ export type NotificationDetailKind =
   | 'archive_lgpd'
   | 'direct_message'
   | 'account_moderation'
+  | 'client_signup_normal'
   | 'preregistration'
   | 'pendency'
   | 'whatsapp_login_code'
@@ -264,6 +265,13 @@ export function classifyNotificationDetailKind(
     return 'preregistration';
   }
   if (
+    evt.includes('client_signup') ||
+    evt.includes('signup_normal') ||
+    evt.includes('new_client')
+  ) {
+    return 'client_signup_normal';
+  }
+  if (
     evt.includes('account_blocked') ||
     evt.includes('account_unblocked') ||
     evt.includes('account_banned') ||
@@ -409,14 +417,18 @@ export const ADMIN_NOTIFICATION_CATEGORIES: readonly NotificationCategoryOption[
   },
   {
     id: 'archives',
-    label: 'Contas / LGPD',
-    matchCategories: ['archives', 'lgpd', 'accounts', 'moderation'],
+    label: 'Contas, Cadastros e LGPD',
+    matchCategories: ['archives', 'lgpd', 'accounts', 'moderation', 'clients', 'signups'],
     matchEventHints: [
       'archive',
       'account_deleted',
       'account_blocked',
       'account_banned',
       'preregistration',
+      'pre_registration',
+      'client_signup',
+      'signup_normal',
+      'new_client',
       'lgpd',
     ],
   },
@@ -523,8 +535,10 @@ export function getNotificationCategoryLabel(
       return 'Mensagem Direta';
     case 'account_moderation':
       return 'Segurança e Moderação';
+    case 'client_signup_normal':
+      return 'Novo Cadastro';
     case 'preregistration':
-      return 'Pré-Cadastro Concluído';
+      return 'Link Único de Pré-Cadastro';
     case 'pendency':
       return 'Pendência do Estúdio';
     case 'new_booking':
@@ -546,6 +560,97 @@ export function getNotificationCategoryLabel(
     default:
       return 'Aviso do Sistema';
   }
+}
+
+export interface ClientSignupNotificationPresentation {
+  readonly origin: 'normal' | 'preregistration_link';
+  readonly badgeLabel: string;
+  readonly badgeClass: string;
+  readonly displayTitle: string;
+  readonly displayMessage: string;
+}
+
+/**
+ * Diferencia visualmente notificações de cadastro normal vs cadastro concluído
+ * via link único de pré-cadastro (com exclusão automática do pré-cadastro).
+ */
+export function getClientSignupNotificationBadge(item: {
+  readonly eventType: string;
+  readonly title?: string;
+  readonly message?: string;
+  readonly summaryShort?: string | null;
+  readonly metadata?: Record<string, unknown> | null;
+}): ClientSignupNotificationPresentation | null {
+  const evt = (item.eventType || '').toLowerCase();
+  const meta = item.metadata ?? {};
+  const originRaw =
+    typeof meta.origin === 'string' ? meta.origin.toLowerCase().trim() : '';
+
+  const isPreRegLink =
+    originRaw === 'preregistration_link' ||
+    evt.includes('preregistration') ||
+    evt.includes('pre_registration');
+
+  if (isPreRegLink) {
+    const preClientName =
+      typeof meta.pre_client_name === 'string' && meta.pre_client_name.trim()
+        ? meta.pre_client_name.trim()
+        : typeof meta.client_name === 'string' && meta.client_name.trim()
+          ? meta.client_name.trim()
+          : '';
+    const migratedRaw =
+      meta.migrated_appointments_count ?? meta.migrated_appointments ?? 0;
+    const migratedCount =
+      typeof migratedRaw === 'number' && Number.isFinite(migratedRaw)
+        ? migratedRaw
+        : Number(migratedRaw) || 0;
+
+    const baseMessage = (item.summaryShort || item.message || '').trim();
+    const migratedSuffix =
+      migratedCount > 0
+        ? ` ${migratedCount} agendamento${migratedCount === 1 ? '' : 's'} migrado${migratedCount === 1 ? '' : 's'} e pré-cadastro excluído automaticamente.`
+        : ' Pré-cadastro excluído automaticamente após conversão.';
+
+    const displayMessage = baseMessage
+      ? baseMessage.toLowerCase().includes('exclu')
+        ? baseMessage
+        : `${baseMessage}${migratedSuffix}`
+      : `${preClientName ? `${preClientName} concluiu` : 'Cliente concluiu'} o cadastro via link único.${migratedSuffix}`;
+
+    return {
+      origin: 'preregistration_link',
+      badgeLabel: 'Link único de pré-cadastro',
+      badgeClass: 'border-mq-gold/75 bg-mq-gold/20 text-mq-gold',
+      displayTitle:
+        item.title && item.title.trim().length > 0
+          ? item.title
+          : 'Cadastro concluído via link único',
+      displayMessage,
+    };
+  }
+
+  const isNormalSignup =
+    originRaw === 'normal' ||
+    evt.includes('client_signup') ||
+    evt.includes('signup_normal') ||
+    evt.includes('new_client');
+
+  if (isNormalSignup) {
+    const baseMessage = (item.summaryShort || item.message || '').trim();
+    return {
+      origin: 'normal',
+      badgeLabel: 'Cadastro normal',
+      badgeClass: 'border-sky-400/50 bg-sky-950/50 text-sky-200',
+      displayTitle:
+        item.title && item.title.trim().length > 0
+          ? item.title
+          : 'Novo cadastro de cliente',
+      displayMessage:
+        baseMessage || 'Nova cliente realizou cadastro normal na plataforma.',
+    };
+  }
+
+  return null;
 }
 
 export interface HumanKeyValueEntry {

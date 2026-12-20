@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Lock,
 } from 'lucide-react';
 import {
   APPOINTMENT_STATUS_LABELS,
@@ -14,11 +15,14 @@ import {
   isOccupyingAppointmentStatus,
   isValidIsoDate,
   type AppointmentRecord,
+  type BlockedTimeRecord,
 } from '../../utils/scheduling';
+import { SERVICE_PERIOD_LABELS } from '../../utils/catalog';
 
 interface AdminBookingCalendarPanelProps {
   readonly selectedDate: string;
   readonly appointments: readonly AppointmentRecord[];
+  readonly blocks?: readonly BlockedTimeRecord[];
   readonly excludeAppointmentId?: string | null;
   readonly conflictingIds?: ReadonlySet<string>;
   readonly onSelectDate: (isoDate: string) => void;
@@ -59,6 +63,7 @@ function toIso(year: number, monthIndex: number, day: number): string {
 export function AdminBookingCalendarPanel({
   selectedDate,
   appointments,
+  blocks = [],
   excludeAppointmentId = null,
   conflictingIds,
   onSelectDate,
@@ -67,11 +72,15 @@ export function AdminBookingCalendarPanel({
   const initialMonth = useMemo(() => parseMonthYear(selectedDate), [selectedDate]);
   const [viewYear, setViewYear] = useState<number>(initialMonth.year);
   const [viewMonth, setViewMonth] = useState<number>(initialMonth.monthIndex);
+  const [inspectedBlock, setInspectedBlock] = useState<BlockedTimeRecord | null>(
+    null,
+  );
 
   useEffect(() => {
     const parsed = parseMonthYear(selectedDate);
     setViewYear(parsed.year);
     setViewMonth(parsed.monthIndex);
+    setInspectedBlock(null);
   }, [selectedDate]);
 
   const todayIso = useMemo(() => getLocalIsoDate(), []);
@@ -106,6 +115,22 @@ export function AdminBookingCalendarPanel({
     () => activeByDate.get(selectedDate) ?? [],
     [activeByDate, selectedDate],
   );
+
+  const selectedDayBlocks = useMemo(
+    () =>
+      blocks.filter(
+        (b) => selectedDate >= b.startDate && selectedDate <= b.endDate,
+      ),
+    [blocks, selectedDate],
+  );
+
+  const fullDayBlock = useMemo(
+    () => selectedDayBlocks.find((b) => b.blockType === 'full_day') ?? null,
+    [selectedDayBlocks],
+  );
+
+  const isDateBlocked = (iso: string): boolean =>
+    blocks.some((b) => iso >= b.startDate && iso <= b.endDate);
 
   const goPrevMonth = () => {
     if (viewMonth === 0) {
@@ -175,40 +200,59 @@ export function AdminBookingCalendarPanel({
             const iso = toIso(viewYear, viewMonth, day);
             const bookedCount = activeByDate.get(iso)?.length ?? 0;
             const hasBookings = bookedCount > 0;
+            const hasBlock = isDateBlocked(iso);
             const isSelected = iso === selectedDate;
             const isToday = iso === todayIso;
+            const isPast = iso < todayIso;
 
             return (
               <button
                 key={iso}
                 type="button"
-                data-testid={hasBookings ? 'calendar-booked-day' : 'calendar-free-day'}
+                data-testid={
+                  hasBlock
+                    ? 'calendar-blocked-day'
+                    : hasBookings
+                      ? 'calendar-booked-day'
+                      : 'calendar-free-day'
+                }
                 data-date={iso}
                 data-booked={hasBookings ? 'true' : 'false'}
+                data-blocked={hasBlock ? 'true' : 'false'}
                 aria-pressed={isSelected}
                 aria-label={`${formatDateBR(iso)}${
-                  hasBookings
-                    ? `, ${bookedCount} agendamento${bookedCount > 1 ? 's' : ''}`
-                    : ', livre'
+                  hasBlock
+                    ? ', com bloqueio'
+                    : hasBookings
+                      ? `, ${bookedCount} agendamento${bookedCount > 1 ? 's' : ''}`
+                      : ', livre'
                 }`}
                 onClick={() => onSelectDate(iso)}
                 className={`relative flex h-7 w-full items-center justify-center rounded-md border font-mono text-[11px] font-semibold tabular-nums transition-colors ${
-                  hasBookings
+                  isPast && !isSelected ? 'opacity-45' : ''
+                } ${
+                  hasBlock
                     ? isSelected
-                      ? 'border-mq-gold bg-red-600/85 text-white ring-2 ring-mq-gold/80'
-                      : 'border-red-500/70 bg-red-950/75 text-red-200 hover:border-red-400 hover:bg-red-900/80'
-                    : isSelected
-                      ? 'border-mq-gold bg-mq-gold text-mq-black'
-                      : isToday
-                        ? 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:border-mq-gold'
-                        : 'border-mq-border/70 bg-mq-charcoal/70 text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
+                      ? 'border-red-400 bg-red-600/90 text-white ring-2 ring-[#D4AF55]/80'
+                      : 'border-red-500/80 bg-red-950/85 text-red-200 hover:border-red-400 hover:bg-red-900/85'
+                    : hasBookings
+                      ? isSelected
+                        ? 'border-mq-gold bg-red-600/85 text-white ring-2 ring-mq-gold/80'
+                        : 'border-red-500/70 bg-red-950/75 text-red-200 hover:border-red-400 hover:bg-red-900/80'
+                      : isSelected
+                        ? 'border-mq-gold bg-mq-gold text-mq-black'
+                        : isToday
+                          ? 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:border-mq-gold'
+                          : 'border-mq-border/70 bg-mq-charcoal/70 text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
                 }`}
               >
                 <span>{day}</span>
-                {hasBookings && (
+                {(hasBookings || hasBlock) && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full bg-red-300"
+                    className={`absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full ${
+                      hasBlock ? 'bg-red-400' : 'bg-red-300'
+                    }`}
                   />
                 )}
               </button>
@@ -219,7 +263,7 @@ export function AdminBookingCalendarPanel({
         <div className="mt-2 flex flex-wrap items-center gap-3 text-[10px] text-mq-muted">
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-xs border border-red-500/80 bg-red-900/80" />
-            Dia com agendamentos
+            Bloqueado ou ocupado
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-xs border border-mq-gold bg-mq-gold" />
@@ -252,15 +296,87 @@ export function AdminBookingCalendarPanel({
           data-testid="selected-date-appointments-list"
           className="mt-2 space-y-1.5"
         >
-          {selectedDayAppointments.length === 0 ? (
-            <div className="flex h-full min-h-24 flex-col items-center justify-center rounded-lg border border-dashed border-mq-border/80 bg-mq-charcoal/40 px-3 py-4 text-center">
-              <p className="text-xs font-medium text-mq-white">
-                Nenhum agendamento nesta data
-              </p>
-              <p className="mt-0.5 text-[11px] text-mq-muted">
-                Todos os turnos configurados estão livres para marcação.
-              </p>
+          {selectedDayBlocks.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap gap-1.5">
+                {selectedDayBlocks.map((blk) => {
+                  const isActiveBlock = inspectedBlock?.id === blk.id;
+                  const label =
+                    blk.blockType === 'full_day'
+                      ? 'Dia Inteiro Bloqueado'
+                      : blk.blockType === 'period' && blk.periodName
+                        ? `Bloqueado · ${SERVICE_PERIOD_LABELS[blk.periodName]}`
+                        : `Bloqueado · ${formatTimeShort(blk.startTime ?? '')} às ${formatTimeShort(blk.endTime ?? '')}`;
+                  return (
+                    <button
+                      key={blk.id}
+                      type="button"
+                      data-testid={`modal-blocked-slot-${blk.id}`}
+                      onClick={() =>
+                        setInspectedBlock((prev) =>
+                          prev?.id === blk.id ? null : blk,
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        isActiveBlock
+                          ? 'border-red-400 bg-red-600/80 text-white'
+                          : 'border-red-500/70 bg-red-950/60 text-red-200 hover:border-red-400'
+                      }`}
+                    >
+                      <Lock size={11} className="shrink-0" aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(inspectedBlock ?? fullDayBlock) && (() => {
+                const target = inspectedBlock ?? fullDayBlock!;
+                const intervalLabel =
+                  target.blockType === 'full_day'
+                    ? 'Dia inteiro'
+                    : target.blockType === 'period' && target.periodName
+                      ? `Turno ${SERVICE_PERIOD_LABELS[target.periodName]}`
+                      : `${formatTimeShort(target.startTime ?? '')} às ${formatTimeShort(target.endTime ?? '')}`;
+                return (
+                  <div
+                    role="status"
+                    data-testid="modal-blocked-detail-panel"
+                    className="rounded-lg border border-red-500/70 bg-red-950/60 px-3 py-2 text-[11px] text-red-100"
+                  >
+                    <p className="flex items-center gap-1.5 font-semibold text-red-200">
+                      <Lock size={12} className="shrink-0 text-red-400" aria-hidden="true" />
+                      <span>
+                        {target.blockType === 'full_day'
+                          ? 'Dia Inteiro Bloqueado'
+                          : 'Horário Bloqueado'}
+                      </span>
+                    </p>
+                    <p className="mt-1 text-red-100/90">
+                      <strong className="text-red-200">Intervalo:</strong>{' '}
+                      {intervalLabel}
+                    </p>
+                    <p className="mt-0.5 text-red-100/90">
+                      <strong className="text-red-200">Motivo:</strong>{' '}
+                      {target.reason?.trim() || 'Indisponível na agenda do estúdio'}
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
+          )}
+
+          {selectedDayAppointments.length === 0 ? (
+            selectedDayBlocks.length === 0 ? (
+              <div className="flex h-full min-h-24 flex-col items-center justify-center rounded-lg border border-dashed border-mq-border/80 bg-mq-charcoal/40 px-3 py-4 text-center">
+                <p className="text-xs font-medium text-mq-white">
+                  Nenhum agendamento nesta data
+                </p>
+                <p className="mt-0.5 text-[11px] text-mq-muted">
+                  Todos os turnos configurados estão livres para marcação.
+                </p>
+              </div>
+            ) : null
           ) : (
             selectedDayAppointments.map((apt) => {
               const isConflict = conflictingIds?.has(apt.id) ?? false;

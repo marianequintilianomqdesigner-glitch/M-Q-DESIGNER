@@ -1,4 +1,3 @@
-import { extractRequestIp, hashClientIp } from '../../lib/adminAuth.ts';
 import {
   applyApiSecurityHeaders,
   isSameOriginMutation,
@@ -12,30 +11,27 @@ import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
 interface BlockClientBody {
   clientId?: string;
   blockType?: 'temporary' | 'indefinite';
-  violatedClauseCode?: string;
+  violatedClauseCode?: string | null;
+  violatedClause?: string | null;
   days?: number | null;
+  blockedUntilIso?: string | null;
   adminNote?: string | null;
+  reason?: string | null;
+  cancelFutureAppointments?: boolean;
 }
 
 const UUID_RX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function formatPortoVelhoDateTime(date: Date): string {
-  try {
-    return new Intl.DateTimeFormat('pt-BR', {
-      timeZone: 'America/Porto_Velho',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(date);
-  } catch {
-    return date.toISOString();
-  }
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }
 
+/**
+ * Bloqueio administrativo atômico via RPC `admin_set_client_block_status`.
+ */
 export default async function handler(
   req: ApiRequest,
   res: ApiResponse,
@@ -71,19 +67,34 @@ export default async function handler(
     body.blockType === 'temporary' || body.blockType === 'indefinite'
       ? body.blockType
       : null;
-  const violatedClauseCode =
-    typeof body.violatedClauseCode === 'string'
-      ? body.violatedClauseCode.trim().toUpperCase()
-      : '';
+  const clause =
+    typeof body.violatedClause === 'string' && body.violatedClause.trim()
+      ? body.violatedClause.trim().toUpperCase().slice(0, 32)
+      : typeof body.violatedClauseCode === 'string' &&
+          body.violatedClauseCode.trim()
+        ? body.violatedClauseCode.trim().toUpperCase().slice(0, 32)
+        : null;
   const days =
     blockType === 'temporary' ? Math.floor(Number(body.days ?? 0)) : null;
-  const adminNote =
-    typeof body.adminNote === 'string' && body.adminNote.trim()
-      ? body.adminNote.trim().slice(0, 500)
-      : null;
+  const requestedBlockedUntil =
+    typeof body.blockedUntilIso === 'string'
+      ? body.blockedUntilIso.trim()
+      : '';
+  const reason =
+    typeof body.reason === 'string' && body.reason.trim()
+      ? body.reason.trim().slice(0, 500)
+      : typeof body.adminNote === 'string' && body.adminNote.trim()
+        ? body.adminNote.trim().slice(0, 500)
+        : null;
 
   if (!UUID_RX.test(clientId)) {
     res.status(400).json({ error: 'Identificador da cliente inválido.' });
+    return;
+  }
+  if (clientId === auth.context.profile.id) {
+    res
+      .status(403)
+      .json({ error: 'Não é possível bloquear a própria conta administrativa.' });
     return;
   }
   if (!blockType) {
@@ -92,150 +103,94 @@ export default async function handler(
       .json({ error: 'Informe o tipo de bloqueio (temporário ou indeterminado).' });
     return;
   }
-  if (!violatedClauseCode) {
-    res
-      .status(400)
-      .json({ error: 'Selecione a cláusula violada da Política de Privacidade.' });
-    return;
-  }
-  if (blockType === 'temporary' && (!days || days < 1 || days > 3650)) {
+  if (
+    blockType === 'temporary' &&
+    !requestedBlockedUntil &&
+    (days === null || !Number.isFinite(days) || days < 1 || days > 3650)
+  ) {
     res.status(400).json({
       error: 'Informe uma quantidade válida de dias (mínimo 1 dia).',
     });
     return;
   }
 
-  const [{ data: targetProfile }, { data: clause }] = await Promise.all([
-    supabaseAdmin
-      .from('profiles')
-      .select('id, full_name, role, account_status')
-      .eq('id', clientId)
-      .maybeSingle(),
-    supabaseAdmin
-      .from('privacy_policy_clauses')
-      .select('clause_code, title, summary')
-      .eq('clause_code', violatedClauseCode)
-      .maybeSingle(),
-  ]);
-
-  if (!targetProfile) {
-    res.status(404).json({ error: 'Cliente não encontrada.' });
-    return;
+  let blockedUntilIso: string | null = null;
+  if (blockType === 'temporary') {
+    const parsedBlockedUntil = requestedBlockedUntil
+      ? Date.parse(requestedBlockedUntil)
+      : Date.now() + Number(days) * 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(parsedBlockedUntil)) {
+      res.status(400).json({
+        error: 'Informe uma data e hora válidas para o bloqueio temporário.',
+      });
+      return;
+    }
+    if (parsedBlockedUntil <= Date.now()) {
+      res.status(400).json({
+        error: 'O bloqueio temporário precisa terminar em uma data futura.',
+      });
+      return;
+    }
+    blockedUntilIso = new Date(parsedBlockedUntil).toISOString();
   }
-  if (targetProfile.role === 'owner' || targetProfile.role === 'admin') {
-    res
-      .status(403)
-      .json({ error: 'Não é possível bloquear uma conta administrativa.' });
-    return;
-  }
-  if (!clause) {
-    res
-      .status(400)
-      .json({ error: 'Cláusula da Política de Privacidade não encontrada.' });
-    return;
-  }
-
-  const now = new Date();
-  const blockedUntilDate =
-    blockType === 'temporary' && days
-      ? new Date(now.getTime() + days * 24 * 60 * 60 * 1000)
-      : null;
-  const blockedUntilIso = blockedUntilDate ? blockedUntilDate.toISOString() : null;
-  const accountStatus =
+  const expectedStatus =
     blockType === 'temporary' ? 'blocked_temporary' : 'blocked_indefinite';
 
-  const { error: updateErr } = await supabaseAdmin
-    .from('profiles')
-    .update({
-      account_status: accountStatus,
-      blocked_until: blockedUntilIso,
-      blocked_clause_code: clause.clause_code,
-      blocked_reason_note: adminNote,
-      blocked_at: now.toISOString(),
-      blocked_by: auth.context.profile.id,
-    })
-    .eq('id', clientId);
+  const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+    'admin_set_client_block_status',
+    {
+      p_client_id: clientId,
+      p_action:
+        blockType === 'temporary' ? 'block_temporary' : 'block_indefinite',
+      p_reason: reason,
+      p_violated_clause: clause,
+      p_blocked_until: blockedUntilIso,
+      p_cancel_future_appointments: body.cancelFutureAppointments === true,
+    },
+  );
+  const payload = asRecord(rpcRes);
 
-  if (updateErr) {
-    res.status(500).json({ error: 'Não foi possível aplicar o bloqueio agora.' });
+  if (rpcErr || (payload.success !== true && payload.ok !== true)) {
+    res.status(409).json({
+      error:
+        (typeof payload.error === 'string' && payload.error) ||
+        (typeof payload.message === 'string' && payload.message) ||
+        rpcErr?.message ||
+        'Não foi possível aplicar o bloqueio.',
+    });
     return;
   }
 
-  // Revoga sessões ativas do cliente imediatamente no Supabase Auth
-  try {
-    const authAdmin = supabaseAdmin.auth.admin as unknown as {
-      signOut?: (jwtOrUid: string, scope?: string) => Promise<unknown>;
-    };
-    if (typeof authAdmin.signOut === 'function') {
-      await authAdmin.signOut(clientId, 'global').catch(() => undefined);
-    }
-  } catch {
-    // O guarda no frontend e RLS garantem encerramento imediato da sessão mesmo se signOut não for suportado
-  }
-
-  const ipHash = hashClientIp(extractRequestIp(req.headers ?? {}));
-  const title =
-    blockType === 'temporary'
-      ? 'Sua conta foi bloqueada temporariamente'
-      : 'Sua conta está bloqueada';
-  const message =
-    blockType === 'temporary' && blockedUntilDate
-      ? `Sua conta ficou bloqueada por ${days} dia(s), até ${formatPortoVelhoDateTime(blockedUntilDate)}. Cláusula ${clause.clause_code} — ${clause.title}.`
-      : `Sua conta está bloqueada por tempo indeterminado, em análise pela equipe. Cláusula ${clause.clause_code} — ${clause.title}.`;
-
-  await Promise.allSettled([
-    supabaseAdmin.from('audit_logs').insert({
-      user_id: auth.context.profile.id,
-      action: 'admin_block_client',
-      resource: 'profiles',
-      details: {
-        client_id: clientId,
-        block_type: blockType,
-        days,
-        blocked_until: blockedUntilIso,
-        clause_code: clause.clause_code,
-        note: adminNote,
-      },
-      ip_address: ipHash,
-    }),
-    supabaseAdmin.from('notification_events').insert({
-      recipient_role: 'client',
-      recipient_user_id: clientId,
-      event_type: 'client_account_blocked',
-      category: 'accounts',
-      severity: 'warning',
-      title,
-      message,
-      summary_short:
-        blockType === 'temporary'
-          ? 'Bloqueio temporário'
-          : 'Bloqueio indeterminado',
-      related_entity_type: 'profile',
-      related_entity_id: clientId,
-      action_url: '/conta',
-      metadata: {
-        block_type: blockType,
-        blocked_until: blockedUntilIso,
-        clause_code: clause.clause_code,
-        clause_title: clause.title,
-      },
-      is_read: false,
-    }),
-  ]);
+  const accountStatus =
+    payload.account_status === 'blocked' ||
+    payload.account_status === 'blocked_temporary' ||
+    payload.account_status === 'blocked_indefinite'
+      ? payload.account_status
+      : expectedStatus;
+  const blockedUntil =
+    typeof payload.blocked_until === 'string'
+      ? payload.blocked_until
+      : blockedUntilIso;
+  const clauseCode =
+    typeof payload.violated_clause === 'string'
+      ? payload.violated_clause
+      : clause ?? '';
+  const clauseTitle =
+    typeof payload.clause_title === 'string' ? payload.clause_title : '';
 
   res.status(200).json({
     ok: true,
     clientId,
     accountStatus,
-    blockedUntil: blockedUntilIso,
-    clauseCode: clause.clause_code,
-    clauseTitle: clause.title,
-    push: {
-      title,
-      body: message,
-      url: '/conta',
-      category: 'accounts',
-      recipientUserId: clientId,
-    },
+    blockedUntil,
+    clauseCode,
+    clauseTitle,
+    cancelledFutureAppointmentsCount: Number(
+      payload.cancelled_future_count ??
+        payload.cancelled_future_appointments_count ??
+        0,
+    ),
+    updatedCashOverview: payload.updated_cash_overview ?? null,
+    physicalDelete: false,
   });
 }

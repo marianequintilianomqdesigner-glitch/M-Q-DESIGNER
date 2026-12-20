@@ -4,9 +4,13 @@ import { usePWAInstall } from '../../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
   readonly compact?: boolean;
+  readonly fullWidth?: boolean;
 }
 
-export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
+export function PWAInstallButton({
+  compact = false,
+  fullWidth = false,
+}: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -21,11 +25,13 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
         onClick={() => {
           void install();
         }}
-        className={`inline-flex items-center justify-center gap-2 rounded-lg bg-mq-gold font-medium text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0 ${
-          compact ? 'min-h-[36px] px-3 text-xs' : 'min-h-[44px] w-full px-4 text-sm'
+        className={`inline-flex items-center justify-center gap-1.5 rounded-lg bg-mq-gold font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0 ${
+          compact
+            ? `h-8 px-3 text-xs${fullWidth ? ' w-full' : ''}`
+            : 'min-h-[44px] w-full px-4 text-sm'
         }`}
       >
-        <Download size={15} aria-hidden="true" />
+        <Download size={14} aria-hidden="true" />
         <span>Instalar App</span>
       </button>
     );
@@ -37,8 +43,10 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className={`inline-flex items-center justify-center gap-2 rounded-lg border border-mq-gold/50 text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap shrink-0 ${
-            compact ? 'min-h-[36px] px-3 text-xs' : 'min-h-[44px] w-full px-4 text-sm'
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap shrink-0 ${
+            compact
+              ? `h-8 px-3 text-xs${fullWidth ? ' w-full' : ''}`
+              : 'min-h-[44px] w-full px-4 text-sm'
           }`}
         >
           <Share size={14} aria-hidden="true" />

@@ -5,6 +5,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
 } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
@@ -43,6 +44,7 @@ import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
+import { LoginHelpModal } from '../help/LoginHelpModal';
 import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
 import { AdminInviteRedemption } from './AdminInviteRedemption';
 import type { AdminUserInfo } from './AdminInvitesManager';
@@ -228,6 +230,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   const [focusChatClientId, setFocusChatClientId] = useState<string | null>(
     null,
   );
+  const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
 
   const portalBasePath = useMemo(() => {
     if (typeof window === 'undefined') return '/';
@@ -363,8 +366,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
     let cancelled = false;
     const loadProfileIdentity = async () => {
-      const client = getSupabaseClient();
+      const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
       if (!client) return;
+      const { data: authData, error: authError } = await client.auth.getUser();
+      if (cancelled || authError || authData.user?.id !== adminUser.id) return;
       const { data } = await client
         .from('profiles')
         .select('full_name, cpf, phone')
@@ -1063,7 +1068,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                     {submitting ? 'Validando credenciais...' : 'Entrar'}
                   </button>
 
-                  <div className="text-center">
+                  <div className="flex items-center justify-center gap-3">
                     <button
                       type="button"
                       onClick={() => {
@@ -1073,6 +1078,18 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
                       className="py-1 text-xs font-medium text-mq-muted transition-colors hover:text-mq-gold"
                     >
                       Esqueci minha senha
+                    </button>
+                    <span aria-hidden="true" className="text-mq-border">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="admin-login-help-btn"
+                      onClick={() => setHelpModalOpen(true)}
+                      className="inline-flex items-center gap-1 py-1 text-xs font-semibold text-mq-gold hover:underline"
+                    >
+                      <HelpCircle size={13} aria-hidden="true" />
+                      <span>Precisa de ajuda?</span>
                     </button>
                   </div>
                 </form>
@@ -1228,6 +1245,11 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           )}
         </div>
       </div>
+
+      <LoginHelpModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+      />
     </div>
   );
 }

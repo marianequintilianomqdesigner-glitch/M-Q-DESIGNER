@@ -384,9 +384,6 @@ export function AdminInvitesManager({
               <h2 className="truncate text-sm font-semibold text-mq-white lg:text-base">
                 Convidar Nova Administradora
               </h2>
-              <p className="truncate text-[11px] text-mq-muted">
-                Link exclusivo assinado com expiração programada.
-              </p>
             </div>
           </header>
 
@@ -563,9 +560,6 @@ export function AdminInvitesManager({
               <h2 className="truncate text-sm font-semibold text-mq-white lg:text-base">
                 Histórico de Convites Temporários
               </h2>
-              <p className="truncate text-[11px] text-mq-muted">
-                Convites vencidos são bloqueados automaticamente.
-              </p>
             </div>
             <button
               type="button"

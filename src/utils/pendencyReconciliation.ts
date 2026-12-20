@@ -1,4 +1,4 @@
-import type { AdminPendencyType } from './adminPendencies';
+import type { AdminPendencyType } from './adminPendencies.ts';
 
 export const PAST_APPOINTMENT_PENDENCY_TYPES: readonly AdminPendencyType[] = [
   'unresolved_past_appointment',

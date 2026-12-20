@@ -13,6 +13,7 @@ import {
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useFinancialSync } from '../../hooks/useFinancialSync';
+import { useServerClock } from '../../hooks/useServerClock';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
@@ -48,6 +49,7 @@ import { isCachedValueFresh } from '../../utils/queryCache';
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
   readonly userRole?: string | null;
+  readonly userFullName?: string | null;
   readonly openPendenciesCount?: number;
   readonly onOpenPendencies?: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
@@ -72,6 +74,7 @@ function getStatusAccentClass(status: DashboardQueueItem['status']): string {
 export function AdminDashboardView({
   sessionToken = null,
   userRole = null,
+  userFullName = null,
   openPendenciesCount = 0,
   onOpenPendencies,
   onNavigateSlot,
@@ -80,6 +83,11 @@ export function AdminDashboardView({
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
   const clock = useStudioClock(15_000);
+  const serverClock = useServerClock();
+  const adminGreetingName = (userFullName ?? '').trim();
+  const dashboardGreeting = adminGreetingName
+    ? `${serverClock.greeting}, ${adminGreetingName}`
+    : serverClock.greeting;
   const cached = peekCachedAdminDashboard();
 
   const [payload, setPayload] = useState<AdminDashboardPayload | null>(
@@ -186,10 +194,23 @@ export function AdminDashboardView({
   const recentNotifications = payload?.recentNotifications ?? [];
 
   const handleMarkAllRead = async () => {
+    const previousPayload = payload;
+    if (payload) {
+      setPayload({
+        ...payload,
+        recentNotifications: payload.recentNotifications.map((item) => ({
+          ...item,
+          isRead: true,
+        })),
+      });
+    }
     try {
       await markAllAdminNotificationsRead(sessionToken);
-      await loadDashboard(true);
+      void loadDashboard(true);
     } catch (err) {
+      if (previousPayload) {
+        setPayload(previousPayload);
+      }
       setErrorMsg(
         translateSupabaseError(
           err,
@@ -232,30 +253,27 @@ export function AdminDashboardView({
       className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-5 lg:py-3.5"
     >
       {/* Cabeçalho compacto + Relógio sincronizado + Ações rápidas */}
-      <header className="flex shrink-0 items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl">
-            Dashboard Executivo
-          </h1>
-          <p
-            data-testid="dashboard-synced-date"
-            className="truncate font-mono text-[11px] text-mq-muted tabular-nums"
+      <header className="flex shrink-0 flex-col gap-2 md:flex-row md:items-center md:justify-between">
+        <div className="w-full min-w-0 md:w-auto">
+          <h1
+            data-testid="admin-dashboard-greeting"
+            className="truncate font-display text-lg font-semibold leading-tight text-mq-white lg:text-xl"
           >
-            {clock.weekdayAndDateLabel} · {clock.timeLabel} (Manaus)
-          </p>
+            {dashboardGreeting}
+          </h1>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 md:w-auto md:gap-2">
           {openPendenciesCount > 0 && onOpenPendencies && (
             <button
               type="button"
               data-testid="dashboard-pendencies-badge-btn"
               onClick={onOpenPendencies}
               aria-label={`Abrir central de pendências (${openPendenciesCount} em aberto)`}
-              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:border-mq-gold hover:bg-mq-gold/20 hover:text-mq-gold whitespace-nowrap md:h-[38px]"
             >
-              <Bell size={14} className="text-mq-gold" aria-hidden="true" />
-              <span className="hidden sm:inline">Pendências</span>
+              <Bell size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
+              <span className="hidden md:inline">Pendências</span>
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums">
                 {openPendenciesCount > 99 ? '99+' : openPendenciesCount}
               </span>
@@ -264,24 +282,23 @@ export function AdminDashboardView({
 
           <button
             type="button"
-            data-testid="dashboard-export-pdf-btn"
-            onClick={handleExportDashboardPdf}
-            disabled={loading || !payload}
-            aria-label="Exportar resumo executivo em PDF"
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+            onClick={() => onNavigateSlot('admin-caixa')}
+            className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
           >
-            <FileText size={14} aria-hidden="true" />
-            <span className="hidden sm:inline">Exportar PDF</span>
-            <span className="sm:hidden">PDF</span>
+            <Wallet size={14} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Abrir Caixa</span>
           </button>
 
           <button
             type="button"
-            onClick={() => onNavigateSlot('admin-caixa')}
-            className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 sm:inline-flex whitespace-nowrap"
+            data-testid="dashboard-export-pdf-btn"
+            onClick={handleExportDashboardPdf}
+            disabled={loading || !payload}
+            aria-label="Exportar resumo executivo em PDF"
+            className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-2.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
           >
-            <Wallet size={14} aria-hidden="true" />
-            <span>Abrir Caixa</span>
+            <FileText size={14} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Exportar PDF</span>
           </button>
 
           <button
@@ -291,14 +308,14 @@ export function AdminDashboardView({
             }}
             disabled={refreshing}
             aria-label="Atualizar métricas do dashboard"
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50 whitespace-nowrap md:h-[38px] md:w-auto md:px-3"
           >
             <RefreshCw
               size={14}
               className={refreshing ? 'animate-spin text-mq-gold' : ''}
               aria-hidden="true"
             />
-            <span className="hidden sm:inline">Atualizar</span>
+            <span className="hidden md:inline">Atualizar</span>
           </button>
         </div>
       </header>
@@ -683,14 +700,6 @@ export function AdminDashboardView({
           </section>
         )}
       </div>
-
-      {/* Aviso discreto sobre estimativa operacional */}
-      <p
-        data-testid="admin-accounting-notice"
-        className="shrink-0 text-right text-[10px] text-mq-muted/80"
-      >
-        Estimativa operacional — não substitui escrituração contábil formal.
-      </p>
 
       {/* Modal rápido de pagamento + Recibo digital */}
       <AdminPaymentModal
