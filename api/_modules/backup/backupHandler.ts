@@ -179,12 +179,32 @@ async function runManualBackupNow(
   const fileName = buildBackupFileName(origin);
   const content = serializeBackupFile(envelope);
 
-  const uploaded = await uploadBackupFileToDrive({
-    fileName,
-    content,
-    origin,
-    checksumSha256: envelope.checksum_sha256,
-  });
+  let uploaded: BackupDriveFile;
+  try {
+    uploaded = await uploadBackupFileToDrive({
+      fileName,
+      content,
+      origin,
+      checksumSha256: envelope.checksum_sha256,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'Falha desconhecida no Google Drive.';
+    await logOperation({
+      operation_type: 'backup',
+      origin,
+      status: 'error',
+      file_name: fileName,
+      checksum_sha256: envelope.checksum_sha256,
+      modules_included: envelope.modules_included,
+      record_counts: envelope.record_counts,
+      total_records: envelope.total_records,
+      error_message: message,
+      executed_by: actor.id,
+      executed_by_email: actor.email,
+    });
+    return { ok: false, status: 502, error: message };
+  }
 
   await logOperation({
     operation_type: 'backup',
