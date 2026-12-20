@@ -50,6 +50,64 @@ function cleanEnvValue(value: string): string {
   );
 }
 
+/** Classifica um valor de credencial OAuth pelo formato reconhecível do Google. */
+function classifyOAuthValue(v: string): string {
+  if (v.endsWith('.apps.googleusercontent.com')) return 'client_id';
+  if (v.startsWith('1//')) return 'refresh_token';
+  if (v.startsWith('ya29.')) return 'access_token';
+  if (v.startsWith('4/')) return 'auth_code';
+  if (v.startsWith('GOCSPX-')) return 'client_secret';
+  return 'unknown';
+}
+
+/**
+ * Reorganiza os três valores OAuth quando foram colados nos campos trocados
+ * (ex.: ID no campo do Segredo e Segredo no campo do ID — o Google responde
+ * "internal_failure" nesses casos). Só reorganiza quando o formato de cada
+ * valor deixa claro o campo correto.
+ */
+function arrangeOAuthCredentials(
+  id: string,
+  secret: string,
+  token: string,
+): { clientId: string; clientSecret: string; refreshToken: string; rearranged: boolean } {
+  const values = [id, secret, token];
+  const classes = values.map(classifyOAuthValue);
+  const slots: Record<string, number> = { client_id: -1, client_secret: -1, refresh_token: -1 };
+  let permutacaoCompleta = true;
+  classes.forEach((cls, i) => {
+    if (cls in slots) {
+      if (slots[cls] !== -1) permutacaoCompleta = false;
+      slots[cls] = i;
+    } else {
+      permutacaoCompleta = false;
+    }
+  });
+  if (permutacaoCompleta && slots.client_id >= 0 && slots.client_secret >= 0 && slots.refresh_token >= 0) {
+    const clientId = values[slots.client_id];
+    const clientSecret = values[slots.client_secret];
+    const refreshToken = values[slots.refresh_token];
+    return {
+      clientId,
+      clientSecret,
+      refreshToken,
+      rearranged: clientId !== id || clientSecret !== secret || refreshToken !== token,
+    };
+  }
+  // Pareamento parcial: o Segredo claramente está no campo do ID (ou vice-versa).
+  if (classifyOAuthValue(secret) === 'client_id' && classifyOAuthValue(id) !== 'client_id') {
+    return { clientId: secret, clientSecret: id, refreshToken: token, rearranged: true };
+  }
+  if (classifyOAuthValue(id) === 'client_secret' && classifyOAuthValue(secret) === 'client_id') {
+    return { clientId: secret, clientSecret: id, refreshToken: token, rearranged: true };
+  }
+  // Refresh Token no campo do Segredo e Segredo no campo do Refresh Token.
+  if (classifyOAuthValue(secret) === 'refresh_token' && classifyOAuthValue(token) === 'client_secret') {
+    return { clientId: id, clientSecret: token, refreshToken: secret, rearranged: true };
+  }
+  return { clientId: id, clientSecret: secret, refreshToken: token, rearranged: false };
+}
+
 /** Verifica o formato dos três valores OAuth e devolve avisos em pt-BR. */
 function describeCredentialFormats(
   clientId: string,
@@ -201,14 +259,21 @@ async function fetchServiceAccountToken(
 }
 
 async function fetchRefreshTokenToken(): Promise<string> {
-  const clientId = cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_ID ?? '');
-  const clientSecret = cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? '');
-  const refreshToken = cleanEnvValue(process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? '');
-  if (!clientId || !clientSecret || !refreshToken) {
+  const brutos = {
+    id: cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_ID ?? ''),
+    secret: cleanEnvValue(process.env.GOOGLE_DRIVE_CLIENT_SECRET ?? ''),
+    token: cleanEnvValue(process.env.GOOGLE_DRIVE_REFRESH_TOKEN ?? ''),
+  };
+  if (!brutos.id || !brutos.secret || !brutos.token) {
     throw new Error(
       'Credenciais do Google Drive ausentes. Configure GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET e GOOGLE_DRIVE_REFRESH_TOKEN (ou GOOGLE_SERVICE_ACCOUNT_JSON).',
     );
   }
+  // Corrige automaticamente valores colados nos campos trocados entre si.
+  const arranjado = arrangeOAuthCredentials(brutos.id, brutos.secret, brutos.token);
+  const clientId = arranjado.clientId;
+  const clientSecret = arranjado.clientSecret;
+  const refreshToken = arranjado.refreshToken;
   if (refreshToken.startsWith('ya29.')) {
     throw new Error(
       'GOOGLE_DRIVE_REFRESH_TOKEN parece ser um Access Token (começa com ya29.), não um Refresh Token. No OAuth Playground, copie o campo "Refresh token" (começa com 1//), não o "Access token".',
@@ -230,6 +295,11 @@ async function fetchRefreshTokenToken(): Promise<string> {
   const accessToken = result.json?.access_token;
   if (!result.ok || typeof accessToken !== 'string') {
     const avisos = describeCredentialFormats(clientId, clientSecret, refreshToken);
+    if (arranjado.rearranged) {
+      avisos.push(
+        'Os três valores estavam trocados entre os campos e foram reorganizados automaticamente pelo formato — se a falha persistir, reconfira-os no painel de variáveis.',
+      );
+    }
     const verificacao = avisos.length
       ? ` Verificação de formato dos valores: ${avisos.join(' ')}`
       : ' Verificação de formato dos valores: os três campos têm formato válido — o problema é o pareamento entre eles (token gerado com outro Segredo/ID) ou o token foi revogado.';
