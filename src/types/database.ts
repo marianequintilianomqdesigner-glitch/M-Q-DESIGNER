@@ -1965,6 +1965,39 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: Json;
       };
+      admin_list_supabase_backups: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      admin_delete_supabase_backup: {
+        Args: { p_snapshot_id: string };
+        Returns: Json;
+      };
+      auto_resolve_related_notifications: {
+        Args: {
+          p_entity_type?: string | null;
+          p_entity_id?: string | null;
+          p_notification_code?: string | null;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      sync_resolved_notifications_for_user: {
+        Args: { p_scope?: string };
+        Returns: Json;
+      };
+      client_list_notifications_fast: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      client_mark_notifications_read: {
+        Args: { p_notification_id?: string | null };
+        Returns: Json;
+      };
+      client_list_showcase_services_fast: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
       get_public_whatsapp_config: {
         Args: Record<PropertyKey, never>;
         Returns: Record<string, unknown>;

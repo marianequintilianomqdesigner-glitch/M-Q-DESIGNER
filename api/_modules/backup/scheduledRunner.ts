@@ -1,22 +1,23 @@
 /**
- * Execução do backup agendado (.mqbackup → Google Drive) com retenção seletiva,
- * recálculo de next_run_at e notificações administrativas.
+ * Execução do backup agendado (.mqbackup → Cofre Supabase nativo) com retenção
+ * seletiva, recálculo de next_run_at e notificações administrativas.
+ * ZERO Google Drive.
  *
  * Gatos de segurança: saída imediata quando desabilitado ou não vencido;
  * trava anti-dupla-execução por last_status='running'; retenção apaga SOMENTE
- * excedentes agendados mais antigos (manuais e pre_restore intocáveis).
+ * excedentes agendados mais antigos (manuais, pre_restore e uploaded
+ * intocáveis).
  */
 
 import {
   buildBackupEnvelope,
   buildBackupFileName,
-  serializeBackupFile,
   type BackupOrigin,
 } from './backupFormat.ts';
 import {
-  deleteOldScheduledBackupsInDrive,
-  uploadBackupFileToDrive,
-} from './driveClient.ts';
+  deleteOldScheduledSnapshots,
+  saveSnapshotToVault,
+} from './vaultClient.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
 import type { Database, Json } from '../../../src/types/database.ts';
 
@@ -25,7 +26,7 @@ export interface ScheduledBackupOutcome {
   readonly reason?: string;
   readonly success?: boolean;
   readonly fileName?: string;
-  readonly driveFileId?: string;
+  readonly snapshotId?: string;
   readonly totalRecords?: number;
   readonly retentionDeleted?: string[];
   readonly error?: string;
@@ -73,7 +74,7 @@ async function notifyBackupResult(options: {
     ? 'Backup automático concluído com sucesso'
     : 'Falha no backup automático do sistema';
   const line = options.success
-    ? `O backup ${options.fileName} foi gerado (${options.totalRecords} registros) e enviado ao Google Drive.`
+    ? `O backup ${options.fileName} foi gerado (${options.totalRecords} registros) e salvo no Cofre Supabase.`
     : `O backup automático falhou: ${options.errorText ?? 'erro desconhecido'}. Verifique o painel de Backup e Restauração.`;
   const title = options.success ? 'Backup automático concluído' : 'Falha no backup automático';
   const severity = options.success ? 'success' : 'danger';
@@ -155,9 +156,8 @@ async function logBackupOperation(entry: {
   readonly operation_type: 'backup' | 'restore';
   readonly origin: BackupOrigin;
   readonly status: 'running' | 'success' | 'error';
+  readonly snapshot_id?: string | null;
   readonly file_name?: string;
-  readonly drive_file_id?: string;
-  readonly drive_web_view_link?: string;
   readonly file_size_bytes?: number;
   readonly checksum_sha256?: string;
   readonly modules_included?: unknown;
@@ -173,9 +173,8 @@ async function logBackupOperation(entry: {
     operation_type: entry.operation_type,
     origin: entry.origin,
     status: entry.status,
+    snapshot_id: entry.snapshot_id ?? null,
     file_name: entry.file_name ?? null,
-    drive_file_id: entry.drive_file_id ?? null,
-    drive_web_view_link: entry.drive_web_view_link ?? null,
     file_size_bytes: entry.file_size_bytes ?? null,
     checksum_sha256: entry.checksum_sha256 ?? null,
     modules_included: (entry.modules_included ?? []) as Json,
@@ -246,16 +245,16 @@ export async function runScheduledSystemBackup(): Promise<ScheduledBackupOutcome
       createdByEmail: 'system_scheduler',
     });
     const fileName = buildBackupFileName('scheduled', now);
-    const content = serializeBackupFile(envelope);
 
-    const uploaded = await uploadBackupFileToDrive({
+    const saved = await saveSnapshotToVault({
+      envelope,
       fileName,
-      content,
       origin: 'scheduled',
-      checksumSha256: envelope.checksum_sha256,
+      createdBy: null,
+      createdByEmail: 'system_scheduler',
     });
 
-    const retention = await deleteOldScheduledBackupsInDrive(settings.retention_count);
+    const retention = await deleteOldScheduledSnapshots(settings.retention_count);
     const nextRun = await computeNextRun(settings, new Date());
 
     await markSettings({
@@ -267,10 +266,9 @@ export async function runScheduledSystemBackup(): Promise<ScheduledBackupOutcome
       operation_type: 'backup',
       origin: 'scheduled',
       status: 'success',
+      snapshot_id: saved.id,
       file_name: fileName,
-      drive_file_id: uploaded.id,
-      drive_web_view_link: uploaded.webViewLink,
-      file_size_bytes: uploaded.sizeBytes,
+      file_size_bytes: saved.file_size_bytes,
       checksum_sha256: envelope.checksum_sha256,
       modules_included: envelope.modules_included,
       record_counts: envelope.record_counts,
@@ -292,9 +290,9 @@ export async function runScheduledSystemBackup(): Promise<ScheduledBackupOutcome
       ran: true,
       success: true,
       fileName,
-      driveFileId: uploaded.id,
+      snapshotId: saved.id,
       totalRecords: envelope.total_records,
-      retentionDeleted: retention.deleted,
+      retentionDeleted: retention,
     };
   } catch (error) {
     const errorText = error instanceof Error ? error.message : 'erro desconhecido';

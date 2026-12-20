@@ -19,7 +19,7 @@ export const MQ_BACKUP_FORMAT_VERSION = 1;
 export const MQ_BACKUP_EXTENSION = '.mqbackup';
 export const MQ_BACKUP_TIMEZONE = 'America/Porto_Velho';
 
-export type BackupOrigin = 'manual' | 'scheduled' | 'pre_restore';
+export type BackupOrigin = 'manual' | 'scheduled' | 'pre_restore' | 'uploaded';
 
 export interface BackupEnvelope {
   magic: string;

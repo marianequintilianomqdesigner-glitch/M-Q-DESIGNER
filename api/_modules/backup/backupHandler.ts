@@ -1,16 +1,20 @@
 /**
  * Roteador do domínio Backup/Restauração (.mqbackup) — montado em
  * /api/admin/backup via EXACT_ROUTES de api/admin/[...path].ts (sem novas
- * rotas diretas /api/*.ts).
+ * rotas diretas /api/*.ts). Cofre 100% nativo no Supabase
+ * (public.system_backup_snapshots) — ZERO Google Drive.
  *
  * Autenticação:
  * - Ações administrativas: JWT/sessão 2FA + X-Requested-With: MQ-App + owner/admin;
  * - Execução agendada (cron Vercel ou reforço pg_cron/pg_net):
  *   Authorization: Bearer <CRON_SECRET>.
  *
- * Ações (body JSON { action }): backup_status, backup_run_now, backup_list_drive,
- * backup_inspect_drive_file, backup_download_drive_file, backup_restore_drive_file,
- * backup_save_schedule.
+ * Ações oficiais (body JSON { action }):
+ *   backup_status, backup_run_now, backup_list_vault, backup_inspect_snapshot,
+ *   backup_download_snapshot, backup_upload_and_validate, backup_restore_snapshot,
+ *   backup_save_schedule, backup_delete_snapshot.
+ * Aliases legados (compatibilidade): backup_list_drive, backup_inspect_drive_file,
+ *   backup_download_drive_file, backup_restore_drive_file.
  */
 
 import {
@@ -22,7 +26,6 @@ import {
   type ApiResponse,
 } from '../../../server/lib/http.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
-import type { Json } from '../../../src/types/database.ts';
 import {
   buildBackupEnvelope,
   buildBackupFileName,
@@ -30,16 +33,15 @@ import {
   summarizeEnvelope,
   validateBackupEnvelopeText,
   MQ_BACKUP_FORMAT_VERSION,
+  type BackupEnvelope,
   type BackupOrigin,
 } from './backupFormat.ts';
 import {
-  deleteOldScheduledBackupsInDrive,
-  downloadBackupFileFromDrive,
-  listSystemBackupFilesInDrive,
-  testDriveConnection,
-  uploadBackupFileToDrive,
-  type BackupDriveFile,
-} from './driveClient.ts';
+  deleteOldScheduledSnapshots,
+  loadSnapshotFromVault,
+  saveSnapshotToVault,
+  type VaultSnapshotMeta,
+} from './vaultClient.ts';
 import { runScheduledSystemBackup } from './scheduledRunner.ts';
 
 const VALID_MODULES = [
@@ -87,12 +89,11 @@ function isModulesArray(value: unknown): value is string[] {
   );
 }
 
-async function verifyFileIntegrity(
+function verifyContentIntegrity(
   content: string,
-): Promise<
-  | { ok: true; envelope: ReturnType<typeof buildBackupEnvelope> }
-  | { ok: false; code: string; message: string }
-> {
+):
+  | { ok: true; envelope: BackupEnvelope }
+  | { ok: false; code: string; message: string } {
   const result = validateBackupEnvelopeText(content);
   if (!result.ok) {
     return { ok: false, code: result.code, message: result.message };
@@ -100,19 +101,23 @@ async function verifyFileIntegrity(
   return { ok: true, envelope: result.envelope };
 }
 
+interface ActorInfo {
+  readonly id: string;
+  readonly email: string;
+}
+
 async function logOperation(entry: {
   readonly operation_type: 'backup' | 'restore';
   readonly origin: BackupOrigin;
   readonly status: 'running' | 'success' | 'error';
+  readonly snapshot_id?: string | null;
   readonly file_name?: string;
-  readonly drive_file_id?: string;
-  readonly drive_web_view_link?: string;
   readonly file_size_bytes?: number;
   readonly checksum_sha256?: string;
   readonly modules_included?: unknown;
   readonly record_counts?: Record<string, number>;
   readonly total_records?: number;
-  readonly pre_restore_backup_file_id?: string;
+  readonly pre_restore_snapshot_id?: string | null;
   readonly error_message?: string;
   readonly executed_by?: string | null;
   readonly executed_by_email?: string;
@@ -123,15 +128,14 @@ async function logOperation(entry: {
     operation_type: entry.operation_type,
     origin: entry.origin,
     status: entry.status,
+    snapshot_id: entry.snapshot_id ?? null,
     file_name: entry.file_name ?? null,
-    drive_file_id: entry.drive_file_id ?? null,
-    drive_web_view_link: entry.drive_web_view_link ?? null,
     file_size_bytes: entry.file_size_bytes ?? null,
     checksum_sha256: entry.checksum_sha256 ?? null,
-    modules_included: (entry.modules_included ?? []) as Json,
-    record_counts: (entry.record_counts ?? {}) as Json,
+    modules_included: entry.modules_included ?? [],
+    record_counts: entry.record_counts ?? {},
     total_records: entry.total_records ?? 0,
-    pre_restore_backup_file_id: entry.pre_restore_backup_file_id ?? null,
+    pre_restore_snapshot_id: entry.pre_restore_snapshot_id ?? null,
     error_message: entry.error_message ?? null,
     executed_by: entry.executed_by ?? null,
     executed_by_email: entry.executed_by_email ?? '',
@@ -139,16 +143,13 @@ async function logOperation(entry: {
   });
 }
 
-interface ActorInfo {
-  readonly id: string;
-  readonly email: string;
-}
-
-async function runManualBackupNow(
-  actor: ActorInfo,
-  origin: BackupOrigin,
-): Promise<
-  | { ok: true; file: BackupDriveFile; summary: Record<string, unknown> }
+/** Gera o snapshot (RPC) + envelope assinado e salva no Cofre Supabase. */
+async function createVaultSnapshot(options: {
+  readonly actor: ActorInfo;
+  readonly origin: BackupOrigin;
+  readonly modules?: string[] | null;
+}): Promise<
+  | { ok: true; snapshot: VaultSnapshotMeta; envelope: BackupEnvelope }
   | { ok: false; status: number; error: string }
 > {
   const supabaseAdmin = getSupabaseAdmin();
@@ -162,7 +163,7 @@ async function runManualBackupNow(
 
   const { data: snapshot, error: snapErr } = await supabaseAdmin.rpc(
     'admin_export_system_backup_snapshot',
-    { p_modules: null },
+    { p_modules: options.modules ?? null },
   );
   if (snapErr || !snapshot || !(snapshot as { data?: unknown }).data) {
     return {
@@ -174,56 +175,100 @@ async function runManualBackupNow(
 
   const envelope = buildBackupEnvelope({
     snapshot: snapshot as { data: Record<string, unknown[]>; modules_included?: unknown },
-    origin,
-    createdByEmail: actor.email,
+    origin: options.origin,
+    createdByEmail: options.actor.email,
   });
-  const fileName = buildBackupFileName(origin);
-  const content = serializeBackupFile(envelope);
+  const fileName = buildBackupFileName(options.origin);
 
-  let uploaded: BackupDriveFile;
   try {
-    uploaded = await uploadBackupFileToDrive({
+    const saved = await saveSnapshotToVault({
+      envelope,
       fileName,
-      content,
-      origin,
-      checksumSha256: envelope.checksum_sha256,
+      origin: options.origin,
+      createdBy: options.actor.id,
+      createdByEmail: options.actor.email,
     });
+    return { ok: true, snapshot: saved, envelope };
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : 'Falha desconhecida no Google Drive.';
+    return {
+      ok: false,
+      status: 502,
+      error: error instanceof Error ? error.message : 'Falha ao salvar no Cofre Supabase.',
+    };
+  }
+}
+
+async function runManualBackupNow(
+  actor: ActorInfo,
+  origin: BackupOrigin,
+): Promise<
+  | { ok: true; snapshot: VaultSnapshotMeta; envelope: BackupEnvelope }
+  | { ok: false; status: number; error: string }
+> {
+  const created = await createVaultSnapshot({ actor, origin });
+  if (!created.ok) {
     await logOperation({
       operation_type: 'backup',
       origin,
       status: 'error',
-      file_name: fileName,
-      checksum_sha256: envelope.checksum_sha256,
-      modules_included: envelope.modules_included,
-      record_counts: envelope.record_counts,
-      total_records: envelope.total_records,
-      error_message: message,
+      error_message: created.error,
       executed_by: actor.id,
       executed_by_email: actor.email,
     });
-    return { ok: false, status: 502, error: message };
+    return created;
   }
 
   await logOperation({
     operation_type: 'backup',
     origin,
     status: 'success',
-    file_name: fileName,
-    drive_file_id: uploaded.id,
-    drive_web_view_link: uploaded.webViewLink,
-    file_size_bytes: uploaded.sizeBytes,
-    checksum_sha256: envelope.checksum_sha256,
-    modules_included: envelope.modules_included,
-    record_counts: envelope.record_counts,
-    total_records: envelope.total_records,
+    snapshot_id: created.snapshot.id,
+    file_name: created.snapshot.file_name,
+    file_size_bytes: created.snapshot.file_size_bytes,
+    checksum_sha256: created.snapshot.checksum_sha256,
+    modules_included: created.envelope.modules_included,
+    record_counts: created.envelope.record_counts,
+    total_records: created.envelope.total_records,
     executed_by: actor.id,
     executed_by_email: actor.email,
   });
 
-  return { ok: true, file: uploaded, summary: summarizeEnvelope(envelope) };
+  return created;
+}
+
+/** Serializa o envelope de um snapshot e confere a integridade antes do download/restauração. */
+function serializeSnapshotChecked(row: {
+  readonly backup_envelope: unknown;
+  readonly checksum_sha256: string;
+  readonly hmac_signature: string;
+}):
+  | { ok: true; content: string; envelope: BackupEnvelope }
+  | { ok: false; code: string; message: string } {
+  const envelope = row.backup_envelope as BackupEnvelope;
+  if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) {
+    return { ok: false, code: 'invalid_shape', message: 'Snapshot sem envelope válido no cofre.' };
+  }
+  const content = serializeBackupFile(envelope);
+  const checked = verifyContentIntegrity(content);
+  if (!checked.ok) return checked;
+  return { ok: true, content, envelope: checked.envelope };
+}
+
+function snapshotMetaPayload(meta: VaultSnapshotMeta): Record<string, unknown> {
+  return {
+    id: meta.id,
+    file_name: meta.file_name,
+    origin: meta.origin,
+    format_version: meta.format_version,
+    modules_included: meta.modules_included,
+    record_counts: meta.record_counts,
+    total_records: meta.total_records,
+    file_size_bytes: meta.file_size_bytes,
+    checksum_sha256: meta.checksum_sha256,
+    created_by_email: meta.created_by_email,
+    created_at: meta.created_at,
+    recognized: true,
+  };
 }
 
 export default async function backupDomainRouter(
@@ -279,345 +324,438 @@ export default async function backupDomainRouter(
   }
 
   const body = readJsonBody<Record<string, unknown>>(req);
-  const action = typeof body.action === 'string' ? body.action.trim() : '';
+  const actionRaw = typeof body.action === 'string' ? body.action.trim() : '';
+  // Aliases legados (frontend antigo) -> ações oficiais.
+  const action =
+    actionRaw === 'backup_list_drive'
+      ? 'backup_list_vault'
+      : actionRaw === 'backup_inspect_drive_file'
+        ? 'backup_inspect_snapshot'
+        : actionRaw === 'backup_download_drive_file'
+          ? 'backup_download_snapshot'
+          : actionRaw === 'backup_restore_drive_file'
+            ? 'backup_restore_snapshot'
+            : actionRaw === 'backup_upload_drive_file'
+              ? 'backup_upload_and_validate'
+              : actionRaw;
 
   try {
     switch (action) {
+      // ---------------------------------------------------------- status
       case 'backup_status': {
-        const [configRes, driveTest] = await Promise.all([
-          supabaseAdmin.rpc('admin_get_backup_config_and_logs', { p_limit: 20 }),
-          testDriveConnection(),
-        ]);
+        const configRes = await supabaseAdmin.rpc('admin_get_backup_config_and_logs', {
+          p_limit: 20,
+        });
+        const config = (configRes.data ?? {}) as {
+          settings?: unknown;
+          logs?: unknown;
+          vault_summary?: { total_snapshots?: number; total_size_bytes?: number };
+          server_time?: unknown;
+        };
         res.status(200).json({
           ok: true,
-          settings: (configRes.data as { settings?: unknown } | null)?.settings ?? null,
-          logs: (configRes.data as { logs?: unknown } | null)?.logs ?? [],
-          server_time:
-            (configRes.data as { server_time?: unknown } | null)?.server_time ??
-            new Date().toISOString(),
-          drive: driveTest,
+          settings: config.settings ?? null,
+          logs: config.logs ?? [],
+          vault_summary: config.vault_summary ?? {
+            total_snapshots: 0,
+            total_size_bytes: 0,
+            storage_provider: 'supabase',
+          },
+          vault: {
+            connected: true,
+            storage_provider: 'supabase',
+            total_snapshots: config.vault_summary?.total_snapshots ?? 0,
+            total_size_bytes: config.vault_summary?.total_size_bytes ?? 0,
+          },
+          server_time: config.server_time ?? new Date().toISOString(),
+          storage_provider: 'supabase',
           format_version: MQ_BACKUP_FORMAT_VERSION,
         });
         return;
       }
 
+      // ---------------------------------------------------------- run now
       case 'backup_run_now': {
         const result = await runManualBackupNow(actor, 'manual');
         if (!result.ok) {
-          await logOperation({
-            operation_type: 'backup',
-            origin: 'manual',
-            status: 'error',
-            error_message: result.error,
-            executed_by: actor.id,
-            executed_by_email: actor.email,
-          });
           res.status(result.status).json({ error: result.error });
           return;
         }
         res.status(200).json({
           ok: true,
-          message: 'Backup gerado e enviado ao Google Drive.',
-          file: result.file,
-          envelope: result.summary,
+          success: true,
+          message: 'Backup gerado e salvo no Cofre Supabase.',
+          log: { status: 'success', file_name: result.snapshot.file_name },
+          snapshot: snapshotMetaPayload(result.snapshot),
+          file: {
+            id: result.snapshot.id,
+            name: result.snapshot.file_name,
+            sizeBytes: result.snapshot.file_size_bytes,
+            createdTime: result.snapshot.created_at,
+            origin: result.snapshot.origin,
+            checksumSha256: result.snapshot.checksum_sha256,
+          },
+          envelope: summarizeEnvelope(result.envelope),
         });
         return;
       }
 
-      case 'backup_list_drive': {
-        const files = await listSystemBackupFilesInDrive();
-        const list: Array<Record<string, unknown>> = [];
-        for (const file of files) {
-          let integrity: Record<string, unknown> = {
-            recognized: false,
-            code: 'not_inspected',
-          };
-          try {
-            const content = await downloadBackupFileFromDrive(file.id);
-            const verified = await verifyFileIntegrity(content);
-            integrity = verified.ok
-              ? {
-                  recognized: true,
-                  hmac_signature_valid: true,
-                  checksum_valid: true,
-                  origin: verified.envelope.origin,
-                  created_at: verified.envelope.created_at,
-                  created_by_email: verified.envelope.created_by_email,
-                  modules_included: verified.envelope.modules_included,
-                  record_counts: verified.envelope.record_counts,
-                  total_records: verified.envelope.total_records,
-                }
-              : {
-                  recognized: false,
-                  code: verified.code,
-                  message: verified.message,
-                };
-          } catch (error) {
-            integrity = {
-              recognized: false,
-              code: 'download_failed',
-              message: error instanceof Error ? error.message : 'Falha ao ler o arquivo.',
-            };
-          }
-          list.push({
-            drive_file_id: file.id,
-            name: file.name,
-            created_time: file.createdTime,
-            size_bytes: file.sizeBytes,
-            origin: file.origin,
-            web_view_link: file.webViewLink,
-            integrity,
-          });
-        }
-        res.status(200).json({ ok: true, files: list });
+      // ---------------------------------------------------------- list vault
+      case 'backup_list_vault': {
+        const limit = typeof body.limit === 'number' ? body.limit : 50;
+        const listRes = await supabaseAdmin.rpc('admin_list_supabase_backups', {
+          p_limit: limit,
+        });
+        const data = (listRes.data ?? {}) as { items?: Array<Record<string, unknown>>; total?: number };
+        const items = data.items ?? [];
+        res.status(200).json({
+          ok: true,
+          items,
+          total: data.total ?? items.length,
+          files: items,
+          storage_provider: 'supabase',
+        });
         return;
       }
 
-      case 'backup_inspect_drive_file': {
-        const fileId =
-          typeof body.drive_file_id === 'string' ? body.drive_file_id.trim() : '';
-        if (!fileId) {
-          res.status(400).json({ error: 'Informe drive_file_id.' });
+      // ---------------------------------------------------------- inspect
+      case 'backup_inspect_snapshot': {
+        const snapshotId =
+          typeof body.snapshot_id === 'string'
+            ? body.snapshot_id
+            : typeof body.drive_file_id === 'string'
+              ? body.drive_file_id
+              : '';
+        if (!snapshotId) {
+          res.status(400).json({ error: 'Informe snapshot_id.' });
           return;
         }
-        const content = await downloadBackupFileFromDrive(fileId);
-        const verified = await verifyFileIntegrity(content);
-        if (!verified.ok) {
+        const row = await loadSnapshotFromVault(snapshotId);
+        if (!row) {
           res.status(200).json({
             ok: true,
             recognized: false,
-            code: verified.code,
-            message: verified.message,
+            valid: false,
+            code: 'not_found',
+            message: 'Snapshot não encontrado no Cofre Supabase.',
+          });
+          return;
+        }
+        const checked = serializeSnapshotChecked(row);
+        if (!checked.ok) {
+          res.status(200).json({
+            ok: true,
+            recognized: false,
+            valid: false,
+            integrity_valid: false,
+            code: checked.code,
+            message: checked.message,
           });
           return;
         }
         res.status(200).json({
           ok: true,
           recognized: true,
-          envelope: summarizeEnvelope(verified.envelope),
-          message: 'Cabeçalho validado (checksum e assinatura íntegros). Nenhum dado foi alterado.',
+          valid: true,
+          integrity_valid: true,
+          envelope: {
+            magic: checked.envelope.magic,
+            format_version: checked.envelope.format_version,
+            app_id: checked.envelope.app_id,
+            created_at: checked.envelope.created_at,
+            timezone: checked.envelope.timezone,
+            origin: checked.envelope.origin,
+            created_by_email: checked.envelope.created_by_email,
+            modules_included: checked.envelope.modules_included,
+            record_counts: checked.envelope.record_counts,
+            total_records: checked.envelope.total_records,
+            checksum_sha256: checked.envelope.checksum_sha256,
+            hmac_signature_valid: true,
+          },
+          manifest: {
+            file_name: row.file_name,
+            origin: row.origin,
+            created_at: row.created_at,
+            modules_included: row.modules_included,
+            record_counts: row.record_counts,
+            total_records: row.total_records,
+            file_size_bytes: row.file_size_bytes,
+          },
+          message:
+            'Cabeçalho validado (checksum e assinatura íntegros). Nenhum dado foi alterado.',
         });
         return;
       }
 
-      case 'backup_download_drive_file': {
-        const fileId =
-          typeof body.drive_file_id === 'string' ? body.drive_file_id.trim() : '';
-        if (!fileId) {
-          res.status(400).json({ error: 'Informe drive_file_id.' });
+      // ---------------------------------------------------------- download
+      case 'backup_download_snapshot': {
+        const snapshotId =
+          typeof body.snapshot_id === 'string'
+            ? body.snapshot_id
+            : typeof body.drive_file_id === 'string'
+              ? body.drive_file_id
+              : '';
+        if (!snapshotId) {
+          res.status(400).json({ error: 'Informe snapshot_id.' });
           return;
         }
-        const content = await downloadBackupFileFromDrive(fileId);
-        const verified = await verifyFileIntegrity(content);
+        const row = await loadSnapshotFromVault(snapshotId);
+        if (!row) {
+          res.status(404).json({ error: 'Snapshot não encontrado no Cofre Supabase.' });
+          return;
+        }
+        const checked = serializeSnapshotChecked(row);
+        if (!checked.ok) {
+          res.status(400).json({ error: `Arquivo não restaurável: ${checked.message}` });
+          return;
+        }
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="${verified.ok ? buildBackupFileName(verified.envelope.origin, new Date(verified.envelope.created_at)) : 'backup.mqbackup'}"`,
+          `attachment; filename="${row.file_name}"`,
         );
-        res.setHeader(
-          'X-MQ-Backup-Recognized',
-          verified.ok ? 'true' : 'false',
-        );
-        if (res.send) {
-          res.send(content);
-        } else {
-          res.end?.(content);
-        }
+        res.setHeader('X-MQ-Backup-Recognized', 'true');
+        res.status(200).send?.(checked.content);
         return;
       }
 
-      case 'backup_restore_drive_file': {
-        const fileId =
-          typeof body.drive_file_id === 'string' ? body.drive_file_id.trim() : '';
+      // ---------------------------------------------------------- upload
+      case 'backup_upload_and_validate': {
+        const fileName =
+          typeof body.file_name === 'string' && body.file_name.trim()
+            ? body.file_name.trim()
+            : buildBackupFileName('uploaded');
+        const rawContent = body.content_json;
+        const content =
+          typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent ?? '');
+        if (!content || content.length < 2) {
+          res.status(400).json({ error: 'Envie content_json com o conteúdo do arquivo .mqbackup.' });
+          return;
+        }
+        const checked = verifyContentIntegrity(content);
+        if (!checked.ok) {
+          res.status(400).json({
+            error: `Arquivo .mqbackup rejeitado: ${checked.message}`,
+            code: checked.code,
+          });
+          return;
+        }
+        const saved = await saveSnapshotToVault({
+          envelope: checked.envelope,
+          fileName: fileName.endsWith('.mqbackup') ? fileName : `${fileName}.mqbackup`,
+          origin: 'uploaded',
+          createdBy: actor.id,
+          createdByEmail: actor.email,
+        });
+        await logOperation({
+          operation_type: 'backup',
+          origin: 'uploaded',
+          status: 'success',
+          snapshot_id: saved.id,
+          file_name: saved.file_name,
+          file_size_bytes: saved.file_size_bytes,
+          checksum_sha256: saved.checksum_sha256,
+          modules_included: checked.envelope.modules_included,
+          record_counts: checked.envelope.record_counts,
+          total_records: checked.envelope.total_records,
+          executed_by: actor.id,
+          executed_by_email: actor.email,
+        });
+        res.status(200).json({
+          ok: true,
+          message: 'Arquivo validado (checksum e assinatura íntegros) e salvo no Cofre Supabase.',
+          snapshot: snapshotMetaPayload(saved),
+        });
+        return;
+      }
+
+      // ---------------------------------------------------------- restore
+      case 'backup_restore_snapshot': {
+        const snapshotId =
+          typeof body.snapshot_id === 'string'
+            ? body.snapshot_id
+            : typeof body.drive_file_id === 'string'
+              ? body.drive_file_id
+              : '';
         const modules = body.modules;
         const confirmation =
           typeof body.confirmation_text === 'string' ? body.confirmation_text.trim() : '';
 
-        if (!fileId) {
-          res.status(400).json({ error: 'Informe drive_file_id.' });
+        if (!snapshotId) {
+          res.status(400).json({ error: 'Informe snapshot_id.' });
           return;
         }
         if (!isModulesArray(modules)) {
           res.status(400).json({
-            error: `Informe ao menos um módulo válido: ${VALID_MODULES.join(', ')}.`,
+            error: 'Informe modules com pelo menos um módulo válido.',
+            code: 'invalid_modules',
           });
           return;
         }
         if (confirmation !== RESTORE_CONFIRMATION) {
           res.status(400).json({
-            error: `Confirmação obrigatória: digite ${RESTORE_CONFIRMATION} em confirmation_text.`,
+            error: `Confirmação inválida. Digite exatamente ${RESTORE_CONFIRMATION}.`,
+            code: 'invalid_confirmation',
           });
           return;
         }
 
-        // B) baixa e valida magic + app_id + checksum + HMAC — estranho nunca restaura
-        const content = await downloadBackupFileFromDrive(fileId);
-        const verified = await verifyFileIntegrity(content);
-        if (!verified.ok) {
+        // Passo B: carrega e valida assinatura HMAC + SHA-256.
+        const row = await loadSnapshotFromVault(snapshotId);
+        if (!row) {
+          res.status(404).json({ error: 'Snapshot não encontrado no Cofre Supabase.' });
+          return;
+        }
+        const checked = serializeSnapshotChecked(row);
+        if (!checked.ok) {
           res.status(400).json({
-            error: `Arquivo não restaurável: ${verified.message}`,
-            code: verified.code,
+            error: `Arquivo não restaurável: ${checked.message}`,
+            code: checked.code,
           });
           return;
         }
 
-        // C) backup pre_restore OBRIGATÓRIO antes de tocar em qualquer dado
+        // Passo C: backup de segurança pre_restore ANTES de qualquer mudança.
         const preRestore = await runManualBackupNow(actor, 'pre_restore');
         if (!preRestore.ok) {
           res.status(500).json({
-            error:
-              'Restauração abortada: não foi possível criar o backup de segurança (pre_restore) antes da operação.',
-            detail: preRestore.error,
+            error: `Backup de segurança pré-restauração falhou — restauração abortada: ${preRestore.error}`,
+            code: 'pre_restore_failed',
           });
           return;
         }
 
-        // D) restauração atômica seletiva/completa (rollback automático em falha)
-        const { data: restoreData, error: restoreErr } = await supabaseAdmin.rpc(
-          'admin_restore_system_backup_selective',
-          {
-            p_backup_data: verified.envelope.data as unknown as Json,
-            p_modules: modules,
-            p_acting_admin_id: actor.id,
-          },
-        );
-        const restore = restoreData as Record<string, unknown> | null;
-        if (restoreErr || !restore || restore.restored !== true) {
-          const detail =
-            restoreErr?.message ??
-            (restore?.message as string | undefined) ??
-            'Falha desconhecida na restauração.';
+        // Passo D: restauração atômica (tudo-ou-nada) via RPC oficial.
+        const restoreRes = await supabaseAdmin.rpc('admin_restore_system_backup_selective', {
+          p_backup_data: checked.envelope.data as unknown as Record<string, unknown>,
+          p_modules: modules,
+          p_acting_admin_id: actor.id,
+        });
+        if (restoreRes.error) {
           await logOperation({
             operation_type: 'restore',
-            origin: 'pre_restore',
+            origin: 'manual',
             status: 'error',
-            file_name: verified.envelope.created_at,
-            drive_file_id: fileId,
-            pre_restore_backup_file_id: preRestore.file.id,
-            modules_included: modules,
-            error_message: detail.slice(0, 500),
+            snapshot_id: row.id,
+            file_name: row.file_name,
+            pre_restore_snapshot_id: preRestore.snapshot.id,
+            error_message: restoreRes.error.message,
             executed_by: actor.id,
             executed_by_email: actor.email,
           });
           res.status(500).json({
-            error: 'A restauração falhou e nenhuma alteração foi aplicada.',
-            detail,
-            pre_restore_file: preRestore.file,
+            error: `Falha na restauração (nenhum dado foi alterado): ${restoreRes.error.message}`,
           });
           return;
         }
 
-        // E) histórico completo em system_backup_logs
+        const restore = (restoreRes.data ?? {}) as Record<string, unknown>;
+
+        // Passo E: log completo.
         await logOperation({
           operation_type: 'restore',
-          origin: 'pre_restore',
+          origin: 'manual',
           status: 'success',
-          file_name: verified.envelope.created_at,
-          drive_file_id: fileId,
-          pre_restore_backup_file_id: preRestore.file.id,
-          checksum_sha256: verified.envelope.checksum_sha256,
+          snapshot_id: row.id,
+          file_name: row.file_name,
+          pre_restore_snapshot_id: preRestore.snapshot.id,
           modules_included: modules,
-          record_counts: (restore.restored_counts as Record<string, number>) ?? {},
-          total_records: Number(restore.total_restored ?? 0),
+          total_records: (restore.total_restored as number) ?? 0,
           executed_by: actor.id,
           executed_by_email: actor.email,
-        });
-        await supabaseAdmin.from('audit_logs').insert({
-          user_id: actor.id,
-          action: 'system_backup_restore_drive_file',
-          resource: 'system_backup_logs',
-          details: {
-            drive_file_id: fileId,
-            modules,
-            restored_counts: restore.restored_counts,
-            total_restored: restore.total_restored,
-            skipped_rows: restore.skipped_rows,
-            pre_restore_backup_file_id: preRestore.file.id,
-          } as unknown as Json,
         });
 
         res.status(200).json({
           ok: true,
+          restored: true,
           message: 'Restauração concluída com sucesso.',
           restored_counts: restore.restored_counts ?? {},
           total_restored: restore.total_restored ?? 0,
           skipped_rows: restore.skipped_rows ?? 0,
           parent_rows_ensured: restore.parent_rows_ensured ?? 0,
-          pre_restore_file: preRestore.file,
+          pre_restore_file_name: preRestore.snapshot.file_name,
+          pre_restore_snapshot_id: preRestore.snapshot.id,
+          pre_restore: snapshotMetaPayload(preRestore.snapshot),
         });
         return;
       }
 
+      // ---------------------------------------------------------- schedule
       case 'backup_save_schedule': {
-        const enabled = body.enabled === true;
-        const frequency =
-          typeof body.frequency === 'string' ? body.frequency.trim() : 'daily';
-        const scheduledTime =
-          typeof body.scheduled_time === 'string' ? body.scheduled_time.trim() : '03:00';
-        const timezone =
-          typeof body.timezone === 'string' ? body.timezone.trim() : 'America/Porto_Velho';
-        const dayOfWeek = Number.isInteger(body.day_of_week) ? Number(body.day_of_week) : 0;
-        const dayOfMonth = Number.isInteger(body.day_of_month) ? Number(body.day_of_month) : 1;
-        const retentionCount = Number.isInteger(body.retention_count)
-          ? Number(body.retention_count)
-          : 15;
-        const notifyOnSuccess = body.notify_on_success !== false;
-        const notifyOnFailure = body.notify_on_failure !== false;
-
-        const { data, error } = await supabaseAdmin.rpc('admin_save_backup_schedule', {
-          p_enabled: enabled,
-          p_frequency: frequency,
-          p_scheduled_time: scheduledTime,
-          p_timezone: timezone,
-          p_day_of_week: dayOfWeek,
-          p_day_of_month: dayOfMonth,
-          p_retention_count: retentionCount,
-          p_notify_on_success: notifyOnSuccess,
-          p_notify_on_failure: notifyOnFailure,
+        const scheduleRes = await supabaseAdmin.rpc('admin_save_backup_schedule', {
+          p_enabled: body.enabled === true,
+          p_frequency: typeof body.frequency === 'string' ? body.frequency : 'daily',
+          p_scheduled_time:
+            typeof body.scheduled_time === 'string' ? body.scheduled_time : '03:00',
+          p_timezone:
+            typeof body.timezone === 'string' && body.timezone.trim()
+              ? body.timezone
+              : 'America/Porto_Velho',
+          p_day_of_week: typeof body.day_of_week === 'number' ? body.day_of_week : null,
+          p_day_of_month: typeof body.day_of_month === 'number' ? body.day_of_month : null,
+          p_retention_count:
+            typeof body.retention_count === 'number' ? body.retention_count : 15,
+          p_notify_on_success: body.notify_on_success !== false,
+          p_notify_on_failure: body.notify_on_failure !== false,
         });
-        const result = data as Record<string, unknown> | null;
-        if (error || !result) {
-          res.status(500).json({
-            error: error?.message ?? 'Não foi possível salvar o agendamento.',
-          });
-          return;
-        }
-        if (result.success !== true) {
+        if (scheduleRes.error) {
+          const msg = scheduleRes.error.message ?? '';
+          const code = /invalid_frequency/.test(msg)
+            ? 'invalid_frequency'
+            : /invalid_time/.test(msg)
+              ? 'invalid_time'
+              : /invalid_day_of_week/.test(msg)
+                ? 'invalid_day_of_week'
+                : /invalid_day_of_month/.test(msg)
+                  ? 'invalid_day_of_month'
+                  : /invalid_retention/.test(msg)
+                    ? 'invalid_retention'
+                    : undefined;
           res.status(400).json({
-            error: (result.message as string) ?? 'Configuração de agendamento inválida.',
-            code: result.code,
+            error: code
+              ? `Agendamento inválido (${code}).`
+              : `Não foi possível salvar o agendamento: ${msg}`,
+            code,
           });
           return;
         }
+        const data = (scheduleRes.data ?? {}) as { ok?: boolean; settings?: unknown };
+        res.status(200).json({ ok: true, settings: data.settings ?? null });
+        return;
+      }
 
-        await supabaseAdmin
-          .from('system_backup_settings')
-          .update({ updated_by: actor.id })
-          .eq('id', 1);
-        await supabaseAdmin.from('audit_logs').insert({
-          user_id: actor.id,
-          action: 'admin_save_backup_schedule_http',
-          resource: 'system_backup_settings',
-          details: {
-            enabled,
-            frequency,
-            scheduled_time: scheduledTime,
-            timezone,
-            retention_count: retentionCount,
-          },
+      // ---------------------------------------------------------- delete
+      case 'backup_delete_snapshot': {
+        const snapshotId =
+          typeof body.snapshot_id === 'string'
+            ? body.snapshot_id
+            : typeof body.drive_file_id === 'string'
+              ? body.drive_file_id
+              : '';
+        if (!snapshotId) {
+          res.status(400).json({ error: 'Informe snapshot_id.' });
+          return;
+        }
+        const delRes = await supabaseAdmin.rpc('admin_delete_supabase_backup', {
+          p_snapshot_id: snapshotId,
         });
-
-        res.status(200).json({ ok: true, settings: result.settings ?? null });
+        const data = (delRes.data ?? {}) as { ok?: boolean; error?: string; file_name?: string };
+        if (delRes.error || !data.ok) {
+          res.status(400).json({ error: data.error ?? delRes.error?.message ?? 'Falha ao excluir.' });
+          return;
+        }
+        res.status(200).json({ ok: true, deleted: true, file_name: data.file_name });
         return;
       }
 
       default: {
-        res.status(400).json({ error: 'Ação de backup inválida.' });
+        res.status(400).json({ error: 'Ação inválida.' });
         return;
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Erro interno no backup.';
-    res.status(500).json({ error: message.slice(0, 500) });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Falha desconhecida no backup.',
+    });
   }
 }
