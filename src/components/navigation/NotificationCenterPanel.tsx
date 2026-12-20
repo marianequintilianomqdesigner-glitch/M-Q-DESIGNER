@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { Archive, Bell, CalendarCheck, CheckCheck, ChevronLeft, X } from 'lucide-react';
 import {
+  isNotificationAutoResolved,
   loadNotificationDetail,
   loadNotifications,
   markNotificationRead,
@@ -371,26 +372,42 @@ export function NotificationCenterPanel({
                 const signupBadge = getClientSignupNotificationBadge(item);
                 const isHighlightedLink =
                   signupBadge?.origin === 'preregistration_link';
+                const isAutoResolved = isNotificationAutoResolved(item);
+                const effectivelyRead = item.isRead || isAutoResolved;
                 return (
                   <li key={item.id}>
                     <button
                       type="button"
                       onClick={() => void openDetail(item)}
                       className={`w-full rounded-xl border p-2.5 text-left ${
-                        isHighlightedLink && !item.isRead
-                          ? 'border-mq-gold bg-mq-gold/10'
-                          : item.isRead
-                            ? 'border-mq-border bg-mq-black/60'
-                            : 'border-mq-gold/45 bg-mq-charcoal'
+                        isAutoResolved
+                          ? 'border-mq-border/75 bg-mq-black/45 opacity-80'
+                          : isHighlightedLink && !effectivelyRead
+                            ? 'border-mq-gold bg-mq-gold/10'
+                            : effectivelyRead
+                              ? 'border-mq-border bg-mq-black/60'
+                              : 'border-mq-gold/45 bg-mq-charcoal'
                       }`}
                     >
-                      {signupBadge && (
-                        <span
-                          className={`mb-1 inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold ${signupBadge.badgeClass}`}
-                        >
-                          {signupBadge.badgeLabel}
-                        </span>
-                      )}
+                      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                        {item.notificationCode && (
+                          <span className="inline-flex rounded border border-mq-border bg-mq-black px-1.5 py-0.5 font-mono text-[9px] font-semibold text-mq-muted">
+                            {item.notificationCode}
+                          </span>
+                        )}
+                        {signupBadge && (
+                          <span
+                            className={`inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold ${signupBadge.badgeClass}`}
+                          >
+                            {signupBadge.badgeLabel}
+                          </span>
+                        )}
+                        {isAutoResolved && (
+                          <span className="inline-flex rounded border border-emerald-500/35 bg-emerald-950/35 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                            Resolvida automaticamente
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-start justify-between gap-2">
                         <p className="min-w-0 truncate text-xs font-semibold text-mq-white">
                           {signupBadge ? signupBadge.displayTitle : item.title}
@@ -404,6 +421,11 @@ export function NotificationCenterPanel({
                           ? signupBadge.displayMessage
                           : item.summaryShort ?? item.message}
                       </p>
+                      {isAutoResolved && item.autoReadReason && (
+                        <p className="mt-1 text-[10px] text-emerald-300/85">
+                          {item.autoReadReason}
+                        </p>
+                      )}
                     </button>
                   </li>
                 );

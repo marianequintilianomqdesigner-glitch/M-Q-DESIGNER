@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {
   ALL_BACKUP_MODULE_IDS,
   BACKUP_MODULES,
-  canRestoreDriveFile,
+  canRestoreVaultSnapshot,
   computeAllModuleRecordCounts,
   computeModuleRecordCount,
   expandWithModuleDependencies,
   formatBackupFileSize,
   getBackupOriginMeta,
+  getIntegrityFailureMessage,
   getSmartCacheKeysForBackupModules,
   isRestoreConfirmationValid,
   parseBackupApiError,
@@ -73,11 +74,12 @@ test('resolveModuleDependencies detecta dependências ausentes e expandWithModul
   assert.equal(full.missingUnique.length, 0);
 });
 
-test('getSmartCacheKeysForBackupModules retorna domínios corretos para invalidação após restauração', () => {
+test('getSmartCacheKeysForBackupModules retorna domínios corretos incluindo showcase_services', () => {
   const keys = getSmartCacheKeysForBackupModules([
     'clients_prereg',
     'appointments_pendencies',
     'finance_cash',
+    'services_loyalty',
   ]);
   assert.ok(keys.includes('clients'));
   assert.ok(keys.includes('pre_registered_clients'));
@@ -86,11 +88,12 @@ test('getSmartCacheKeysForBackupModules retorna domínios corretos para invalida
   assert.ok(keys.includes('cash'));
   assert.ok(keys.includes('pendencies'));
   assert.ok(keys.includes('dashboard'));
+  assert.ok(keys.includes('showcase_services'));
 });
 
-test('canRestoreDriveFile libera apenas arquivos reconhecidos com checksum e HMAC válidos', () => {
+test('canRestoreVaultSnapshot libera apenas snapshots reconhecidos com checksum e HMAC válidos', () => {
   assert.equal(
-    canRestoreDriveFile({
+    canRestoreVaultSnapshot({
       recognized: true,
       hmac_signature_valid: true,
       checksum_valid: true,
@@ -98,7 +101,7 @@ test('canRestoreDriveFile libera apenas arquivos reconhecidos com checksum e HMA
     true,
   );
   assert.equal(
-    canRestoreDriveFile({
+    canRestoreVaultSnapshot({
       recognized: false,
       hmac_signature_valid: false,
       checksum_valid: false,
@@ -106,14 +109,14 @@ test('canRestoreDriveFile libera apenas arquivos reconhecidos com checksum e HMA
     false,
   );
   assert.equal(
-    canRestoreDriveFile({
+    canRestoreVaultSnapshot({
       recognized: true,
       hmac_signature_valid: false,
       checksum_valid: true,
     }),
     false,
   );
-  assert.equal(canRestoreDriveFile(null), false);
+  assert.equal(canRestoreVaultSnapshot(null), false);
 });
 
 test('isRestoreConfirmationValid exige exatamente RESTAURAR', () => {
@@ -178,18 +181,24 @@ test('validateBackupScheduleDraft valida frequência, horário, dias e retençã
   );
 });
 
-test('formatação de tamanho, origem e sanitização sem "&"', () => {
+test('formatação de tamanho, origens (incluindo imported), mensagens sem Google Drive e sem "&"', () => {
   assert.equal(formatBackupFileSize(512), '512 B');
   assert.match(formatBackupFileSize(102_400), /100,0 KB/);
   assert.match(formatBackupFileSize(2 * 1024 * 1024), /2,00 MB/);
 
   assert.equal(getBackupOriginMeta('manual').label, 'Manual');
   assert.equal(getBackupOriginMeta('scheduled').label, 'Automático');
-  assert.equal(getBackupOriginMeta('pre_restore').label, 'Segurança pré-restauração');
+  assert.equal(getBackupOriginMeta('pre_restore').label, 'Pré-restauração');
+  assert.equal(getBackupOriginMeta('imported').label, 'Importado');
+  assert.equal(getBackupOriginMeta('imported').tone, 'sky');
+
+  const downloadErr = getIntegrityFailureMessage('download_failed');
+  assert.match(downloadErr, /Cofre Supabase/i);
+  assert.equal(/drive/i.test(downloadErr), false);
 
   assert.equal(sanitizeNoAmpersand('Backup & Restauração'), 'Backup e Restauração');
   assert.equal(
-    parseBackupApiError(500, { error: 'Erro no Drive & Banco' }, 'Falha'),
-    'Erro no Drive e Banco',
+    parseBackupApiError(500, { error: 'Erro no Cofre & Banco' }, 'Falha'),
+    'Erro no Cofre e Banco',
   );
 });

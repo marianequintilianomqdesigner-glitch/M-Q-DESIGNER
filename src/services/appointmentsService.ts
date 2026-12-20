@@ -58,6 +58,7 @@ import {
 } from '../utils/queryCache';
 import { syncLiveWhatsappConfig } from './whatsappService';
 import { dispatchPushNotification } from './pushService';
+import { emitNotificationsSync } from './notificationsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 import { triggerBotWorker } from './gmailPushBotService';
 import { getPreviewAttendanceOverride } from './studioRetentionService';
@@ -112,6 +113,11 @@ function invalidateSchedulingCaches(): void {
       'archives',
       'clients',
       'pre_registered_clients',
+      'notifications',
+      'admin_notifications',
+      'client_notifications',
+      'history',
+      'client:history',
       'admin:agenda',
       'admin:cash',
       'admin:dashboard',
@@ -121,6 +127,7 @@ function invalidateSchedulingCaches(): void {
     ],
     { backgroundRefresh: true },
   );
+  emitNotificationsSync();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
   }

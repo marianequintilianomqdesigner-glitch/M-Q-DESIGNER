@@ -41,6 +41,25 @@ export interface NotificationItem {
   readonly readAt: string | null;
   readonly clearedFromPopover: boolean;
   readonly createdAt: string;
+  readonly notificationCode?: string | null;
+  readonly resolutionStatus?: string | null;
+  readonly resolvedAt?: string | null;
+  readonly autoReadReason?: string | null;
+}
+
+export function isNotificationAutoResolved(
+  item: Pick<NotificationItem, 'resolutionStatus'> | null | undefined,
+): boolean {
+  if (!item?.resolutionStatus) return false;
+  return item.resolutionStatus.trim().toLowerCase() === 'resolved';
+}
+
+export function isNotificationEffectivelyUnread(
+  item: Pick<NotificationItem, 'isRead' | 'resolutionStatus'> | null | undefined,
+): boolean {
+  if (!item) return false;
+  if (isNotificationAutoResolved(item)) return false;
+  return !item.isRead;
 }
 
 export interface NotificationListResult {
@@ -115,6 +134,22 @@ function toStringOrNull(value: unknown): string | null {
 function toNotificationItem(raw: unknown): NotificationItem {
   const row = asRecord(raw);
   const metadata = asRecord(row.metadata);
+  const resolutionStatus = toStringOrNull(
+    row.resolution_status ?? row.resolutionStatus ?? metadata.resolution_status,
+  );
+  const resolvedAt = toStringOrNull(
+    row.resolved_at ?? row.resolvedAt ?? metadata.resolved_at,
+  );
+  const autoReadReason = toStringOrNull(
+    row.auto_read_reason ?? row.autoReadReason ?? metadata.auto_read_reason,
+  );
+  const notificationCode = toStringOrNull(
+    row.notification_code ?? row.notificationCode ?? metadata.notification_code,
+  );
+  const isResolved =
+    resolutionStatus !== null &&
+    resolutionStatus.trim().toLowerCase() === 'resolved';
+
   return {
     id: String(row.id ?? ''),
     recipientRole:
@@ -143,8 +178,8 @@ function toNotificationItem(raw: unknown): NotificationItem {
     ),
     actionUrl: toStringOrNull(row.action_url ?? row.actionUrl),
     metadata: Object.keys(metadata).length > 0 ? metadata : null,
-    isRead: Boolean(row.is_read ?? row.isRead),
-    readAt: toStringOrNull(row.read_at ?? row.readAt),
+    isRead: Boolean(row.is_read ?? row.isRead) || isResolved,
+    readAt: toStringOrNull(row.read_at ?? row.readAt) ?? resolvedAt,
     clearedFromPopover: Boolean(
       row.cleared_from_popover ?? row.clearedFromPopover,
     ),
@@ -154,37 +189,61 @@ function toNotificationItem(raw: unknown): NotificationItem {
         : typeof row.createdAt === 'string'
           ? row.createdAt
           : new Date().toISOString(),
+    notificationCode,
+    resolutionStatus,
+    resolvedAt,
+    autoReadReason,
   };
 }
 
 export function mapNotificationList(payload: unknown): NotificationListResult {
   const data = asRecord(payload);
-  const items = Array.isArray(data.items)
-    ? data.items.map(toNotificationItem)
-    : [];
+  const rawList = Array.isArray(data.items)
+    ? data.items
+    : Array.isArray(data.notifications)
+      ? data.notifications
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  const items = rawList.map(toNotificationItem);
   const asNumber = (value: unknown, fallback: number): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 
-  const unreadFallback = items.filter((i) => !i.isRead).length;
+  const unreadFallback = items.filter(isNotificationEffectivelyUnread).length;
   const unreadPopoverFallback = items.filter(
-    (i) => !i.isRead && !i.clearedFromPopover,
+    (i) => isNotificationEffectivelyUnread(i) && !i.clearedFromPopover,
   ).length;
 
-  const unreadCount = asNumber(
+  const hasAutoResolvedMismatch = items.some((i) => isNotificationAutoResolved(i));
+  const rawUnread = asNumber(
     data.unreadCount ?? data.unread_count,
     unreadFallback,
   );
-  const unreadPopoverCount = asNumber(
+  const unreadCount = hasAutoResolvedMismatch
+    ? Math.min(rawUnread, unreadFallback)
+    : rawUnread;
+  const rawUnreadPopover = asNumber(
     data.unreadPopoverCount ?? data.unread_popover_count,
     unreadPopoverFallback,
   );
-  const totalUnreadCount = asNumber(
+  const unreadPopoverCount = hasAutoResolvedMismatch
+    ? Math.min(rawUnreadPopover, unreadPopoverFallback)
+    : rawUnreadPopover;
+  const rawTotalUnread = asNumber(
     data.totalUnreadCount ?? data.total_unread_count,
     unreadCount,
   );
+  const totalUnreadCount = hasAutoResolvedMismatch
+    ? Math.min(rawTotalUnread, unreadFallback)
+    : rawTotalUnread;
 
   return {
-    ok: data.ok !== false && (data.ok === true || Array.isArray(data.items)),
+    ok:
+      data.ok !== false &&
+      (data.ok === true ||
+        Array.isArray(data.items) ||
+        Array.isArray(data.notifications) ||
+        Array.isArray(payload)),
     items,
     total: asNumber(data.total, items.length),
     unreadCount,
@@ -740,8 +799,12 @@ export async function loadNotifications(
             const searchLower = (query.search ?? '').trim().toLowerCase();
             const filtered = mapped.items.filter((item) => {
               if (scope === 'popover' && item.clearedFromPopover) return false;
-              if (filter === 'unread' && item.isRead) return false;
-              if (filter === 'read' && !item.isRead) return false;
+              if (filter === 'unread' && !isNotificationEffectivelyUnread(item)) {
+                return false;
+              }
+              if (filter === 'read' && isNotificationEffectivelyUnread(item)) {
+                return false;
+              }
               if (
                 category !== 'all' &&
                 !matchesNotificationCategoryOption(item, category, true)
@@ -750,7 +813,7 @@ export async function loadNotifications(
               }
               if (searchLower) {
                 const hay =
-                  `${item.title} ${item.message} ${item.summaryShort ?? ''}`.toLowerCase();
+                  `${item.title} ${item.message} ${item.summaryShort ?? ''} ${item.notificationCode ?? ''}`.toLowerCase();
                 if (!hay.includes(searchLower)) return false;
               }
               return true;
@@ -763,11 +826,15 @@ export async function loadNotifications(
               ok: true,
               items: sliced,
               total: filtered.length,
-              unreadCount: filtered.filter((item) => !item.isRead).length,
+              unreadCount: filtered.filter(isNotificationEffectivelyUnread).length,
               unreadPopoverCount: mapped.items.filter(
-                (item) => !item.isRead && !item.clearedFromPopover,
+                (item) =>
+                  isNotificationEffectivelyUnread(item) &&
+                  !item.clearedFromPopover,
               ).length,
-              totalUnreadCount: mapped.totalUnreadCount,
+              totalUnreadCount: mapped.items.filter(
+                isNotificationEffectivelyUnread,
+              ).length,
             };
           }
         }
@@ -812,6 +879,62 @@ export async function loadNotifications(
     return import.meta.env.DEV
       ? queryPreviewNotifications(actor, query)
       : EMPTY_NOTIFICATION_LIST;
+  }
+
+  const requestedLimit = query.limit ?? (scope === 'popover' ? 15 : 40);
+  const requestedOffset = query.offset ?? 0;
+
+  // Preferência pela RPC rápida client_list_notifications_fast (com suporte a auto-resolução e notification_code)
+  try {
+    const { data: fastClientData, error: fastClientError } = await client.rpc(
+      'client_list_notifications_fast',
+      { p_limit: Math.max(40, requestedLimit + requestedOffset) },
+    );
+    if (!fastClientError && fastClientData !== null && fastClientData !== undefined) {
+      const mapped = mapNotificationList(fastClientData);
+      const searchLower = (query.search ?? '').trim().toLowerCase();
+      const filtered = mapped.items.filter((item) => {
+        if (scope === 'popover' && item.clearedFromPopover) return false;
+        if (filter === 'unread' && !isNotificationEffectivelyUnread(item)) {
+          return false;
+        }
+        if (filter === 'read' && isNotificationEffectivelyUnread(item)) {
+          return false;
+        }
+        if (
+          category !== 'all' &&
+          !matchesNotificationCategoryOption(item, category, false)
+        ) {
+          return false;
+        }
+        if (searchLower) {
+          const hay =
+            `${item.title} ${item.message} ${item.summaryShort ?? ''} ${item.notificationCode ?? ''}`.toLowerCase();
+          if (!hay.includes(searchLower)) return false;
+        }
+        return true;
+      });
+      const sliced = filtered.slice(
+        requestedOffset,
+        requestedOffset + requestedLimit,
+      );
+      const totalUnread = mapped.items.filter(
+        isNotificationEffectivelyUnread,
+      ).length;
+      return {
+        ok: true,
+        items: sliced,
+        total: filtered.length,
+        unreadCount: filtered.filter(isNotificationEffectivelyUnread).length,
+        unreadPopoverCount: mapped.items.filter(
+          (item) =>
+            isNotificationEffectivelyUnread(item) && !item.clearedFromPopover,
+        ).length,
+        totalUnreadCount: totalUnread,
+      };
+    }
+  } catch {
+    // Fallback transparente para get_my_notifications
   }
 
   const { data, error } = await client.rpc('get_my_notifications', {
@@ -957,6 +1080,24 @@ export async function markNotificationRead(
 
   const client = await bootstrapSupabaseClient();
   if (!client) return false;
+
+  // Preferência pela RPC rápida client_mark_notifications_read
+  try {
+    const { data: fastReadData, error: fastReadErr } = await client.rpc(
+      'client_mark_notifications_read',
+      { p_notification_id: markAll ? null : (options.id ?? null) },
+    );
+    const payload = asRecord(fastReadData);
+    if (
+      !fastReadErr &&
+      (payload.success === true || payload.ok === true || fastReadData === true)
+    ) {
+      emitNotificationsSync();
+      return true;
+    }
+  } catch {
+    // Fallback transparente para mark_notification_read
+  }
 
   const { data, error } = await client.rpc('mark_notification_read', {
     p_notification_id: markAll ? null : (options.id ?? null),
@@ -1110,6 +1251,18 @@ export function subscribeNotificationsRealtime(params: {
               ? row.body.trim()
               : '';
           params.onIncomingToast?.({ title, body });
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'notification_events',
+        },
+        () => {
+          // Auto-resoluções e marcações de leitura no banco atualizam o contador silenciosamente
+          scheduleSync();
         },
       )
       .on(

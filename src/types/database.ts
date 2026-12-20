@@ -1795,7 +1795,7 @@ export interface Database {
           retention_count: number;
           notify_on_success: boolean;
           notify_on_failure: boolean;
-          drive_folder_name: string;
+          storage_provider?: string;
           last_run_at: string | null;
           next_run_at: string | null;
           last_status: 'success' | 'error' | 'running' | null;
@@ -1814,7 +1814,7 @@ export interface Database {
           retention_count?: number;
           notify_on_success?: boolean;
           notify_on_failure?: boolean;
-          drive_folder_name?: string;
+          storage_provider?: string;
           last_run_at?: string | null;
           next_run_at?: string | null;
           last_status?: 'success' | 'error' | 'running' | null;
@@ -1833,7 +1833,7 @@ export interface Database {
           retention_count?: number;
           notify_on_success?: boolean;
           notify_on_failure?: boolean;
-          drive_folder_name?: string;
+          storage_provider?: string;
           last_run_at?: string | null;
           next_run_at?: string | null;
           last_status?: 'success' | 'error' | 'running' | null;
@@ -1842,22 +1842,73 @@ export interface Database {
           updated_at?: string;
         }
       >;
+      system_backup_snapshots: TableSchema<
+        {
+          id: string;
+          file_name: string;
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          storage_provider: string;
+          format_version: number;
+          file_size_bytes: number;
+          checksum_sha256: string;
+          hmac_signature: string;
+          modules_included: Json;
+          record_counts: Json;
+          total_records: number;
+          envelope_json: string;
+          created_by: string | null;
+          created_by_email: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          file_name: string;
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          storage_provider?: string;
+          format_version?: number;
+          file_size_bytes: number;
+          checksum_sha256: string;
+          hmac_signature: string;
+          modules_included?: Json;
+          record_counts?: Json;
+          total_records?: number;
+          envelope_json: string;
+          created_by?: string | null;
+          created_by_email?: string | null;
+          created_at?: string;
+        },
+        {
+          file_name?: string;
+          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          storage_provider?: string;
+          format_version?: number;
+          file_size_bytes?: number;
+          checksum_sha256?: string;
+          hmac_signature?: string;
+          modules_included?: Json;
+          record_counts?: Json;
+          total_records?: number;
+          envelope_json?: string;
+          created_by?: string | null;
+          created_by_email?: string | null;
+        }
+      >;
       system_backup_logs: TableSchema<
         {
           id: string;
           operation_type: 'backup' | 'restore';
-          origin: 'manual' | 'scheduled' | 'pre_restore';
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
           status: 'running' | 'success' | 'error';
+          storage_provider?: string | null;
+          snapshot_id?: string | null;
           file_name: string | null;
-          drive_file_id: string | null;
-          drive_web_view_link: string | null;
           file_size_bytes: number | null;
           format_version: number;
           checksum_sha256: string | null;
           modules_included: Json;
           record_counts: Json;
           total_records: number;
-          pre_restore_backup_file_id: string | null;
+          pre_restore_snapshot_id?: string | null;
           error_message: string | null;
           executed_by: string | null;
           executed_by_email: string | null;
@@ -1867,18 +1918,18 @@ export interface Database {
         {
           id?: string;
           operation_type: 'backup' | 'restore';
-          origin: 'manual' | 'scheduled' | 'pre_restore';
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
           status: 'running' | 'success' | 'error';
+          storage_provider?: string | null;
+          snapshot_id?: string | null;
           file_name?: string | null;
-          drive_file_id?: string | null;
-          drive_web_view_link?: string | null;
           file_size_bytes?: number | null;
           format_version?: number;
           checksum_sha256?: string | null;
           modules_included?: Json;
           record_counts?: Json;
           total_records?: number;
-          pre_restore_backup_file_id?: string | null;
+          pre_restore_snapshot_id?: string | null;
           error_message?: string | null;
           executed_by?: string | null;
           executed_by_email?: string | null;
@@ -1887,18 +1938,18 @@ export interface Database {
         },
         {
           operation_type?: 'backup' | 'restore';
-          origin?: 'manual' | 'scheduled' | 'pre_restore';
+          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
           status?: 'running' | 'success' | 'error';
+          storage_provider?: string | null;
+          snapshot_id?: string | null;
           file_name?: string | null;
-          drive_file_id?: string | null;
-          drive_web_view_link?: string | null;
           file_size_bytes?: number | null;
           format_version?: number;
           checksum_sha256?: string | null;
           modules_included?: Json;
           record_counts?: Json;
           total_records?: number;
-          pre_restore_backup_file_id?: string | null;
+          pre_restore_snapshot_id?: string | null;
           error_message?: string | null;
           executed_by?: string | null;
           executed_by_email?: string | null;
@@ -1908,6 +1959,18 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      client_list_showcase_services_fast: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      client_list_notifications_fast: {
+        Args: { p_limit?: number };
+        Returns: Json;
+      };
+      client_mark_notifications_read: {
+        Args: { p_notification_id?: string | null };
+        Returns: Json;
+      };
       compute_next_backup_run_at: {
         Args: {
           p_frequency: string;

@@ -13,7 +13,7 @@ export type BackupModuleId =
 
 export type BackupFrequency = 'daily' | 'weekly' | 'monthly';
 
-export type BackupOrigin = 'manual' | 'scheduled' | 'pre_restore';
+export type BackupOrigin = 'manual' | 'scheduled' | 'pre_restore' | 'imported';
 
 export interface BackupModuleDefinition {
   readonly id: BackupModuleId;
@@ -87,6 +87,7 @@ export const BACKUP_MODULES: readonly BackupModuleDefinition[] = [
       'services',
       'loyalty',
       'public:catalog',
+      'showcase_services',
       'admin:services',
       'client:booking',
       'client:loyalty',
@@ -366,13 +367,18 @@ export function isRestoreConfirmationValid(text: string): boolean {
 }
 
 /**
- * Verifica se um arquivo listado do Google Drive é oficialmente reconhecido e íntegro.
+ * Verifica se um snapshot listado no Cofre Supabase é oficialmente reconhecido e íntegro.
  */
-export function canRestoreDriveFile(integrity: {
-  readonly recognized?: boolean;
-  readonly hmac_signature_valid?: boolean;
-  readonly checksum_valid?: boolean;
-} | null | undefined): boolean {
+export function canRestoreVaultSnapshot(
+  integrity:
+    | {
+        readonly recognized?: boolean;
+        readonly hmac_signature_valid?: boolean;
+        readonly checksum_valid?: boolean;
+      }
+    | null
+    | undefined,
+): boolean {
   if (!integrity) return false;
   return (
     integrity.recognized === true &&
@@ -425,9 +431,11 @@ export function formatBackupDateTime(
   }
 }
 
+export type BackupOriginTone = 'gold' | 'emerald' | 'amber' | 'sky' | 'neutral';
+
 export function getBackupOriginMeta(origin: string | null | undefined): {
   readonly label: string;
-  readonly tone: 'gold' | 'emerald' | 'amber' | 'neutral';
+  readonly tone: BackupOriginTone;
 } {
   switch (origin) {
     case 'manual':
@@ -435,7 +443,9 @@ export function getBackupOriginMeta(origin: string | null | undefined): {
     case 'scheduled':
       return { label: 'Automático', tone: 'emerald' };
     case 'pre_restore':
-      return { label: 'Segurança pré-restauração', tone: 'amber' };
+      return { label: 'Pré-restauração', tone: 'amber' };
+    case 'imported':
+      return { label: 'Importado', tone: 'sky' };
     default:
       return { label: 'Não reconhecido', tone: 'neutral' };
   }
@@ -456,7 +466,7 @@ export function getIntegrityFailureMessage(code: string | undefined, message?: s
     case 'invalid_shape':
       return 'Estrutura de arquivo inválida ou corrompida.';
     case 'download_failed':
-      return 'Não foi possível baixar o arquivo do Google Drive para verificação.';
+      return 'Não foi possível carregar o snapshot do Cofre Supabase para verificação.';
     default:
       return 'Arquivo não verificado e bloqueado para restauração por segurança.';
   }

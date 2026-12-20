@@ -6,6 +6,8 @@ import {
   safeSupabaseRpc,
 } from '../lib/safeSupabaseCall';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
+import { invalidateSmartCache } from '../store/smartDataCache';
+import { emitNotificationsSync } from './notificationsService';
 import type { PaymentMethod, PaymentStatus } from '../types/database';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import {
@@ -69,6 +71,11 @@ export interface PaymentReceiptRecord {
 export const ADMIN_PENDENCIES_UPDATED_EVENT = 'mq:admin-pendencies-updated';
 
 export function emitPendenciesUpdated(): void {
+  invalidateSmartCache(
+    ['notifications', 'admin_notifications', 'pendencies'],
+    { backgroundRefresh: true },
+  );
+  emitNotificationsSync();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(ADMIN_PENDENCIES_UPDATED_EVENT));
   }

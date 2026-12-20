@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   EMPTY_NOTIFICATION_LIST,
+  isNotificationAutoResolved,
   loadNotifications,
   markNotificationRead,
   subscribeNotificationsSync,
@@ -488,22 +489,27 @@ export function NotificationsPage({
               const signupBadge = getClientSignupNotificationBadge(item);
               const isHighlightedLink =
                 signupBadge?.origin === 'preregistration_link';
+              const isAutoResolved = isNotificationAutoResolved(item);
+              const effectivelyRead = item.isRead || isAutoResolved;
               return (
                 <button
                   key={item.id}
                   type="button"
                   data-testid="notification-list-item"
+                  data-auto-resolved={isAutoResolved ? 'true' : 'false'}
                   onClick={() => handleOpenNotificationItem(item)}
                   className={`group relative flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors sm:px-4 ${
-                    isHighlightedLink && !item.isRead
-                      ? 'border-mq-gold bg-mq-gold/10 hover:bg-mq-gold/15'
-                      : item.isRead
-                        ? 'border-mq-border bg-mq-charcoal/75 hover:border-mq-gold/50 hover:bg-mq-charcoal'
-                        : 'border-mq-gold/55 bg-mq-charcoal hover:border-mq-gold'
+                    isAutoResolved
+                      ? 'border-mq-border/80 bg-mq-charcoal/50 opacity-80 hover:border-mq-gold/40 hover:opacity-100'
+                      : isHighlightedLink && !effectivelyRead
+                        ? 'border-mq-gold bg-mq-gold/10 hover:bg-mq-gold/15'
+                        : effectivelyRead
+                          ? 'border-mq-border bg-mq-charcoal/75 hover:border-mq-gold/50 hover:bg-mq-charcoal'
+                          : 'border-mq-gold/55 bg-mq-charcoal hover:border-mq-gold'
                   }`}
                 >
                   {/* Indicador lateral de não lida */}
-                  {!item.isRead && (
+                  {!effectivelyRead && (
                     <span
                       aria-hidden="true"
                       className="absolute top-3 bottom-3 left-0 w-1 rounded-r bg-mq-gold"
@@ -517,6 +523,14 @@ export function NotificationsPage({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {item.notificationCode && (
+                          <span
+                            data-testid="notification-code-badge"
+                            className="rounded-md border border-mq-border bg-mq-black px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-muted"
+                          >
+                            {item.notificationCode}
+                          </span>
+                        )}
                         {signupBadge ? (
                           <span
                             className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${signupBadge.badgeClass}`}
@@ -533,12 +547,19 @@ export function NotificationsPage({
                         >
                           {severityMeta.label}
                         </span>
-                        {!item.isRead && (
+                        {isAutoResolved ? (
+                          <span
+                            data-testid="notification-auto-resolved-badge"
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-950/35 px-2 py-0.5 text-[10px] font-semibold text-emerald-300"
+                          >
+                            Resolvida automaticamente
+                          </span>
+                        ) : !effectivelyRead ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-mq-gold">
                             <span className="h-1.5 w-1.5 rounded-full bg-mq-gold" />
                             Não lida
                           </span>
-                        )}
+                        ) : null}
                       </div>
 
                       <span
@@ -551,8 +572,8 @@ export function NotificationsPage({
 
                     <p
                       className={`mt-1.5 text-sm leading-snug ${
-                        item.isRead
-                          ? 'font-medium text-mq-white/90 group-hover:text-mq-gold'
+                        effectivelyRead
+                          ? 'font-medium text-mq-white/85 group-hover:text-mq-gold'
                           : 'font-semibold text-mq-white group-hover:text-mq-gold'
                       }`}
                     >
@@ -564,6 +585,12 @@ export function NotificationsPage({
                         ? signupBadge.displayMessage
                         : item.summaryShort || item.message}
                     </p>
+
+                    {isAutoResolved && item.autoReadReason && (
+                      <p className="mt-1 text-[10px] text-emerald-300/85">
+                        {item.autoReadReason}
+                      </p>
+                    )}
                   </div>
 
                   <ChevronRight

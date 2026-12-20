@@ -77,6 +77,15 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Consulte seus agendamentos, horários, status e preços.',
   },
   {
+    id: 'historico',
+    label: 'Histórico',
+    path: '#historico',
+    icon: 'history',
+    showInMobileBottomBar: false,
+    stageLabel: 'Histórico e Avaliações',
+    summary: 'Atendimentos anteriores e avaliações enviadas.',
+  },
+  {
     id: 'pagamentos',
     label: 'Meus Pagamentos',
     mobileLabel: 'Pagamentos',
@@ -264,6 +273,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
 
 export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
   servicos: 'Vitrine de Serviços',
+  historico: 'Histórico e Avaliações',
   arquivos: 'Configurações · Arquivos',
   'admin-equipe': 'Equipe e Convites',
   'admin-relatorios': 'Relatórios e Indicadores',
@@ -308,6 +318,9 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
     normalized === '#configuracoes'
   ) {
     return 'perfil';
+  }
+  if (normalized === '#historico' && role === 'client') {
+    return 'historico';
   }
   if (normalized === '#pagamentos') {
     return role === 'client' ? 'pagamentos' : 'admin-caixa';

@@ -28,16 +28,24 @@ import {
   invalidateQueryCache,
   peekCachedValue,
 } from '../utils/queryCache';
-import { invalidateSmartCache } from '../store/smartDataCache';
+import {
+  getOrCreateSmartInFlight,
+  getSmartCacheEntry,
+  invalidateSmartCache,
+  setSmartCache,
+} from '../store/smartDataCache';
+import { normalizeShowcaseServicesFastPayload } from '../utils/showcaseConveyor';
 
 const PUBLIC_CATALOG_CACHE_KEY = 'catalog:public';
 const ADMIN_CATALOG_CACHE_KEY = 'catalog:admin';
+export const SHOWCASE_SERVICES_CACHE_KEY = 'showcase_services';
 
 function invalidateCatalogCaches(): void {
   invalidateQueryCache('catalog:');
   invalidateSmartCache([
     'services',
     'showcase',
+    'showcase_services',
     'dashboard',
     'public:catalog',
     'catalog:',
@@ -238,6 +246,63 @@ function parseShowcaseRpcPayload(
     services: hydrated.services.filter((s) => s.isPublished),
     featuredServices,
   };
+}
+
+/**
+ * Carrega serviços ativos da Vitrine via RPC rápida `client_list_showcase_services_fast()`
+ * com cache inteligente `showcase_services` (SWR) e fallback transparente para `fetchPublicCatalog`.
+ */
+export async function fetchShowcaseServicesFast(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<CatalogServiceItem[]> {
+  const cached = getSmartCacheEntry<CatalogServiceItem[]>(
+    SHOWCASE_SERVICES_CACHE_KEY,
+  );
+  if (cached && !cached.stale && !options.forceRefresh) {
+    return cached.data;
+  }
+
+  return getOrCreateSmartInFlight<CatalogServiceItem[]>(
+    SHOWCASE_SERVICES_CACHE_KEY,
+    async () => {
+      const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+      if (client) {
+        try {
+          const { data: rpcData, error: rpcError } = await client.rpc(
+            'client_list_showcase_services_fast',
+          );
+          if (!rpcError && rpcData !== null && rpcData !== undefined) {
+            const parsed = normalizeShowcaseServicesFastPayload(rpcData);
+            setSmartCache<CatalogServiceItem[]>(
+              SHOWCASE_SERVICES_CACHE_KEY,
+              parsed,
+              {
+                scope: 'public',
+                realtimeTables: ['services', 'service_media'],
+              },
+            );
+            return parsed;
+          }
+        } catch {
+          // fallback transparente para fetchPublicCatalog
+        }
+      }
+
+      const fallbackCatalog = await fetchPublicCatalog({
+        forceRefresh: options.forceRefresh,
+      });
+      const published = fallbackCatalog.services.filter((s) => s.isPublished);
+      setSmartCache<CatalogServiceItem[]>(
+        SHOWCASE_SERVICES_CACHE_KEY,
+        published,
+        {
+          scope: 'public',
+          realtimeTables: ['services', 'service_media'],
+        },
+      );
+      return published;
+    },
+  );
 }
 
 /**

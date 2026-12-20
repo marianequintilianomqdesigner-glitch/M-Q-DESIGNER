@@ -11,11 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  inspectDriveBackupFile,
-  restoreDriveBackupFile,
+  inspectSupabaseBackup,
+  restoreSupabaseBackup,
   type BackupInspectResult,
   type BackupRestoreResponse,
-  type DriveBackupFile,
+  type SupabaseVaultSnapshot,
 } from '../../services/backupService';
 import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
@@ -36,7 +36,7 @@ import {
 import { toast } from '../../utils/toastBus';
 
 interface BackupRestoreModalProps {
-  readonly file: DriveBackupFile | null;
+  readonly snapshot: SupabaseVaultSnapshot | null;
   readonly timezone: string;
   readonly adminSessionToken?: string | null;
   readonly onClose: () => void;
@@ -46,7 +46,7 @@ interface BackupRestoreModalProps {
 type RestoreScopeMode = 'full' | 'selective';
 
 export function BackupRestoreModal({
-  file,
+  snapshot,
   timezone,
   adminSessionToken = null,
   onClose,
@@ -69,7 +69,7 @@ export function BackupRestoreModal({
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!file) return;
+    if (!snapshot) return;
     let active = true;
 
     setInspecting(true);
@@ -84,8 +84,8 @@ export function BackupRestoreModal({
 
     const runInspection = async () => {
       try {
-        const res = await inspectDriveBackupFile(
-          file.drive_file_id,
+        const res = await inspectSupabaseBackup(
+          snapshot.snapshot_id,
           adminSessionToken,
         );
         if (!active) return;
@@ -95,7 +95,7 @@ export function BackupRestoreModal({
         setInspectError(
           err instanceof Error
             ? err.message
-            : 'Não foi possível validar a integridade do arquivo no Google Drive.',
+            : 'Não foi possível validar a integridade do snapshot no Supabase.',
         );
       } finally {
         if (active) setInspecting(false);
@@ -107,10 +107,10 @@ export function BackupRestoreModal({
     return () => {
       active = false;
     };
-  }, [file, adminSessionToken]);
+  }, [snapshot, adminSessionToken]);
 
   useEffect(() => {
-    if (!file) return;
+    if (!snapshot) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !restoring) {
         onClose();
@@ -118,16 +118,16 @@ export function BackupRestoreModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [file, restoring, onClose]);
+  }, [snapshot, restoring, onClose]);
 
   const moduleCounts = useMemo(
     () =>
       computeAllModuleRecordCounts(
         inspectResult?.envelope?.record_counts ??
-          file?.integrity.record_counts ??
+          snapshot?.integrity.record_counts ??
           null,
       ),
-    [inspectResult?.envelope?.record_counts, file?.integrity.record_counts],
+    [inspectResult?.envelope?.record_counts, snapshot?.integrity.record_counts],
   );
 
   const dependencyCheck = useMemo(
@@ -140,7 +140,7 @@ export function BackupRestoreModal({
     [selectedModules, moduleCounts],
   );
 
-  if (!file) return null;
+  if (!snapshot) return null;
 
   const isIntegrityValid = Boolean(
     !inspecting &&
@@ -156,7 +156,7 @@ export function BackupRestoreModal({
       : null);
 
   const originMeta = getBackupOriginMeta(
-    inspectResult?.envelope?.origin ?? file.origin,
+    inspectResult?.envelope?.origin ?? snapshot.origin,
   );
 
   const handleSelectMode = (mode: RestoreScopeMode) => {
@@ -196,12 +196,12 @@ export function BackupRestoreModal({
 
     const stageTimer = window.setTimeout(() => {
       setRestoreStage(2);
-    }, 2400);
+    }, 2200);
 
     try {
-      const response = await restoreDriveBackupFile(
+      const response = await restoreSupabaseBackup(
         {
-          drive_file_id: file.drive_file_id,
+          snapshot_id: snapshot.snapshot_id,
           modules: selectedModules,
           confirmation_text: 'RESTAURAR',
         },
@@ -212,7 +212,7 @@ export function BackupRestoreModal({
       invalidateSmartCache(cacheKeys, { backgroundRefresh: true });
 
       toast.success(
-        `Restauração concluída (${response.total_restored.toLocaleString('pt-BR')} registros restaurados). Backup pré-restauração salvo no Google Drive.`,
+        `Restauração concluída (${response.total_restored.toLocaleString('pt-BR')} registros restaurados). Backup pré-restauração salvo no Supabase.`,
         { durationMs: 5200 },
       );
 
@@ -259,7 +259,7 @@ export function BackupRestoreModal({
                 Restauração Guiada do Sistema
               </h2>
               <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted">
-                {file.name}
+                {snapshot.file_name}
               </p>
             </div>
           </div>
@@ -287,7 +287,7 @@ export function BackupRestoreModal({
                 1. Inspeção Automática e Integridade
               </h3>
               <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                {formatBackupFileSize(file.size_bytes)}
+                {formatBackupFileSize(snapshot.size_bytes)}
               </span>
             </div>
 
@@ -302,8 +302,8 @@ export function BackupRestoreModal({
                   aria-hidden="true"
                 />
                 <span>
-                  Validando checksum SHA-256 e assinatura HMAC do arquivo no
-                  Google Drive...
+                  Validando checksum SHA-256 e assinatura HMAC do snapshot no
+                  Cofre Supabase...
                 </span>
               </div>
             ) : isIntegrityValid && inspectResult?.envelope ? (
@@ -319,7 +319,7 @@ export function BackupRestoreModal({
                   />
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <p className="text-xs font-semibold text-emerald-200">
-                      Arquivo oficial verificado (checksum SHA-256 e assinatura
+                      Snapshot oficial verificado (checksum SHA-256 e assinatura
                       HMAC íntegros)
                     </p>
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-mq-muted">
@@ -534,12 +534,13 @@ export function BackupRestoreModal({
                   />
                   <ul className="space-y-1 text-[11px] leading-relaxed text-mq-white">
                     <li>
-                      1. Um backup de segurança automático será criado e enviado
-                      ao Google Drive ANTES de iniciar a restauração.
+                      1. Um backup de segurança pré-restauração será criado e
+                      salvo automaticamente no Cofre Supabase ANTES de alterar
+                      qualquer dado.
                     </li>
                     <li>
                       2. Sua conta de Administrador e sua sessão atual serão
-                      protegidas.
+                      protegidas integralmente.
                     </li>
                   </ul>
                 </div>
@@ -588,11 +589,11 @@ export function BackupRestoreModal({
                 <div className="space-y-1 text-xs">
                   <p className="font-semibold text-mq-gold">
                     {restoreStage === 1
-                      ? '1/2 Criando backup de segurança no Google Drive...'
+                      ? '1/2 Criando backup de segurança no Supabase...'
                       : '2/2 Restaurando módulos escolhidos com segurança...'}
                   </p>
                   <p className="text-[11px] text-mq-muted">
-                    1/2 Criando backup de segurança no Google Drive · 2/2
+                    1/2 Criando backup pré-restauração no Cofre Supabase · 2/2
                     Restaurando módulos escolhidos ({selectedModules.length}{' '}
                     módulo(s), {selectedRecordsTotal.toLocaleString('pt-BR')}{' '}
                     registros)
@@ -624,7 +625,11 @@ export function BackupRestoreModal({
         {/* Rodapé fixo com ações */}
         <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-mq-border bg-mq-black/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div className="flex items-center gap-1.5 text-[11px] text-mq-muted">
-            <DatabaseBackup size={13} className="shrink-0 text-mq-gold" aria-hidden="true" />
+            <DatabaseBackup
+              size={13}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
             <span className="tabular-nums">
               {selectedModules.length} de {ALL_BACKUP_MODULE_IDS.length} módulos
               selecionados

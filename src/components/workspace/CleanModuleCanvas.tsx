@@ -101,6 +101,11 @@ const ClientBookingView = lazy(() =>
     default: m.ClientBookingView,
   })),
 );
+const ClientHistoryView = lazy(() =>
+  import('../client/ClientHistoryView').then((m) => ({
+    default: m.ClientHistoryView,
+  })),
+);
 const AdminSettingsHub = lazy(() =>
   import('../admin/AdminSettingsHub').then((m) => ({
     default: m.AdminSettingsHub,
@@ -148,6 +153,8 @@ function resolveSkeletonForSlot(
     case 'agendar':
     case 'reservas':
       return <AgendaSkeleton />;
+    case 'historico':
+      return <TableListSkeleton rows={6} />;
     case 'admin-crm':
       return <ClientsCrmSkeleton />;
     case 'admin-caixa':
@@ -473,6 +480,7 @@ export function CleanModuleCanvas({
         <ClientDashboardView
           clientName={user.fullName}
           onNavigateSlot={onNavigateSlot}
+          onBookService={onBookService}
         />
       );
     }
@@ -577,6 +585,11 @@ export function CleanModuleCanvas({
         onNewBooking={() => onNavigateSlot('agendar')}
       />
     );
+  }
+
+  // Tela Histórico e Avaliações (Cliente)
+  if (user && !staff && activeSlotId === 'historico') {
+    return <ClientHistoryView onNewBooking={() => onNavigateSlot('agendar')} />;
   }
 
   // Tela Meus Pagamentos e Recibos (Cliente)

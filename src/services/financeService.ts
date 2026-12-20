@@ -37,6 +37,7 @@ import {
   peekCachedValue,
 } from '../utils/queryCache';
 import { invalidateSmartCache } from '../store/smartDataCache';
+import { emitNotificationsSync } from './notificationsService';
 import {
   getLocalIsoDate,
   getManausDateParts,
@@ -189,7 +190,11 @@ export function invalidateFinanceCaches(): void {
     'dashboard',
     'pendencies',
     'archives',
+    'notifications',
+    'admin_notifications',
+    'client_notifications',
   ]);
+  emitNotificationsSync();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
     window.dispatchEvent(new CustomEvent('mq:refresh-pendencies'));

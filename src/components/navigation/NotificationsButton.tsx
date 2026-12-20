@@ -262,6 +262,20 @@ export function NotificationsButton({
               }
             },
           )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'notification_events',
+            },
+            () => {
+              if (active) {
+                void loadPopoverNotifications();
+                emitNotificationsSync();
+              }
+            },
+          )
           .subscribe();
 
         if (!active) {

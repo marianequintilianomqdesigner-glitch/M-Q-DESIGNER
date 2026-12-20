@@ -7,14 +7,10 @@ import {
   CreditCard,
   HeartHandshake,
   Mail,
-  ReceiptText,
-  ShieldCheck,
   Sparkles,
-  Star,
   Tag,
   Timer,
 } from 'lucide-react';
-import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useServerClock } from '../../hooks/useServerClock';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
@@ -28,58 +24,49 @@ import {
   fetchMyLoyaltySummaryRpc,
   type ClientLoyaltyRpcSummary,
 } from '../../services/clientExperienceService';
-import {
-  fetchClientPaymentsOverview,
-  peekCachedClientPaymentsOverview,
-  type ClientPaidReceipt,
-  type ClientPendingPayment,
-} from '../../services/financeService';
 import { LOYALTY_CONFIG_UPDATED_EVENT } from '../../services/loyaltyAdminService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
-import { getLiveWhatsappConfig } from '../../services/whatsappService';
+import { emitNotificationsSync } from '../../services/notificationsService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import type { AppNavId } from '../../types/layout';
-import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
+import {
+  SERVICE_PERIOD_LABELS,
+  type CatalogServiceItem,
+} from '../../utils/catalog';
 import {
   formatWelcomeTitleTemplate,
   isClientInactiveByThreshold,
   isLoyaltyVisibleOnClientDashboard,
   type ClientDashboardSectionId,
 } from '../../utils/clientExperienceConfig';
-import {
-  formatCountdownParts,
-  formatPaymentMethodLabel,
-  PAYMENT_TYPE_LABELS,
-} from '../../utils/crmFinance';
+import { formatCountdownParts } from '../../utils/crmFinance';
 import type { PublicClientPromotion } from '../../utils/loyaltyCampaigns';
 import {
   findNextPendingReviewAppointment,
   type ClientReviewRecord,
   type LoyaltyProgressSummary,
 } from '../../utils/loyaltyPrivacy';
-import type { ReceiptFallbackInput } from '../../utils/receiptFormatting';
 import {
-  APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
   getLocalIsoDate,
-  toStudioIsoDate,
   type AppointmentRecord,
 } from '../../utils/scheduling';
-import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import { LoyaltyStampCard } from './LoyaltyStampCard';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
+import { ShowcaseServicesConveyor } from './ShowcaseServicesConveyor';
 
 interface ClientDashboardViewProps {
   readonly clientName: string;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
+  readonly onBookService: (service: CatalogServiceItem) => void;
 }
 
 export function ClientDashboardView({
   clientName,
   onNavigateSlot,
+  onBookService,
 }: ClientDashboardViewProps) {
-  const { shellMode } = useAdaptiveDeviceShell();
-  const isMobile = shellMode === 'mobile';
   const serverClock = useServerClock();
   const { config: experienceConfig } = useClientExperienceConfig();
   const clientDashCfg =
@@ -89,16 +76,9 @@ export function ClientDashboardView({
   const loyaltyExpCfg = experienceConfig.loyalty_config;
 
   const cachedApts = peekCachedClientAppointments();
-  const cachedPayments = peekCachedClientPaymentsOverview();
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>(
     () => cachedApts?.appointments ?? [],
-  );
-  const [receipts, setReceipts] = useState<ClientPaidReceipt[]>(
-    () => cachedPayments?.receipts ?? [],
-  );
-  const [pendingPayments, setPendingPayments] = useState<ClientPendingPayment[]>(
-    () => cachedPayments?.pendingPayments ?? [],
   );
   const [loyaltyAuthorized, setLoyaltyAuthorized] = useState<boolean>(false);
   const [loyaltyProgramTitle, setLoyaltyProgramTitle] = useState<string | null>(
@@ -124,27 +104,15 @@ export function ClientDashboardView({
   );
   const autoPromptedRef = useRef(false);
 
-  const [studioPhone, setStudioPhone] = useState<string>(
-    () =>
-      cachedApts?.settings.phoneWhatsapp || getLiveWhatsappConfig().studioPhone,
-  );
   const [loading, setLoading] = useState<boolean>(!cachedApts);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [mobileTab, setMobileTab] = useState<'loyalty' | 'history' | 'receipts'>(
-    'history',
-  );
-  const [receiptTarget, setReceiptTarget] = useState<{
-    readonly paymentId: string;
-    readonly fallback: ReceiptFallbackInput;
-  } | null>(null);
 
   useEffect(() => {
     let active = true;
     const loadAll = async () => {
       try {
-        const [aptRes, payOverview, rpcSummary] = await Promise.all([
+        const [aptRes, rpcSummary] = await Promise.all([
           fetchClientAppointments(),
-          fetchClientPaymentsOverview(),
           fetchMyLoyaltySummaryRpc().catch(() => null),
         ]);
         const loyaltyRes = await fetchClientLoyaltyAndReviews(
@@ -152,17 +120,12 @@ export function ClientDashboardView({
         );
         if (!active) return;
         setAppointments(aptRes.appointments);
-        setReceipts(payOverview.receipts);
-        setPendingPayments(payOverview.pendingPayments);
         setLoyaltyAuthorized(loyaltyRes.loyaltyAuthorized);
         setLoyaltyProgramTitle(loyaltyRes.programTitle);
         setLoyaltyProgress(loyaltyRes.progress);
         setRpcLoyalty(rpcSummary);
         setPromotions(loyaltyRes.promotions);
         setReviews(loyaltyRes.reviews);
-        if (aptRes.settings.phoneWhatsapp) {
-          setStudioPhone(aptRes.settings.phoneWhatsapp);
-        }
 
         // Dispara automaticamente o modal pós-atendimento somente se habilitado pelo Admin
         if (
@@ -189,11 +152,7 @@ export function ClientDashboardView({
         if (active) setLoading(false);
       }
     };
-    if (
-      !cachedApts ||
-      !isCachedValueFresh('appointments:client') ||
-      !isCachedValueFresh('finance:client-overview')
-    ) {
+    if (!cachedApts || !isCachedValueFresh('appointments:client')) {
       void loadAll();
     }
 
@@ -209,7 +168,6 @@ export function ClientDashboardView({
             k.startsWith('client:dashboard') ||
             k.startsWith('client:loyalty') ||
             k.startsWith('appointments:client') ||
-            k.startsWith('finance:client') ||
             k.startsWith('public:client-experience'),
         )
       ) {
@@ -284,12 +242,6 @@ export function ClientDashboardView({
     );
   }, [nextAppointment, nowMs]);
 
-  const historyList = useMemo(() => {
-    return appointments
-      .filter((a) => a.id !== nextAppointment?.id)
-      .sort((a, b) => b.scheduledDate.localeCompare(a.scheduledDate));
-  }, [appointments, nextAppointment?.id]);
-
   const reviewByAppointmentId = useMemo(
     () => new Map(reviews.map((r) => [r.appointmentId, r])),
     [reviews],
@@ -347,10 +299,6 @@ export function ClientDashboardView({
       experienceConfig,
       rpcLoyalty?.authorized ?? (loyaltyAuthorized ? true : undefined),
     ) && Boolean(effectiveLoyaltyProgress);
-
-  const hasAuthorizedBenefits = canShowLoyalty || promotions.length > 0;
-  const effectiveMobileTab =
-    mobileTab === 'loyalty' && !hasAuthorizedBenefits ? 'history' : mobileTab;
 
   const rawWelcomeTitle = formatWelcomeTitleTemplate(
     clientDashCfg.welcome_title_template,
@@ -648,7 +596,6 @@ export function ClientDashboardView({
     }
 
     if (sectionKey === 'loyalty') {
-      if (isMobile) return null;
       if (!canShowLoyalty && promotions.length === 0) return null;
       return (
         <div key="section-loyalty" className="shrink-0 space-y-2.5">
@@ -700,7 +647,9 @@ export function ClientDashboardView({
               >
                 <Icon
                   size={15}
-                  className={shortcut.highlight ? 'shrink-0' : 'shrink-0 text-mq-gold'}
+                  className={
+                    shortcut.highlight ? 'shrink-0' : 'shrink-0 text-mq-gold'
+                  }
                 />
                 <span className="truncate">{shortcut.label}</span>
               </button>
@@ -710,44 +659,14 @@ export function ClientDashboardView({
       );
     }
 
-    if (sectionKey === 'rules') {
-      if (
-        !clientDashCfg.show_studio_rules_card ||
-        !clientDashCfg.studio_rules_custom_text.trim()
-      ) {
-        return null;
-      }
-      return (
-        <section
-          key="section-rules"
-          data-testid="client-studio-rules-card"
-          aria-label="Regras do estúdio"
-          className="flex shrink-0 items-start gap-2.5 rounded-xl border border-mq-border bg-mq-charcoal px-3.5 py-2.5 text-xs text-mq-muted"
-        >
-          <ShieldCheck
-            size={16}
-            className="mt-0.5 shrink-0 text-mq-gold"
-            aria-hidden="true"
-          />
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold tracking-wide text-mq-gold uppercase">
-              Boas Práticas do Estúdio
-            </p>
-            <p className="mt-0.5 leading-relaxed text-mq-white/85">
-              {clientDashCfg.studio_rules_custom_text}
-            </p>
-          </div>
-        </section>
-      );
-    }
-
+    // "Boas Práticas do Estúdio" removido da Tela Inicial do Cliente conforme diretriz
     return null;
   };
 
   return (
     <div
       data-testid="client-dashboard-view"
-      className="flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden px-3 py-2.5 lg:gap-3 lg:px-6 lg:py-4"
+      className="mq-scroll-isolated flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-2.5 pb-6 lg:gap-3.5 lg:px-6 lg:py-4"
     >
       {/* Saudação dinâmica configurável pelo Admin */}
       <header className="flex shrink-0 items-center justify-between gap-2">
@@ -777,319 +696,8 @@ export function ClientDashboardView({
         )}
       </div>
 
-      {/* Alternador Mobile: Benefícios (somente quando autorizado) vs Histórico vs Recibos Pagos */}
-      {isMobile && (
-        <div
-          className={`grid shrink-0 gap-1 rounded-lg border border-mq-border bg-mq-charcoal p-1 ${
-            hasAuthorizedBenefits ? 'grid-cols-3' : 'grid-cols-2'
-          }`}
-        >
-          {hasAuthorizedBenefits && (
-            <button
-              type="button"
-              data-testid="mobile-client-tab-loyalty"
-              onClick={() => setMobileTab('loyalty')}
-              className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-                effectiveMobileTab === 'loyalty'
-                  ? 'bg-mq-gold text-mq-black'
-                  : 'text-mq-muted hover:text-mq-white'
-              }`}
-            >
-              Benefícios
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="mobile-client-tab-history"
-            onClick={() => setMobileTab('history')}
-            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-              effectiveMobileTab === 'history'
-                ? 'bg-mq-gold text-mq-black'
-                : 'text-mq-muted hover:text-mq-white'
-            }`}
-          >
-            Histórico ({historyList.length})
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-client-tab-receipts"
-            onClick={() => setMobileTab('receipts')}
-            className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
-              effectiveMobileTab === 'receipts'
-                ? 'bg-mq-gold text-mq-black'
-                : 'text-mq-muted hover:text-mq-white'
-            }`}
-          >
-            Recibos ({receipts.length + pendingPayments.length})
-          </button>
-        </div>
-      )}
-
-      {/* Mobile: Benefícios autorizados (Cartão Fidelidade e/ou Promoções) */}
-      {isMobile &&
-        effectiveMobileTab === 'loyalty' &&
-        hasAuthorizedBenefits && (
-          <div className="mq-scroll-isolated min-h-0 flex-1 space-y-2.5 pb-1">
-            {canShowLoyalty && effectiveLoyaltyProgress && (
-              <LoyaltyStampCard
-                progress={effectiveLoyaltyProgress}
-                title={loyaltyProgramTitle}
-                experienceConfig={loyaltyExpCfg}
-                history={rpcLoyalty?.history ?? []}
-              />
-            )}
-            {renderAuthorizedPromotionsSection(false)}
-          </div>
-        )}
-
-      {/* Área inferior em 2 colunas (Desktop) ou Aba ativa (Mobile) */}
-      {(!isMobile || effectiveMobileTab !== 'loyalty') && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-2">
-          {(!isMobile || effectiveMobileTab === 'history') && (
-            <section
-              aria-label="Histórico de atendimentos"
-              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
-                <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
-                  Histórico Recente e Avaliações
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigateSlot('reservas')}
-                  className="text-[11px] font-semibold text-mq-gold hover:underline"
-                >
-                  Ver tudo
-                </button>
-              </div>
-
-              <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-                {historyList.length === 0 ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
-                    Seus atendimentos anteriores aparecerão aqui.
-                  </div>
-                ) : (
-                  historyList.map((item) => {
-                    const existingReview = reviewByAppointmentId.get(item.id);
-                    const isCompleted = item.status === 'completed';
-                    return (
-                      <div
-                        key={item.id}
-                        className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-mq-white">
-                            {item.serviceName}
-                          </p>
-                          <p className="text-[11px] text-mq-muted">
-                            {formatDateBR(item.scheduledDate)} às{' '}
-                            {formatTimeShort(item.startTime)} ·{' '}
-                            {APPOINTMENT_STATUS_LABELS[item.status]}
-                          </p>
-                          {(item.paymentStatus === 'deferred' ||
-                            (item.paymentDueDate && item.paymentStatus !== 'paid')) && (
-                            <p className="mt-0.5 text-[10px] font-semibold text-amber-300">
-                              Aguardando Pagamento (Data:{' '}
-                              {item.paymentDueDate
-                                ? formatDateBR(item.paymentDueDate)
-                                : 'A combinar'}
-                              )
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-2">
-                          {isCompleted &&
-                            (clientDashCfg.show_pending_reviews_prompt ||
-                              Boolean(existingReview)) && (
-                              <button
-                                type="button"
-                                data-testid={`client-rate-btn-${item.id}`}
-                                onClick={() =>
-                                  setReviewTarget({
-                                    id: item.id,
-                                    serviceName: item.serviceName,
-                                    scheduledDate: item.scheduledDate,
-                                  })
-                                }
-                                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                  existingReview
-                                    ? 'border-mq-gold/40 bg-mq-gold/10 text-mq-gold'
-                                    : 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:bg-mq-gold hover:text-mq-black'
-                                }`}
-                              >
-                                <Star
-                                  size={12}
-                                  className={
-                                    existingReview ? 'fill-mq-gold' : ''
-                                  }
-                                  aria-hidden="true"
-                                />
-                                <span>
-                                  {existingReview
-                                    ? `${existingReview.rating}/5`
-                                    : 'Avaliar'}
-                                </span>
-                              </button>
-                            )}
-
-                          <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                            {formatPriceBRL(item.price)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </section>
-          )}
-
-          {(!isMobile || effectiveMobileTab === 'receipts') && (
-            <section
-              aria-label="Meus recibos pagos"
-              data-testid="client-paid-receipts-section"
-              className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal"
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
-                <div className="flex items-center gap-1.5">
-                  <ReceiptText
-                    size={14}
-                    className="text-mq-gold"
-                    aria-hidden="true"
-                  />
-                  <h2 className="text-xs font-semibold tracking-wide text-mq-white uppercase">
-                    Meus Recibos Pagos
-                  </h2>
-                </div>
-                <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                  {receipts.length === 1 ? '1 pago' : `${receipts.length} pagos`}
-                  {pendingPayments.length > 0
-                    ? ` · ${pendingPayments.length} a pagar`
-                    : ''}
-                </span>
-              </div>
-
-              <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-                {pendingPayments.length > 0 && (
-                  <div
-                    data-testid="client-pending-payments-list"
-                    className="space-y-1.5 rounded-lg border border-amber-400/45 bg-amber-950/20 p-2"
-                  >
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-200">
-                      Pagamentos Combinados / Outra Data
-                    </p>
-                    {pendingPayments.map((pending) => (
-                      <div
-                        key={pending.id}
-                        data-testid={`client-pending-payment-${pending.id}`}
-                        className="flex items-center justify-between gap-2 rounded-md border border-amber-400/35 bg-mq-black px-2.5 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-mq-white">
-                            {pending.serviceName}
-                          </p>
-                          <p className="text-[10px] font-semibold text-amber-200">
-                            Aguardando Pagamento (Data:{' '}
-                            {pending.dueDate
-                              ? formatDateBR(pending.dueDate)
-                              : 'A combinar'}
-                            )
-                          </p>
-                        </div>
-                        <span className="shrink-0 font-mono text-xs font-bold text-amber-300 tabular-nums">
-                          {formatPriceBRL(pending.amountPending)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {receipts.length === 0 && pendingPayments.length === 0 ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-mq-muted">
-                    Seus comprovantes de pagamento confirmados aparecerão aqui.
-                  </div>
-                ) : receipts.length === 0 ? null : (
-                  receipts.map((rec) => (
-                    <div
-                      key={rec.id}
-                      className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-mq-white">
-                          {rec.serviceName}
-                        </p>
-                        <p className="text-[11px] text-mq-muted">
-                          {rec.paidAt
-                            ? formatDateBR(toStudioIsoDate(rec.paidAt))
-                            : rec.scheduledDate
-                              ? formatDateBR(rec.scheduledDate)
-                              : '—'}{' '}
-                          · {formatPaymentMethodLabel(rec.method)} (
-                          {PAYMENT_TYPE_LABELS[rec.paymentType]})
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <div className="text-right">
-                          <p className="font-mono text-xs font-semibold text-emerald-400 tabular-nums">
-                            {formatPriceBRL(rec.amountPaid)}
-                          </p>
-                          {rec.amountPending > 0 && (
-                            <p className="font-mono text-[10px] text-amber-300 tabular-nums">
-                              Resta {formatPriceBRL(rec.amountPending)}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="client-open-receipt-btn"
-                          onClick={() =>
-                            setReceiptTarget({
-                              paymentId: rec.id,
-                              fallback: {
-                                paymentId: rec.id,
-                                appointmentId: rec.appointmentId,
-                                studioWhatsapp: studioPhone,
-                                clientName,
-                                serviceName: rec.serviceName,
-                                serviceCategory: rec.serviceCategory ?? null,
-                                appointmentDate: rec.scheduledDate,
-                                appointmentTime: rec.startTime,
-                                bookingCode: rec.bookingCode,
-                                paymentMethod: rec.method ?? 'pix',
-                                paymentType: rec.paymentType,
-                                paymentStatus: rec.status,
-                                amountPaid: rec.amountPaid,
-                                amountPending: rec.amountPending,
-                                totalServiceValue:
-                                  rec.amountPaid + rec.amountPending,
-                                notes: null,
-                                paidAt: rec.paidAt ?? rec.scheduledDate,
-                              },
-                            })
-                          }
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                        >
-                          <ReceiptText size={12} aria-hidden="true" />
-                          <span>Ver Recibo</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
-          )}
-        </div>
-      )}
-
-      <PaymentReceiptModal
-        open={Boolean(receiptTarget)}
-        paymentId={receiptTarget?.paymentId ?? null}
-        fallback={receiptTarget?.fallback ?? null}
-        audience="client"
-        onClose={() => setReceiptTarget(null)}
-      />
+      {/* Esteira Dinâmica de Serviços da Vitrine */}
+      <ShowcaseServicesConveyor onBookService={onBookService} />
 
       <PostAppointmentReviewModal
         key={reviewTarget?.id ?? 'closed'}
@@ -1105,6 +713,18 @@ export function ClientDashboardView({
             savedReview,
             ...prev.filter((r) => r.appointmentId !== savedReview.appointmentId),
           ]);
+          invalidateSmartCache(
+            [
+              'notifications',
+              'client_notifications',
+              'history',
+              'client:history',
+              'appointments',
+              'reviews',
+            ],
+            { backgroundRefresh: true },
+          );
+          emitNotificationsSync();
         }}
         onClose={handleCloseReviewModal}
       />
