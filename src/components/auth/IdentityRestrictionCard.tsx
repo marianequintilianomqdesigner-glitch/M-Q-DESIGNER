@@ -94,7 +94,20 @@ export function IdentityRestrictionCard({
               <strong className="font-mono text-mq-gold">
                 {formatManausDateTimeBR(restriction.blockedUntil)}
               </strong>
+              {restriction.remainingDays
+                ? ` (restam ${restriction.remainingDays} dia(s))`
+                : ''}
               .
+            </p>
+          )}
+
+          {restriction.respectfulMessage && (
+            <p className="text-mq-white/80">{restriction.respectfulMessage}</p>
+          )}
+
+          {!restriction.respectfulMessage && restriction.reason && (
+            <p className="text-mq-white/80">
+              Motivo informado pelo estúdio: {restriction.reason}
             </p>
           )}
 

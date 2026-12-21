@@ -480,16 +480,109 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (identityCheck.allowed === false) {
     const status = String(identityCheck.status ?? 'already_exists');
     const httpCode = status === 'already_exists' ? 409 : 403;
+    const restrictionMessage =
+      status === 'banned'
+        ? 'Não é possível realizar cadastro com os dados informados.'
+        : status === 'blocked_temporary' || status === 'blocked_indefinite'
+          ? 'Não foi possível concluir o cadastro porque os dados informados estão vinculados a uma conta com restrição ativa. Aguarde a liberação ou entre em contato com o estúdio.'
+          : 'Já existe uma conta cadastrada com este e-mail, CPF ou telefone.';
     res.status(httpCode).json({
-      error:
+      ok: false,
+      code:
+        status === 'already_exists' ? 'IDENTITY_ALREADY_EXISTS' : 'IDENTITY_RESTRICTED',
+      restriction_kind:
         status === 'banned'
-          ? 'Não é possível realizar cadastro com os dados informados.'
+          ? 'banned'
           : status === 'blocked_temporary' || status === 'blocked_indefinite'
-            ? 'Estes dados possuem uma conta com restrição ativa.'
-            : 'Já existe uma conta cadastrada com este e-mail, CPF ou telefone.',
+            ? 'blocked'
+            : 'none',
+      moderation_status: status,
+      status,
+      message: restrictionMessage,
+      respectful_message: restrictionMessage,
+      error: restrictionMessage,
       restriction: identityCheck,
     });
     return;
+  }
+
+  // Trava inteligente por identidade: nome, telefone, e-mail ou CPF iguais aos
+  // de conta bloqueada vigente ou banida impedem o novo cadastro. Ao desbloquear,
+  // a mesma checagem libera automaticamente.
+  const { data: signupRestrictionRaw, error: signupRestrictionError } =
+    await supabaseAdmin.rpc('validate_signup_identity_restrictions', {
+      p_full_name: fullName,
+      p_phone: normalizedPhone,
+      p_email: email,
+      p_cpf: normalizedCpf,
+    });
+  if (!signupRestrictionError) {
+    const signupRestriction = toEnginePayload(signupRestrictionRaw);
+    if (signupRestriction.allowed === false) {
+      const restrictionMessage =
+        typeof signupRestriction.respectful_message === 'string' &&
+        signupRestriction.respectful_message.trim()
+          ? signupRestriction.respectful_message
+          : typeof signupRestriction.message === 'string' &&
+              signupRestriction.message.trim()
+            ? signupRestriction.message
+            : 'Não foi possível concluir o cadastro com os dados informados.';
+      res.status(403).json({
+        ok: false,
+        code: 'IDENTITY_RESTRICTED',
+        restriction_kind:
+          typeof signupRestriction.restriction_kind === 'string'
+            ? signupRestriction.restriction_kind
+            : 'blocked',
+        moderation_status:
+          typeof signupRestriction.moderation_status === 'string'
+            ? signupRestriction.moderation_status
+            : typeof signupRestriction.status === 'string'
+              ? signupRestriction.status
+              : 'blocked',
+        status:
+          typeof signupRestriction.status === 'string'
+            ? signupRestriction.status
+            : 'blocked',
+        matched_fields: Array.isArray(signupRestriction.matched_fields)
+          ? signupRestriction.matched_fields
+          : [],
+        blocked_until:
+          typeof signupRestriction.blocked_until === 'string'
+            ? signupRestriction.blocked_until
+            : null,
+        remaining_days:
+          typeof signupRestriction.remaining_days === 'number'
+            ? signupRestriction.remaining_days
+            : null,
+        reason:
+          typeof signupRestriction.reason === 'string'
+            ? signupRestriction.reason
+            : null,
+        violated_clause:
+          typeof signupRestriction.violated_clause === 'string'
+            ? signupRestriction.violated_clause
+            : typeof signupRestriction.clause_code === 'string'
+              ? signupRestriction.clause_code
+              : null,
+        clause_code:
+          typeof signupRestriction.clause_code === 'string'
+            ? signupRestriction.clause_code
+            : typeof signupRestriction.violated_clause === 'string'
+              ? signupRestriction.violated_clause
+              : null,
+        respectful_message: restrictionMessage,
+        message: restrictionMessage,
+        error: restrictionMessage,
+        restriction: signupRestriction,
+      });
+      return;
+    }
+  } else {
+    console.warn(
+      '[client/signup] validate_signup_identity_restrictions indisponível:',
+      signupRestrictionError.message,
+    );
   }
 
   const cpfDigitsOnly = stripDigits(normalizedCpf);
@@ -603,6 +696,27 @@ async function handleSignup(req: ApiRequest, res: ApiResponse): Promise<void> {
       errMsg.includes('duplicate') ||
       errMsg.includes('unique') ||
       String(profileUpsertErr.code ?? '') === '23505';
+    // Rede de segurança: a trava de INSERT em profiles barra identidade
+    // restrita (erro 42501) mesmo em corrida entre a checagem e a criação.
+    const isIdentityRestricted =
+      String(profileUpsertErr.code ?? '') === '42501' ||
+      errMsg.includes('possivel concluir o cadastro') ||
+      errMsg.includes('possível concluir o cadastro');
+    if (isIdentityRestricted) {
+      res.status(403).json({
+        ok: false,
+        code: 'IDENTITY_RESTRICTED',
+        restriction_kind: 'blocked',
+        moderation_status: 'blocked',
+        status: 'blocked',
+        message:
+          'Não foi possível concluir o cadastro com os dados informados.',
+        respectful_message:
+          'Não foi possível concluir o cadastro com os dados informados.',
+        error: 'Não foi possível concluir o cadastro com os dados informados.',
+      });
+      return;
+    }
     res.status(isDuplicate ? 409 : 500).json({
       error: isDuplicate
         ? 'CPF, telefone ou e-mail já possui cadastro. Use a opção Entrar ou recupere sua senha.'

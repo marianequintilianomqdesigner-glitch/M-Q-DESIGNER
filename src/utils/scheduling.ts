@@ -59,6 +59,7 @@ export type PreRegistrationContactChannel = 'whatsapp' | 'instagram';
 
 export interface PreRegisteredClientRecord {
   readonly id: string;
+  readonly preClientCode?: string | null;
   readonly firstName: string;
   readonly phone: string | null;
   readonly contactChannel: PreRegistrationContactChannel;

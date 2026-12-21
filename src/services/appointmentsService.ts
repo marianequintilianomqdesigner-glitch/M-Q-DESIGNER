@@ -196,6 +196,7 @@ interface RawRenewalRequestRow {
 
 interface RawPreRegisteredClientRow {
   readonly id: string;
+  readonly pre_client_code?: string | null;
   readonly first_name: string;
   readonly phone?: string | null;
   readonly contact_channel?: string | null;
@@ -203,6 +204,7 @@ interface RawPreRegisteredClientRow {
   readonly created_by?: string | null;
   readonly claimed_user_id?: string | null;
   readonly claimed_at?: string | null;
+  readonly instagram_handle?: string | null;
   readonly created_at: string;
 }
 
@@ -363,6 +365,7 @@ function mapPreRegisteredClient(
 ): PreRegisteredClientRecord {
   return {
     id: row.id,
+    preClientCode: row.pre_client_code ?? null,
     firstName: row.first_name,
     phone: row.phone ?? null,
     contactChannel: row.contact_channel === 'instagram' ? 'instagram' : 'whatsapp',
@@ -1778,8 +1781,85 @@ export async function fetchAdminPreRegisteredClients(
   return mapped;
 }
 
+export interface PreregistrationPhoneRestrictionInfo {
+  readonly restricted?: boolean;
+  readonly restriction_kind?: string;
+  readonly can_override?: boolean;
+  readonly client_id?: string | null;
+  readonly client_name?: string | null;
+  readonly block_type?: string | null;
+  readonly blocked_until?: string | null;
+  readonly remaining_days?: number | null;
+  readonly reason?: string | null;
+  readonly violated_clause?: string | null;
+  readonly message?: string | null;
+  readonly warning_prompt?: string | null;
+  readonly situacao?: string | null;
+  readonly [key: string]: unknown;
+}
+
+export class PreregistrationPhoneRestrictionError extends Error {
+  readonly code: 'PHONE_BLOCKED' | 'PHONE_BANNED_REQUIRES_CONFIRMATION';
+  readonly restriction: PreregistrationPhoneRestrictionInfo | null;
+
+  constructor(
+    code: 'PHONE_BLOCKED' | 'PHONE_BANNED_REQUIRES_CONFIRMATION',
+    message: string,
+    restriction: PreregistrationPhoneRestrictionInfo | null,
+  ) {
+    super(message);
+    this.name = 'PreregistrationPhoneRestrictionError';
+    this.code = code;
+    this.restriction = restriction;
+  }
+}
+
+/**
+ * Pré-checagem administrativa do WhatsApp antes de criar o pré-cadastro:
+ * bloqueado impede sempre; banido pede confirmação explícita. Em falha de
+ * rede, libera para a criação segura no servidor decidir (trava autoritativa).
+ */
+export async function checkAdminPreregistrationPhoneRestriction(
+  sessionToken: string | null,
+  phone: string | null | undefined,
+): Promise<PreregistrationPhoneRestrictionInfo> {
+  const freeRestriction: PreregistrationPhoneRestrictionInfo = {
+    restricted: false,
+    restriction_kind: 'none',
+    can_override: true,
+  };
+  const digits = stripDigits(phone ?? '');
+  if (digits.length < 10) {
+    return freeRestriction;
+  }
+  try {
+    const headers = await buildAuthHeaders(sessionToken, true);
+    const response = await fetch('/api/admin/services', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        action: 'check-preregistration-phone-restriction',
+        phone: digits,
+      }),
+    });
+    const data = await readApiJsonSafe<{
+      ok?: boolean;
+      restriction?: PreregistrationPhoneRestrictionInfo;
+    }>(response);
+    if (response.ok && data?.ok && data.restriction) {
+      return data.restriction;
+    }
+  } catch {
+    // Falha temporária não bloqueia: a criação segura confere de novo no servidor.
+  }
+  return freeRestriction;
+}
+
 /**
  * Módulo 3: Pré-cadastro rápido pelo Admin (WhatsApp ou Instagram).
+ * Telefone bloqueado nunca é criado; telefone banido só é criado com
+ * `allowBannedPhoneOverride` após confirmação explícita do administrador.
  */
 export async function createAdminPreRegisteredClient(
   sessionToken: string | null,
@@ -1787,6 +1867,9 @@ export async function createAdminPreRegisteredClient(
     readonly firstName: string;
     readonly contactChannel: PreRegistrationContactChannel;
     readonly phone?: string | null;
+    readonly allowBannedPhoneOverride?: boolean;
+    readonly instagramHandle?: string | null;
+    readonly notes?: string | null;
   },
 ): Promise<PreRegisteredClientRecord> {
   const firstName = input.firstName.trim();
@@ -1809,6 +1892,7 @@ export async function createAdminPreRegisteredClient(
   if (isLocalPreviewOnly(client, sessionToken)) {
     const created: PreRegisteredClientRecord = {
       id: `preview-pre-${Date.now()}`,
+      preClientCode: null,
       firstName,
       phone: formattedPhone,
       contactChannel,
@@ -1823,24 +1907,77 @@ export async function createAdminPreRegisteredClient(
     return created;
   }
 
-  // Tenta RPC direta via Supabase Auth JWT quando sessão autenticada existe
+  // Tenta a RPC segura direto via Supabase Auth JWT quando sessão autenticada existe.
+  // Ela devolve o código legível PRE-XXXX e aplica a trava de moderação no servidor.
   if (client) {
     const { data: sessData } = await client.auth.getSession();
     if (sessData.session?.access_token) {
       try {
         const payload = await safeSupabaseRpc<Record<string, unknown>>(
-          'admin_create_pre_registered_client',
+          'admin_create_pre_registered_client_safe',
           normalizeSupabasePayload({
-            p_first_name: firstName,
-            p_contact_channel: contactChannel,
+            p_full_name: firstName,
+            p_channel: contactChannel,
             p_phone: phoneDigitsOrNull,
+            p_instagram_handle:
+              contactChannel === 'instagram'
+                ? input.instagramHandle?.trim() || null
+                : null,
+            p_notes: input.notes?.trim() || null,
+            p_allow_banned_phone_override:
+              input.allowBannedPhoneOverride === true,
           }),
           { requireSession: true, emitSessionExpiredOnFail: false },
         );
 
         if (payload && typeof payload === 'object') {
+          if (payload.created === false || payload.ok === false) {
+            const restriction =
+              payload.restriction &&
+              typeof payload.restriction === 'object'
+                ? (payload.restriction as PreregistrationPhoneRestrictionInfo)
+                : null;
+            const payloadMessage =
+              typeof payload.message === 'string' && payload.message.trim()
+                ? payload.message
+                : null;
+            if (payload.code === 'phone_blocked') {
+              throw new PreregistrationPhoneRestrictionError(
+                'PHONE_BLOCKED',
+                payloadMessage ??
+                  'O número de telefone informado está vinculado a uma conta bloqueada.',
+                restriction,
+              );
+            }
+            if (payload.code === 'phone_banned_requires_confirmation') {
+              throw new PreregistrationPhoneRestrictionError(
+                'PHONE_BANNED_REQUIRES_CONFIRMATION',
+                payloadMessage ??
+                  'O número de telefone informado está vinculado a uma conta banida.',
+                restriction,
+              );
+            }
+            if (
+              payload.code === 'duplicate_phone' ||
+              payload.code === 'phone_exists' ||
+              payload.code === 'invalid_phone' ||
+              payload.code === 'invalid_parameters'
+            ) {
+              throw new Error(
+                payloadMessage ??
+                  'Não foi possível salvar o pré-cadastro rápido.',
+              );
+            }
+            // Outros códigos (ex.: forbidden sem sessão) seguem para a rota da API.
+          }
+          const createdRow =
+            payload.pre_client &&
+            typeof payload.pre_client === 'object'
+              ? (payload.pre_client as Record<string, unknown>)
+              : {};
           const id =
             (typeof payload.id === 'string' && payload.id) ||
+            (typeof createdRow.id === 'string' && createdRow.id) ||
             (typeof payload.pre_client_id === 'string' && payload.pre_client_id) ||
             (typeof payload.pre_registered_client_id === 'string' &&
               payload.pre_registered_client_id) ||
@@ -1849,16 +1986,29 @@ export async function createAdminPreRegisteredClient(
             invalidateSchedulingCaches();
             return {
               id,
+              preClientCode:
+                (typeof payload.pre_client_code === 'string' &&
+                  payload.pre_client_code) ||
+                (typeof createdRow.pre_client_code === 'string' &&
+                  createdRow.pre_client_code) ||
+                null,
               firstName:
-                typeof payload.first_name === 'string' && payload.first_name.trim()
+                (typeof createdRow.first_name === 'string' &&
+                  createdRow.first_name.trim()) ||
+                (typeof payload.first_name === 'string' && payload.first_name.trim()
                   ? payload.first_name.trim()
-                  : firstName,
+                  : firstName),
               phone:
                 contactChannel === 'whatsapp'
                   ? formattedPhone ??
-                    (typeof payload.phone === 'string' ? payload.phone : null)
+                    (typeof createdRow.phone === 'string'
+                      ? createdRow.phone
+                      : typeof payload.phone === 'string'
+                        ? payload.phone
+                        : null)
                   : null,
               contactChannel:
+                createdRow.contact_channel === 'instagram' ||
                 payload.contact_channel === 'instagram'
                   ? 'instagram'
                   : contactChannel,
@@ -1872,6 +2022,9 @@ export async function createAdminPreRegisteredClient(
           }
         }
       } catch (err) {
+        if (err instanceof PreregistrationPhoneRestrictionError) {
+          throw err;
+        }
         if (err instanceof SafeSupabaseCallError) {
           if (err.sessionExpired) throw err;
           if (
@@ -1900,6 +2053,9 @@ export async function createAdminPreRegisteredClient(
         firstName,
         contactChannel,
         phone: phoneDigitsOrNull,
+        allowBannedPhoneOverride: input.allowBannedPhoneOverride === true,
+        instagramHandle: input.instagramHandle?.trim() || null,
+        notes: input.notes?.trim() || null,
       }),
     ),
   });
@@ -1912,11 +2068,33 @@ export async function createAdminPreRegisteredClient(
 
   const data = await readApiJsonSafe<{
     ok?: boolean;
+    code?: string;
+    restriction?: PreregistrationPhoneRestrictionInfo | null;
     preRegisteredClient?: RawPreRegisteredClientRow;
     error?: unknown;
   }>(response);
 
   if (!response.ok || !data?.ok || !data.preRegisteredClient) {
+    if (data?.code === 'PHONE_BLOCKED') {
+      throw new PreregistrationPhoneRestrictionError(
+        'PHONE_BLOCKED',
+        extractApiErrorMessage(
+          data,
+          'O número de telefone informado está vinculado a uma conta bloqueada.',
+        ),
+        data.restriction ?? null,
+      );
+    }
+    if (data?.code === 'PHONE_BANNED_REQUIRES_CONFIRMATION') {
+      throw new PreregistrationPhoneRestrictionError(
+        'PHONE_BANNED_REQUIRES_CONFIRMATION',
+        extractApiErrorMessage(
+          data,
+          'O número de telefone informado está vinculado a uma conta banida.',
+        ),
+        data.restriction ?? null,
+      );
+    }
     throw new Error(
       extractApiErrorMessage(
         data,

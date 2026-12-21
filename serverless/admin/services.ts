@@ -1138,6 +1138,47 @@ async function handleAdminServices(
       return;
     }
 
+    if (action === 'check-preregistration-phone-restriction') {
+      const phoneDigits = stripDigits(
+        typeof body.phone === 'string' ? body.phone : '',
+      );
+      if (phoneDigits.length < 10) {
+        res.status(200).json({
+          ok: true,
+          restriction: {
+            restricted: false,
+            restriction_kind: 'none',
+            can_override: true,
+          },
+        });
+        return;
+      }
+      const { data: restrictionData, error: restrictionError } =
+        await supabaseAdmin.rpc('admin_check_preregistration_phone_restriction', {
+          p_phone: phoneDigits,
+        });
+      if (restrictionError || !restrictionData) {
+        console.warn(
+          '[admin/services] admin_check_preregistration_phone_restriction indisponível:',
+          restrictionError?.message ?? 'empty',
+        );
+        res.status(200).json({
+          ok: true,
+          restriction: {
+            restricted: false,
+            restriction_kind: 'none',
+            can_override: true,
+          },
+        });
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        restriction: toEnginePayload(restrictionData),
+      });
+      return;
+    }
+
     if (action === 'create-pre-registered-client') {
       const firstName =
         typeof body.firstName === 'string'
@@ -1147,6 +1188,18 @@ async function handleAdminServices(
         body.contactChannel === 'instagram' ? 'instagram' : 'whatsapp';
       const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
       const phoneDigits = stripDigits(rawPhone);
+      const allowBannedPhoneOverride =
+        body.allowBannedPhoneOverride === true ||
+        body.allow_banned_phone_override === true ||
+        body.p_allow_banned_phone_override === true;
+      const instagramHandle =
+        typeof body.instagramHandle === 'string'
+          ? body.instagramHandle.trim().slice(0, 60)
+          : typeof body.instagram_handle === 'string'
+            ? body.instagram_handle.trim().slice(0, 60)
+            : '';
+      const preNotes =
+        typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
 
       if (firstName.length < 2) {
         res.status(400).json({ error: 'Informe o primeiro nome da cliente.' });
@@ -1161,6 +1214,59 @@ async function handleAdminServices(
       // WhatsApp é gravado só com dígitos: o banco normaliza e compara assim.
       const normalizedPhone =
         contactChannel === 'whatsapp' ? phoneDigits : null;
+
+      // Trava de moderação do WhatsApp: bloqueado nunca cria; banido exige
+      // confirmação explícita do administrador (registrada em auditoria no banco).
+      if (normalizedPhone !== null) {
+        const { data: phoneRestrictionData, error: phoneRestrictionError } =
+          await supabaseAdmin.rpc('admin_check_preregistration_phone_restriction', {
+            p_phone: normalizedPhone,
+          });
+        if (!phoneRestrictionError && phoneRestrictionData) {
+          const phoneRestriction = toEnginePayload(phoneRestrictionData);
+          const restrictionKind = String(phoneRestriction.restriction_kind ?? 'none');
+          if (restrictionKind === 'blocked') {
+            const blockedMessage =
+              typeof phoneRestriction.message === 'string' &&
+              phoneRestriction.message.trim()
+                ? phoneRestriction.message
+                : 'O número de telefone informado está vinculado a uma conta bloqueada.';
+            res.status(403).json({
+              ok: false,
+              code: 'PHONE_BLOCKED',
+              restriction: phoneRestriction,
+              message: blockedMessage,
+              error: blockedMessage,
+            });
+            return;
+          }
+          if (restrictionKind === 'banned' && !allowBannedPhoneOverride) {
+            const bannedMessage =
+              typeof phoneRestriction.message === 'string' &&
+              phoneRestriction.message.trim()
+                ? phoneRestriction.message
+                : 'O número de telefone informado está vinculado a uma conta banida.';
+            res.status(403).json({
+              ok: false,
+              code: 'PHONE_BANNED_REQUIRES_CONFIRMATION',
+              restriction: phoneRestriction,
+              warning_prompt:
+                typeof phoneRestriction.warning_prompt === 'string' &&
+                phoneRestriction.warning_prompt.trim()
+                  ? phoneRestriction.warning_prompt
+                  : 'Deseja realmente criar o pré-cadastro?',
+              message: bannedMessage,
+              error: bannedMessage,
+            });
+            return;
+          }
+        } else if (phoneRestrictionError) {
+          console.warn(
+            '[admin/services] Checagem de telefone do pré-cadastro indisponível:',
+            phoneRestrictionError.message,
+          );
+        }
+      }
 
       // Evita duplicação de pré-cadastro pendente com o mesmo WhatsApp (comparando por dígitos,
       // espelhando o índice único regexp_replace(phone, '\D', '', 'g') no banco).
@@ -1191,13 +1297,20 @@ async function handleAdminServices(
         return;
       }
 
-      // Conecta à RPC `admin_create_pre_registered_client` e usa fallback direto seguro via service_role
+      // Criação segura no banco: código legível PRE-XXXX, trava de moderação no
+      // servidor e registro em auditoria quando o telefone banido é confirmado.
       const rpcCreatePre = await supabaseAdmin.rpc(
-        'admin_create_pre_registered_client',
+        'admin_create_pre_registered_client_safe',
         {
-          p_first_name: firstName,
-          p_contact_channel: contactChannel,
+          p_full_name: firstName,
+          p_channel: contactChannel,
           p_phone: normalizedPhone,
+          p_instagram_handle:
+            contactChannel === 'instagram' && instagramHandle
+              ? instagramHandle
+              : null,
+          p_notes: preNotes || null,
+          p_allow_banned_phone_override: allowBannedPhoneOverride,
         },
       );
 
@@ -1207,31 +1320,79 @@ async function handleAdminServices(
 
       if (!rpcCreatePre.error && rpcCreatePre.data) {
         const rpcPayload = toEnginePayload(rpcCreatePre.data);
-        if (rpcPayload.ok === false) {
+        const rpcRestriction =
+          rpcPayload.restriction &&
+          typeof rpcPayload.restriction === 'object'
+            ? (rpcPayload.restriction as Record<string, unknown>)
+            : null;
+        if (rpcPayload.created === false || rpcPayload.ok === false) {
+          const rpcCode = String(rpcPayload.code ?? '');
+          const rpcMessage =
+            typeof rpcPayload.message === 'string' &&
+            rpcPayload.message.trim().length > 0
+              ? rpcPayload.message
+              : null;
+          if (rpcCode === 'phone_blocked') {
+            res.status(403).json({
+              ok: false,
+              code: 'PHONE_BLOCKED',
+              restriction: rpcRestriction ?? rpcPayload,
+              message:
+                rpcMessage ??
+                'O número de telefone informado está vinculado a uma conta bloqueada.',
+              error:
+                rpcMessage ??
+                'O número de telefone informado está vinculado a uma conta bloqueada.',
+            });
+            return;
+          }
+          if (rpcCode === 'phone_banned_requires_confirmation') {
+            res.status(403).json({
+              ok: false,
+              code: 'PHONE_BANNED_REQUIRES_CONFIRMATION',
+              restriction: rpcRestriction ?? rpcPayload,
+              warning_prompt:
+                typeof rpcRestriction?.warning_prompt === 'string' &&
+                rpcRestriction.warning_prompt.trim()
+                  ? rpcRestriction.warning_prompt
+                  : 'Deseja realmente criar o pré-cadastro?',
+              message:
+                rpcMessage ??
+                'O número de telefone informado está vinculado a uma conta banida.',
+              error:
+                rpcMessage ??
+                'O número de telefone informado está vinculado a uma conta banida.',
+            });
+            return;
+          }
           const isDuplicate =
-            rpcPayload.code === 'duplicate_phone' ||
-            rpcPayload.code === 'phone_exists';
+            rpcCode === 'duplicate_phone' || rpcCode === 'phone_exists';
           const isValidation =
-            rpcPayload.code === 'invalid_phone' ||
-            rpcPayload.code === 'invalid_parameters';
+            rpcCode === 'invalid_phone' || rpcCode === 'invalid_parameters';
 
           if (isDuplicate || isValidation) {
             res.status(isDuplicate ? 409 : 400).json({
+              ok: false,
+              code: rpcCode.toUpperCase(),
               error:
-                typeof rpcPayload.message === 'string' &&
-                rpcPayload.message.trim().length > 0
-                  ? rpcPayload.message
-                  : isDuplicate
-                    ? 'Já existe um pré-cadastro pendente com este WhatsApp.'
-                    : 'Dados inválidos para o pré-cadastro.',
+                rpcMessage ??
+                (isDuplicate
+                  ? 'Já existe um pré-cadastro pendente com este WhatsApp.'
+                  : 'Dados inválidos para o pré-cadastro.'),
             });
             return;
           }
           // Se a RPC retornou `forbidden` ou outro erro de contexto (ex.: auth.uid() nulo em service_role),
           // segue para o insert direto autenticado abaixo.
         } else {
+          const createdRow =
+            rpcPayload.pre_client &&
+            typeof rpcPayload.pre_client === 'object'
+              ? (rpcPayload.pre_client as Record<string, unknown>)
+              : {};
           const resolvedId =
             (typeof rpcPayload.id === 'string' && rpcPayload.id) ||
+            (typeof createdRow.id === 'string' && createdRow.id) ||
             (typeof rpcPayload.pre_client_id === 'string' &&
               rpcPayload.pre_client_id) ||
             (typeof rpcPayload.pre_registered_client_id === 'string' &&
@@ -1239,11 +1400,28 @@ async function handleAdminServices(
             '';
           if (resolvedId) {
             normalizedPre = normalizePreRegisteredClientDbRow({
+              ...createdRow,
               ...rpcPayload,
               id: resolvedId,
-              first_name: rpcPayload.first_name ?? firstName,
-              phone: rpcPayload.phone ?? normalizedPhone,
-              contact_channel: rpcPayload.contact_channel ?? contactChannel,
+              pre_client_code:
+                (typeof rpcPayload.pre_client_code === 'string' &&
+                  rpcPayload.pre_client_code) ||
+                (typeof createdRow.pre_client_code === 'string' &&
+                  createdRow.pre_client_code) ||
+                null,
+              first_name:
+                (typeof createdRow.first_name === 'string' &&
+                  createdRow.first_name) ||
+                rpcPayload.first_name ||
+                firstName,
+              phone:
+                (typeof createdRow.phone === 'string' && createdRow.phone) ||
+                rpcPayload.phone ||
+                normalizedPhone,
+              contact_channel:
+                createdRow.contact_channel ??
+                rpcPayload.contact_channel ??
+                contactChannel,
             });
             // Garante que created_by registre o administrador autenticado
             await supabaseAdmin
@@ -1256,7 +1434,7 @@ async function handleAdminServices(
         }
       } else if (rpcCreatePre.error) {
         console.warn(
-          '[admin/services] RPC admin_create_pre_registered_client indisponível/falhou, usando insert direto:',
+          '[admin/services] RPC admin_create_pre_registered_client_safe indisponível/falhou, usando insert direto:',
           rpcCreatePre.error.message,
         );
       }
@@ -1272,6 +1450,11 @@ async function handleAdminServices(
             phone: normalizedPhone,
             contact_channel: contactChannel,
             created_by: auth.context.profile.id,
+            instagram_handle:
+              contactChannel === 'instagram' && instagramHandle
+                ? instagramHandle
+                : null,
+            notes: preNotes || null,
           })
           .select('*')
           .single();
@@ -1323,17 +1506,32 @@ async function handleAdminServices(
           contact_channel: createdPre.contact_channel ?? contactChannel,
         });
 
-        // Notificação interna não bloqueante para o painel administrativo
+        // Notificação interna não bloqueante para o painel administrativo,
+        // com o código legível PRE-XXXX e a situação em linguagem simples.
         await supabaseAdmin
           .from('notification_events')
           .insert({
             recipient_role: 'admin',
             event_type: 'pre_registration_created',
-            title: 'Pré-cadastro criado',
-            message: `Pré-cadastro de ${normalizedPre.first_name} criado pelo canal ${normalizedPre.contact_channel}.`,
+            title: 'Novo pré-cadastro criado',
+            message: `Pré-cadastro de ${normalizedPre.first_name} criado pelo canal ${normalizedPre.contact_channel}. Pré-cadastro será excluído automaticamente após conversão para conta oficial.`,
+            summary_short: 'Aguardando migração para conta oficial',
+            related_entity_type: 'pre_registered_client',
+            related_entity_id: normalizedPre.id,
+            notification_code: normalizedPre.pre_client_code,
+            category: 'general',
+            severity: 'info',
             metadata: {
+              situacao: 'Aguardando migração para conta oficial',
+              status_label: 'Aguardando migração para conta oficial',
+              pre_client_code: normalizedPre.pre_client_code,
+              notification_code: normalizedPre.pre_client_code,
               pre_client_id: normalizedPre.id,
+              client_name: normalizedPre.first_name,
+              channel: normalizedPre.contact_channel,
               contact_channel: normalizedPre.contact_channel,
+              contact:
+                normalizedPre.phone ?? normalizedPre.instagram_handle ?? '',
             },
           })
           .then(undefined, () => undefined);
@@ -1345,6 +1543,7 @@ async function handleAdminServices(
         resource: 'pre_registered_clients',
         details: {
           pre_registered_client_id: normalizedPre.id,
+          pre_client_code: normalizedPre.pre_client_code,
           contact_channel: normalizedPre.contact_channel,
         },
         ip_address: ipHash,

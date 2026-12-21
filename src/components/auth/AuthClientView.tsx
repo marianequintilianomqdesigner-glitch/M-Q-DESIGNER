@@ -21,6 +21,7 @@ import {
 } from '../../services/legalDocumentsService';
 import {
   checkIdentityAccess,
+  parseIdentityAccessPayload,
   type IdentityAccessCheckResult,
 } from '../../services/moderationService';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
@@ -368,6 +369,7 @@ export function AuthClientView({
         email: normalizedEmail,
         cpf: normalizedCpf,
         phone: normalizedPhone,
+        fullName: fullName.trim(),
       });
       if (!accessCheck.allowed) {
         setIdentityRestriction(accessCheck);
@@ -396,11 +398,21 @@ export function AuthClientView({
         userId?: string;
         notificationCreated?: boolean;
         error?: string;
-        restriction?: IdentityAccessCheckResult;
+        code?: string;
+        restriction?: IdentityAccessCheckResult | Record<string, unknown>;
       };
 
-      if (signupData.restriction && signupData.restriction.allowed === false) {
-        setIdentityRestriction(signupData.restriction);
+      if (signupData.restriction) {
+        const parsedRestriction = parseIdentityAccessPayload(
+          signupData.restriction,
+        );
+        if (!parsedRestriction.allowed) {
+          setIdentityRestriction(parsedRestriction);
+          return;
+        }
+      }
+      if (signupData.code === 'IDENTITY_RESTRICTED') {
+        setIdentityRestriction(parseIdentityAccessPayload(signupData));
         return;
       }
 

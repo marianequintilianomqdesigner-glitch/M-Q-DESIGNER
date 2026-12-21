@@ -187,9 +187,10 @@ export default async function sendClientAccessCodeHandler(
       .from('profiles')
       .select('id, email, full_name, role, is_active, access_code_verified');
 
-    const { data: profile, error: profileError } = authUserId
+    const { data: profileData, error: profileError } = authUserId
       ? await profileQuery.eq('id', authUserId).maybeSingle()
       : await profileQuery.ilike('email', resolvedEmail).maybeSingle();
+    let profile = profileData;
 
     if (profileError) {
       res.status(500).json({
@@ -197,6 +198,82 @@ export default async function sendClientAccessCodeHandler(
         error: 'Erro ao localizar a conta solicitada.',
       });
       return;
+    }
+
+    // Moderação de login: com sessão válida, bloqueado temporário/indeterminado
+    // ou banido nunca recebe código. Bloqueio vencido é liberado no banco pela
+    // própria RPC e o perfil é relido já reativado. Sem sessão (redefinição por
+    // e-mail), a resposta continua neutra contra enumeração.
+    if (profile && authUserId) {
+      try {
+        const { data: modData, error: modError } = await supabaseAdmin.rpc(
+          'check_client_login_moderation_status',
+          { p_identifier: profile.id },
+        );
+        if (!modError && modData && typeof modData === 'object') {
+          const mod = modData as Record<string, unknown>;
+          if (mod.allowed === false) {
+            const respectfulMessage =
+              typeof mod.respectful_message === 'string' &&
+              mod.respectful_message.trim()
+                ? mod.respectful_message
+                : typeof mod.message === 'string' && mod.message.trim()
+                  ? mod.message
+                  : 'Sua conta está bloqueada no momento. Entre em contato com o atendimento do estúdio para esclarecimentos.';
+            const moderationStatus =
+              typeof mod.moderation_status === 'string'
+                ? mod.moderation_status
+                : typeof mod.status === 'string'
+                  ? mod.status
+                  : 'blocked_indefinite';
+            res.status(403).json({
+              ok: false,
+              code: 'ACCOUNT_MODERATED',
+              moderation_status: moderationStatus,
+              status: moderationStatus,
+              restriction_kind:
+                moderationStatus === 'banned' ? 'banned' : 'blocked',
+              reason: typeof mod.reason === 'string' ? mod.reason : null,
+              violated_clause:
+                typeof mod.violated_clause === 'string'
+                  ? mod.violated_clause
+                  : typeof mod.clause_code === 'string'
+                    ? mod.clause_code
+                    : null,
+              clause_code:
+                typeof mod.clause_code === 'string'
+                  ? mod.clause_code
+                  : typeof mod.violated_clause === 'string'
+                    ? mod.violated_clause
+                    : null,
+              blocked_until:
+                typeof mod.blocked_until === 'string'
+                  ? mod.blocked_until
+                  : null,
+              remaining_days:
+                typeof mod.remaining_days === 'number'
+                  ? mod.remaining_days
+                  : null,
+              respectful_message: respectfulMessage,
+              message: respectfulMessage,
+              error: respectfulMessage,
+            });
+            return;
+          }
+          if (!profile.is_active) {
+            const { data: freshProfile } = await supabaseAdmin
+              .from('profiles')
+              .select('id, email, full_name, role, is_active, access_code_verified')
+              .eq('id', profile.id)
+              .maybeSingle();
+            if (freshProfile) {
+              profile = freshProfile;
+            }
+          }
+        }
+      } catch {
+        // Falha temporária da checagem mantém o fluxo atual de conta inativa.
+      }
     }
 
     if (!profile || !profile.is_active) {

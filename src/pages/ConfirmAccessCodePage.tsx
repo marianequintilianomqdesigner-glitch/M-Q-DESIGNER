@@ -373,11 +373,29 @@ export function ConfirmAccessCodePage({
         maskedEmail?: string;
         message?: string;
         error?: string;
+        code?: string;
+        moderation_status?: string;
+        respectful_message?: string;
+        reason?: string;
+        violated_clause?: string | null;
+        blocked_until?: string | null;
+        remaining_days?: number | null;
       };
 
       if (data.alreadyVerified) {
         toast.success('Seu acesso já está confirmado! Bem-vinda!');
         onVerified();
+        return;
+      }
+
+      if (response.status === 403 && data.code === 'ACCOUNT_MODERATED') {
+        const msg =
+          data.respectful_message ??
+          data.message ??
+          data.error ??
+          'Sua conta está bloqueada no momento. Entre em contato com o atendimento do estúdio para esclarecimentos.';
+        setErrorMessage(msg);
+        toast.error(msg);
         return;
       }
 
