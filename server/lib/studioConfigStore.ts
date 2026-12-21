@@ -385,16 +385,31 @@ export async function loadClientReviewsMerged(
 export async function loadAllAdminReviewsMerged(
   supabaseAdmin: SupabaseAdminClient,
 ): Promise<AdminReviewItem[]> {
-  const [tableRes, fallback, visibilityMap, profilesRes] = await Promise.all([
-    supabaseAdmin
-      .from('appointment_reviews' as never)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(400),
-    loadFallbackReviews(supabaseAdmin),
-    loadReviewVisibilityMap(supabaseAdmin),
-    supabaseAdmin.from('profiles').select('id, full_name').limit(1000),
-  ]);
+  const [tableRes, fallback, visibilityMap, profilesRes, historyDeletedRes] =
+    await Promise.all([
+      supabaseAdmin
+        .from('appointment_reviews' as never)
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(400),
+      loadFallbackReviews(supabaseAdmin),
+      loadReviewVisibilityMap(supabaseAdmin),
+      supabaseAdmin.from('profiles').select('id, full_name').limit(1000),
+      supabaseAdmin
+        .from('appointments')
+        .select('id')
+        .not('history_deleted_at', 'is', null)
+        .limit(1000),
+    ]);
+
+  // Avaliacoes de atendimentos com historico excluido nao aparecem para o admin.
+  const historyDeletedAppointmentIds = new Set<string>();
+  if (!historyDeletedRes.error && Array.isArray(historyDeletedRes.data)) {
+    for (const row of historyDeletedRes.data as Record<string, unknown>[]) {
+      const id = String(row.id ?? '');
+      if (id) historyDeletedAppointmentIds.add(id);
+    }
+  }
 
   const nameById = new Map<string, string>();
   for (const row of (profilesRes.data ?? []) as Record<string, unknown>[]) {
@@ -413,6 +428,7 @@ export async function loadAllAdminReviewsMerged(
       const id = String(raw.id ?? `rev-${aptId}`);
       const clientId = String(raw.client_id ?? '');
       if (!aptId) continue;
+      if (historyDeletedAppointmentIds.has(aptId)) continue;
       const defaultPublished =
         typeof raw.is_published === 'boolean' ? raw.is_published : true;
       const isPublished =
@@ -438,6 +454,7 @@ export async function loadAllAdminReviewsMerged(
 
   for (const fb of fallback) {
     if (byAppointment.has(fb.appointmentId)) continue;
+    if (historyDeletedAppointmentIds.has(fb.appointmentId)) continue;
     const id = fb.id || `rev-${fb.appointmentId}`;
     const isPublished =
       id in visibilityMap

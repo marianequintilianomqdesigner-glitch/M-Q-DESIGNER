@@ -51,7 +51,10 @@ import {
   isClientInactiveByThreshold,
 } from '../../utils/clientExperienceConfig';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
-import { fetchAdminPreRegisteredClients } from '../../services/appointmentsService';
+import {
+  deleteAdminClientHistoryItemRpc,
+  fetchAdminPreRegisteredClients,
+} from '../../services/appointmentsService';
 import { sendDirectMessage } from '../../services/directMessagesService';
 import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
@@ -257,6 +260,14 @@ export function AdminCrmView({
     null,
   );
 
+  // Exclusão de item do histórico de atendimentos (somente Admin)
+  const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<
+    string | null
+  >(null);
+  const [deleteHistoryFinancial, setDeleteHistoryFinancial] =
+    useState<boolean>(false);
+  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
+
   // Mensagem direta para o Portal da Cliente (sincronizada com Central de Mensagens)
   const [portalMessageText, setPortalMessageText] = useState<string>('');
   const [sendingPortalMessage, setSendingPortalMessage] = useState<boolean>(false);
@@ -394,6 +405,8 @@ export function AdminCrmView({
     setNewNoteText('');
     setNewNotePinned(false);
     setConfirmDeleteNoteId(null);
+    setConfirmDeleteHistoryId(null);
+    setDeleteHistoryFinancial(false);
     setPortalMessageText('');
     setLastConversationId(null);
     setBanModalStep(0);
@@ -641,6 +654,31 @@ export function AdminCrmView({
       const msg = translateSupabaseError(err, 'Não foi possível excluir a anotação.');
       setDetailError(msg);
       toast.error(msg);
+    }
+  };
+
+  const handleDeleteHistoryItem = async (appointmentId: string) => {
+    if (deletingHistoryId) return;
+    setDeletingHistoryId(appointmentId);
+    setDetailError(null);
+    try {
+      await deleteAdminClientHistoryItemRpc(appointmentId, {
+        reason: 'Exclusão manual pelo painel administrativo',
+        removeFinancialEntry: deleteHistoryFinancial,
+      });
+      setConfirmDeleteHistoryId(null);
+      setDeleteHistoryFinancial(false);
+      toast.success('Atendimento excluído do histórico.');
+      await refreshSelectedDossier();
+    } catch (err) {
+      const msg = translateSupabaseError(
+        err,
+        'Não foi possível excluir o atendimento do histórico.',
+      );
+      setDetailError(msg);
+      toast.error(msg);
+    } finally {
+      setDeletingHistoryId(null);
     }
   };
 
@@ -1908,6 +1946,68 @@ export function AdminCrmView({
                                 {APPOINTMENT_STATUS_LABELS[apt.status]}
                               </span>
                             </div>
+
+                            {confirmDeleteHistoryId === apt.id ? (
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-red-400/45 bg-red-950/30 px-2 py-1.5">
+                                <label className="inline-flex items-center gap-1.5 text-[10px] text-red-200">
+                                  <input
+                                    type="checkbox"
+                                    checked={deleteHistoryFinancial}
+                                    onChange={(e) =>
+                                      setDeleteHistoryFinancial(e.target.checked)
+                                    }
+                                    className="accent-red-400"
+                                  />
+                                  <span>Remover também o lançamento financeiro</span>
+                                </label>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    data-testid={`crm-confirm-delete-history-${apt.id}`}
+                                    disabled={deletingHistoryId === apt.id}
+                                    onClick={() =>
+                                      void handleDeleteHistoryItem(apt.id)
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-red-400/60 bg-red-900/60 px-2 py-1 text-[10px] font-semibold text-red-100 disabled:opacity-50"
+                                  >
+                                    {deletingHistoryId === apt.id ? (
+                                      <Loader2
+                                        size={10}
+                                        className="animate-spin"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                    <span>Confirmar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteHistoryId(null);
+                                      setDeleteHistoryFinancial(false);
+                                    }}
+                                    className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="mt-1.5 flex justify-end">
+                                <button
+                                  type="button"
+                                  data-testid={`crm-delete-history-${apt.id}`}
+                                  onClick={() => {
+                                    setConfirmDeleteHistoryId(apt.id);
+                                    setDeleteHistoryFinancial(false);
+                                  }}
+                                  aria-label={`Excluir ${apt.serviceName} do histórico`}
+                                  className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-black px-2 py-1 text-[10px] font-semibold text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                                >
+                                  <Trash2 size={11} aria-hidden="true" />
+                                  <span>Excluir</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
                         ))
                       )}

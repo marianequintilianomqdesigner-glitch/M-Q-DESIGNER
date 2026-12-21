@@ -76,6 +76,13 @@ export function translateSupabaseError(
           : '';
   const lower = rawMessage.toLowerCase();
 
+  const isGenericPermissionMessage =
+    rawMessage.trim().length === 0 ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied') ||
+    lower.includes('not allowed') ||
+    lower.includes('forbidden');
+
   if (
     rawCode === '42501' ||
     lower.includes('row-level security') ||
@@ -83,6 +90,16 @@ export function translateSupabaseError(
     lower.includes('not allowed') ||
     lower.includes('forbidden')
   ) {
+    // RPCs do portal do cliente devolvem mensagens próprias em pt-BR com
+    // SQLSTATE 42501 (ex.: sessão expirada). Elas não devem citar permissão
+    // administrativa, porque o cliente nunca precisa desse papel.
+    if (
+      rawCode === '42501' &&
+      !isGenericPermissionMessage &&
+      rawMessage.trim().length <= 240
+    ) {
+      return rawMessage.trim();
+    }
     return 'Sem permissão administrativa para gravar este registro. Verifique sua sessão e tente novamente.';
   }
 

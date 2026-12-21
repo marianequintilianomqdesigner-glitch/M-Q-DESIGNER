@@ -1101,6 +1101,9 @@ async function handleClientAppointments(
         .from('appointments')
         .select('*')
         .eq('client_id', userId)
+        // Itens excluídos do histórico (pelo cliente ou pela administração)
+        // não voltam para nenhuma tela do portal.
+        .is('history_deleted_at', null)
         .order('scheduled_date', { ascending: false })
         .order('start_time', { ascending: false })
         .limit(150),

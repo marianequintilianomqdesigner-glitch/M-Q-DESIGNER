@@ -809,12 +809,13 @@ async function handleAdminServices(
 
     if (resource === 'appointments') {
       const APPOINTMENT_LIST_COLUMNS =
-        'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, appointment_date, period, start_time, end_time, status, payment_status, payment_due_date, attendance_status, attendance_confirmed_at, actual_completion_date, completed_early, early_completion_note, completion_payment_method, completed_at, notes, cancellation_reason, booking_origin, booking_code, rescheduled_from_id, previous_appointment_date, previous_start_time, rescheduled_at, rescheduled_by_role, suspended_at, replaced_by_appointment_id, created_at';
+        'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, appointment_date, period, start_time, end_time, status, payment_status, payment_due_date, attendance_status, attendance_confirmed_at, actual_completion_date, completed_early, early_completion_note, completion_payment_method, completed_at, notes, cancellation_reason, booking_origin, booking_code, rescheduled_from_id, previous_appointment_date, previous_start_time, rescheduled_at, rescheduled_by_role, suspended_at, replaced_by_appointment_id, created_at, history_deleted_at';
 
       const fetchAppointmentsResilient = async () => {
         const primary = await supabaseAdmin
           .from('appointments')
           .select(APPOINTMENT_LIST_COLUMNS)
+          .is('history_deleted_at', null)
           .order('scheduled_date', { ascending: false })
           .order('start_time', { ascending: false })
           .limit(250);
@@ -886,9 +887,13 @@ async function handleAdminServices(
         return;
       }
 
-      // Registros com deleted_at já estão no arquivo: não voltam para a agenda.
+      // Registros com deleted_at ou history_deleted_at já estão no arquivo:
+      // não voltam para a agenda nem para o CRM.
       const normalizedAppointments = (appointmentsRes.data ?? [])
-        .filter((row) => !(row as Record<string, unknown>).deleted_at)
+        .filter((row) => {
+          const rec = row as Record<string, unknown>;
+          return !rec.deleted_at && !rec.history_deleted_at;
+        })
         .map((row) => normalizeAppointmentDbRow(row as Record<string, unknown>));
       const profiles = profilesBundle.allProfiles;
       const normalizedPreClients = preRegRes.error

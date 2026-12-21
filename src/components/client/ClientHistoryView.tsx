@@ -5,6 +5,7 @@ import {
   History,
   RefreshCw,
   Star,
+  Trash2,
 } from 'lucide-react';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
 import {
@@ -12,6 +13,7 @@ import {
   peekCachedClientAppointments,
 } from '../../services/appointmentsService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
+import { deleteOwnHistoryItemRpc } from '../../services/clientExperienceService';
 import { emitNotificationsSync } from '../../services/notificationsService';
 import {
   getSmartCacheEntry,
@@ -116,6 +118,46 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
     readonly serviceName: string;
     readonly scheduledDate: string;
   } | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteHistoryItem = useCallback(
+    async (item: AppointmentRecord) => {
+      if (deletingId) return;
+      const confirmed = window.confirm(
+        'Excluir este atendimento do seu histórico? Ele também deixará de aparecer para o estúdio e não poderá mais ser avaliado.',
+      );
+      if (!confirmed) return;
+      setDeletingId(item.id);
+      setLoadError(null);
+      try {
+        await deleteOwnHistoryItemRpc(item.id);
+        setAppointments((prev) => prev.filter((a) => a.id !== item.id));
+        setReviews((prev) => prev.filter((r) => r.appointmentId !== item.id));
+        invalidateSmartCache(
+          [
+            'client:history',
+            'history',
+            'appointments',
+            'client:appointments',
+            'client:dashboard',
+            'notifications',
+            'client_notifications',
+          ],
+          { backgroundRefresh: true },
+        );
+        emitNotificationsSync();
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir este item do seu histórico.',
+        );
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [deletingId],
+  );
 
   const loadHistory = useCallback(
     async (mode: 'initial' | 'refresh' = 'initial') => {
@@ -452,6 +494,17 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
                       <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
                         {formatPriceBRL(item.price)}
                       </span>
+
+                      <button
+                        type="button"
+                        data-testid={`client-history-delete-btn-${item.id}`}
+                        disabled={deletingId === item.id}
+                        onClick={() => void handleDeleteHistoryItem(item)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border px-2.5 text-[11px] font-semibold text-mq-muted transition-colors hover:border-red-400/60 hover:text-red-200 disabled:opacity-50"
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        <span>{deletingId === item.id ? 'Excluindo...' : 'Excluir'}</span>
+                      </button>
 
                       {isCompleted && (
                         <button

@@ -2928,6 +2928,69 @@ export async function deleteAdminAppointmentStrict(
   };
 }
 
+export interface AdminHistoryDeletionResult {
+  readonly deleted: boolean;
+  readonly appointmentId: string;
+  readonly removedFinancialEntry: boolean;
+}
+
+/**
+ * Exclui um atendimento concluído do histórico da cliente pelo painel admin.
+ * A RPC grava snapshot de auditoria e pode remover o lançamento financeiro.
+ */
+export async function deleteAdminClientHistoryItemRpc(
+  appointmentId: string,
+  options: {
+    readonly reason?: string;
+    readonly removeFinancialEntry?: boolean;
+  } = {},
+): Promise<AdminHistoryDeletionResult> {
+  const client = await resolveActiveSupabase();
+  if (!client) {
+    throw new Error('Conexão com o banco de dados indisponível no momento.');
+  }
+
+  const { data, error } = await client.rpc(
+    'admin_delete_client_history_item' as never,
+    {
+      p_appointment_id: appointmentId,
+      p_remove_financial_entry: Boolean(options.removeFinancialEntry),
+      p_reason: options.reason?.trim() || null,
+    } as never,
+  );
+
+  if (error) {
+    throw new Error(
+      translateSupabaseError(
+        error,
+        'Não foi possível excluir o item do histórico.',
+      ),
+    );
+  }
+
+  const raw =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : null;
+
+  if (raw && raw.ok === false) {
+    throw new Error(
+      typeof raw.message === 'string' && raw.message.trim()
+        ? raw.message
+        : 'Não foi possível excluir o item do histórico.',
+    );
+  }
+
+  invalidateSchedulingCaches();
+  triggerFinancialRefresh();
+
+  return {
+    deleted: true,
+    appointmentId,
+    removedFinancialEntry: Boolean(raw?.removed_financial_entry),
+  };
+}
+
 export interface AdminRescheduleResult {
   readonly oldAppointmentId: string;
   readonly oldDate: string;

@@ -1,5 +1,8 @@
 import { getSupabaseClient } from '../lib/supabase';
-import { translateSupabaseError } from '../lib/safeSupabaseCall';
+import {
+  safeSupabaseRpc,
+  translateSupabaseError,
+} from '../lib/safeSupabaseCall';
 import { triggerBotWorker } from './gmailPushBotService';
 import {
   getSmartCacheEntry,
@@ -518,6 +521,43 @@ export async function submitClientReviewRpc(input: {
     id: review.id ? String(review.id) : undefined,
     createdAt: review.created_at ? String(review.created_at) : undefined,
   };
+}
+
+export async function deleteOwnHistoryItemRpc(
+  appointmentId: string,
+): Promise<{ readonly ok: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { ok: true };
+  }
+
+  const res = await safeSupabaseRpc<Record<string, unknown>>(
+    'client_delete_own_history_item',
+    { p_appointment_id: appointmentId },
+    { fallbackErrorMessage: 'Não foi possível excluir este item do seu histórico.' },
+  );
+  if (res.deleted !== true) {
+    throw new Error(
+      typeof res.message === 'string' && res.message.trim()
+        ? res.message
+        : 'Não foi possível excluir este item do seu histórico.',
+    );
+  }
+
+  invalidateSmartCache(
+    [
+      'client:history',
+      'history',
+      'appointments',
+      'client:appointments',
+      'client:dashboard',
+      'notifications',
+      'client_notifications',
+    ],
+    { backgroundRefresh: true },
+  );
+
+  return { ok: true };
 }
 
 export async function triggerAdminInventoryAlertsRpc(): Promise<{
