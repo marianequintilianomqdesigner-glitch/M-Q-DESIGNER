@@ -205,6 +205,7 @@ export function normalizeRenewalDbRow(raw: AnyRow): SafeRenewalApiRow {
 
 export interface SafePreRegisteredClientApiRow {
   readonly id: string;
+  readonly pre_client_code: string | null;
   readonly first_name: string;
   readonly phone: string | null;
   readonly contact_channel: 'whatsapp' | 'instagram';
@@ -212,6 +213,7 @@ export interface SafePreRegisteredClientApiRow {
   readonly created_by: string | null;
   readonly claimed_user_id: string | null;
   readonly claimed_at: string | null;
+  readonly instagram_handle: string | null;
   readonly created_at: string;
 }
 
@@ -221,6 +223,7 @@ export function normalizePreRegisteredClientDbRow(
   const rawStatus = readString(raw, ['status']);
   return {
     id: readString(raw, ['id']) ?? '',
+    pre_client_code: readString(raw, ['pre_client_code', 'preClientCode']),
     first_name: readString(raw, ['first_name', 'name']) ?? 'Cliente',
     phone: readString(raw, ['phone']),
     contact_channel:
@@ -234,6 +237,7 @@ export function normalizePreRegisteredClientDbRow(
     created_by: readString(raw, ['created_by']),
     claimed_user_id: readString(raw, ['claimed_user_id', 'user_id']),
     claimed_at: readString(raw, ['claimed_at']),
+    instagram_handle: readString(raw, ['instagram_handle', 'instagramHandle']),
     created_at: readString(raw, ['created_at']) ?? new Date().toISOString(),
   };
 }

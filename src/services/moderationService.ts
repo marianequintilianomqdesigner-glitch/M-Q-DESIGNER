@@ -29,6 +29,12 @@ export interface IdentityAccessResult {
   readonly studioWhatsapp?: string | null;
   readonly studioInstagram?: string | null;
   readonly matchedFields?: readonly string[];
+  readonly code?: string | null;
+  readonly restrictionKind?: 'blocked' | 'banned' | 'none' | null;
+  readonly moderationStatus?: string | null;
+  readonly reason?: string | null;
+  readonly respectfulMessage?: string | null;
+  readonly remainingDays?: number | null;
 }
 
 export type IdentityAccessCheckResult = IdentityAccessResult;
@@ -41,20 +47,46 @@ function asObj(value: unknown): Record<string, unknown> {
 
 export function parseIdentityAccessPayload(raw: unknown): IdentityAccessResult {
   const obj = asObj(raw);
-  const rawStatus = String(obj.status ?? 'ok');
+  const code = obj.code ? String(obj.code) : null;
+  const moderationStatus = obj.moderation_status
+    ? String(obj.moderation_status)
+    : null;
+  const rawStatus = String(obj.status ?? moderationStatus ?? 'ok');
+  const mappedRawStatus =
+    rawStatus === 'active' ? 'ok' : rawStatus;
   const status: IdentityRestrictionStatus =
-    rawStatus === 'banned' ||
-    rawStatus === 'blocked_temporary' ||
-    rawStatus === 'blocked_indefinite' ||
-    rawStatus === 'already_exists'
-      ? rawStatus
+    mappedRawStatus === 'banned' ||
+    mappedRawStatus === 'blocked_temporary' ||
+    mappedRawStatus === 'blocked_indefinite' ||
+    mappedRawStatus === 'already_exists'
+      ? mappedRawStatus
       : 'ok';
+  const restrictionKindRaw = String(obj.restriction_kind ?? '');
+  const restrictionKind =
+    restrictionKindRaw === 'blocked' ||
+    restrictionKindRaw === 'banned' ||
+    restrictionKindRaw === 'none'
+      ? (restrictionKindRaw as 'blocked' | 'banned' | 'none')
+      : status === 'banned'
+        ? 'banned'
+        : status === 'blocked_temporary' || status === 'blocked_indefinite'
+          ? 'blocked'
+          : null;
+  const remainingDaysRaw = Number(obj.remaining_days ?? NaN);
 
   return {
-    allowed: obj.allowed !== false && status === 'ok',
+    allowed:
+      obj.allowed !== false &&
+      status === 'ok' &&
+      code !== 'ACCOUNT_MODERATED' &&
+      code !== 'IDENTITY_RESTRICTED',
     status,
     blockedUntil: obj.blocked_until ? String(obj.blocked_until) : null,
-    clauseCode: obj.clause_code ? String(obj.clause_code) : null,
+    clauseCode: obj.clause_code
+      ? String(obj.clause_code)
+      : obj.violated_clause
+        ? String(obj.violated_clause)
+        : null,
     clauseTitle: obj.clause_title ? String(obj.clause_title) : null,
     clauseSummary: obj.clause_summary ? String(obj.clause_summary) : null,
     studioWhatsapp: obj.studio_whatsapp ? String(obj.studio_whatsapp) : null,
@@ -62,6 +94,16 @@ export function parseIdentityAccessPayload(raw: unknown): IdentityAccessResult {
     matchedFields: Array.isArray(obj.matched_fields)
       ? obj.matched_fields.map((v) => String(v))
       : undefined,
+    code,
+    restrictionKind,
+    moderationStatus,
+    reason: obj.reason ? String(obj.reason) : null,
+    respectfulMessage: obj.respectful_message
+      ? String(obj.respectful_message)
+      : obj.message
+        ? String(obj.message)
+        : null,
+    remainingDays: Number.isFinite(remainingDaysRaw) ? remainingDaysRaw : null,
   };
 }
 
@@ -70,6 +112,7 @@ export async function checkIdentityAccess(input: {
   readonly email?: string | null;
   readonly cpf?: string | null;
   readonly phone?: string | null;
+  readonly fullName?: string | null;
 }): Promise<IdentityAccessResult> {
   try {
     const res = await apiFetch('/api/auth/check-identity', {
@@ -80,13 +123,27 @@ export async function checkIdentityAccess(input: {
         email: input.email?.trim() || null,
         cpf: input.cpf?.trim() || null,
         phone: input.phone?.trim() || null,
+        fullName: input.fullName?.trim() || null,
+        full_name: input.fullName?.trim() || null,
       }),
     });
+    const json = await res.json().catch(() => null);
+    const payload = parseIdentityAccessPayload(json);
+    // Bloqueio de login e restrição de cadastro voltam como HTTP 403 com
+    // código estável. Esses dois casos nunca viram fail-open silencioso.
+    if (
+      payload.code === 'ACCOUNT_MODERATED' ||
+      payload.code === 'IDENTITY_RESTRICTED'
+    ) {
+      return payload;
+    }
     if (!res.ok) {
       return { allowed: true, status: 'ok' };
     }
-    const json = await res.json();
-    return parseIdentityAccessPayload(json);
+    if (!json || typeof json !== 'object') {
+      return { allowed: true, status: 'ok' };
+    }
+    return payload;
   } catch {
     return { allowed: true, status: 'ok' };
   }

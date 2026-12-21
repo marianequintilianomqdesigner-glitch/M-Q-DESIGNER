@@ -12,11 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  checkAdminPreregistrationPhoneRestriction,
   countPreRegisteredClientActiveFutureAppointments,
   createAdminPreRegisteredClient,
   deleteAdminPreRegisteredClient,
   fetchAdminPreRegisteredClients,
+  PreregistrationPhoneRestrictionError,
   updateAdminPreRegisteredClient,
+  type PreregistrationPhoneRestrictionInfo,
 } from '../../services/appointmentsService';
 import type {
   PreRegisteredClientRecord,
@@ -163,6 +166,8 @@ export function AdminPreRegistrationModal({
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [bannedWarning, setBannedWarning] =
+    useState<PreregistrationPhoneRestrictionInfo | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   useAutoDismiss(successMsg, () => setSuccessMsg(null));
@@ -187,7 +192,7 @@ export function AdminPreRegistrationModal({
     return preRegisteredClients.filter((item) => {
       if ((item.status ?? 'pending') !== 'pending') return false;
       const hay =
-        `${item.firstName} ${item.phone ?? ''} ${item.contactChannel}`.toLowerCase();
+        `${item.firstName} ${item.preClientCode ?? ''} ${item.phone ?? ''} ${item.contactChannel}`.toLowerCase();
       return hay.includes(q);
     });
   }, [preRegisteredClients, searchQuery]);
@@ -198,25 +203,17 @@ export function AdminPreRegistrationModal({
     (p) => (p.status ?? 'pending') === 'pending' && !p.claimedUserId,
   ).length;
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setErrorMsg(null);
+  const performCreate = async (allowBannedPhoneOverride: boolean) => {
     const cleanName = firstName.trim();
-    if (cleanName.length < 2) {
-      setErrorMsg('Informe o primeiro nome da cliente.');
-      return;
-    }
-    if (channel === 'whatsapp' && !isValidPhone(phone)) {
-      setErrorMsg('Informe um telefone/WhatsApp válido com DDD.');
-      return;
-    }
-
     setSaving(true);
+    setErrorMsg(null);
+    setBannedWarning(null);
     try {
       const created = await createAdminPreRegisteredClient(sessionToken, {
         firstName: cleanName,
         contactChannel: channel,
         phone: channel === 'whatsapp' ? phone : null,
+        allowBannedPhoneOverride,
       });
       const freshList = await fetchAdminPreRegisteredClients(sessionToken).catch(
         () => [
@@ -227,12 +224,24 @@ export function AdminPreRegistrationModal({
       const deduped = freshList.some((item) => item.id === created.id)
         ? freshList
         : [created, ...freshList];
-      const msg = `Pré-cadastro de ${created.firstName} (${created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp'}) salvo com sucesso.`;
+      const channelLabel =
+        created.contactChannel === 'instagram' ? 'Instagram' : 'WhatsApp';
+      const msg = created.preClientCode
+        ? `Pré-cadastro ${created.preClientCode} de ${created.firstName} (${channelLabel}) salvo com sucesso.`
+        : `Pré-cadastro de ${created.firstName} (${channelLabel}) salvo com sucesso.`;
       setFirstName('');
       setPhone('');
       setSuccessMsg(msg);
       onChanged(deduped, msg);
     } catch (err) {
+      if (
+        err instanceof PreregistrationPhoneRestrictionError &&
+        err.code === 'PHONE_BANNED_REQUIRES_CONFIRMATION'
+      ) {
+        setBannedWarning(err.restriction);
+        setErrorMsg(null);
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -241,6 +250,49 @@ export function AdminPreRegistrationModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    setBannedWarning(null);
+    const cleanName = firstName.trim();
+    if (cleanName.length < 2) {
+      setErrorMsg('Informe o primeiro nome da cliente.');
+      return;
+    }
+    if (channel === 'whatsapp' && !isValidPhone(phone)) {
+      setErrorMsg('Informe um telefone/WhatsApp válido com DDD.');
+      return;
+    }
+
+    // Pré-checagem do WhatsApp: bloqueado nunca cria; banido pede confirmação.
+    if (channel === 'whatsapp') {
+      setSaving(true);
+      try {
+        const restriction = await checkAdminPreregistrationPhoneRestriction(
+          sessionToken,
+          phone,
+        );
+        if (restriction.restriction_kind === 'blocked') {
+          setErrorMsg(
+            restriction.message?.trim() ||
+              'O número de telefone informado está vinculado a uma conta bloqueada.',
+          );
+          return;
+        }
+        if (restriction.restriction_kind === 'banned') {
+          setBannedWarning(restriction);
+          return;
+        }
+      } catch {
+        // A função já é tolerante a falha; a criação segura reconfere no servidor.
+      } finally {
+        setSaving(false);
+      }
+    }
+
+    await performCreate(false);
   };
 
   const startInlineEdit = (pre: PreRegisteredClientRecord) => {
@@ -331,6 +383,51 @@ export function AdminPreRegistrationModal({
           {successMsg}
         </p>
       )}
+      {bannedWarning && (
+        <div
+          role="alert"
+          data-testid="prereg-banned-warning"
+          className="space-y-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2.5 text-xs text-red-100"
+        >
+          <p className="font-semibold">Telefone vinculado a conta banida</p>
+          <p>
+            O número de telefone informado está vinculado a uma conta banida
+            {typeof bannedWarning.client_name === 'string' &&
+            bannedWarning.client_name.trim()
+              ? ` de ${bannedWarning.client_name.trim()}`
+              : ''}
+            .
+          </p>
+          <p>
+            {typeof bannedWarning.warning_prompt === 'string' &&
+            bannedWarning.warning_prompt.trim()
+              ? bannedWarning.warning_prompt.trim()
+              : 'Deseja realmente criar o pré-cadastro?'}
+          </p>
+          <div className="flex gap-2 pt-0.5">
+            <button
+              type="button"
+              data-testid="prereg-banned-cancel-btn"
+              disabled={saving}
+              onClick={() => setBannedWarning(null)}
+              className="rounded-md border border-mq-border bg-mq-black px-3 py-1.5 text-[11px] font-semibold text-mq-white hover:border-mq-gold disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              data-testid="prereg-banned-confirm-btn"
+              disabled={saving}
+              onClick={() => {
+                void performCreate(true);
+              }}
+              className="rounded-md bg-red-500 px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-90 disabled:opacity-50"
+            >
+              Criar mesmo assim
+            </button>
+          </div>
+        </div>
+      )}
 
       <div>
         <span className="mb-1.5 block text-xs font-medium text-mq-white">
@@ -341,6 +438,7 @@ export function AdminPreRegistrationModal({
           onChange={(next) => {
             setChannel(next);
             setErrorMsg(null);
+            setBannedWarning(null);
             if (next === 'instagram') {
               setPhone('');
             }
@@ -495,6 +593,14 @@ export function AdminPreRegistrationModal({
                       <p className="truncate text-xs font-semibold text-mq-white">
                         {pre.firstName}
                       </p>
+                      {pre.preClientCode && (
+                        <span
+                          data-testid={`prereg-code-${pre.id}`}
+                          className="shrink-0 rounded border border-mq-gold/40 bg-mq-black px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-gold"
+                        >
+                          {pre.preClientCode}
+                        </span>
+                      )}
                       <ContactChannelBadge
                         channel={pre.contactChannel}
                       />

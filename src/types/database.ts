@@ -697,6 +697,7 @@ export interface Database {
       pre_registered_clients: TableSchema<
         {
           id: string;
+          pre_client_code: string;
           first_name: string;
           phone: string | null;
           contact_channel: PreRegistrationContactChannel;
@@ -704,11 +705,14 @@ export interface Database {
           claimed_user_id: string | null;
           claimed_at: string | null;
           created_by: string | null;
+          instagram_handle: string | null;
+          notes: string | null;
           created_at: string;
           updated_at: string;
         },
         {
           id?: string;
+          pre_client_code?: string;
           first_name: string;
           phone?: string | null;
           contact_channel?: PreRegistrationContactChannel;
@@ -716,6 +720,8 @@ export interface Database {
           claimed_user_id?: string | null;
           claimed_at?: string | null;
           created_by?: string | null;
+          instagram_handle?: string | null;
+          notes?: string | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -2279,6 +2285,38 @@ export interface Database {
           p_first_name: string;
           p_contact_channel?: PreRegistrationContactChannel;
           p_phone?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_create_pre_registered_client_safe: {
+        Args: {
+          p_full_name: string;
+          p_channel: string;
+          p_phone?: string | null;
+          p_instagram_handle?: string | null;
+          p_notes?: string | null;
+          p_allow_banned_phone_override?: boolean | null;
+        };
+        Returns: Json;
+      };
+      admin_check_preregistration_phone_restriction: {
+        Args: {
+          p_phone: string;
+        };
+        Returns: Json;
+      };
+      check_client_login_moderation_status: {
+        Args: {
+          p_identifier: string;
+        };
+        Returns: Json;
+      };
+      validate_signup_identity_restrictions: {
+        Args: {
+          p_full_name: string;
+          p_phone: string | null;
+          p_email: string | null;
+          p_cpf?: string | null;
         };
         Returns: Json;
       };

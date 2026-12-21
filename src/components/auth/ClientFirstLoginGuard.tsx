@@ -235,6 +235,12 @@ export function ClientFirstLoginGuard({
           message?: string;
           error?: string;
           code?: string;
+          moderation_status?: string;
+          respectful_message?: string;
+          reason?: string;
+          violated_clause?: string | null;
+          blocked_until?: string | null;
+          remaining_days?: number | null;
         };
 
         if (isCancelled()) return;
@@ -243,6 +249,17 @@ export function ClientFirstLoginGuard({
           verifiedForUserRef.current = userId;
           onAccessCodeVerified?.();
           setGateState('verified');
+          return;
+        }
+
+        if (res.status === 403 && payload.code === 'ACCOUNT_MODERATED') {
+          setDispatchError(
+            payload.respectful_message ??
+              payload.message ??
+              payload.error ??
+              'Sua conta está bloqueada no momento. Entre em contato com o atendimento do estúdio para esclarecimentos.',
+          );
+          setGateState('needs_code');
           return;
         }
 

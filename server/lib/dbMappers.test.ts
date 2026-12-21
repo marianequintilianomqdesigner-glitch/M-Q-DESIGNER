@@ -59,10 +59,12 @@ describe('server/lib/dbMappers', () => {
   it('normaliza pre_registered_clients e business_settings incluindo turno da noite', () => {
     const pre = normalizePreRegisteredClientDbRow({
       id: 'pre-1',
+      pre_client_code: 'PRE-1042',
       name: 'Camila',
       phone: '5569999887766',
       user_id: null,
     });
+    assert.equal(pre.pre_client_code, 'PRE-1042');
     assert.equal(pre.first_name, 'Camila');
     assert.equal(pre.claimed_user_id, null);
 
