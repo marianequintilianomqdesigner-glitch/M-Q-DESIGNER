@@ -96,6 +96,12 @@ import {
   type BookingDeepLinkParams,
 } from './utils/retentionAndClosing';
 import { syncAdminRetentionAutomationsOnce } from './services/studioRetentionService';
+import {
+  clearPrivateBrowserSessionState,
+  hasPersistedSessionHint,
+  resolveAppBootScreen,
+  type AuthBootStatus,
+} from './utils/authBootGate';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -325,14 +331,20 @@ export default function App() {
     Boolean(getSupabaseClient()),
   );
 
-  // Sessão ativa com papel verificado no banco (profiles.role)
-  const [authLoading, setAuthLoading] = useState<boolean>(
-    () => !initialPreviewUser,
+  // Detecta de forma síncrona indício de sessão persistida antes da primeira pintura de rota
+  const initialHasSessionHint = useMemo(() => hasPersistedSessionHint(), []);
+
+  // Sessão ativa com máquina de estados explícita ('checking' | 'authenticated' | 'unauthenticated')
+  // Enquanto estiver em 'checking', NUNCA monta a Vitrine Pública (zero flash no reload/PWA)
+  const [authBootStatus, setAuthBootStatus] = useState<AuthBootStatus>(() =>
+    initialPreviewUser ? 'authenticated' : 'checking',
   );
+  const authLoading = authBootStatus === 'checking';
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
   const lastHydratedSessionKeyRef = useRef<string | null>(null);
   const inFlightSessionKeyRef = useRef<string | null>(null);
+  const initialSessionResolvedRef = useRef<boolean>(Boolean(initialPreviewUser));
 
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
     const initialRole = initialPreviewUser?.role ?? 'client';
@@ -449,7 +461,11 @@ export default function App() {
     if (!isStaffSessionActive) return;
     const handleExpired = () => {
       if (initialPreviewUser) return;
+      clearSmartDataCache({ includePublic: false });
+      clearPrivateBrowserSessionState();
+      clearCachedBearerToken();
       setUserSummary(null);
+      setAuthBootStatus('unauthenticated');
       setGuestAuthView('login');
     };
     window.addEventListener(ADMIN_SESSION_EXPIRED_EVENT, handleExpired);
@@ -598,34 +614,55 @@ export default function App() {
   // Sincroniza sessão ativa do Supabase Auth e identifica o papel real (owner | admin | client)
   useEffect(() => {
     if (initialPreviewUser) {
-      setAuthLoading(false);
+      initialSessionResolvedRef.current = true;
+      setAuthBootStatus('authenticated');
       return;
     }
     if (!supabaseBootReady) return;
 
     const client = getSupabaseClient();
     if (!client) {
-      setAuthLoading(false);
+      initialSessionResolvedRef.current = true;
+      clearSmartDataCache({ includePublic: false });
+      setUserSummary(null);
+      setAuthBootStatus('unauthenticated');
       return;
     }
     if (authCallback || portalStatus.state !== 'public') return;
     let active = true;
 
-    // Garante que authLoading nunca fique travado caso o banco demore a responder
+    // Anti-travamento seguro: evita congelamento em 92% caso rede/banco demorem além do limite
+    const safetyTimeoutMs = initialHasSessionHint ? 4200 : 3000;
     const safetyTimer = window.setTimeout(() => {
-      if (active) {
-        setAuthLoading(false);
-      }
-    }, 3000);
-
-    const hydrateProfile = async (currentSession: Session | null) => {
       if (!active) return;
+      if (!initialSessionResolvedRef.current) {
+        initialSessionResolvedRef.current = true;
+        setAuthBootStatus((prev) =>
+          prev === 'checking' ? 'unauthenticated' : prev,
+        );
+      }
+    }, safetyTimeoutMs);
+
+    const clearToUnauthenticated = () => {
+      lastHydratedSessionKeyRef.current = null;
+      inFlightSessionKeyRef.current = null;
+      clearSmartDataCache({ includePublic: false });
+      clearPrivateBrowserSessionState();
+      clearCachedBearerToken();
+      setUserSummary(null);
+      setAuthBootStatus('unauthenticated');
+    };
+
+    const hydrateProfile = async (
+      currentSession: Session | null,
+      options?: { readonly fromInitialCheck?: boolean },
+    ) => {
+      if (!active) return;
+      let resolvedAuthState: AuthBootStatus = 'unauthenticated';
       try {
         if (!currentSession?.user) {
-          lastHydratedSessionKeyRef.current = null;
-          inFlightSessionKeyRef.current = null;
-          clearSmartDataCache({ includePublic: false });
-          setUserSummary(null);
+          clearToUnauthenticated();
+          resolvedAuthState = 'unauthenticated';
           return;
         }
 
@@ -634,6 +671,10 @@ export default function App() {
           lastHydratedSessionKeyRef.current === sessionKey ||
           inFlightSessionKeyRef.current === sessionKey
         ) {
+          if (lastHydratedSessionKeyRef.current === sessionKey) {
+            resolvedAuthState = 'authenticated';
+            setAuthBootStatus('authenticated');
+          }
           return;
         }
         inFlightSessionKeyRef.current = sessionKey;
@@ -736,10 +777,10 @@ export default function App() {
         inFlightSessionKeyRef.current = null;
 
         if (profile && profile.is_active === false) {
-          lastHydratedSessionKeyRef.current = null;
-          await client.auth.signOut();
+          await client.auth.signOut().catch(() => undefined);
           if (!active) return;
-          setUserSummary(null);
+          clearToUnauthenticated();
+          resolvedAuthState = 'unauthenticated';
           return;
         }
 
@@ -766,10 +807,10 @@ export default function App() {
             accountStatus === 'blocked_indefinite' ||
             isStillTempBlocked
           ) {
-            lastHydratedSessionKeyRef.current = null;
-            await client.auth.signOut();
+            await client.auth.signOut().catch(() => undefined);
             if (!active) return;
-            setUserSummary(null);
+            clearToUnauthenticated();
+            resolvedAuthState = 'unauthenticated';
             setSessionRestriction({
               allowed: false,
               status:
@@ -820,6 +861,8 @@ export default function App() {
         setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
+        resolvedAuthState = 'authenticated';
+        setAuthBootStatus('authenticated');
         // Sincronização silenciosa de push e canal iOS em background (nunca trava o login)
         void silentlySyncDevicePushSubscription(2000);
         void syncPendingIosChannelPreference(
@@ -869,12 +912,16 @@ export default function App() {
       } catch {
         inFlightSessionKeyRef.current = null;
         if (active) {
-          setUserSummary(null);
+          clearToUnauthenticated();
+          resolvedAuthState = 'unauthenticated';
         }
       } finally {
         if (active) {
+          if (options?.fromInitialCheck) {
+            initialSessionResolvedRef.current = true;
+          }
           window.clearTimeout(safetyTimer);
-          setAuthLoading(false);
+          setAuthBootStatus(resolvedAuthState);
         }
       }
     };
@@ -882,19 +929,27 @@ export default function App() {
     void client.auth
       .getSession()
       .then(({ data }) => {
-        void hydrateProfile(data.session);
+        void hydrateProfile(data.session, { fromInitialCheck: true });
       })
       .catch(() => {
         if (active) {
+          initialSessionResolvedRef.current = true;
           window.clearTimeout(safetyTimer);
-          setUserSummary(null);
-          setAuthLoading(false);
+          clearToUnauthenticated();
         }
       });
 
     const { data: subscription } = client.auth.onAuthStateChange(
-      (_event, nextSession) => {
+      (event, nextSession) => {
         clearCachedBearerToken();
+        // Ignora INITIAL_SESSION nulo antes de getSession() concluir para evitar flash indevido da Vitrine Pública
+        if (
+          event === 'INITIAL_SESSION' &&
+          !nextSession &&
+          !initialSessionResolvedRef.current
+        ) {
+          return;
+        }
         void hydrateProfile(nextSession);
       },
     );
@@ -904,7 +959,13 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       subscription.subscription.unsubscribe();
     };
-  }, [authCallback, initialPreviewUser, portalStatus.state, supabaseBootReady]);
+  }, [
+    authCallback,
+    initialHasSessionHint,
+    initialPreviewUser,
+    portalStatus.state,
+    supabaseBootReady,
+  ]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -1198,13 +1259,18 @@ export default function App() {
 
   const handleSignOut = () => {
     void (async () => {
+      lastHydratedSessionKeyRef.current = null;
+      inFlightSessionKeyRef.current = null;
       clearSmartDataCache({ includePublic: false });
+      clearPrivateBrowserSessionState();
+      clearCachedBearerToken();
       await unlinkCurrentDevicePushSubscription();
-      const client = supabase;
+      const client = getSupabaseClient();
       if (client) {
         await client.auth.signOut().catch(() => undefined);
       }
       setUserSummary(null);
+      setAuthBootStatus('unauthenticated');
       setGuestAuthView(null);
       setActiveSlotId('servicos');
       if (typeof window !== 'undefined') {
@@ -1213,11 +1279,32 @@ export default function App() {
     })();
   };
 
+  const bootScreen = resolveAppBootScreen({
+    authBootStatus,
+    role: userSummary?.role,
+    hasUser: Boolean(userSummary),
+  });
+
   let content: ReactNode;
 
-  if (authLoading) {
-    content = brandedTransitionView;
-  } else if (!userSummary) {
+  if (bootScreen === 'boot_gate') {
+    content = (
+      <div
+        data-testid="auth-boot-gate"
+        className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-mq-white"
+      >
+        <BrandLogo size="md" />
+        <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
+          <Loader2
+            size={14}
+            className="animate-spin text-mq-gold"
+            aria-hidden="true"
+          />
+          <span>Carregando...</span>
+        </div>
+      </div>
+    );
+  } else if (bootScreen === 'public_showcase' || !userSummary) {
     // MODO CONVIDADO (DESLOGADO)
     if (guestAuthView) {
       content = (

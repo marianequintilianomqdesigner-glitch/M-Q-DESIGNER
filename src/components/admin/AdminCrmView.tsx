@@ -53,8 +53,13 @@ import {
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
 import {
   deleteAdminClientHistoryItemRpc,
+  fetchAdminClientHistoryFastRpc,
   fetchAdminPreRegisteredClients,
 } from '../../services/appointmentsService';
+import {
+  resolveChargedAmount,
+  type FastHistoryItemRecord,
+} from '../../utils/historyFinancialSync';
 import { sendDirectMessage } from '../../services/directMessagesService';
 import { useDirectTypingIndicator } from '../../services/directMessagesTyping';
 import { findActiveTypingForChat, formatTypingShortLabel } from '../../utils/typingIndicator';
@@ -233,6 +238,9 @@ export function AdminCrmView({
   );
   const [dossierTab, setDossierTab] = useState<DossierTab>('dados');
   const [detail, setDetail] = useState<AdminClientDetailPayload | null>(null);
+  const [fastHistoryItems, setFastHistoryItems] = useState<
+    FastHistoryItemRecord[] | null
+  >(null);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -406,7 +414,8 @@ export function AdminCrmView({
     setNewNotePinned(false);
     setConfirmDeleteNoteId(null);
     setConfirmDeleteHistoryId(null);
-    setDeleteHistoryFinancial(false);
+    setDeleteHistoryFinancial(true);
+    setFastHistoryItems(null);
     setPortalMessageText('');
     setLastConversationId(null);
     setBanModalStep(0);
@@ -433,11 +442,13 @@ export function AdminCrmView({
     setTechnicalSheet(null);
     setTechnicalDraft(EMPTY_TECHNICAL_DRAFT);
     try {
-      const [data, sheet] = await Promise.all([
+      const [data, sheet, fastHistory] = await Promise.all([
         fetchAdminClientDetail(client.id, sessionToken),
         fetchClientTechnicalSheet(client.id).catch(() => null),
+        fetchAdminClientHistoryFastRpc(client.id, 50).catch(() => null),
       ]);
       setDetail(data);
+      setFastHistoryItems(fastHistory);
       if (sheet) {
         setTechnicalSheet(sheet);
         setTechnicalDraft({
@@ -496,8 +507,14 @@ export function AdminCrmView({
   const refreshSelectedDossier = useCallback(async () => {
     if (!selectedClient) return;
     try {
-      const data = await fetchAdminClientDetail(selectedClient.id, sessionToken);
+      const [data, fastHistory] = await Promise.all([
+        fetchAdminClientDetail(selectedClient.id, sessionToken),
+        fetchAdminClientHistoryFastRpc(selectedClient.id, 50).catch(() => null),
+      ]);
       setDetail(data);
+      if (fastHistory !== null) {
+        setFastHistoryItems(fastHistory);
+      }
       void loadCrm(true);
     } catch (err) {
       setDetailError(
@@ -591,6 +608,59 @@ export function AdminCrmView({
 
   const detailAppointments = detail?.appointments ?? [];
   const detailNotes = detail?.notes ?? [];
+  const displayHistoryEntries = useMemo(() => {
+    if (fastHistoryItems !== null) {
+      return fastHistoryItems.map((item) => ({
+        id: item.appointmentId || item.id,
+        serviceName: item.serviceName,
+        scheduledDate: item.scheduledDate,
+        startTime: item.startTime,
+        status: item.status,
+        chargedAmount: resolveChargedAmount({
+          amountPaid: item.amountPaid,
+          chargedAmount: item.amount,
+        }),
+        hasFinancialEntry: item.hasFinancialEntry,
+      }));
+    }
+    const paymentByApt = new Map<string, number>();
+    for (const pay of detail?.payments ?? []) {
+      if (!pay.appointmentId || pay.status === 'refunded') continue;
+      const recorded = pay.amountPaid > 0 ? pay.amountPaid : pay.amountPending;
+      if (recorded > 0) {
+        paymentByApt.set(
+          pay.appointmentId,
+          (paymentByApt.get(pay.appointmentId) ?? 0) + recorded,
+        );
+      }
+    }
+    return detailAppointments.map((apt) => {
+      const recordedPay = paymentByApt.get(apt.id);
+      return {
+        id: apt.id,
+        serviceName: apt.serviceName,
+        scheduledDate: apt.scheduledDate,
+        startTime: apt.startTime,
+        status: apt.status,
+        chargedAmount: resolveChargedAmount({
+          paymentAmountPaid: recordedPay,
+          price: apt.price,
+        }),
+        hasFinancialEntry: Boolean(recordedPay && recordedPay > 0),
+      };
+    });
+  }, [detail?.payments, detailAppointments, fastHistoryItems]);
+
+  const confirmDeleteHistoryTarget = useMemo(
+    () =>
+      confirmDeleteHistoryId
+        ? displayHistoryEntries.find(
+            (entry) => entry.id === confirmDeleteHistoryId,
+          ) ?? null
+        : null,
+    [confirmDeleteHistoryId, displayHistoryEntries],
+  );
+
   const activeFutureAppointmentsCount = useMemo(
     () =>
       countActiveFutureAppointments(
@@ -663,13 +733,32 @@ export function AdminCrmView({
     setDetailError(null);
     try {
       await deleteAdminClientHistoryItemRpc(appointmentId, {
-        reason: 'Exclusão manual pelo painel administrativo',
+        reason: 'Exclusão de histórico na Ficha da Cliente pelo administrador',
         removeFinancialEntry: deleteHistoryFinancial,
+        sessionToken,
       });
+      setFastHistoryItems((prev) =>
+        prev ? prev.filter((item) => item.id !== appointmentId) : prev,
+      );
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              appointments: prev.appointments.filter(
+                (apt) => apt.id !== appointmentId,
+              ),
+              payments: deleteHistoryFinancial
+                ? prev.payments.filter(
+                    (pay) => pay.appointmentId !== appointmentId,
+                  )
+                : prev.payments,
+            }
+          : prev,
+      );
       setConfirmDeleteHistoryId(null);
-      setDeleteHistoryFinancial(false);
-      toast.success('Atendimento excluído do histórico.');
-      await refreshSelectedDossier();
+      setDeleteHistoryFinancial(true);
+      toast.success('Histórico excluído com sucesso.');
+      void refreshSelectedDossier();
     } catch (err) {
       const msg = translateSupabaseError(
         err,
@@ -1918,15 +2007,16 @@ export function AdminCrmView({
 
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-mq-border bg-mq-black">
                     <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-                      {detailAppointments.length === 0 ? (
+                      {displayHistoryEntries.length === 0 ? (
                         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-mq-muted">
                           <CalendarClock size={20} />
                           <span>Nenhum atendimento registrado ainda.</span>
                         </div>
                       ) : (
-                        detailAppointments.map((apt) => (
+                        displayHistoryEntries.map((apt) => (
                           <div
                             key={apt.id}
+                            data-testid={`crm-history-row-${apt.id}`}
                             className="shrink-0 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-2"
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -1934,7 +2024,7 @@ export function AdminCrmView({
                                 {apt.serviceName}
                               </p>
                               <span className="shrink-0 font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                                {formatPriceBRL(apt.price)}
+                                {formatPriceBRL(apt.chargedAmount)}
                               </span>
                             </div>
                             <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-mq-muted">
@@ -1943,71 +2033,29 @@ export function AdminCrmView({
                                 {formatTimeShort(apt.startTime)}
                               </span>
                               <span className="font-medium text-mq-white/90">
-                                {APPOINTMENT_STATUS_LABELS[apt.status]}
+                                {
+                                  APPOINTMENT_STATUS_LABELS[
+                                    apt.status as keyof typeof APPOINTMENT_STATUS_LABELS
+                                  ] ?? apt.status
+                                }
                               </span>
                             </div>
 
-                            {confirmDeleteHistoryId === apt.id ? (
-                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-red-400/45 bg-red-950/30 px-2 py-1.5">
-                                <label className="inline-flex items-center gap-1.5 text-[10px] text-red-200">
-                                  <input
-                                    type="checkbox"
-                                    checked={deleteHistoryFinancial}
-                                    onChange={(e) =>
-                                      setDeleteHistoryFinancial(e.target.checked)
-                                    }
-                                    className="accent-red-400"
-                                  />
-                                  <span>Remover também o lançamento financeiro</span>
-                                </label>
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    data-testid={`crm-confirm-delete-history-${apt.id}`}
-                                    disabled={deletingHistoryId === apt.id}
-                                    onClick={() =>
-                                      void handleDeleteHistoryItem(apt.id)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded border border-red-400/60 bg-red-900/60 px-2 py-1 text-[10px] font-semibold text-red-100 disabled:opacity-50"
-                                  >
-                                    {deletingHistoryId === apt.id ? (
-                                      <Loader2
-                                        size={10}
-                                        className="animate-spin"
-                                        aria-hidden="true"
-                                      />
-                                    ) : null}
-                                    <span>Confirmar</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmDeleteHistoryId(null);
-                                      setDeleteHistoryFinancial(false);
-                                    }}
-                                    className="rounded border border-mq-border px-1.5 py-1 text-[10px] text-mq-muted"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="mt-1.5 flex justify-end">
-                                <button
-                                  type="button"
-                                  data-testid={`crm-delete-history-${apt.id}`}
-                                  onClick={() => {
-                                    setConfirmDeleteHistoryId(apt.id);
-                                    setDeleteHistoryFinancial(false);
-                                  }}
-                                  aria-label={`Excluir ${apt.serviceName} do histórico`}
-                                  className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-black px-2 py-1 text-[10px] font-semibold text-mq-muted hover:border-red-400/60 hover:text-red-300"
-                                >
-                                  <Trash2 size={11} aria-hidden="true" />
-                                  <span>Excluir</span>
-                                </button>
-                              </div>
-                            )}
+                            <div className="mt-1.5 flex justify-end">
+                              <button
+                                type="button"
+                                data-testid={`crm-delete-history-${apt.id}`}
+                                onClick={() => {
+                                  setConfirmDeleteHistoryId(apt.id);
+                                  setDeleteHistoryFinancial(true);
+                                }}
+                                aria-label={`Excluir histórico de ${apt.serviceName}`}
+                                className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-black px-2 py-1 text-[10px] font-semibold text-mq-muted hover:border-red-400/60 hover:text-red-300"
+                              >
+                                <Trash2 size={11} aria-hidden="true" />
+                                <span>Excluir histórico</span>
+                              </button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -2876,6 +2924,119 @@ export function AdminCrmView({
           void loadCrm(true);
         }}
       />
+
+      {/* Modal de confirmação de exclusão de histórico na Ficha da Cliente */}
+      {confirmDeleteHistoryTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="crm-delete-history-modal-title"
+          data-testid="crm-delete-history-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingHistoryId) {
+              setConfirmDeleteHistoryId(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-red-400/50 bg-mq-charcoal shadow-2xl">
+            <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/40 bg-red-950/50 text-red-300">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                </span>
+                <h2
+                  id="crm-delete-history-modal-title"
+                  className="font-display text-base font-semibold text-mq-white"
+                >
+                  Excluir histórico da cliente
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingHistoryId)}
+                onClick={() => setConfirmDeleteHistoryId(null)}
+                aria-label="Fechar confirmação de exclusão de histórico"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-4">
+              <p className="text-xs leading-relaxed text-mq-white/90">
+                Confirme a exclusão deste atendimento do histórico de{' '}
+                <strong className="font-semibold text-mq-white">
+                  {selectedClient?.fullName ?? 'cliente'}
+                </strong>
+                .
+              </p>
+
+              <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2.5">
+                <p className="truncate text-xs font-semibold text-mq-white">
+                  {confirmDeleteHistoryTarget.serviceName}
+                </p>
+                <div className="mt-1 flex items-center justify-between text-[11px] text-mq-muted">
+                  <span>
+                    {formatDateBR(confirmDeleteHistoryTarget.scheduledDate)} às{' '}
+                    {formatTimeShort(confirmDeleteHistoryTarget.startTime)}
+                  </span>
+                  <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                    {formatPriceBRL(confirmDeleteHistoryTarget.chargedAmount)}
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-red-400/35 bg-red-950/25 p-3 text-xs text-red-100">
+                <input
+                  type="checkbox"
+                  data-testid="crm-delete-history-financial-checkbox"
+                  checked={deleteHistoryFinancial}
+                  onChange={(e) => setDeleteHistoryFinancial(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-red-500"
+                />
+                <span>
+                  Remover também eventual lançamento financeiro vinculado no
+                  Caixa
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(deletingHistoryId)}
+                  onClick={() => setConfirmDeleteHistoryId(null)}
+                  className="min-h-[38px] rounded-lg border border-mq-border px-4 text-xs font-semibold text-mq-muted hover:text-mq-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  data-testid={`crm-confirm-delete-history-${confirmDeleteHistoryTarget.id}`}
+                  disabled={Boolean(deletingHistoryId)}
+                  onClick={() =>
+                    void handleDeleteHistoryItem(confirmDeleteHistoryTarget.id)
+                  }
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {deletingHistoryId ? (
+                    <Loader2
+                      size={13}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Trash2 size={13} aria-hidden="true" />
+                  )}
+                  <span>
+                    {deletingHistoryId ? 'Excluindo...' : 'Excluir histórico'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <PaymentReceiptModal
         open={Boolean(receiptTarget)}

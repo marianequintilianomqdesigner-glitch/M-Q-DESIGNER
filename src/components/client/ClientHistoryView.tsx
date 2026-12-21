@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarCheck,
   Clock,
   History,
+  Loader2,
   RefreshCw,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
 import {
   fetchClientAppointments,
   peekCachedClientAppointments,
 } from '../../services/appointmentsService';
+import {
+  deleteOwnHistoryItemRpc,
+  fetchClientOwnHistoryFastRpc,
+} from '../../services/clientExperienceService';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
-import { deleteOwnHistoryItemRpc } from '../../services/clientExperienceService';
 import { emitNotificationsSync } from '../../services/notificationsService';
 import {
   getSmartCacheEntry,
@@ -21,6 +27,13 @@ import {
   setSmartCache,
 } from '../../store/smartDataCache';
 import { formatPriceBRL } from '../../utils/catalog';
+import {
+  CLIENT_HISTORY_DELETE_INVALIDATION_KEYS,
+  CLIENT_REVIEW_SUBMIT_INVALIDATION_KEYS,
+  extractClientReviewErrorMessage,
+  resolveChargedAmount,
+  type FastHistoryItemRecord,
+} from '../../utils/historyFinancialSync';
 import type { ClientReviewRecord } from '../../utils/loyaltyPrivacy';
 import {
   APPOINTMENT_STATUS_LABELS,
@@ -28,21 +41,115 @@ import {
   formatTimeShort,
   getLocalIsoDate,
   type AppointmentRecord,
+  type AppointmentStatus,
 } from '../../utils/scheduling';
+import { toast } from '../../utils/toastBus';
 import { SkeletonBlock, SmartScreenGate } from '../ui/ScreenSkeleton';
 import { PostAppointmentReviewModal } from './PostAppointmentReviewModal';
 
 const CLIENT_HISTORY_CACHE_KEY = 'client:history';
+const CLIENT_HISTORY_ALIAS_CACHE_KEY = 'client_history';
 
 type HistoryFilter = 'all' | 'completed' | 'pending_review' | 'reviewed';
 
+interface HistoryDisplayItem {
+  readonly id: string;
+  readonly serviceName: string;
+  readonly scheduledDate: string;
+  readonly startTime: string;
+  readonly status: AppointmentStatus;
+  readonly paymentStatus: string;
+  readonly paymentDueDate: string | null;
+  readonly chargedAmount: number;
+}
+
 interface CachedClientHistory {
-  readonly appointments: readonly AppointmentRecord[];
+  readonly items: readonly HistoryDisplayItem[];
   readonly reviews: readonly ClientReviewRecord[];
 }
 
 interface ClientHistoryViewProps {
   readonly onNewBooking?: () => void;
+}
+
+function toAppointmentStatus(raw: string): AppointmentStatus {
+  const valid: AppointmentStatus[] = [
+    'pending',
+    'confirmed',
+    'in_progress',
+    'completed',
+    'cancelled',
+    'no_show',
+    'missed_deadline',
+    'suspended',
+  ];
+  return valid.includes(raw as AppointmentStatus)
+    ? (raw as AppointmentStatus)
+    : 'completed';
+}
+
+function mapFastHistoryToState(fastItems: readonly FastHistoryItemRecord[]): {
+  readonly items: HistoryDisplayItem[];
+  readonly reviews: ClientReviewRecord[];
+} {
+  const items: HistoryDisplayItem[] = [];
+  const reviews: ClientReviewRecord[] = [];
+
+  for (const row of fastItems) {
+    items.push({
+      id: row.appointmentId || row.id,
+      serviceName: row.serviceName,
+      scheduledDate: row.scheduledDate,
+      startTime: row.startTime,
+      status: toAppointmentStatus(row.status),
+      paymentStatus: row.paymentStatus,
+      paymentDueDate: row.paymentDueDate,
+      chargedAmount: resolveChargedAmount({
+        amountPaid: row.amountPaid,
+        chargedAmount: row.amount,
+      }),
+    });
+
+    if (row.reviewId && row.reviewRating !== null) {
+      reviews.push({
+        id: row.reviewId,
+        appointmentId: row.appointmentId || row.id,
+        serviceName: row.serviceName,
+        scheduledDate: row.scheduledDate,
+        rating: row.reviewRating,
+        testimonial: row.reviewComment,
+        createdAt: row.reviewCreatedAt ?? new Date().toISOString(),
+      });
+    }
+  }
+
+  return { items, reviews };
+}
+
+function mapAppointmentsToHistoryItems(
+  appointments: readonly AppointmentRecord[],
+  todayIso: string,
+): HistoryDisplayItem[] {
+  return appointments
+    .filter(
+      (a) =>
+        a.status === 'completed' ||
+        a.status === 'cancelled' ||
+        a.status === 'no_show' ||
+        a.scheduledDate < todayIso,
+    )
+    .map((a) => ({
+      id: a.id,
+      serviceName: a.serviceName,
+      scheduledDate: a.scheduledDate,
+      startTime: a.startTime,
+      status: a.status,
+      paymentStatus: a.paymentStatus ?? 'pending',
+      paymentDueDate: a.paymentDueDate ?? null,
+      chargedAmount: resolveChargedAmount({
+        price: a.price,
+      }),
+    }));
 }
 
 function ClientHistorySkeleton() {
@@ -93,19 +200,23 @@ function ClientHistorySkeleton() {
 }
 
 export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
+  const todayIso = useMemo(() => getLocalIsoDate(new Date()), []);
   const cachedHistory =
-    getSmartCacheEntry<CachedClientHistory>(CLIENT_HISTORY_CACHE_KEY);
+    getSmartCacheEntry<CachedClientHistory>(CLIENT_HISTORY_CACHE_KEY) ??
+    getSmartCacheEntry<CachedClientHistory>(CLIENT_HISTORY_ALIAS_CACHE_KEY);
   const cachedApts = peekCachedClientAppointments();
 
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>(() =>
-    cachedHistory?.data.appointments
-      ? [...cachedHistory.data.appointments]
-      : cachedApts?.appointments
-        ? [...cachedApts.appointments]
-        : [],
-  );
+  const [historyItems, setHistoryItems] = useState<HistoryDisplayItem[]>(() => {
+    if (cachedHistory?.data?.items) {
+      return [...cachedHistory.data.items];
+    }
+    if (cachedApts?.appointments) {
+      return mapAppointmentsToHistoryItems(cachedApts.appointments, todayIso);
+    }
+    return [];
+  });
   const [reviews, setReviews] = useState<ClientReviewRecord[]>(() =>
-    cachedHistory?.data.reviews ? [...cachedHistory.data.reviews] : [],
+    cachedHistory?.data?.reviews ? [...cachedHistory.data.reviews] : [],
   );
   const [initialLoading, setInitialLoading] = useState<boolean>(
     !cachedHistory && !cachedApts,
@@ -118,45 +229,32 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
     readonly serviceName: string;
     readonly scheduledDate: string;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HistoryDisplayItem | null>(
+    null,
+  );
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const handleDeleteHistoryItem = useCallback(
-    async (item: AppointmentRecord) => {
-      if (deletingId) return;
-      const confirmed = window.confirm(
-        'Excluir este atendimento do seu histórico? Ele também deixará de aparecer para o estúdio e não poderá mais ser avaliado.',
+  const persistHistoryCache = useCallback(
+    (
+      nextItems: readonly HistoryDisplayItem[],
+      nextReviews: readonly ClientReviewRecord[],
+    ) => {
+      const payload: CachedClientHistory = {
+        items: nextItems,
+        reviews: nextReviews,
+      };
+      setSmartCache<CachedClientHistory>(CLIENT_HISTORY_CACHE_KEY, payload, {
+        realtimeTables: ['appointments', 'reviews', 'payments'],
+      });
+      setSmartCache<CachedClientHistory>(
+        CLIENT_HISTORY_ALIAS_CACHE_KEY,
+        payload,
+        {
+          realtimeTables: ['appointments', 'reviews', 'payments'],
+        },
       );
-      if (!confirmed) return;
-      setDeletingId(item.id);
-      setLoadError(null);
-      try {
-        await deleteOwnHistoryItemRpc(item.id);
-        setAppointments((prev) => prev.filter((a) => a.id !== item.id));
-        setReviews((prev) => prev.filter((r) => r.appointmentId !== item.id));
-        invalidateSmartCache(
-          [
-            'client:history',
-            'history',
-            'appointments',
-            'client:appointments',
-            'client:dashboard',
-            'notifications',
-            'client_notifications',
-          ],
-          { backgroundRefresh: true },
-        );
-        emitNotificationsSync();
-      } catch (err) {
-        setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível excluir este item do seu histórico.',
-        );
-      } finally {
-        setDeletingId(null);
-      }
     },
-    [deletingId],
+    [],
   );
 
   const loadHistory = useCallback(
@@ -169,32 +267,41 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
       setLoadError(null);
 
       try {
+        // Prioriza a RPC rápida dedicada `public.client_list_own_history_fast`
+        const fastItems = await fetchClientOwnHistoryFastRpc(50);
+        if (fastItems !== null) {
+          const mapped = mapFastHistoryToState(fastItems);
+          setHistoryItems(mapped.items);
+          setReviews(mapped.reviews);
+          persistHistoryCache(mapped.items, mapped.reviews);
+          return;
+        }
+
+        // Fallback seguro (modo preview local em DEV ou ambiente sem RPC)
         const aptRes = await fetchClientAppointments();
         const loyaltyRes = await fetchClientLoyaltyAndReviews(
           aptRes.appointments,
         );
-        setAppointments(aptRes.appointments);
-        setReviews(loyaltyRes.reviews);
-        setSmartCache<CachedClientHistory>(
-          CLIENT_HISTORY_CACHE_KEY,
-          {
-            appointments: aptRes.appointments,
-            reviews: loyaltyRes.reviews,
-          },
-          { realtimeTables: ['appointments', 'reviews'] },
+        const mappedItems = mapAppointmentsToHistoryItems(
+          aptRes.appointments,
+          todayIso,
         );
+        setHistoryItems(mappedItems);
+        setReviews(loyaltyRes.reviews);
+        persistHistoryCache(mappedItems, loyaltyRes.reviews);
       } catch (err) {
         setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar seu histórico de atendimentos.',
+          extractClientReviewErrorMessage(
+            err,
+            'Não foi possível carregar seu histórico de atendimentos.',
+          ),
         );
       } finally {
         setInitialLoading(false);
         setRefreshing(false);
       }
     },
-    [],
+    [persistHistoryCache, todayIso],
   );
 
   useEffect(() => {
@@ -210,9 +317,12 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
           (k) =>
             k.startsWith('client:history') ||
             k === 'history' ||
+            k === 'client_history' ||
             k.startsWith('client:appointments') ||
             k.startsWith('appointments:client') ||
-            k.startsWith('reviews'),
+            k.startsWith('reviews') ||
+            k === 'pending_reviews' ||
+            k === 'payments',
         )
       ) {
         void loadHistory('refresh');
@@ -224,29 +334,48 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
     };
   }, [loadHistory]);
 
+  const handleConfirmDeleteHistoryItem = useCallback(async () => {
+    if (!deleteTarget || deletingId) return;
+    const item = deleteTarget;
+    setDeletingId(item.id);
+    setLoadError(null);
+    try {
+      await deleteOwnHistoryItemRpc(item.id);
+      const nextItems = historyItems.filter((a) => a.id !== item.id);
+      const nextReviews = reviews.filter((r) => r.appointmentId !== item.id);
+      setHistoryItems(nextItems);
+      setReviews(nextReviews);
+      persistHistoryCache(nextItems, nextReviews);
+      invalidateSmartCache([...CLIENT_HISTORY_DELETE_INVALIDATION_KEYS], {
+        backgroundRefresh: true,
+      });
+      emitNotificationsSync();
+      setDeleteTarget(null);
+      toast.success('Registro excluído do histórico com sucesso.');
+    } catch (err) {
+      const message = extractClientReviewErrorMessage(
+        err,
+        'Não foi possível excluir este item do seu histórico.',
+      );
+      setLoadError(message);
+      toast.error(message);
+    } finally {
+      setDeletingId(null);
+    }
+  }, [deleteTarget, deletingId, historyItems, persistHistoryCache, reviews]);
+
   const reviewByAppointmentId = useMemo(
     () => new Map(reviews.map((r) => [r.appointmentId, r])),
     [reviews],
   );
 
-  const todayIso = useMemo(() => getLocalIsoDate(new Date()), []);
-
   const historyList = useMemo(() => {
-    return appointments
-      .filter((a) => {
-        const isPastOrClosed =
-          a.status === 'completed' ||
-          a.status === 'cancelled' ||
-          a.status === 'no_show' ||
-          a.scheduledDate < todayIso;
-        return isPastOrClosed;
-      })
-      .sort((a, b) => {
-        const dateCmp = b.scheduledDate.localeCompare(a.scheduledDate);
-        if (dateCmp !== 0) return dateCmp;
-        return b.startTime.localeCompare(a.startTime);
-      });
-  }, [appointments, todayIso]);
+    return [...historyItems].sort((a, b) => {
+      const dateCmp = b.scheduledDate.localeCompare(a.scheduledDate);
+      if (dateCmp !== 0) return dateCmp;
+      return b.startTime.localeCompare(a.startTime);
+    });
+  }, [historyItems]);
 
   const metrics = useMemo(() => {
     let completed = 0;
@@ -288,7 +417,7 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
       isInitialLoading={initialLoading}
       skeleton={<ClientHistorySkeleton />}
       error={loadError}
-      showErrorFallback={Boolean(loadError && appointments.length === 0)}
+      showErrorFallback={Boolean(loadError && historyItems.length === 0)}
       onRetry={() => void loadHistory('initial')}
     >
       <div
@@ -492,18 +621,19 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
 
                     <div className="flex shrink-0 items-center justify-between gap-2 border-t border-mq-border/60 pt-2 sm:justify-end sm:border-t-0 sm:pt-0">
                       <span className="font-mono text-xs font-semibold text-mq-gold tabular-nums">
-                        {formatPriceBRL(item.price)}
+                        {formatPriceBRL(item.chargedAmount)}
                       </span>
 
                       <button
                         type="button"
                         data-testid={`client-history-delete-btn-${item.id}`}
                         disabled={deletingId === item.id}
-                        onClick={() => void handleDeleteHistoryItem(item)}
+                        onClick={() => setDeleteTarget(item)}
+                        aria-label={`Excluir ${item.serviceName} do histórico`}
                         className="inline-flex h-8 items-center gap-1 rounded-lg border border-mq-border px-2.5 text-[11px] font-semibold text-mq-muted transition-colors hover:border-red-400/60 hover:text-red-200 disabled:opacity-50"
                       >
                         <Trash2 size={12} aria-hidden="true" />
-                        <span>{deletingId === item.id ? 'Excluindo...' : 'Excluir'}</span>
+                        <span>Excluir</span>
                       </button>
 
                       {isCompleted && (
@@ -543,6 +673,98 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
           </div>
         </section>
 
+        {/* Modal de confirmação de exclusão de item do histórico (Cliente) */}
+        {deleteTarget && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="client-delete-history-title"
+            data-testid="client-delete-history-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingId) {
+                setDeleteTarget(null);
+              }
+            }}
+          >
+            <div className="w-full max-w-md overflow-hidden rounded-xl border border-red-400/50 bg-mq-charcoal shadow-2xl">
+              <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/40 bg-red-950/50 text-red-300">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                  </span>
+                  <h2
+                    id="client-delete-history-title"
+                    className="font-display text-base font-semibold text-mq-white"
+                  >
+                    Excluir do histórico
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(deletingId)}
+                  onClick={() => setDeleteTarget(null)}
+                  aria-label="Fechar confirmação de exclusão"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:text-mq-white"
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </header>
+
+              <div className="space-y-3 p-4">
+                <p className="text-xs leading-relaxed text-mq-white/90">
+                  Deseja excluir este atendimento do seu histórico? Ele também
+                  deixará de aparecer para avaliação.
+                </p>
+
+                <div className="rounded-lg border border-mq-border bg-mq-black px-3 py-2.5">
+                  <p className="truncate text-xs font-semibold text-mq-white">
+                    {deleteTarget.serviceName}
+                  </p>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-mq-muted">
+                    <span>
+                      {formatDateBR(deleteTarget.scheduledDate)} às{' '}
+                      {formatTimeShort(deleteTarget.startTime)}
+                    </span>
+                    <span className="font-mono font-semibold text-mq-gold tabular-nums">
+                      {formatPriceBRL(deleteTarget.chargedAmount)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(deletingId)}
+                    onClick={() => setDeleteTarget(null)}
+                    className="min-h-[38px] rounded-lg border border-mq-border px-4 text-xs font-semibold text-mq-muted hover:text-mq-white"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="client-confirm-delete-history-btn"
+                    disabled={Boolean(deletingId)}
+                    onClick={() => void handleConfirmDeleteHistoryItem()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {deletingId ? (
+                      <Loader2
+                        size={13}
+                        className="animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Trash2 size={13} aria-hidden="true" />
+                    )}
+                    <span>{deletingId ? 'Excluindo...' : 'Excluir'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <PostAppointmentReviewModal
           key={reviewTarget?.id ?? 'closed'}
           open={Boolean(reviewTarget)}
@@ -560,24 +782,12 @@ export function ClientHistoryView({ onNewBooking }: ClientHistoryViewProps) {
                   (r) => r.appointmentId !== savedReview.appointmentId,
                 ),
               ];
-              setSmartCache<CachedClientHistory>(
-                CLIENT_HISTORY_CACHE_KEY,
-                { appointments, reviews: next },
-                { realtimeTables: ['appointments', 'reviews'] },
-              );
+              persistHistoryCache(historyItems, next);
               return next;
             });
-            invalidateSmartCache(
-              [
-                'notifications',
-                'client_notifications',
-                'history',
-                'client:history',
-                'appointments',
-                'reviews',
-              ],
-              { backgroundRefresh: true },
-            );
+            invalidateSmartCache([...CLIENT_REVIEW_SUBMIT_INVALIDATION_KEYS], {
+              backgroundRefresh: true,
+            });
             emitNotificationsSync();
           }}
           onClose={() => setReviewTarget(null)}

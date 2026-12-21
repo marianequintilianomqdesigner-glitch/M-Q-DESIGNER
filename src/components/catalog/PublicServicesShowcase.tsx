@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Calendar,
   Clock,
@@ -10,7 +10,7 @@ import {
 import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useSmartQuery } from '../../hooks/useSmartQuery';
 import { fetchPublicCatalog } from '../../services/catalogService';
-import { fetchPublicShowcaseReviews } from '../../services/clientExperienceService';
+import { fetchPublicServiceReviewsFast } from '../../services/clientExperienceService';
 import {
   filterServicesByCategory,
   formatDuration,
@@ -18,12 +18,17 @@ import {
   OFFICIAL_CATEGORIES,
   type CatalogServiceItem,
 } from '../../utils/catalog';
-import { formatDateBR } from '../../utils/scheduling';
+import {
+  findServiceRatingSummary,
+  formatRatingBR,
+  formatReviewCountLabel,
+} from '../../utils/publicServiceReviews';
 import {
   CatalogServicesSkeleton,
   SmartScreenGate,
 } from '../ui/ScreenSkeleton';
 import { PortfolioGalleryFolders } from './PortfolioGalleryFolders';
+import { PublicServiceReviewsSection } from './PublicServiceReviewsSection';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
@@ -48,22 +53,35 @@ export function PublicServicesShowcase({
     realtimeTables: ['services', 'service_media'],
   });
 
-  const { data: publicReviewsPayload } = useSmartQuery(
-    'public:reviews',
-    () => fetchPublicShowcaseReviews(8),
+  const {
+    data: publicReviewsPayload,
+    isInitialLoading: reviewsInitialLoading,
+  } = useSmartQuery(
+    'public_reviews',
+    () => fetchPublicServiceReviewsFast({ serviceId: null, limit: 40 }),
     {
       scope: 'public',
       enabled: showcase.show_public_reviews,
       realtimeTables: ['reviews'],
     },
   );
-  const publicReviews = publicReviewsPayload?.reviews ?? [];
+  const serviceRatingSummaries = publicReviewsPayload?.byService ?? [];
 
   const categories = catalogData?.categories ?? OFFICIAL_CATEGORIES;
   const services = catalogData?.services ?? [];
   const [activeCategorySlug, setActiveCategorySlug] = useState<string>('todos');
   const [selectedService, setSelectedService] =
     useState<CatalogServiceItem | null>(null);
+  const [selectedReviewServiceId, setSelectedReviewServiceId] =
+    useState<string>('all');
+
+  const handleFilterReviewsByService = useCallback((serviceId: string) => {
+    setSelectedReviewServiceId(serviceId);
+    if (typeof document !== 'undefined') {
+      const target = document.getElementById('avaliacoes-das-clientes');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   const effectiveCategorySlug = showcase.show_category_pills
     ? activeCategorySlug
@@ -275,145 +293,208 @@ export function PublicServicesShowcase({
               data-testid="public-services-compact-list"
               className="space-y-2.5"
             >
-              {filteredServices.map((service) => (
-                <article
-                  key={service.id}
-                  data-testid="service-card"
-                  data-category={service.categorySlug}
-                  className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 transition-colors hover:border-mq-gold/55 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-mq-muted">
-                      <span className="font-medium text-mq-gold">
-                        {service.categoryName}
-                        {service.isFeatured ? ' · Destaque' : ''}
-                      </span>
-                      {showcase.show_duration && (
-                        <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                          <Clock size={11} aria-hidden="true" />
-                          {formatDuration(service.durationMinutes)}
+              {filteredServices.map((service) => {
+                const ratingSummary = showcase.show_public_reviews
+                  ? findServiceRatingSummary(serviceRatingSummaries, service)
+                  : null;
+                return (
+                  <article
+                    key={service.id}
+                    data-testid="service-card"
+                    data-category={service.categorySlug}
+                    className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 transition-colors hover:border-mq-gold/55 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-mq-muted">
+                        <span className="font-medium text-mq-gold">
+                          {service.categoryName}
+                          {service.isFeatured ? ' · Destaque' : ''}
                         </span>
+                        {showcase.show_duration && (
+                          <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                            <Clock size={11} aria-hidden="true" />
+                            {formatDuration(service.durationMinutes)}
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="mt-0.5 font-display text-base font-semibold text-mq-white">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedService(service)}
+                          className="text-left hover:text-mq-gold"
+                        >
+                          {service.name}
+                        </button>
+                      </h2>
+                      {ratingSummary && (
+                        <button
+                          type="button"
+                          data-testid={`service-rating-badge-${service.id}`}
+                          onClick={() =>
+                            handleFilterReviewsByService(ratingSummary.serviceId)
+                          }
+                          aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
+                          className="mt-1 inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-2 py-0.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10"
+                        >
+                          <Star
+                            size={11}
+                            className="fill-mq-gold text-mq-gold"
+                            aria-hidden="true"
+                          />
+                          <span className="font-mono font-semibold tabular-nums">
+                            {formatRatingBR(ratingSummary.averageRating)}
+                          </span>
+                          <span className="text-mq-muted">
+                            {formatReviewCountLabel(ratingSummary.reviewsCount)}
+                          </span>
+                        </button>
                       )}
-                    </div>
-                    <h2 className="mt-0.5 font-display text-base font-semibold text-mq-white">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedService(service)}
-                        className="text-left hover:text-mq-gold"
-                      >
-                        {service.name}
-                      </button>
-                    </h2>
-                    {showcase.show_service_description && service.description && (
-                      <p className="mt-1 line-clamp-2 text-xs text-mq-muted">
-                        {service.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
-                    {showcase.show_prices && (
-                      <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                        {formatPriceBRL(service.price)}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onBookService(service)}
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
-                    >
-                      <Calendar size={14} aria-hidden="true" />
-                      <span>{ctaLabel}</span>
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredServices.map((service) => (
-                <article
-                  key={service.id}
-                  data-testid="service-card"
-                  data-category={service.categorySlug}
-                  className="flex flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal transition-transform duration-150 hover:-translate-y-0.5 hover:border-mq-gold/55"
-                >
-                  {showcase.show_media_carousel && (
-                    <div className="relative">
-                      <ServiceMediaCarousel
-                        media={service.media}
-                        serviceName={service.name}
-                        aspectClass="aspect-[16/10]"
-                        allowVideo={showcase.show_video_media}
-                        maxItems={mediaCfg.max_photos_per_service_display}
-                        autoplay
-                        showCaptions={mediaCfg.show_media_captions}
-                        onOpenDetail={() => setSelectedService(service)}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setSelectedService(service)}
-                        aria-label={`Ver detalhes de ${service.name}`}
-                        className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-mq-border bg-mq-black/75 text-mq-white/90 transition-colors duration-150 hover:border-mq-gold hover:text-mq-gold"
-                      >
-                        <Expand size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex flex-1 flex-col p-3.5 lg:p-4">
-                    <div className="flex items-center justify-between gap-2 text-xs text-mq-muted">
-                      <span className="truncate font-medium text-mq-gold">
-                        {service.categoryName}
-                        {service.isFeatured ? ' · Destaque' : ''}
-                      </span>
-                      {showcase.show_duration && (
-                        <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
-                          <Clock size={12} aria-hidden="true" />
-                          {formatDuration(service.durationMinutes)}
-                        </span>
+                      {showcase.show_service_description && service.description && (
+                        <p className="mt-1 line-clamp-2 text-xs text-mq-muted">
+                          {service.description}
+                        </p>
                       )}
                     </div>
 
-                    <h2 className="mt-1 line-clamp-1 font-display text-lg font-semibold text-mq-white lg:text-xl">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedService(service)}
-                        className="text-left transition-colors hover:text-mq-gold"
-                      >
-                        {service.name}
-                      </button>
-                    </h2>
-
-                    {showcase.show_service_description && (
-                      <p className="mt-1 line-clamp-2 flex-1 text-xs leading-relaxed text-mq-muted">
-                        {service.description}
-                      </p>
-                    )}
-
-                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border pt-3">
-                      {showcase.show_prices ? (
-                        <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap lg:text-lg">
+                    <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+                      {showcase.show_prices && (
+                        <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap">
                           {formatPriceBRL(service.price)}
                         </span>
-                      ) : (
-                        <span className="text-xs text-mq-muted">
-                          Consulte no agendamento
-                        </span>
                       )}
-
                       <button
                         type="button"
                         onClick={() => onBookService(service)}
-                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0"
+                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
                       >
                         <Calendar size={14} aria-hidden="true" />
                         <span>{ctaLabel}</span>
                       </button>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredServices.map((service) => {
+                const ratingSummary = showcase.show_public_reviews
+                  ? findServiceRatingSummary(serviceRatingSummaries, service)
+                  : null;
+                return (
+                  <article
+                    key={service.id}
+                    data-testid="service-card"
+                    data-category={service.categorySlug}
+                    className="flex flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal transition-transform duration-150 hover:-translate-y-0.5 hover:border-mq-gold/55"
+                  >
+                    {showcase.show_media_carousel && (
+                      <div className="relative">
+                        <ServiceMediaCarousel
+                          media={service.media}
+                          serviceName={service.name}
+                          aspectClass="aspect-[16/10]"
+                          allowVideo={showcase.show_video_media}
+                          maxItems={mediaCfg.max_photos_per_service_display}
+                          autoplay
+                          showCaptions={mediaCfg.show_media_captions}
+                          onOpenDetail={() => setSelectedService(service)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSelectedService(service)}
+                          aria-label={`Ver detalhes de ${service.name}`}
+                          className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-mq-border bg-mq-black/75 text-mq-white/90 transition-colors duration-150 hover:border-mq-gold hover:text-mq-gold"
+                        >
+                          <Expand size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-1 flex-col p-3.5 lg:p-4">
+                      <div className="flex items-center justify-between gap-2 text-xs text-mq-muted">
+                        <span className="truncate font-medium text-mq-gold">
+                          {service.categoryName}
+                          {service.isFeatured ? ' · Destaque' : ''}
+                        </span>
+                        {showcase.show_duration && (
+                          <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+                            <Clock size={12} aria-hidden="true" />
+                            {formatDuration(service.durationMinutes)}
+                          </span>
+                        )}
+                      </div>
+
+                      <h2 className="mt-1 line-clamp-1 font-display text-lg font-semibold text-mq-white lg:text-xl">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedService(service)}
+                          className="text-left transition-colors hover:text-mq-gold"
+                        >
+                          {service.name}
+                        </button>
+                      </h2>
+
+                      {ratingSummary && (
+                        <div className="mt-1.5">
+                          <button
+                            type="button"
+                            data-testid={`service-rating-badge-${service.id}`}
+                            onClick={() =>
+                              handleFilterReviewsByService(
+                                ratingSummary.serviceId,
+                              )
+                            }
+                            aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
+                            className="inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-2 py-0.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10"
+                          >
+                            <Star
+                              size={11}
+                              className="fill-mq-gold text-mq-gold"
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono font-semibold tabular-nums">
+                              {formatRatingBR(ratingSummary.averageRating)}
+                            </span>
+                            <span className="text-mq-muted">
+                              {formatReviewCountLabel(
+                                ratingSummary.reviewsCount,
+                              )}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {showcase.show_service_description && (
+                        <p className="mt-1.5 line-clamp-2 flex-1 text-xs leading-relaxed text-mq-muted">
+                          {service.description}
+                        </p>
+                      )}
+
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border pt-3">
+                        {showcase.show_prices ? (
+                          <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap lg:text-lg">
+                            {formatPriceBRL(service.price)}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-mq-muted">
+                            Consulte no agendamento
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onBookService(service)}
+                          className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0"
+                        >
+                          <Calendar size={14} aria-hidden="true" />
+                          <span>{ctaLabel}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
 
@@ -426,66 +507,14 @@ export function PublicServicesShowcase({
             />
           )}
 
-          {/* Avaliações Públicas Aprovadas pelo Admin (get_public_reviews) */}
-          {showcase.show_public_reviews && publicReviews.length > 0 && (
-            <section
-              data-testid="public-showcase-reviews"
-              aria-label="Avaliações das clientes"
-              className="space-y-2.5 border-t border-mq-border pt-4 pb-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-mq-gold uppercase">
-                  <Star size={14} className="fill-mq-gold" aria-hidden="true" />
-                  <span>O que nossas clientes dizem</span>
-                </div>
-                <span className="font-mono text-[11px] text-mq-muted tabular-nums">
-                  {publicReviews.length}{' '}
-                  {publicReviews.length === 1 ? 'avaliação' : 'avaliações'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {publicReviews.map((review) => (
-                  <article
-                    key={review.id}
-                    className="flex flex-col justify-between rounded-xl border border-mq-border bg-mq-charcoal p-3.5"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-semibold text-mq-white">
-                          {review.clientName}
-                        </span>
-                        <span className="inline-flex items-center gap-0.5 text-mq-gold">
-                          {Array.from({ length: 5 }).map((_, i) => (
-                            <Star
-                              key={i}
-                              size={11}
-                              className={
-                                i < review.rating
-                                  ? 'fill-mq-gold text-mq-gold'
-                                  : 'text-mq-border'
-                              }
-                              aria-hidden="true"
-                            />
-                          ))}
-                        </span>
-                      </div>
-                      {review.comment && (
-                        <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-mq-muted">
-                          “{review.comment}”
-                        </p>
-                      )}
-                    </div>
-                    <p className="mt-2.5 border-t border-mq-border/70 pt-2 text-[10px] text-mq-muted">
-                      {review.serviceName}
-                      {review.createdAt
-                        ? ` · ${formatDateBR(review.createdAt.slice(0, 10))}`
-                        : ''}
-                    </p>
-                  </article>
-                ))}
-              </div>
-            </section>
+          {/* Avaliações das Clientes por Serviço (public_list_service_reviews_fast) */}
+          {showcase.show_public_reviews && (
+            <PublicServiceReviewsSection
+              payload={publicReviewsPayload}
+              isLoading={reviewsInitialLoading}
+              selectedServiceId={selectedReviewServiceId}
+              onSelectServiceId={setSelectedReviewServiceId}
+            />
           )}
         </div>
       </div>

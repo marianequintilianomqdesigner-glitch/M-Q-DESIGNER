@@ -1,6 +1,5 @@
 import {
   ensureAuthenticatedSupabaseSession,
-  normalizePayload,
   translateSupabaseError,
 } from '../lib/safeSupabaseCall';
 import { getSupabaseClient } from '../lib/supabase';
@@ -304,6 +303,7 @@ export async function submitClientAppointmentReview(input: {
   readonly scheduledDate: string;
   readonly rating: number;
   readonly testimonial: string;
+  readonly isPublic?: boolean;
 }): Promise<ClientReviewRecord> {
   const client = getSupabaseClient();
   if (import.meta.env.DEV && !client) {
@@ -332,58 +332,22 @@ export async function submitClientAppointmentReview(input: {
     );
   }
 
-  try {
-    const saved = await submitClientReviewRpc({
-      appointmentId: input.appointmentId,
-      rating: input.rating,
-      comment: input.testimonial.trim(),
-    });
-    return {
-      id: saved.id || `rev-${Date.now()}`,
-      appointmentId: input.appointmentId,
-      serviceName: input.serviceName,
-      scheduledDate: input.scheduledDate,
-      rating: input.rating,
-      testimonial: input.testimonial.trim(),
-      createdAt: saved.createdAt || new Date().toISOString(),
-    };
-  } catch (err) {
-    if (!isRpcUnavailableError(err)) {
-      throw err;
-    }
-  }
-
-  const headers = await getClientBearerHeaders(true);
-  const response = await fetch('/api/client/loyalty', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: JSON.stringify(
-      normalizePayload({
-        appointmentId: input.appointmentId,
-        rating: input.rating,
-        testimonial: input.testimonial,
-      }),
-    ),
+  const saved = await submitClientReviewRpc({
+    appointmentId: input.appointmentId,
+    rating: input.rating,
+    comment: input.testimonial.trim(),
+    isPublic: input.isPublic ?? true,
   });
-  const payload = await readApiJsonSafe<{
-    readonly ok?: boolean;
-    readonly review?: ClientReviewRecord;
-    readonly error?: unknown;
-  }>(response);
 
-  if (!response.ok || !payload?.ok || !payload.review) {
-    throw new Error(
-      translateSupabaseError(
-        extractApiErrorMessage(
-          payload,
-          'Não foi possível enviar sua avaliação agora.',
-        ),
-      ),
-    );
-  }
-
-  return payload.review;
+  return {
+    id: saved.id || `rev-${Date.now()}`,
+    appointmentId: input.appointmentId,
+    serviceName: input.serviceName,
+    scheduledDate: input.scheduledDate,
+    rating: input.rating,
+    testimonial: input.testimonial.trim(),
+    createdAt: saved.createdAt || new Date().toISOString(),
+  };
 }
 
 export async function fetchClientPrivacyData(

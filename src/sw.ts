@@ -59,18 +59,11 @@ registerRoute(
   }),
 );
 
-// 3. Navegações de página (HTML) sempre priorizando rede sem cache HTTP intermediário
+// 3. Navegações de página (HTML) sempre direto na rede (nunca cacheadas no SW para evitar flash de telas antigas/autenticadas)
 registerRoute(
   ({ request }) => request.mode === 'navigate',
-  new NetworkFirst({
-    cacheName: 'mq-pages-v3',
-    networkTimeoutSeconds: 10,
+  new NetworkOnly({
     fetchOptions: { cache: 'no-store' },
-    plugins: [
-      new CacheableResponsePlugin({
-        statuses: [200],
-      }),
-    ],
   }),
 );
 

@@ -1,9 +1,7 @@
-import { getSupabaseClient } from '../lib/supabase';
-import {
-  safeSupabaseRpc,
-  translateSupabaseError,
-} from '../lib/safeSupabaseCall';
+import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
+import { translateSupabaseError } from '../lib/safeSupabaseCall';
 import { triggerBotWorker } from './gmailPushBotService';
+import { emitNotificationsSync } from './notificationsService';
 import {
   getSmartCacheEntry,
   invalidateSmartCache,
@@ -18,6 +16,19 @@ import {
   type RetentionAndBookingConfig,
   type ShowcaseAndDashboardConfig,
 } from '../utils/clientExperienceConfig';
+import {
+  buildClientReviewRpcPayload,
+  CLIENT_HISTORY_DELETE_INVALIDATION_KEYS,
+  CLIENT_REVIEW_SUBMIT_INVALIDATION_KEYS,
+  extractClientReviewErrorMessage,
+  normalizeFastHistoryItem,
+  type FastHistoryItemRecord,
+} from '../utils/historyFinancialSync';
+import {
+  normalizePublicServiceReviewsPayload,
+  PREVIEW_PUBLIC_SERVICE_REVIEWS_PAYLOAD,
+  type PublicServiceReviewsPayload,
+} from '../utils/publicServiceReviews';
 import {
   DEFAULT_STUDIO_CONTACT_LINKS,
   normalizeStudioContactLinks,
@@ -374,63 +385,117 @@ export interface PublicShowcaseReviewItem {
   readonly serviceName: string;
 }
 
-const PREVIEW_PUBLIC_REVIEWS: readonly PublicShowcaseReviewItem[] = [
-  {
-    id: 'preview-rev-1',
-    rating: 5,
-    comment:
-      'Atendimento impecável, acabamento natural e durabilidade incrível no alongamento.',
-    createdAt: new Date(Date.now() - 86_400_000 * 5).toISOString(),
-    clientName: 'Camila O.',
-    serviceName: 'Alongamento em Fibra de Vidro',
-  },
-  {
-    id: 'preview-rev-2',
-    rating: 5,
-    comment:
-      'Ambiente acolhedor, pontualidade e cuidado em cada detalhe da cuticulagem.',
-    createdAt: new Date(Date.now() - 86_400_000 * 11).toISOString(),
-    clientName: 'Juliana M.',
-    serviceName: 'Banho de Gel',
-  },
-];
+export async function fetchPublicServiceReviewsFast(options?: {
+  readonly serviceId?: string | null;
+  readonly limit?: number;
+}): Promise<PublicServiceReviewsPayload> {
+  const supabase = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!supabase) {
+    if (import.meta.env.DEV) {
+      return PREVIEW_PUBLIC_SERVICE_REVIEWS_PAYLOAD;
+    }
+    return {
+      enabled: true,
+      totalReviews: 0,
+      overallAverage: 0,
+      byService: [],
+      reviews: [],
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc(
+      'public_list_service_reviews_fast',
+      {
+        p_service_id: options?.serviceId ?? null,
+        p_limit: options?.limit ?? 40,
+      },
+    );
+    if (!error && data && typeof data === 'object') {
+      return normalizePublicServiceReviewsPayload(data);
+    }
+
+    // Fallback seguro caso o banco ainda responda pela RPC legada `get_public_reviews`
+    const legacy = await supabase.rpc('get_public_reviews', {
+      p_limit: options?.limit ?? 40,
+    });
+    if (!legacy.error && legacy.data && typeof legacy.data === 'object') {
+      return normalizePublicServiceReviewsPayload(legacy.data);
+    }
+    return {
+      enabled: true,
+      totalReviews: 0,
+      overallAverage: 0,
+      byService: [],
+      reviews: [],
+    };
+  } catch {
+    return {
+      enabled: true,
+      totalReviews: 0,
+      overallAverage: 0,
+      byService: [],
+      reviews: [],
+    };
+  }
+}
 
 export async function fetchPublicShowcaseReviews(
   limit = 8,
 ): Promise<{ readonly enabled: boolean; readonly reviews: PublicShowcaseReviewItem[] }> {
-  const supabase = getSupabaseClient();
+  const payload = await fetchPublicServiceReviewsFast({
+    serviceId: null,
+    limit,
+  });
+  return {
+    enabled: payload.enabled,
+    reviews: payload.reviews.map((item) => ({
+      id: item.id,
+      rating: item.rating,
+      comment: item.comment,
+      createdAt: item.createdAt,
+      clientName: item.clientDisplayName,
+      serviceName: item.serviceName,
+    })),
+  };
+}
+
+export async function fetchClientOwnHistoryFastRpc(
+  limit = 50,
+): Promise<FastHistoryItemRecord[] | null> {
+  const supabase = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!supabase) {
-    return { enabled: true, reviews: [...PREVIEW_PUBLIC_REVIEWS] };
+    return null;
   }
 
   try {
-    const { data, error } = await supabase.rpc('get_public_reviews', {
+    const { data, error } = await supabase.rpc('client_list_own_history_fast', {
       p_limit: limit,
     });
-    if (error || !data || typeof data !== 'object') {
-      return { enabled: true, reviews: [] };
+    if (error || !data) {
+      return null;
     }
-    const res = data as Record<string, unknown>;
-    const list = Array.isArray(res.reviews) ? res.reviews : [];
-    const reviews: PublicShowcaseReviewItem[] = list
-      .filter((item): item is Record<string, unknown> =>
-        Boolean(item && typeof item === 'object'),
-      )
-      .map((item, idx) => ({
-        id: String(item.id ?? `pub-rev-${idx}`),
-        rating: Math.max(1, Math.min(5, Number(item.rating ?? 5))),
-        comment: String(item.comment ?? ''),
-        createdAt: String(item.created_at ?? ''),
-        clientName: String(item.client_name ?? 'Cliente'),
-        serviceName: String(item.service_name ?? 'Atendimento'),
-      }));
 
-    return {
-      enabled: res.enabled !== false,
-      reviews,
-    };
+    const rawItems = Array.isArray(data)
+      ? data
+      : typeof data === 'object' &&
+          Array.isArray((data as Record<string, unknown>).items)
+        ? ((data as Record<string, unknown>).items as unknown[])
+        : typeof data === 'object' &&
+            Array.isArray((data as Record<string, unknown>).history)
+          ? ((data as Record<string, unknown>).history as unknown[])
+          : null;
+
+    if (!rawItems) return null;
+
+    return rawItems
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item)),
+      )
+      .map(normalizeFastHistoryItem)
+      .filter((item) => Boolean(item.id));
   } catch {
-    return { enabled: true, reviews: [] };
+    return null;
   }
 }
 
@@ -482,40 +547,65 @@ export async function submitClientReviewRpc(input: {
   readonly appointmentId: string;
   readonly rating: number;
   readonly comment: string;
+  readonly isPublic?: boolean;
 }): Promise<{
   readonly ok: boolean;
   readonly id?: string;
   readonly createdAt?: string;
 }> {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return { ok: true, id: `rev-${Date.now()}`, createdAt: new Date().toISOString() };
-  }
-
-  const { data, error } = await supabase.rpc('client_submit_review', {
-    p_appointment_id: input.appointmentId,
-    p_rating: input.rating,
-    p_comment: input.comment.trim() || null,
+  const payload = buildClientReviewRpcPayload({
+    appointmentId: input.appointmentId,
+    rating: input.rating,
+    comment: input.comment,
+    isPublic: input.isPublic ?? true,
   });
 
-  if (error) {
-    throw new Error(
-      translateSupabaseError(error, 'Não foi possível enviar sua avaliação.'),
-    );
+  if (!payload.p_appointment_id) {
+    throw new Error('Atendimento inválido para avaliação.');
   }
-  const res = (data ?? {}) as Record<string, unknown>;
-  if (res.ok === false) {
-    throw new Error(
+
+  const supabase = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+  if (!supabase) {
+    invalidateSmartCache([...CLIENT_REVIEW_SUBMIT_INVALIDATION_KEYS], {
+      backgroundRefresh: true,
+    });
+    emitNotificationsSync();
+    return {
+      ok: true,
+      id: `rev-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  const { data, error } = await supabase.rpc('client_submit_review', payload);
+
+  if (error) {
+    throw new Error(extractClientReviewErrorMessage(error));
+  }
+
+  const res = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  if (res.ok === false || res.success === false) {
+    const serverMessage =
       typeof res.message === 'string' && res.message.trim()
         ? res.message
-        : 'Não foi possível registrar a avaliação deste atendimento.',
-    );
+        : typeof res.error === 'string' && res.error.trim()
+          ? res.error
+          : 'Não foi possível registrar a avaliação deste atendimento.';
+    throw new Error(extractClientReviewErrorMessage(serverMessage));
   }
 
   void triggerBotWorker(null, 15);
-  invalidateSmartCache(['public:reviews', 'admin:reviews', 'client:dashboard']);
+  invalidateSmartCache([...CLIENT_REVIEW_SUBMIT_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
+  emitNotificationsSync();
 
-  const review = (res.review ?? {}) as Record<string, unknown>;
+  const review = (
+    res.review && typeof res.review === 'object' ? res.review : {}
+  ) as Record<string, unknown>;
   return {
     ok: true,
     id: review.id ? String(review.id) : undefined,
@@ -526,17 +616,33 @@ export async function submitClientReviewRpc(input: {
 export async function deleteOwnHistoryItemRpc(
   appointmentId: string,
 ): Promise<{ readonly ok: boolean }> {
-  const supabase = getSupabaseClient();
+  const supabase = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!supabase) {
+    invalidateSmartCache([...CLIENT_HISTORY_DELETE_INVALIDATION_KEYS], {
+      backgroundRefresh: true,
+    });
+    emitNotificationsSync();
     return { ok: true };
   }
 
-  const res = await safeSupabaseRpc<Record<string, unknown>>(
-    'client_delete_own_history_item',
-    { p_appointment_id: appointmentId },
-    { fallbackErrorMessage: 'Não foi possível excluir este item do seu histórico.' },
-  );
-  if (res.deleted !== true) {
+  const { data, error } = await supabase.rpc('client_delete_own_history_item', {
+    p_appointment_id: appointmentId,
+  });
+
+  if (error) {
+    throw new Error(
+      extractClientReviewErrorMessage(
+        error,
+        'Não foi possível excluir este item do seu histórico.',
+      ),
+    );
+  }
+
+  const res = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  if (res.ok === false || res.deleted === false || res.success === false) {
     throw new Error(
       typeof res.message === 'string' && res.message.trim()
         ? res.message
@@ -544,18 +650,10 @@ export async function deleteOwnHistoryItemRpc(
     );
   }
 
-  invalidateSmartCache(
-    [
-      'client:history',
-      'history',
-      'appointments',
-      'client:appointments',
-      'client:dashboard',
-      'notifications',
-      'client_notifications',
-    ],
-    { backgroundRefresh: true },
-  );
+  invalidateSmartCache([...CLIENT_HISTORY_DELETE_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
+  emitNotificationsSync();
 
   return { ok: true };
 }

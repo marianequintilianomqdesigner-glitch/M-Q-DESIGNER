@@ -42,6 +42,11 @@ import {
 import { invalidateSmartCache, setSmartCache } from '../store/smartDataCache';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import {
+  ADMIN_HISTORY_DELETE_INVALIDATION_KEYS,
+  normalizeFastHistoryItem,
+  type FastHistoryItemRecord,
+} from '../utils/historyFinancialSync';
+import {
   extractUpdatedCashOverviewFromRpc,
   resolveArchivedClientName,
 } from '../utils/clientModeration';
@@ -2932,32 +2937,100 @@ export interface AdminHistoryDeletionResult {
   readonly deleted: boolean;
   readonly appointmentId: string;
   readonly removedFinancialEntry: boolean;
+  readonly updatedCashOverview: CashOverviewPayload | null;
 }
 
 /**
- * Exclui um atendimento concluído do histórico da cliente pelo painel admin.
- * A RPC grava snapshot de auditoria e pode remover o lançamento financeiro.
+ * Carrega o histórico rápido de uma cliente no painel admin via
+ * `public.admin_list_client_history_fast(p_client_id, p_limit)`.
+ */
+export async function fetchAdminClientHistoryFastRpc(
+  clientId: string,
+  limit = 50,
+): Promise<FastHistoryItemRecord[] | null> {
+  const client = await resolveActiveSupabase();
+  if (!client) {
+    return null;
+  }
+
+  try {
+    const { data, error } = await client.rpc('admin_list_client_history_fast', {
+      p_client_id: clientId,
+      p_limit: limit,
+    });
+    if (error || !data) {
+      return null;
+    }
+
+    const rawItems = Array.isArray(data)
+      ? data
+      : typeof data === 'object' &&
+          Array.isArray((data as Record<string, unknown>).items)
+        ? ((data as Record<string, unknown>).items as unknown[])
+        : typeof data === 'object' &&
+            Array.isArray((data as Record<string, unknown>).history)
+          ? ((data as Record<string, unknown>).history as unknown[])
+          : null;
+
+    if (!rawItems) return null;
+
+    return rawItems
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item)),
+      )
+      .map(normalizeFastHistoryItem)
+      .filter((item) => Boolean(item.id));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exclui um atendimento do histórico da cliente pelo painel admin.
+ * Chama `public.admin_delete_client_history_item(p_appointment_id, p_remove_financial_entry, p_reason)`.
+ * Atualiza o Caixa se `updated_cash_overview` for retornado e invalida todos os caches relacionados.
  */
 export async function deleteAdminClientHistoryItemRpc(
   appointmentId: string,
   options: {
     readonly reason?: string;
     readonly removeFinancialEntry?: boolean;
+    readonly sessionToken?: string | null;
   } = {},
 ): Promise<AdminHistoryDeletionResult> {
+  const removeFinancial = options.removeFinancialEntry ?? true;
+  const trimmedReason =
+    typeof options.reason === 'string' && options.reason.trim().length > 0
+      ? options.reason.trim().slice(0, 300)
+      : 'Exclusão de histórico na Ficha da Cliente pelo administrador';
+
   const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, options.sessionToken ?? null)) {
+    previewAppointmentsStore = previewAppointmentsStore.filter(
+      (item) => item.id !== appointmentId,
+    );
+    invalidateSchedulingCaches();
+    invalidateSmartCache([...ADMIN_HISTORY_DELETE_INVALIDATION_KEYS], {
+      backgroundRefresh: true,
+    });
+    triggerFinancialRefresh();
+    return {
+      deleted: true,
+      appointmentId,
+      removedFinancialEntry: removeFinancial,
+      updatedCashOverview: null,
+    };
+  }
+
   if (!client) {
     throw new Error('Conexão com o banco de dados indisponível no momento.');
   }
 
-  const { data, error } = await client.rpc(
-    'admin_delete_client_history_item' as never,
-    {
-      p_appointment_id: appointmentId,
-      p_remove_financial_entry: Boolean(options.removeFinancialEntry),
-      p_reason: options.reason?.trim() || null,
-    } as never,
-  );
+  const { data, error } = await client.rpc('admin_delete_client_history_item', {
+    p_appointment_id: appointmentId,
+    p_remove_financial_entry: removeFinancial,
+    p_reason: trimmedReason,
+  });
 
   if (error) {
     throw new Error(
@@ -2973,7 +3046,7 @@ export async function deleteAdminClientHistoryItemRpc(
       ? (data as Record<string, unknown>)
       : null;
 
-  if (raw && raw.ok === false) {
+  if (raw && (raw.ok === false || raw.deleted === false)) {
     throw new Error(
       typeof raw.message === 'string' && raw.message.trim()
         ? raw.message
@@ -2981,13 +3054,23 @@ export async function deleteAdminClientHistoryItemRpc(
     );
   }
 
+  const updatedCashOverview = raw?.updated_cash_overview
+    ? normalizeCashOverview(raw.updated_cash_overview)
+    : null;
+
   invalidateSchedulingCaches();
-  triggerFinancialRefresh();
+  invalidateSmartCache([...ADMIN_HISTORY_DELETE_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
+  triggerFinancialRefresh(updatedCashOverview ?? undefined);
 
   return {
     deleted: true,
     appointmentId,
-    removedFinancialEntry: Boolean(raw?.removed_financial_entry),
+    removedFinancialEntry: Boolean(
+      raw?.removed_financial_entry ?? removeFinancial,
+    ),
+    updatedCashOverview,
   };
 }
 

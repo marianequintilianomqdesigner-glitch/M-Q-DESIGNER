@@ -3,12 +3,14 @@ import { CheckCircle2, Sparkles, Star, X } from 'lucide-react';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { submitClientReviewRpc } from '../../services/clientExperienceService';
-import { submitClientAppointmentReview } from '../../services/loyaltyPrivacyService';
+import { emitNotificationsSync } from '../../services/notificationsService';
+import { extractClientReviewErrorMessage } from '../../utils/historyFinancialSync';
 import {
   validateClientReviewInput,
   type ClientReviewRecord,
 } from '../../utils/loyaltyPrivacy';
 import { formatDateBR } from '../../utils/scheduling';
+import { toast } from '../../utils/toastBus';
 
 interface PostAppointmentReviewModalProps {
   readonly open: boolean;
@@ -65,39 +67,29 @@ export function PostAppointmentReviewModal({
 
     setSubmitting(true);
     try {
-      let saved: ClientReviewRecord;
-      try {
-        const rpcRes = await submitClientReviewRpc({
-          appointmentId: appointment.id,
-          rating: check.rating,
-          comment: check.testimonial,
-        });
-        saved = {
-          id: rpcRes.id ?? `rev-${appointment.id}`,
-          appointmentId: appointment.id,
-          serviceName: appointment.serviceName,
-          scheduledDate: appointment.scheduledDate,
-          rating: check.rating,
-          testimonial: check.testimonial,
-          createdAt: new Date().toISOString(),
-        };
-      } catch {
-        saved = await submitClientAppointmentReview({
-          appointmentId: appointment.id,
-          serviceName: appointment.serviceName,
-          scheduledDate: appointment.scheduledDate,
-          rating: check.rating,
-          testimonial: check.testimonial,
-        });
-      }
+      const rpcRes = await submitClientReviewRpc({
+        appointmentId: appointment.id,
+        rating: check.rating,
+        comment: check.testimonial,
+        isPublic: true,
+      });
+      const saved: ClientReviewRecord = {
+        id: rpcRes.id ?? `rev-${appointment.id}`,
+        appointmentId: appointment.id,
+        serviceName: appointment.serviceName,
+        scheduledDate: appointment.scheduledDate,
+        rating: check.rating,
+        testimonial: check.testimonial,
+        createdAt: rpcRes.createdAt ?? new Date().toISOString(),
+      };
+      emitNotificationsSync();
+      toast.success(
+        'Avaliação enviada com sucesso. Obrigada pelo seu carinho.',
+      );
       setDone(true);
       onSubmitted(saved);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível enviar sua avaliação agora.',
-      );
+      setError(extractClientReviewErrorMessage(err));
     } finally {
       setSubmitting(false);
     }

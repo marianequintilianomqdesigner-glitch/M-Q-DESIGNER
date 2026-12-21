@@ -17,8 +17,10 @@ import {
 } from '../utils/financialSync';
 import {
   getSmartCacheEntry,
+  invalidateSmartCache,
   setSmartCache,
 } from '../store/smartDataCache';
+import { CASH_DELETE_INVALIDATION_KEYS } from '../utils/historyFinancialSync';
 import { getLocalIsoDate } from '../utils/scheduling';
 
 type FinancialRefreshListener = (payload?: CashOverviewPayload | null) => void;
@@ -320,6 +322,9 @@ export async function deleteFinancialEntryRpc(input: {
     );
   }
 
+  invalidateSmartCache([...CASH_DELETE_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
   triggerFinancialRefresh(parsed.updated_overview);
   return parsed;
 }

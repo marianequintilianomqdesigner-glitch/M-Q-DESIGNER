@@ -649,6 +649,7 @@ export interface Database {
           early_completion_note: string | null;
           completion_payment_method: CompletionPaymentMethod | null;
           completed_at: string | null;
+          history_deleted_at?: string | null;
           created_at: string;
           updated_at: string;
         },
@@ -1846,8 +1847,10 @@ export interface Database {
         {
           id: string;
           file_name: string;
-          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
-          storage_provider: string;
+          magic?: string;
+          app_id?: string;
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
+          storage_provider?: string;
           format_version: number;
           file_size_bytes: number;
           checksum_sha256: string;
@@ -1855,7 +1858,8 @@ export interface Database {
           modules_included: Json;
           record_counts: Json;
           total_records: number;
-          envelope_json: string;
+          envelope_json?: string;
+          backup_envelope?: Json;
           created_by: string | null;
           created_by_email: string | null;
           created_at: string;
@@ -1863,7 +1867,9 @@ export interface Database {
         {
           id?: string;
           file_name: string;
-          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          magic?: string;
+          app_id?: string;
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
           storage_provider?: string;
           format_version?: number;
           file_size_bytes: number;
@@ -1872,14 +1878,17 @@ export interface Database {
           modules_included?: Json;
           record_counts?: Json;
           total_records?: number;
-          envelope_json: string;
+          envelope_json?: string;
+          backup_envelope?: Json;
           created_by?: string | null;
           created_by_email?: string | null;
           created_at?: string;
         },
         {
           file_name?: string;
-          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          magic?: string;
+          app_id?: string;
+          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
           storage_provider?: string;
           format_version?: number;
           file_size_bytes?: number;
@@ -1889,6 +1898,7 @@ export interface Database {
           record_counts?: Json;
           total_records?: number;
           envelope_json?: string;
+          backup_envelope?: Json;
           created_by?: string | null;
           created_by_email?: string | null;
         }
@@ -1897,7 +1907,7 @@ export interface Database {
         {
           id: string;
           operation_type: 'backup' | 'restore';
-          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
           status: 'running' | 'success' | 'error';
           storage_provider?: string | null;
           snapshot_id?: string | null;
@@ -1918,7 +1928,7 @@ export interface Database {
         {
           id?: string;
           operation_type: 'backup' | 'restore';
-          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          origin: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
           status: 'running' | 'success' | 'error';
           storage_provider?: string | null;
           snapshot_id?: string | null;
@@ -1938,7 +1948,7 @@ export interface Database {
         },
         {
           operation_type?: 'backup' | 'restore';
-          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported';
+          origin?: 'manual' | 'scheduled' | 'pre_restore' | 'imported' | 'uploaded';
           status?: 'running' | 'success' | 'error';
           storage_provider?: string | null;
           snapshot_id?: string | null;
@@ -1992,8 +2002,8 @@ export interface Database {
           p_frequency?: string;
           p_scheduled_time?: string;
           p_timezone?: string;
-          p_day_of_week?: number;
-          p_day_of_month?: number;
+          p_day_of_week?: number | null;
+          p_day_of_month?: number | null;
           p_retention_count?: number;
           p_notify_on_success?: boolean;
           p_notify_on_failure?: boolean;
@@ -2947,6 +2957,7 @@ export interface Database {
           p_appointment_id: string;
           p_rating: number;
           p_comment?: string | null;
+          p_is_public?: boolean;
         };
         Returns: Json;
       };
@@ -2956,6 +2967,36 @@ export interface Database {
       };
       get_public_reviews: {
         Args: { p_limit?: number | null };
+        Returns: Json;
+      };
+      public_list_service_reviews_fast: {
+        Args: {
+          p_service_id?: string | null;
+          p_limit?: number | null;
+        };
+        Returns: Json;
+      };
+      client_list_own_history_fast: {
+        Args: { p_limit?: number | null };
+        Returns: Json;
+      };
+      client_delete_own_history_item: {
+        Args: { p_appointment_id: string };
+        Returns: Json;
+      };
+      admin_list_client_history_fast: {
+        Args: {
+          p_client_id: string;
+          p_limit?: number | null;
+        };
+        Returns: Json;
+      };
+      admin_delete_client_history_item: {
+        Args: {
+          p_appointment_id: string;
+          p_remove_financial_entry?: boolean;
+          p_reason?: string | null;
+        };
         Returns: Json;
       };
       check_inventory_alerts: {

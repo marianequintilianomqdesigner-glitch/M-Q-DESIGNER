@@ -37,6 +37,7 @@ import {
   peekCachedValue,
 } from '../utils/queryCache';
 import { invalidateSmartCache } from '../store/smartDataCache';
+import { CASH_DELETE_INVALIDATION_KEYS } from '../utils/historyFinancialSync';
 import { emitNotificationsSync } from './notificationsService';
 import {
   getLocalIsoDate,
@@ -183,17 +184,9 @@ export function invalidateFinanceCaches(): void {
   invalidateQueryCache('appointments:');
   invalidateQueryCache('goals:');
   invalidateQueryCache('pendencies:');
-  invalidateSmartCache([
-    'appointments',
-    'agenda_grid',
-    'cash',
-    'dashboard',
-    'pendencies',
-    'archives',
-    'notifications',
-    'admin_notifications',
-    'client_notifications',
-  ]);
+  invalidateSmartCache([...CASH_DELETE_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
   emitNotificationsSync();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
