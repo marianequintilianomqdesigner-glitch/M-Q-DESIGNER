@@ -42,6 +42,7 @@ import type {
   AdminPermissions,
 } from '../types/adminPermissions';
 import type { AppNavId, NavIconKey, NavSlot } from '../types/layout';
+import { hasAdminPermission } from '../utils/adminPermissions';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 
 export interface AuthenticatedUserSummary {
@@ -140,6 +141,8 @@ export function MobileShell({
   };
 
   const staff = user ? isStaffRole(user.role) : false;
+  const canSeeNotifications = !staff || hasAdminPermission(user, 'notifications');
+  const canSeeAgenda = staff && hasAdminPermission(user, 'appointments');
   const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
   const bottomSlots = slots.filter(
@@ -191,13 +194,17 @@ export function MobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <NotificationsButton
-            user={user}
-            adminSessionToken={adminSessionToken}
-            onOpenAgenda={staff ? () => onSelectSlot('admin-agenda') : undefined}
-            onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
-            onOpenNotificationDetail={onOpenNotificationDetail}
-          />
+          {canSeeNotifications && (
+            <NotificationsButton
+              user={user}
+              adminSessionToken={adminSessionToken}
+              onOpenAgenda={
+                canSeeAgenda ? () => onSelectSlot('admin-agenda') : undefined
+              }
+              onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
+              onOpenNotificationDetail={onOpenNotificationDetail}
+            />
+          )}
 
           {user ? (
             <button

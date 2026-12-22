@@ -3,6 +3,7 @@ import {
   Bell,
   CalendarClock,
   CheckCheck,
+  ChevronRight,
   Clock,
   FileText,
   ReceiptText,
@@ -17,6 +18,7 @@ import { useServerClock } from '../../hooks/useServerClock';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { translateSupabaseError } from '../../lib/safeSupabaseCall';
+import { NotificationDetailPage } from '../../pages/NotificationDetailPage';
 import { markAllAdminNotificationsRead } from '../../services/appointmentsService';
 import {
   fetchAdminDashboard,
@@ -24,15 +26,27 @@ import {
   type AdminDashboardPayload,
   type DashboardQueueItem,
 } from '../../services/financeService';
+import {
+  markNotificationRead,
+  type NotificationItem,
+} from '../../services/notificationsService';
+import { invalidateSmartCache } from '../../store/smartDataCache';
+import type {
+  AdminAccessLevel,
+  AdminPermissions,
+} from '../../types/adminPermissions';
 import type { AppNavId } from '../../types/layout';
+import { hasAdminPermission } from '../../utils/adminPermissions';
 import { formatPriceBRL, SERVICE_PERIOD_LABELS } from '../../utils/catalog';
 import { filterActiveTodayQueue } from '../../utils/crmFinance';
+import { resolveNotificationDisplayMessage } from '../../utils/notificationMetadataFormatter';
 import { buildDashboardExecutivePdfSpec } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
+  type NotificationEventRecord,
 } from '../../utils/scheduling';
 import {
   AdminPaymentModal,
@@ -44,16 +58,62 @@ import {
   SmartScreenGate,
 } from '../ui/ScreenSkeleton';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
-import { isCachedValueFresh } from '../../utils/queryCache';
+import {
+  invalidateQueryCache,
+  isCachedValueFresh,
+} from '../../utils/queryCache';
 
 interface AdminDashboardViewProps {
   readonly sessionToken?: string | null;
   readonly userRole?: string | null;
   readonly userFullName?: string | null;
+  readonly userAccessLevel?: AdminAccessLevel | null;
+  readonly userPermissions?: AdminPermissions | null;
   readonly openPendenciesCount?: number;
   readonly onOpenPendencies?: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onOpenBotDiagnostics?: () => void;
+  readonly onOpenArchiveRecord?: (archiveId?: string | null) => void;
+  readonly onOpenConversation?: (params: {
+    readonly conversationId?: string | null;
+    readonly clientId?: string | null;
+  }) => void;
+}
+
+function buildNotificationSeedItem(
+  notif: NotificationEventRecord,
+  markedReadIso: string,
+): NotificationItem {
+  const meta = notif.metadata ?? {};
+  const category =
+    typeof meta.category === 'string' && meta.category.trim()
+      ? meta.category.trim()
+      : 'general';
+  const severity =
+    typeof meta.severity === 'string' && meta.severity.trim()
+      ? meta.severity.trim()
+      : 'info';
+  return {
+    id: notif.id,
+    recipientRole: notif.recipientRole || 'admin',
+    recipientUserId: null,
+    eventType: notif.eventType || 'general',
+    category,
+    severity,
+    title: notif.title || 'Atualização',
+    message: notif.message || '',
+    summaryShort: null,
+    relatedEntityType:
+      typeof meta.entity_type === 'string' ? meta.entity_type : null,
+    relatedEntityId:
+      typeof meta.entity_id === 'string' ? meta.entity_id : null,
+    actionUrl: typeof meta.action_url === 'string' ? meta.action_url : null,
+    metadata: Object.keys(meta).length > 0 ? meta : null,
+    isRead: true,
+    readAt: notif.isRead ? markedReadIso : markedReadIso,
+    clearedFromPopover: false,
+    createdAt: notif.createdAt,
+  };
 }
 
 function getStatusAccentClass(status: DashboardQueueItem['status']): string {
@@ -75,15 +135,31 @@ export function AdminDashboardView({
   sessionToken = null,
   userRole = null,
   userFullName = null,
+  userAccessLevel = null,
+  userPermissions = null,
   openPendenciesCount = 0,
   onOpenPendencies,
   onNavigateSlot,
   onOpenBotDiagnostics,
+  onOpenArchiveRecord,
+  onOpenConversation,
 }: AdminDashboardViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isMobile = shellMode === 'mobile';
   const clock = useStudioClock(15_000);
   const serverClock = useServerClock();
+  const rbacProfile = useMemo(
+    () => ({
+      role: userRole,
+      adminAccessLevel: userAccessLevel,
+      adminPermissions: userPermissions,
+    }),
+    [userRole, userAccessLevel, userPermissions],
+  );
+  const canPendencies = hasAdminPermission(rbacProfile, 'pendencies');
+  const canFinanceCash = hasAdminPermission(rbacProfile, 'finance_cash');
+  const canAppointments = hasAdminPermission(rbacProfile, 'appointments');
+  const canNotifications = hasAdminPermission(rbacProfile, 'notifications');
   const adminGreetingName = (userFullName ?? '').trim();
   const dashboardGreeting = adminGreetingName
     ? `${serverClock.greeting}, ${adminGreetingName}`
@@ -110,6 +186,27 @@ export function AdminDashboardView({
   );
   const [paymentTarget, setPaymentTarget] =
     useState<PaymentModalTarget | null>(null);
+  const [selectedRecentNotification, setSelectedRecentNotification] =
+    useState<NotificationItem | null>(null);
+
+  useEffect(() => {
+    if (!canNotifications && mobileTab === 'notifications') {
+      setMobileTab('queue');
+    }
+  }, [canNotifications, mobileTab]);
+
+  useEffect(() => {
+    if (!selectedRecentNotification) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedRecentNotification(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [selectedRecentNotification]);
 
   const hasPayloadRef = useRef<boolean>(Boolean(payload));
 
@@ -193,11 +290,61 @@ export function AdminDashboardView({
   );
   const recentNotifications = payload?.recentNotifications ?? [];
 
+  const handleOpenRecentNotification = useCallback(
+    (notif: NotificationEventRecord) => {
+      const nowIso = new Date().toISOString();
+      setSelectedRecentNotification(buildNotificationSeedItem(notif, nowIso));
+
+      if (!notif.isRead) {
+        setPayload((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            metrics: {
+              ...prev.metrics,
+              unreadNotificationsCount: Math.max(
+                0,
+                prev.metrics.unreadNotificationsCount - 1,
+              ),
+              pendingAlertsCount: Math.max(
+                0,
+                prev.metrics.pendingAlertsCount - 1,
+              ),
+            },
+            recentNotifications: prev.recentNotifications.map((item) =>
+              item.id === notif.id ? { ...item, isRead: true } : item,
+            ),
+          };
+        });
+
+        void markNotificationRead(
+          { isStaff: true, sessionToken },
+          { id: notif.id },
+        )
+          .then(() => {
+            invalidateSmartCache(
+              ['notifications', 'admin_notifications', 'finance:dashboard'],
+              { backgroundRefresh: true },
+            );
+            invalidateQueryCache('finance:dashboard');
+          })
+          .catch(() => {
+            // Mantém abertura fluida do modal; sincronização regular corrige qualquer divergência
+          });
+      }
+    },
+    [sessionToken],
+  );
+
   const handleMarkAllRead = async () => {
     const previousPayload = payload;
     if (payload) {
       setPayload({
         ...payload,
+        metrics: {
+          ...payload.metrics,
+          unreadNotificationsCount: 0,
+        },
         recentNotifications: payload.recentNotifications.map((item) => ({
           ...item,
           isRead: true,
@@ -206,6 +353,11 @@ export function AdminDashboardView({
     }
     try {
       await markAllAdminNotificationsRead(sessionToken);
+      invalidateSmartCache(
+        ['notifications', 'admin_notifications', 'finance:dashboard'],
+        { backgroundRefresh: true },
+      );
+      invalidateQueryCache('finance:dashboard');
       void loadDashboard(true);
     } catch (err) {
       if (previousPayload) {
@@ -264,7 +416,7 @@ export function AdminDashboardView({
         </div>
 
         <div className="flex w-full shrink-0 flex-nowrap items-center gap-1.5 md:w-auto md:gap-2">
-          {openPendenciesCount > 0 && onOpenPendencies && (
+          {canPendencies && openPendenciesCount > 0 && onOpenPendencies && (
             <button
               type="button"
               data-testid="dashboard-pendencies-badge-btn"
@@ -280,14 +432,17 @@ export function AdminDashboardView({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSlot('admin-caixa')}
-            className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
-          >
-            <Wallet size={14} className="shrink-0" aria-hidden="true" />
-            <span className="truncate">Abrir Caixa</span>
-          </button>
+          {canFinanceCash && (
+            <button
+              type="button"
+              data-testid="dashboard-open-cash-btn"
+              onClick={() => onNavigateSlot('admin-caixa')}
+              className="inline-flex h-10 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/50 bg-mq-charcoal px-2.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/10 whitespace-nowrap md:h-[38px] md:flex-none md:px-3"
+            >
+              <Wallet size={14} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Abrir Caixa</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -462,11 +617,12 @@ export function AdminDashboardView({
         </div>
       )}
 
-      {/* Alternador Mobile (mantém 100dvh sem scroll global) */}
-      {isMobile && (
+      {/* Alternador Mobile (mantém 100dvh sem scroll global; títulos limpos sem contadores) */}
+      {isMobile && canNotifications && (
         <div className="grid shrink-0 grid-cols-2 gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal p-1">
           <button
             type="button"
+            data-testid="dashboard-mobile-tab-queue"
             onClick={() => setMobileTab('queue')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
               mobileTab === 'queue'
@@ -474,10 +630,11 @@ export function AdminDashboardView({
                 : 'text-mq-muted hover:text-mq-white'
             }`}
           >
-            Fila de Hoje ({todayQueue.length})
+            Fila de Hoje
           </button>
           <button
             type="button"
+            data-testid="dashboard-mobile-tab-notifications"
             onClick={() => setMobileTab('notifications')}
             className={`min-h-[36px] rounded-md text-xs font-semibold transition-colors ${
               mobileTab === 'notifications'
@@ -485,7 +642,7 @@ export function AdminDashboardView({
                 : 'text-mq-muted hover:text-mq-white'
             }`}
           >
-            Notificações ({metrics?.unreadNotificationsCount ?? 0})
+            Notificações
           </button>
         </div>
       )}
@@ -493,10 +650,12 @@ export function AdminDashboardView({
       {/* Área Central em 2 Colunas (Desktop) ou Aba Ativa (Mobile) */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-12">
         {/* Coluna 1: Fila de Atendimentos do Dia */}
-        {(!isMobile || mobileTab === 'queue') && (
+        {(!isMobile || mobileTab === 'queue' || !canNotifications) && (
           <section
             aria-label="Fila de atendimentos do dia"
-            className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-7"
+            className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal ${
+              canNotifications ? 'lg:col-span-7' : 'lg:col-span-12'
+            }`}
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-mq-border bg-mq-black/60 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
@@ -505,13 +664,15 @@ export function AdminDashboardView({
                   Fila de Hoje ({formatDateBR(activeTodayIso)})
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigateSlot('admin-agenda')}
-                className="text-[11px] font-semibold text-mq-gold hover:underline whitespace-nowrap"
-              >
-                Ver agenda completa
-              </button>
+              {canAppointments && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateSlot('admin-agenda')}
+                  className="text-[11px] font-semibold text-mq-gold hover:underline whitespace-nowrap"
+                >
+                  Ver agenda completa
+                </button>
+              )}
             </div>
 
             <div className="mq-scroll-isolated flex min-h-0 flex-1 flex-col gap-2 p-2.5 lg:p-3">
@@ -531,13 +692,15 @@ export function AdminDashboardView({
                       ? `Todos os ${metrics?.todayCompletedCount} atendimento(s) de hoje (${formatDateBR(activeTodayIso)}) já foram concluídos.`
                       : `Nenhum atendimento ativo na fila de hoje (${formatDateBR(activeTodayIso)}).`}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSlot('admin-agenda')}
-                    className="min-h-[36px] rounded-lg border border-mq-gold/50 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
-                  >
-                    Abrir Agenda
-                  </button>
+                  {canAppointments && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSlot('admin-agenda')}
+                      className="min-h-[36px] rounded-lg border border-mq-gold/50 px-3 text-xs font-semibold text-mq-gold hover:bg-mq-gold/10"
+                    >
+                      Abrir Agenda
+                    </button>
+                  )}
                 </div>
               ) : (
                 todayQueue.map((item) => {
@@ -596,31 +759,33 @@ export function AdminDashboardView({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        data-testid={`dashboard-pay-btn-${item.id}`}
-                        onClick={() =>
-                          setPaymentTarget({
-                            appointmentId: item.id,
-                            clientId: item.clientId,
-                            preClientId: item.preRegisteredClientId ?? null,
-                            contactChannel: item.clientContactChannel ?? 'whatsapp',
-                            clientName: item.clientName ?? 'Cliente',
-                            clientPhone: item.clientPhone,
-                            serviceName: item.serviceName,
-                            serviceCategory: item.serviceCategory ?? null,
-                            scheduledDate: item.scheduledDate,
-                            startTime: item.startTime,
-                            bookingCode: item.bookingCode,
-                            totalPrice: item.price,
-                            alreadyPaid: item.paidTotal,
-                          })
-                        }
-                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
-                      >
-                        <ReceiptText size={13} aria-hidden="true" />
-                        <span>{isPaidFull ? 'Novo Pgto' : 'Pagar'}</span>
-                      </button>
+                      {canFinanceCash && (
+                        <button
+                          type="button"
+                          data-testid={`dashboard-pay-btn-${item.id}`}
+                          onClick={() =>
+                            setPaymentTarget({
+                              appointmentId: item.id,
+                              clientId: item.clientId,
+                              preClientId: item.preRegisteredClientId ?? null,
+                              contactChannel: item.clientContactChannel ?? 'whatsapp',
+                              clientName: item.clientName ?? 'Cliente',
+                              clientPhone: item.clientPhone,
+                              serviceName: item.serviceName,
+                              serviceCategory: item.serviceCategory ?? null,
+                              scheduledDate: item.scheduledDate,
+                              startTime: item.startTime,
+                              bookingCode: item.bookingCode,
+                              totalPrice: item.price,
+                              alreadyPaid: item.paidTotal,
+                            })
+                          }
+                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-charcoal px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                        >
+                          <ReceiptText size={13} aria-hidden="true" />
+                          <span>{isPaidFull ? 'Novo Pgto' : 'Pagar'}</span>
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -630,7 +795,7 @@ export function AdminDashboardView({
         )}
 
         {/* Coluna 2: Notificações Recentes */}
-        {(!isMobile || mobileTab === 'notifications') && (
+        {canNotifications && (!isMobile || mobileTab === 'notifications') && (
           <section
             aria-label="Notificações recentes"
             className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal lg:col-span-5"
@@ -673,33 +838,103 @@ export function AdminDashboardView({
                   </p>
                 </div>
               ) : (
-                recentNotifications.map((notif) => (
-                  <div
-                    key={notif.id}
-                    className={`shrink-0 rounded-lg border px-3 py-2 ${
-                      notif.isRead
-                        ? 'border-mq-border bg-mq-black/65'
-                        : 'border-mq-gold/45 bg-mq-black'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-xs font-semibold text-mq-white">
-                        {notif.title}
+                recentNotifications.map((notif) => {
+                  const previewMessage = resolveNotificationDisplayMessage({
+                    eventType: notif.eventType,
+                    message: notif.message,
+                    metadata: notif.metadata ?? null,
+                  });
+                  return (
+                    <button
+                      key={notif.id}
+                      type="button"
+                      data-testid={`dashboard-recent-notif-${notif.id}`}
+                      onClick={() => handleOpenRecentNotification(notif)}
+                      className={`group w-full shrink-0 cursor-pointer rounded-lg border px-3 py-2 text-left transition-all hover:border-mq-gold/75 hover:bg-mq-charcoal/80 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold/60 ${
+                        notif.isRead
+                          ? 'border-mq-border bg-mq-black/65'
+                          : 'border-mq-gold/45 bg-mq-black'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-semibold text-mq-white group-hover:text-mq-gold">
+                          {notif.title}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {!notif.isRead && (
+                            <span
+                              data-testid={`dashboard-recent-notif-unread-${notif.id}`}
+                              className="h-2 w-2 shrink-0 rounded-full bg-mq-gold"
+                            />
+                          )}
+                          <ChevronRight
+                            size={13}
+                            className="text-mq-muted transition-transform group-hover:translate-x-0.5 group-hover:text-mq-gold"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-mq-muted">
+                        {previewMessage || notif.message}
                       </p>
-                      {!notif.isRead && (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-mq-gold" />
-                      )}
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-mq-muted">
-                      {notif.message}
-                    </p>
-                  </div>
-                ))
+                    </button>
+                  );
+                })
               )}
             </div>
           </section>
         )}
       </div>
+
+      {/* Modal/Drawer responsivo com Detalhes Oficiais da Notificação */}
+      {selectedRecentNotification && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Detalhes da notificação"
+          data-testid="dashboard-notification-detail-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setSelectedRecentNotification(null);
+            }
+          }}
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/75 p-0 pt-[var(--safe-top)] backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div
+            data-testid="dashboard-notification-detail-modal"
+            className="flex h-[92dvh] max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-mq-gold/45 bg-mq-black pb-[var(--safe-bottom)] shadow-2xl sm:h-[86dvh] sm:max-h-[820px] sm:max-w-3xl sm:rounded-2xl sm:pb-0"
+          >
+            <NotificationDetailPage
+              isStaff
+              sessionToken={sessionToken}
+              notificationId={selectedRecentNotification.id}
+              initialNotification={selectedRecentNotification}
+              backLabel="Fechar"
+              onBack={() => setSelectedRecentNotification(null)}
+              onNavigateSlot={(slotId) => {
+                setSelectedRecentNotification(null);
+                onNavigateSlot(slotId);
+              }}
+              onOpenArchiveRecord={(archiveId) => {
+                setSelectedRecentNotification(null);
+                if (onOpenArchiveRecord) {
+                  onOpenArchiveRecord(archiveId);
+                } else {
+                  onNavigateSlot('arquivos');
+                }
+              }}
+              onOpenConversation={(conversationId) => {
+                setSelectedRecentNotification(null);
+                if (onOpenConversation) {
+                  onOpenConversation({ conversationId });
+                } else {
+                  onNavigateSlot('mensagens');
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Modal rápido de pagamento + Recibo digital */}
       <AdminPaymentModal

@@ -1,8 +1,14 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { CalendarClock, LogIn, Sparkles, User } from 'lucide-react';
+import { CalendarClock, LogIn, ShieldAlert, Sparkles, User } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import type { NotificationsPageFilters } from '../../pages/NotificationsPage';
+import { getDefaultSlotForRole } from '../../routes/slots';
 import type { AppNavId } from '../../types/layout';
+import {
+  canAccessAdminSlot,
+  canManageAdminTeam,
+  hasAdminPermission,
+} from '../../utils/adminPermissions';
 import type {
   CatalogServiceItem,
   PendingBookingIntent,
@@ -314,16 +320,51 @@ export function CleanModuleCanvas({
       );
     }
 
+  // Bloqueio RBAC de rota para administradores com acesso personalizado
+  if (staff && user && !canAccessAdminSlot(user, activeSlotId)) {
+    const firstAllowedSlot = getDefaultSlotForRole(user.role, {
+      accessLevel: user.adminAccessLevel ?? null,
+      permissions: user.adminPermissions ?? null,
+    });
+    return (
+      <div
+        data-testid="admin-rbac-denied-card"
+        className="flex h-full min-h-0 flex-1 items-center justify-center p-4"
+      >
+        <div className="max-w-sm rounded-xl border border-mq-gold/40 bg-mq-charcoal p-6 text-center shadow-xl">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-mq-gold/45 bg-mq-gold/10 text-mq-gold">
+            <ShieldAlert size={22} aria-hidden="true" />
+          </div>
+          <h2 className="mt-3 text-base font-semibold text-mq-white">
+            Você não possui permissão para acessar este módulo
+          </h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-mq-muted">
+            Solicite ao Proprietário a liberação deste módulo no controle de
+            acessos da equipe.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateSlot(firstAllowedSlot)}
+            className="mt-4 inline-flex h-10 items-center justify-center rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90"
+          >
+            Ir para área liberada
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // Tela completa de Notificações (Admin e Cliente, 100dvh)
   if (user && activeSlotId === 'notificacoes') {
+    const canSeePendencies = staff && hasAdminPermission(user, 'pendencies');
     return (
       <NotificationsPage
         isStaff={staff}
         sessionToken={adminSessionToken}
         filters={notificationsFilters}
         onFiltersChange={setNotificationsFilters}
-        openPendenciesCount={staff ? openPendenciesCount : 0}
-        onOpenPendencies={staff ? onOpenPendencies : undefined}
+        openPendenciesCount={canSeePendencies ? openPendenciesCount : 0}
+        onOpenPendencies={canSeePendencies ? onOpenPendencies : undefined}
         onOpenDetail={(notificationId) => {
           onOpenNotificationDetail?.(notificationId);
         }}
@@ -344,7 +385,7 @@ export function CleanModuleCanvas({
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           onOpenTeam={
-            user.role === 'owner'
+            canManageAdminTeam(user)
               ? () => onNavigateSlot('admin-equipe')
               : undefined
           }
@@ -374,9 +415,19 @@ export function CleanModuleCanvas({
           sessionToken={adminSessionToken}
           userRole={user.role}
           userFullName={user.fullName}
-          openPendenciesCount={openPendenciesCount}
-          onOpenPendencies={onOpenPendencies}
+          userAccessLevel={user.adminAccessLevel ?? null}
+          userPermissions={user.adminPermissions ?? null}
+          openPendenciesCount={
+            hasAdminPermission(user, 'pendencies') ? openPendenciesCount : 0
+          }
+          onOpenPendencies={
+            hasAdminPermission(user, 'pendencies')
+              ? onOpenPendencies
+              : undefined
+          }
           onNavigateSlot={onNavigateSlot}
+          onOpenArchiveRecord={onOpenArchiveRecord}
+          onOpenConversation={onOpenConversation}
           onOpenBotDiagnostics={() => {
             setPendingSettingsTab('robo');
             onNavigateSlot('perfil');
@@ -662,7 +713,7 @@ export function CleanModuleCanvas({
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           onOpenTeam={
-            user.role === 'owner'
+            canManageAdminTeam(user)
               ? () => onNavigateSlot('admin-equipe')
               : undefined
           }

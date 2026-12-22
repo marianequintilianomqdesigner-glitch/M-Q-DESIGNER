@@ -25,6 +25,7 @@ import { PaymentReceiptModal } from '../components/common/PaymentReceiptModal';
 import {
   loadNotificationDetail,
   type NotificationDetailResult,
+  type NotificationItem,
 } from '../services/notificationsService';
 import type {
   PaymentMethod,
@@ -82,6 +83,7 @@ export interface NotificationDetailPageProps {
   readonly isStaff: boolean;
   readonly sessionToken?: string | null;
   readonly notificationId: string;
+  readonly initialNotification?: NotificationItem | null;
   readonly backLabel?: string;
   readonly onBack: () => void;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
@@ -212,19 +214,42 @@ export function NotificationDetailPage({
   isStaff,
   sessionToken = null,
   notificationId,
+  initialNotification = null,
   backLabel = 'Voltar',
   onBack,
   onNavigateSlot,
   onOpenArchiveRecord,
   onOpenConversation,
 }: NotificationDetailPageProps) {
-  const [detail, setDetail] = useState<NotificationDetailResult | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialDetail = useMemo<NotificationDetailResult | null>(() => {
+    if (!initialNotification) return null;
+    return {
+      ok: true,
+      notification: initialNotification,
+      relatedData: initialNotification.metadata ?? undefined,
+      availableActions: [],
+    };
+  }, [initialNotification]);
+
+  const [detail, setDetail] = useState<NotificationDetailResult | null>(
+    () => initialDetail,
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialDetail);
   const [error, setError] = useState<string | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (initialDetail) {
+      setDetail(initialDetail);
+      setLoading(false);
+      setError(null);
+    }
+  }, [initialDetail]);
+
   const fetchDetail = useCallback(async () => {
-    setLoading(true);
+    if (!initialDetail) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const response = await loadNotificationDetail(
@@ -232,24 +257,28 @@ export function NotificationDetailPage({
         notificationId,
       );
       if (!response.ok || !response.notification) {
-        setError(
-          response.message || 'Notificação não encontrada ou indisponível.',
-        );
-        setDetail(null);
+        if (!initialDetail) {
+          setError(
+            response.message || 'Notificação não encontrada ou indisponível.',
+          );
+          setDetail(null);
+        }
       } else {
         setDetail(response);
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível carregar os detalhes da notificação.',
-      );
-      setDetail(null);
+      if (!initialDetail) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar os detalhes da notificação.',
+        );
+        setDetail(null);
+      }
     } finally {
       setLoading(false);
     }
-  }, [isStaff, notificationId, sessionToken]);
+  }, [initialDetail, isStaff, notificationId, sessionToken]);
 
   useEffect(() => {
     void fetchDetail();

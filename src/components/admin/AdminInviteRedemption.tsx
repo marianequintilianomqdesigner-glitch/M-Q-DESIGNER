@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
-import { getSupabaseClient } from '../../lib/supabase';
+import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import {
   AlertCircle,
   CheckCircle2,
@@ -17,13 +17,24 @@ import {
   validatePasswordStrength,
 } from '../../utils/validators';
 import {
-  ADMIN_PERMISSION_KEYS,
   ADMIN_PERMISSION_LABELS,
+  getEnabledPermissionModules,
   normalizeAdminPermissions,
   type AdminPermissions,
-} from '../../types/adminPermissions';
+} from '../../utils/adminPermissions';
+import {
+  acceptPublicAdminInvite,
+  validatePublicAdminInviteToken,
+} from '../../services/adminTeamService';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { BrandLogo } from '../brand/BrandLogo';
+
+/** Contrato de rotas públicas de validação e aceite do convite administrativo. */
+const PUBLIC_ADMIN_INVITE_ENDPOINTS = {
+  validate: '/api/admin/admin_invite_validate',
+  accept: '/api/admin/admin_invite_accept',
+} as const;
+void PUBLIC_ADMIN_INVITE_ENDPOINTS;
 
 interface VerifiedInviteData {
   readonly code: string;
@@ -37,7 +48,7 @@ interface VerifiedInviteData {
 
 interface AdminInviteRedemptionProps {
   readonly portalBasePath: string;
-  readonly onNavigateToLogin: () => void;
+  readonly onNavigateToLogin: (prefillEmail?: string) => void;
 }
 
 function formatExpiryPt(iso: string | null): string {
@@ -70,6 +81,7 @@ export function AdminInviteRedemption({
   const [invite, setInvite] = useState<VerifiedInviteData | null>(null);
   const [blockReason, setBlockReason] = useState<string | null>(null);
 
+  const [fullName, setFullName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
@@ -78,6 +90,7 @@ export function AdminInviteRedemption({
   const pushGate = useMandatoryPushGate();
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activated, setActivated] = useState<boolean>(false);
+  const [autoSignedIn, setAutoSignedIn] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useAutoDismiss(errorMessage, () => setErrorMessage(null), 6000);
@@ -96,7 +109,7 @@ export function AdminInviteRedemption({
 
       if (isDevPreview) {
         if (active) {
-          setInvite({
+          const mockInvite: VerifiedInviteData = {
             code: 'ADM-1001',
             name: 'Beatriz Oliveira',
             email: 'beatriz.admin@mqdesigner.com',
@@ -104,63 +117,36 @@ export function AdminInviteRedemption({
             accessLevel: 'custom',
             permissions: normalizeAdminPermissions('custom', {
               dashboard: true,
+              appointments: true,
               clients: true,
             }),
             expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
-          });
+          };
+          setInvite(mockInvite);
+          setFullName(mockInvite.name);
+          setPhone(formatPhone(mockInvite.phone ?? ''));
           setVerifying(false);
         }
         return;
       }
 
       try {
-        const response = await fetch(
-          `/api/admin/admin_invite_validate?token=${encodeURIComponent(token)}`,
-          {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-          },
-        );
-        const data = (await response.json()) as {
-          valid?: boolean;
-          invite?: {
-            code?: string;
-            name?: string;
-            email?: string;
-            phone?: string | null;
-            accessLevel?: string;
-            permissions?: AdminPermissions;
-            expiresAt?: string | null;
-          };
-          error?: string;
-        };
-
+        const result = await validatePublicAdminInviteToken(token);
         if (!active) return;
 
-        if (!response.ok || !data.valid || !data.invite) {
+        if (!result.valid || !result.invite) {
           setBlockReason(
-            data.error ??
+            result.error ??
               'Este link de convite não é válido. Solicite um novo convite à proprietária.',
           );
           setVerifying(false);
           return;
         }
 
-        const accessLevel = data.invite.accessLevel ?? 'custom';
-        setInvite({
-          code: data.invite.code ?? '',
-          name: data.invite.name ?? '',
-          email: data.invite.email ?? '',
-          phone: data.invite.phone ?? null,
-          accessLevel,
-          permissions: normalizeAdminPermissions(
-            accessLevel,
-            data.invite.permissions ?? null,
-          ),
-          expiresAt: data.invite.expiresAt ?? null,
-        });
-        if (data.invite.phone) {
-          setPhone(formatPhone(data.invite.phone));
+        setInvite(result.invite);
+        setFullName(result.invite.name);
+        if (result.invite.phone) {
+          setPhone(formatPhone(result.invite.phone));
         }
         setVerifying(false);
       } catch {
@@ -182,6 +168,12 @@ export function AdminInviteRedemption({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!invite) return;
+
+    const trimmedName = fullName.trim() || invite.name;
+    if (trimmedName.length < 3) {
+      setErrorMessage('Informe seu nome completo para concluir a ativação.');
+      return;
+    }
 
     const pwdCheck = validatePasswordStrength(password);
     if (!pwdCheck.valid) {
@@ -209,28 +201,40 @@ export function AdminInviteRedemption({
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const response = await fetch('/api/admin/admin_invite_accept', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          token,
-          password,
-          phone: phoneDigits || null,
-        }),
+      await acceptPublicAdminInvite({
+        token,
+        password,
+        phone: phoneDigits || null,
+        fullName: trimmedName,
       });
-      const data = (await response.json()) as {
-        ok?: boolean;
-        error?: string;
-      };
-      if (!response.ok || data.ok !== true) {
-        throw new Error(
-          data.error ?? 'Não foi possível concluir o cadastro administrativo.',
-        );
+
+      // Tenta autenticação direta via Supabase Auth para entrar já logado respeitando as permissões
+      let signedInDirectly = false;
+      try {
+        const sbClient =
+          getSupabaseClient() ?? (await bootstrapSupabaseClient());
+        if (sbClient) {
+          const { error: signInError } = await sbClient.auth.signInWithPassword(
+            {
+              email: invite.email.trim().toLowerCase(),
+              password,
+            },
+          );
+          if (!signInError) {
+            signedInDirectly = true;
+          }
+        }
+      } catch {
+        // Fallback suave para tela de login do administrador
       }
+
+      setAutoSignedIn(signedInDirectly);
       setActivated(true);
+      if (signedInDirectly && typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          window.location.assign('/');
+        }, 1200);
+      }
     } catch (submitError) {
       setErrorMessage(
         submitError instanceof Error
@@ -242,16 +246,15 @@ export function AdminInviteRedemption({
     }
   };
 
-  const accessSummary = invite
-    ? invite.accessLevel === 'full'
-      ? 'Acesso total a todos os módulos'
-      : ADMIN_PERMISSION_KEYS.filter((key) => invite.permissions[key])
-          .map((key) => ADMIN_PERMISSION_LABELS[key])
-          .join(' · ') || 'Acesso personalizado'
-    : '';
+  const unlockedModules = invite
+    ? getEnabledPermissionModules(invite.permissions)
+    : [];
 
   return (
-    <div className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5">
+    <div
+      data-testid="admin-invite-redemption-screen"
+      className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black px-3 pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+12px)] text-mq-white sm:p-5"
+    >
       <div className="mq-scroll-isolated flex max-h-full w-full max-w-md flex-col overflow-y-auto rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-4 py-3.5 text-center sm:px-6 sm:py-4">
           <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
@@ -265,8 +268,11 @@ export function AdminInviteRedemption({
 
         <div className="px-4 py-3.5 sm:px-6 sm:py-5">
           {verifying && (
-            <div className="py-8 text-center">
-              <p className="text-sm text-mq-muted">
+            <div className="space-y-3 py-4" aria-busy="true">
+              <div className="h-24 animate-pulse rounded-lg border border-mq-border bg-mq-black/80" />
+              <div className="h-10 animate-pulse rounded-lg border border-mq-border bg-mq-black/70" />
+              <div className="h-10 animate-pulse rounded-lg border border-mq-border bg-mq-black/70" />
+              <p className="text-center text-xs text-mq-muted">
                 Validando autenticidade e prazo do convite...
               </p>
             </div>
@@ -285,7 +291,7 @@ export function AdminInviteRedemption({
               </p>
               <button
                 type="button"
-                onClick={onNavigateToLogin}
+                onClick={() => onNavigateToLogin()}
                 className="mt-1 inline-flex h-10 w-full items-center justify-center rounded-lg border border-mq-gold/60 px-5 text-sm font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap sm:h-11"
               >
                 Ir para o acesso administrativo
@@ -302,12 +308,19 @@ export function AdminInviteRedemption({
                 Conta Administrativa Ativada
               </h2>
               <p className="text-xs leading-relaxed text-mq-muted sm:text-sm">
-                Sua conta já está ativa com o e-mail confirmado. Faça login no
-                portal administrativo com seu e-mail e sua nova senha.
+                {autoSignedIn
+                  ? 'Acesso validado com sucesso. Redirecionando para o painel administrativo conforme seus módulos liberados...'
+                  : 'Sua conta já está ativa com o e-mail confirmado. Acesse o painel administrativo com seu e-mail e sua nova senha.'}
               </p>
               <button
                 type="button"
-                onClick={onNavigateToLogin}
+                onClick={() => {
+                  if (autoSignedIn && typeof window !== 'undefined') {
+                    window.location.assign('/');
+                    return;
+                  }
+                  onNavigateToLogin(invite?.email);
+                }}
                 className="mt-1 inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-6 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:h-11"
               >
                 Acessar Portal Administrativo
@@ -326,7 +339,11 @@ export function AdminInviteRedemption({
               <div className="rounded-lg border border-mq-gold/50 bg-mq-black px-3.5 py-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="flex items-center gap-1.5 text-xs font-bold text-mq-white">
-                    <ShieldCheck size={14} className="text-mq-gold" aria-hidden="true" />
+                    <ShieldCheck
+                      size={14}
+                      className="text-mq-gold"
+                      aria-hidden="true"
+                    />
                     Convite {invite.code || 'ADM-——'}
                   </p>
                   {invite.expiresAt && (
@@ -335,23 +352,45 @@ export function AdminInviteRedemption({
                     </span>
                   )}
                 </div>
+
                 <dl className="mt-2 space-y-1 text-xs">
                   <div className="flex justify-between gap-3">
-                    <dt className="text-mq-muted">Nome</dt>
-                    <dd className="truncate font-medium text-mq-white">{invite.name}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-mq-muted">E-mail</dt>
-                    <dd className="truncate font-medium text-mq-white">{invite.email}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="shrink-0 text-mq-muted">Seu acesso</dt>
-                    <dd className="truncate text-right font-medium text-mq-gold">{accessSummary}</dd>
+                    <dt className="text-mq-muted">E-mail oficial</dt>
+                    <dd className="truncate font-medium text-mq-white">
+                      {invite.email}
+                    </dd>
                   </div>
                 </dl>
+
+                <div className="mt-2.5 border-t border-mq-border pt-2">
+                  <p className="text-[11px] font-medium text-mq-muted">
+                    Acessos liberados
+                  </p>
+                  {invite.accessLevel === 'full' ? (
+                    <span className="mt-1 inline-flex rounded-md border border-mq-gold/55 bg-mq-gold/15 px-2 py-0.5 text-[11px] font-semibold text-mq-gold">
+                      Acesso total a todos os módulos
+                    </span>
+                  ) : (
+                    <div
+                      data-testid="invite-unlocked-modules"
+                      className="mt-1.5 flex flex-wrap gap-1"
+                    >
+                      {unlockedModules.map((mod) => (
+                        <span
+                          key={mod.key}
+                          className="rounded border border-mq-gold/40 bg-mq-charcoal px-2 py-0.5 text-[10.5px] font-medium text-mq-white"
+                        >
+                          {ADMIN_PERMISSION_LABELS[mod.key]}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <p className="mt-2 text-[11px] leading-snug text-mq-muted">
                   Nenhum CPF é necessário neste passo. O e-mail acima já está
-                  confirmado para você: basta criar sua senha pessoal.
+                  confirmado para você: basta confirmar seus dados e criar sua
+                  senha pessoal.
                 </p>
               </div>
 
@@ -365,13 +404,38 @@ export function AdminInviteRedemption({
                   role="alert"
                   className="flex items-center gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
                 >
-                  <AlertCircle size={14} className="shrink-0 text-red-300" aria-hidden="true" />
+                  <AlertCircle
+                    size={14}
+                    className="shrink-0 text-red-300"
+                    aria-hidden="true"
+                  />
                   <span>{errorMessage}</span>
                 </div>
               )}
 
               <div>
-                <label htmlFor="invite-accept-phone" className="block text-xs font-medium text-mq-white">
+                <label
+                  htmlFor="invite-accept-fullname"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Confirme seu nome completo
+                </label>
+                <input
+                  id="invite-accept-fullname"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(event) => setFullName(event.target.value)}
+                  placeholder="Nome e sobrenome"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="invite-accept-phone"
+                  className="block text-xs font-medium text-mq-white"
+                >
                   Telefone (opcional)
                 </label>
                 <input
@@ -379,14 +443,19 @@ export function AdminInviteRedemption({
                   type="tel"
                   inputMode="tel"
                   value={phone}
-                  onChange={(event) => setPhone(formatPhone(event.target.value))}
+                  onChange={(event) =>
+                    setPhone(formatPhone(event.target.value))
+                  }
                   placeholder="(69) 99999-9999"
                   className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
                 />
               </div>
 
               <div>
-                <label htmlFor="invite-accept-password" className="block text-xs font-medium text-mq-white">
+                <label
+                  htmlFor="invite-accept-password"
+                  className="block text-xs font-medium text-mq-white"
+                >
                   Crie sua senha pessoal
                 </label>
                 <div className="relative mt-1">
@@ -411,13 +480,20 @@ export function AdminInviteRedemption({
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted transition-colors hover:text-mq-gold"
                   >
-                    {showPassword ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                    {showPassword ? (
+                      <EyeOff size={15} aria-hidden="true" />
+                    ) : (
+                      <Eye size={15} aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               </div>
 
               <div>
-                <label htmlFor="invite-accept-confirm" className="block text-xs font-medium text-mq-white">
+                <label
+                  htmlFor="invite-accept-confirm"
+                  className="block text-xs font-medium text-mq-white"
+                >
                   Confirme sua senha
                 </label>
                 <input
@@ -437,7 +513,9 @@ export function AdminInviteRedemption({
                 disabled={submitting}
                 className="flex h-11 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-bold whitespace-nowrap text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {submitting ? 'Ativando conta...' : 'Ativar conta administrativa'}
+                {submitting
+                  ? 'Ativando conta...'
+                  : 'Ativar conta administrativa'}
               </button>
             </form>
           )}

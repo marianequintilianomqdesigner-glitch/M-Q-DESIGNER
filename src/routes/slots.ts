@@ -343,8 +343,18 @@ export function getSlotsForRole(
   return CLIENT_NAV_SLOTS;
 }
 
-export function getDefaultSlotForRole(role: UserRole): AppNavId {
+export function getDefaultSlotForRole(
+  role: UserRole,
+  rbac?: RoleSlotsRbacOptions,
+): AppNavId {
   if (role === 'owner' || role === 'admin') {
+    if (role === 'admin' && rbac) {
+      const allowedSlots = getSlotsForRole(role, rbac);
+      if (allowedSlots.some((slot) => slot.id === 'admin-dashboard')) {
+        return 'admin-dashboard';
+      }
+      return allowedSlots[0]?.id ?? 'perfil';
+    }
     return 'admin-dashboard';
   }
   return 'inicio';
@@ -359,9 +369,28 @@ export function resolveSlotByHash(hash: string): AppNavId {
   return match ? match.id : DEFAULT_SLOT_ID;
 }
 
-export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
+export function resolveSlotForRole(
+  hash: string,
+  role: UserRole,
+  rbac?: RoleSlotsRbacOptions,
+): AppNavId {
   const normalized = hash.trim().toLowerCase();
-  const slots = getSlotsForRole(role);
+  const slots = getSlotsForRole(role, rbac);
+  const enforceRbac = (candidate: AppNavId): AppNavId => {
+    if (role !== 'admin' || !rbac) return candidate;
+    const level = effectiveAdminAccessLevel(role, rbac.accessLevel ?? null);
+    if (level !== 'custom') return candidate;
+    const permissions = effectiveAdminPermissions(
+      role,
+      rbac.accessLevel ?? null,
+      rbac.permissions ?? null,
+    );
+    if (isSlotVisibleForPermissions(candidate, permissions)) {
+      return candidate;
+    }
+    return getDefaultSlotForRole(role, rbac);
+  };
+
   const direct = slots.find((slot) => slot.path === normalized);
   if (direct) return direct.id;
   if (
@@ -375,20 +404,20 @@ export function resolveSlotForRole(hash: string, role: UserRole): AppNavId {
     return 'historico';
   }
   if (normalized === '#pagamentos') {
-    return role === 'client' ? 'pagamentos' : 'admin-caixa';
+    return role === 'client' ? 'pagamentos' : enforceRbac('admin-caixa');
   }
   if (normalized === '#servicos') {
-    return role === 'client' ? 'servicos' : 'admin-servicos';
+    return role === 'client' ? 'servicos' : enforceRbac('admin-servicos');
   }
-  if (normalized === '#admin-notificacoes') return 'notificacoes';
+  if (normalized === '#admin-notificacoes') return enforceRbac('notificacoes');
   if (normalized === '#admin-arquivos' || normalized === '#arquivos') return 'arquivos';
-  if (normalized === '#admin-equipe' && (role === 'owner' || role === 'admin')) return 'admin-equipe';
+  if (normalized === '#admin-equipe' && (role === 'owner' || role === 'admin')) return enforceRbac('admin-equipe');
   if (normalized === '#admin-relatorios' && (role === 'owner' || role === 'admin')) return 'admin-relatorios';
   if (normalized === '#admin-horarios' && (role === 'owner' || role === 'admin')) return 'admin-horarios';
-  if (normalized === '#admin-fidelizacao' && (role === 'owner' || role === 'admin')) return 'admin-fidelizacao';
-  if (normalized === '#admin-avaliacoes' && (role === 'owner' || role === 'admin')) return 'admin-avaliacoes';
+  if (normalized === '#admin-fidelizacao' && (role === 'owner' || role === 'admin')) return enforceRbac('admin-fidelizacao');
+  if (normalized === '#admin-avaliacoes' && (role === 'owner' || role === 'admin')) return enforceRbac('admin-avaliacoes');
   if (normalized === '#admin-metas' && (role === 'owner' || role === 'admin')) return 'admin-metas';
   if (normalized === '#admin-mensagens' || normalized === '#mensagens') return 'mensagens';
-  if (normalized === '#admin-moderacao') return 'admin-crm';
-  return getDefaultSlotForRole(role);
+  if (normalized === '#admin-moderacao') return enforceRbac('admin-crm');
+  return getDefaultSlotForRole(role, rbac);
 }

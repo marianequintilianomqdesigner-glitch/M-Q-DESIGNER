@@ -63,14 +63,24 @@ import {
 } from './lib/supabase';
 import { clearCachedBearerToken } from './utils/adminAuthHeaders';
 import {
+  OWNER_NAV_SLOTS,
   getDefaultSlotForRole,
   getSlotsForRole,
   resolveSlotForRole,
 } from './routes/slots';
 import {
+  ADMIN_PERMISSION_KEYS,
   effectiveAdminAccessLevel,
   effectiveAdminPermissions,
+  normalizeAdminPermissions,
+  type AdminPermissionKey,
+  type AdminPermissions,
 } from './types/adminPermissions';
+import {
+  canAccessAdminSlot,
+  hasAdminPermission,
+  isAdminInviteRedemptionPathname,
+} from './utils/adminPermissions';
 import type { UserRole } from './types/database';
 import type { AppNavId } from './types/layout';
 import {
@@ -119,6 +129,12 @@ import { toast } from './utils/toastBus';
 const AdminPortalApp = lazy(() =>
   import('./components/admin/AdminPortalApp').then((mod) => ({
     default: mod.AdminPortalApp,
+  })),
+);
+
+const AdminInviteRedemption = lazy(() =>
+  import('./components/admin/AdminInviteRedemption').then((mod) => ({
+    default: mod.AdminInviteRedemption,
   })),
 );
 
@@ -243,6 +259,52 @@ function parseUserRole(value: unknown): UserRole {
   return 'client';
 }
 
+function isAdminInviteRoutePathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  return isAdminInviteRedemptionPathname(window.location.pathname);
+}
+
+function extractAdminInvitePortalBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  const cleaned = window.location.pathname.replace(/\/+$/, '') || '/';
+  const match = /^(\/[^/]+)\/aceitar-convite(?:-admin)?$/i.exec(cleaned);
+  return match ? match[1] : '';
+}
+
+function resolveExplicitStaffSlotFromHash(hash: string): AppNavId | null {
+  const normalized = hash.trim().toLowerCase();
+  if (!normalized) return null;
+  const direct = OWNER_NAV_SLOTS.find((slot) => slot.path === normalized);
+  if (direct) return direct.id;
+  if (normalized === '#admin-notificacoes') return 'notificacoes';
+  if (normalized === '#admin-avaliacoes') return 'admin-avaliacoes';
+  if (normalized === '#admin-equipe') return 'admin-equipe';
+  return null;
+}
+
+function resolveStaffTargetSlot(
+  hash: string,
+  user: Pick<
+    AuthenticatedUserSummary,
+    'role' | 'adminAccessLevel' | 'adminPermissions'
+  >,
+): AppNavId {
+  const rbac = {
+    accessLevel: user.adminAccessLevel ?? null,
+    permissions: user.adminPermissions ?? null,
+  };
+  const trimmedHash = hash.trim();
+  if (!trimmedHash) {
+    return getDefaultSlotForRole(user.role, rbac);
+  }
+  const explicitStaffSlot = resolveExplicitStaffSlotFromHash(trimmedHash);
+  if (explicitStaffSlot && !canAccessAdminSlot(user, explicitStaffSlot)) {
+    // Preserva o slot negado para o CleanModuleCanvas exibir o bloqueio explícito de RBAC
+    return explicitStaffSlot;
+  }
+  return resolveSlotForRole(trimmedHash, user.role, rbac);
+}
+
 /**
  * Somente em desenvolvimento local sem variáveis do Supabase configuradas,
  * permite validar os layouts de Cliente e Proprietária no navegador via query string.
@@ -252,19 +314,55 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
   if (!import.meta.env.DEV || supabase || typeof window === 'undefined') {
     return null;
   }
-  const param = new URLSearchParams(window.location.search).get('previewRole');
+  const params = new URLSearchParams(window.location.search);
+  const param = params.get('previewRole');
   if (param === 'owner' || param === 'admin') {
+    const rawPerms = params.get('previewPerms');
+    let adminAccessLevel: 'owner' | 'full' | 'custom' =
+      param === 'owner' ? 'owner' : 'full';
+    let adminPermissions: AdminPermissions = effectiveAdminPermissions(
+      param,
+      adminAccessLevel,
+      null,
+    );
+
+    if (param === 'admin' && rawPerms !== null) {
+      const enabled = new Set(
+        rawPerms
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      );
+      const customMap: Partial<Record<AdminPermissionKey, boolean>> = {};
+      for (const key of ADMIN_PERMISSION_KEYS) {
+        customMap[key] = enabled.has(key);
+      }
+      adminAccessLevel = 'custom';
+      adminPermissions = normalizeAdminPermissions('custom', customMap);
+    }
+
     return {
-      id: 'preview-owner-id',
+      id:
+        param === 'owner'
+          ? 'preview-owner-id'
+          : adminAccessLevel === 'custom'
+            ? 'preview-custom-admin-id'
+            : 'preview-admin-id',
       role: param,
       fullName:
-        param === 'owner' ? 'Mariane Quintiliano' : 'Administradora MQ',
+        param === 'owner'
+          ? 'Mariane Quintiliano'
+          : adminAccessLevel === 'custom'
+            ? 'Recepção Personalizada'
+            : 'Administradora MQ',
       email:
         param === 'owner'
           ? 'mariane@mqdesigner.com'
           : 'admin@mqdesigner.com',
       cpf: '12345678909',
       phone: '69993626777',
+      adminAccessLevel,
+      adminPermissions,
     };
   }
   if (param === 'client') {
@@ -283,6 +381,11 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
 export default function App() {
   const deviceShell = useAdaptiveDeviceShell();
 
+  // Rota pública dedicada para aceite de convite administrativo (`/aceitar-convite`, `/aceitar-convite-admin` ou `/<slug>/aceitar-convite`)
+  const [isAdminInviteRoute, setIsAdminInviteRoute] = useState<boolean>(() =>
+    isAdminInviteRoutePathname(),
+  );
+
   // Rota pública dedicada para conclusão de pré-cadastro via link único `/concluir-cadastro?token=...`
   const [isPreRegistrationRoute, setIsPreRegistrationRoute] = useState<boolean>(
     () => isPreRegistrationPathname(),
@@ -296,7 +399,9 @@ export default function App() {
   // Tela dedicada para links vindos de e-mail (redefinição, confirmação, troca de e-mail, acesso mágico, convite)
   const [authCallback, setAuthCallback] = useState<ParsedAuthCallback | null>(
     () =>
-      isPreRegistrationPathname() || isPrivacyPathname()
+      isAdminInviteRoutePathname() ||
+      isPreRegistrationPathname() ||
+      isPrivacyPathname()
         ? null
         : resolveInitialAuthCallback(),
   );
@@ -307,6 +412,7 @@ export default function App() {
     | { readonly state: 'public' }
     | { readonly state: 'admin'; readonly subroute: AdminPortalSubroute }
   >(() =>
+    isAdminInviteRoutePathname() ||
     isPreRegistrationPathname() ||
     isPrivacyPathname() ||
     authCallback ||
@@ -322,6 +428,7 @@ export default function App() {
     if (
       typeof window === 'undefined' ||
       authCallback ||
+      isAdminInviteRoutePathname() ||
       isPreRegistrationPathname() ||
       isPrivacyPathname()
     ) {
@@ -360,8 +467,14 @@ export default function App() {
 
   const [activeSlotId, setActiveSlotId] = useState<AppNavId>(() => {
     const initialRole = initialPreviewUser?.role ?? 'client';
+    const initialRbac = initialPreviewUser
+      ? {
+          accessLevel: initialPreviewUser.adminAccessLevel ?? null,
+          permissions: initialPreviewUser.adminPermissions ?? null,
+        }
+      : undefined;
     if (typeof window === 'undefined') {
-      return getDefaultSlotForRole(initialRole);
+      return getDefaultSlotForRole(initialRole, initialRbac);
     }
     if (isNotificationsPathname(window.location.pathname)) {
       return 'notificacoes';
@@ -379,7 +492,10 @@ export default function App() {
     if (cleanPath === '/meus-agendamentos') {
       return 'reservas';
     }
-    return resolveSlotForRole(window.location.hash, initialRole);
+    if (initialPreviewUser && isStaffRole(initialPreviewUser.role)) {
+      return resolveStaffTargetSlot(window.location.hash, initialPreviewUser);
+    }
+    return resolveSlotForRole(window.location.hash, initialRole, initialRbac);
   });
 
   const [bookingDeepLink, setBookingDeepLink] =
@@ -506,8 +622,12 @@ export default function App() {
     };
   }, [isStaffSessionActive]);
 
+  const canUseStaffPendencies = Boolean(
+    isStaffSessionActive && hasAdminPermission(userSummary, 'pendencies'),
+  );
+
   const staffPendencies = useAdminPendencies({
-    enabled: isStaffSessionActive && deferredStaffBootReady,
+    enabled: canUseStaffPendencies && deferredStaffBootReady,
     sessionToken: null,
     autoOpenModal: true,
   });
@@ -607,7 +727,12 @@ export default function App() {
   }, [userSummary, portalStatus.state, initialPreviewUser]);
 
   useEffect(() => {
-    if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
+    if (
+      isAdminInviteRoute ||
+      isPreRegistrationRoute ||
+      authCallback ||
+      !isNonRootPathname()
+    ) {
       setPortalStatus({ state: 'public' });
       return;
     }
@@ -1033,10 +1158,7 @@ export default function App() {
         } else if (isStaffRole(hydrated.role)) {
           const requestedHash =
             typeof window !== 'undefined' ? window.location.hash : '';
-          const target = requestedHash
-            ? resolveSlotForRole(requestedHash, hydrated.role)
-            : getDefaultSlotForRole(hydrated.role);
-          setActiveSlotId(target);
+          setActiveSlotId(resolveStaffTargetSlot(requestedHash, hydrated));
         } else if (loadBookingIntentFromSession()) {
           setActiveSlotId('agendar');
         } else {
@@ -1118,9 +1240,18 @@ export default function App() {
       }
       setActiveNotificationId(null);
       setReturnAfterNotification(null);
-      setActiveSlotId(
-        resolveSlotForRole(window.location.hash, userSummary?.role ?? 'client'),
-      );
+      if (userSummary && isStaffRole(userSummary.role)) {
+        setActiveSlotId(
+          resolveStaffTargetSlot(window.location.hash, userSummary),
+        );
+      } else {
+        setActiveSlotId(
+          resolveSlotForRole(
+            window.location.hash,
+            userSummary?.role ?? 'client',
+          ),
+        );
+      }
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -1218,6 +1349,37 @@ export default function App() {
           window.history.replaceState(null, '', '/');
         }}
       />
+    );
+  }
+
+  if (isAdminInviteRoute) {
+    const invitePortalBase = extractAdminInvitePortalBasePath();
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-mq-white">
+            <BrandLogo size="md" />
+            <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
+              <Loader2 size={14} className="animate-spin text-mq-gold" aria-hidden="true" />
+              <span>Carregando convite...</span>
+            </div>
+          </div>
+        }
+      >
+        <AdminInviteRedemption
+          portalBasePath={invitePortalBase}
+          onNavigateToLogin={() => {
+            if (invitePortalBase) {
+              window.location.assign(invitePortalBase);
+              return;
+            }
+            setIsAdminInviteRoute(false);
+            setShowEntrySplash(false);
+            setGuestAuthView('login');
+            window.history.replaceState(null, '', '/#entrar');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1560,9 +1722,11 @@ export default function App() {
         onOpenConversation={handleOpenConversation}
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={handleClearBookingIntent}
-        openPendenciesCount={isStaffSessionActive ? staffPendencies.totalOpenCount : 0}
+        openPendenciesCount={
+          canUseStaffPendencies ? staffPendencies.totalOpenCount : 0
+        }
         onOpenPendencies={
-          isStaffSessionActive
+          canUseStaffPendencies
             ? () => staffPendencies.openModal(null, { includeSnoozed: true })
             : undefined
         }
@@ -1636,7 +1800,7 @@ export default function App() {
           onClose={() => setSessionModerationNotice(null)}
         />
       )}
-      {isStaffSessionActive && (
+      {canUseStaffPendencies && (
         <>
           <AdminPendenciesModal
             open={staffPendencies.modalOpen}

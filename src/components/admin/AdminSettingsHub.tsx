@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { ArchivesPage } from '../../pages/ArchivesPage';
+import {
+  canManageAdminTeam,
+  hasAdminPermission,
+} from '../../utils/adminPermissions';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
@@ -91,11 +95,14 @@ export function AdminSettingsHub({
 }: AdminSettingsHubProps) {
   const [activeTab, setActiveTab] = useState<AdminSettingsTabId>(initialTab);
   const isOwner = user.role === 'owner';
-  const canAccessBackup = user.role === 'owner' || user.role === 'admin';
+  const canAccessBackup = hasAdminPermission(user, 'backup');
+  const canManageTeam = canManageAdminTeam(user);
 
-  const visibleTabs = ADMIN_SETTINGS_TABS.filter(
-    (tab) => !tab.ownerOnly || isOwner,
-  );
+  const visibleTabs = ADMIN_SETTINGS_TABS.filter((tab) => {
+    if (tab.ownerOnly && !isOwner) return false;
+    if (tab.id === 'backup' && !canAccessBackup) return false;
+    return true;
+  });
 
   useEffect(() => {
     if (initialTab === 'backup' && !canAccessBackup) {
@@ -159,7 +166,7 @@ export function AdminSettingsHub({
             adminSessionToken={adminSessionToken}
             embeddedSection="profile"
             onSignOut={onSignOut}
-            onOpenTeamInvites={isOwner ? onOpenTeam : undefined}
+            onOpenTeamInvites={canManageTeam ? onOpenTeam : undefined}
             onOpenBackup={
               canAccessBackup ? () => setActiveTab('backup') : undefined
             }

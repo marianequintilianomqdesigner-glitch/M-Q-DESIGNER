@@ -25,8 +25,12 @@ import {
   getSupabaseClient,
   supabase,
 } from '../../lib/supabase';
-import { getSlotsForRole } from '../../routes/slots';
+import { getDefaultSlotForRole, getSlotsForRole } from '../../routes/slots';
 import type { AppNavId } from '../../types/layout';
+import {
+  canAccessAdminSlot,
+  hasAdminPermission,
+} from '../../utils/adminPermissions';
 import {
   isArchivesPathname,
   isNotificationsPathname,
@@ -345,11 +349,45 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   useAutoDismiss(feedback, () => setFeedback(null));
 
+  const canUsePendencies = Boolean(
+    adminUser &&
+      hasAdminPermission(
+        {
+          role: adminUser.role,
+          adminAccessLevel: adminUser.accessLevel ?? null,
+          adminPermissions: adminUser.permissions ?? null,
+        },
+        'pendencies',
+      ),
+  );
+
   const pendencies = useAdminPendencies({
-    enabled: Boolean(adminUser),
+    enabled: canUsePendencies,
     sessionToken,
     autoOpenModal: true,
   });
+
+  useEffect(() => {
+    if (!adminUser) return;
+    if (
+      (initialSubroute === 'login' || initialSubroute === 'dashboard') &&
+      !canAccessAdminSlot(
+        {
+          role: adminUser.role,
+          adminAccessLevel: adminUser.accessLevel ?? null,
+          adminPermissions: adminUser.permissions ?? null,
+        },
+        activeSlotId,
+      )
+    ) {
+      setActiveSlotId(
+        getDefaultSlotForRole(adminUser.role, {
+          accessLevel: adminUser.accessLevel ?? null,
+          permissions: adminUser.permissions ?? null,
+        }),
+      );
+    }
+  }, [activeSlotId, adminUser, initialSubroute]);
 
   useSmartRealtimeSync({
     userId: adminUser?.id ?? null,
@@ -525,7 +563,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     return (
       <AdminInviteRedemption
         portalBasePath={portalBasePath}
-        onNavigateToLogin={() => navigateAdminSubroute('login')}
+        onNavigateToLogin={(prefillEmail) => {
+          if (prefillEmail) {
+            setEmail(prefillEmail);
+          }
+          navigateAdminSubroute('login');
+        }}
       />
     );
   }
@@ -868,6 +911,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         onOpenConversation={handleOpenAdminConversation}
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={() => undefined}
+        openPendenciesCount={canUsePendencies ? pendencies.totalOpenCount : 0}
+        onOpenPendencies={
+          canUsePendencies
+            ? () => pendencies.openModal(null, { includeSnoozed: true })
+            : undefined
+        }
         onOpenAuth={() => undefined}
         onSignOut={() => {
           void handleLogout();
@@ -875,7 +924,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       />
     );
 
-    const pendenciesOverlay = (
+    const pendenciesOverlay = canUsePendencies ? (
       <>
         <AdminPendenciesModal
           open={pendencies.modalOpen}
@@ -899,7 +948,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           </div>
         )}
       </>
-    );
+    ) : null;
 
     if (deviceShell.shellMode === 'mobile') {
       return (

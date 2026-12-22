@@ -8,6 +8,7 @@ import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCo
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import { SECONDARY_STAGE_LABELS } from '../routes/slots';
 import type { AppNavId, NavSlot } from '../types/layout';
+import { hasAdminPermission } from '../utils/adminPermissions';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 import {
   NAV_ICON_MAP,
@@ -48,6 +49,8 @@ export function DesktopShell({
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
   const staff = user ? isStaffRole(user.role) : false;
+  const canSeeNotifications = !staff || hasAdminPermission(user, 'notifications');
+  const canSeeAgenda = staff && hasAdminPermission(user, 'appointments');
   const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
 
@@ -206,13 +209,17 @@ export function DesktopShell({
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-3">
-            <NotificationsButton
-              user={user}
-              adminSessionToken={adminSessionToken}
-              onOpenAgenda={staff ? () => onSelectSlot('admin-agenda') : undefined}
-              onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
-              onOpenNotificationDetail={onOpenNotificationDetail}
-            />
+            {canSeeNotifications && (
+              <NotificationsButton
+                user={user}
+                adminSessionToken={adminSessionToken}
+                onOpenAgenda={
+                  canSeeAgenda ? () => onSelectSlot('admin-agenda') : undefined
+                }
+                onOpenNotificationsFull={() => onSelectSlot('notificacoes')}
+                onOpenNotificationDetail={onOpenNotificationDetail}
+              />
+            )}
 
             {user ? (
               <button
