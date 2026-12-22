@@ -82,6 +82,16 @@ export const CLIENT_NAV_SLOTS: readonly NavSlot[] = [
     summary: 'Consulte seus agendamentos, horários, status e preços.',
   },
   {
+    id: 'pendencias',
+    label: 'Pendências',
+    mobileLabel: 'Pendências',
+    path: '#pendencias',
+    icon: 'alert-circle',
+    showInMobileBottomBar: false,
+    stageLabel: 'Pendências',
+    summary: 'Acompanhe atendimentos suspensos e resolva dentro do prazo.',
+  },
+  {
     id: 'historico',
     label: 'Histórico',
     path: '#historico',
@@ -278,6 +288,7 @@ export const OWNER_NAV_SLOTS: readonly NavSlot[] = [
 
 export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
   servicos: 'Vitrine de Serviços',
+  pendencias: 'Pendências',
   historico: 'Histórico e Avaliações',
   arquivos: 'Configurações · Arquivos',
   'admin-equipe': 'Equipe e Convites',
@@ -402,6 +413,9 @@ export function resolveSlotForRole(
   }
   if (normalized === '#historico' && role === 'client') {
     return 'historico';
+  }
+  if (normalized === '#pendencias' && role === 'client') {
+    return 'pendencias';
   }
   if (normalized === '#pagamentos') {
     return role === 'client' ? 'pagamentos' : enforceRbac('admin-caixa');

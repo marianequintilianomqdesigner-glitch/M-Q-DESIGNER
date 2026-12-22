@@ -50,6 +50,7 @@ import {
 import { formatPriceBRL } from '../utils/catalog';
 import {
   formatDateBR,
+  formatTimeShort,
   getLocalIsoDate,
   type AppointmentRecord,
 } from '../utils/scheduling';
@@ -154,7 +155,7 @@ function getPendencyBadgeMeta(item: AdminPendencyRecord): {
 } {
   if (isPastAppointmentPendency(item.pendencyType)) {
     return {
-      label: 'Atendimento passado',
+      label: 'Atendimento encerrado',
       badgeClass: 'border-amber-400/50 bg-amber-950/40 text-amber-200',
     };
   }
@@ -867,12 +868,22 @@ export function AdminPendenciesModal({
                             >
                               {meta.label}
                             </span>
-                            {item.isPreRegistered && (
-                              <span className="inline-flex items-center rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted">
-                                Pré-cadastro ·{' '}
+                            {item.isPreRegistered ? (
+                              <span
+                                data-testid={`pendency-client-type-${item.id}`}
+                                className="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-950/30 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                              >
+                                Pré-cadastrado ·{' '}
                                 {item.contactChannel === 'instagram'
                                   ? 'Instagram'
                                   : 'WhatsApp'}
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`pendency-client-type-${item.id}`}
+                                className="inline-flex items-center rounded-md border border-emerald-400/35 bg-emerald-950/25 px-2 py-0.5 text-[10px] font-semibold text-emerald-200"
+                              >
+                                Cadastrado
                               </span>
                             )}
                             {snoozed && (
@@ -889,7 +900,13 @@ export function AdminPendenciesModal({
                           </h3>
 
                           <p className="mt-0.5 text-xs text-mq-muted">
-                            {formatDateBR(item.scheduledDate)} às {item.startTime}
+                            {formatDateBR(item.scheduledDate)} ·{' '}
+                            <span className="font-mono font-medium text-mq-white tabular-nums">
+                              {formatTimeShort(item.startTime)}
+                              {item.endTime
+                                ? ` às ${formatTimeShort(item.endTime)}`
+                                : ''}
+                            </span>
                             {item.bookingCode ? ` · Cód. ${item.bookingCode}` : ''}
                             {item.amountPending > 0
                               ? ` · Em aberto: ${formatPriceBRL(item.amountPending)}`

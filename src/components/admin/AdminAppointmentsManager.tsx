@@ -701,6 +701,9 @@ export function AdminAppointmentsManager({
         sessionToken,
       });
 
+      setRenewalRequests((prev) =>
+        prev.filter((r) => r.id !== rescheduleRenewalTarget.id),
+      );
       setRescheduleRenewalTarget(null);
       setRenewalNote('');
       toast.success(
@@ -710,7 +713,7 @@ export function AdminAppointmentsManager({
         type: 'success',
         message: `Renovação aprovada com novo horário para ${rescheduleRenewalTarget.clientName ?? 'a cliente'} (notificação enviada via Gmail e Push).`,
       });
-      await loadData();
+      void loadData();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -758,6 +761,7 @@ export function AdminAppointmentsManager({
         sessionToken,
       });
 
+      setRenewalRequests((prev) => prev.filter((r) => r.id !== reqItem.id));
       toast.success(
         'Solicitação atualizada! Cliente notificada via Gmail e Push para escolher novo horário.',
       );
@@ -765,7 +769,7 @@ export function AdminAppointmentsManager({
         type: 'success',
         message: `Solicitação atualizada: cliente orientada via Gmail e Push a realizar novo agendamento.`,
       });
-      await loadData();
+      void loadData();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -1101,7 +1105,7 @@ export function AdminAppointmentsManager({
 
       setModalOpen(false);
       setEditingAppointment(null);
-      await loadData();
+      void loadData();
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Erro ao salvar agendamento.',

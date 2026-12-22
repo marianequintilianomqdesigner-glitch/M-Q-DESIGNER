@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertCircle,
   CalendarCheck,
   CalendarPlus,
   Check,
@@ -58,12 +59,14 @@ import { ShowcaseServicesConveyor } from './ShowcaseServicesConveyor';
 
 interface ClientDashboardViewProps {
   readonly clientName: string;
+  readonly openClientPendenciesCount?: number;
   readonly onNavigateSlot: (slotId: AppNavId) => void;
   readonly onBookService: (service: CatalogServiceItem) => void;
 }
 
 export function ClientDashboardView({
   clientName,
+  openClientPendenciesCount = 0,
   onNavigateSlot,
   onBookService,
 }: ClientDashboardViewProps) {
@@ -688,6 +691,35 @@ export function ClientDashboardView({
           <span>Agendar</span>
         </button>
       </header>
+
+      {/* Alerta sutil e compacto de pendências sem gerar rolagem na tela inicial */}
+      {openClientPendenciesCount > 0 && (
+        <div
+          data-testid="client-dashboard-pendencies-banner"
+          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-amber-400/45 bg-amber-950/30 px-3 py-1.5"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-xs text-amber-100">
+            <AlertCircle
+              size={14}
+              className="shrink-0 text-mq-gold"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium">
+              {openClientPendenciesCount === 1
+                ? 'Você possui 1 pendência de agendamento aguardando sua ação.'
+                : `Você possui ${openClientPendenciesCount} pendências de agendamento aguardando sua ação.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="client-dashboard-open-pendencies"
+            onClick={() => onNavigateSlot('pendencias')}
+            className="inline-flex min-h-[30px] shrink-0 items-center rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+          >
+            Ver pendências
+          </button>
+        </div>
+      )}
 
       {/* Seções ordenadas dinamicamente conforme sections_order do Admin */}
       <div className="flex shrink-0 flex-col gap-2 lg:gap-2.5">

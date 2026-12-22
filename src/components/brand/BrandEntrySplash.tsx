@@ -47,47 +47,15 @@ export function BrandEntrySplash({
     [prefersReduced],
   );
 
-  // Sistema real de progresso sincronizado com requestAnimationFrame + prontidão do app
+  // Sistema real de progresso: libera imediatamente assim que appReady === true (zero espera artificial de 920ms+)
   useEffect(() => {
-    const exitFadeMs = prefersReduced ? 150 : 280;
-    const holdAtFullMs = prefersReduced ? 30 : 90;
-    const activeDurationMs = Math.max(
-      360,
-      totalDurationMs - exitFadeMs - holdAtFullMs,
-    );
+    const exitFadeMs = prefersReduced ? 80 : 110;
+    const activeDurationMs = Math.max(240, totalDurationMs - exitFadeMs);
     const startTime = performance.now();
     let rafId = 0;
-    let holdTimer = 0;
     let finishTimer = 0;
 
-    const tick = (now: number) => {
-      if (completedRef.current) return;
-      const elapsed = now - startTime;
-      const nextProgress = computeSplashProgress(
-        elapsed,
-        activeDurationMs,
-        appReadyRef.current,
-      );
-      setProgress((prev) => (prev === nextProgress ? prev : nextProgress));
-
-      if (nextProgress >= 100 && appReadyRef.current) {
-        completedRef.current = true;
-        holdTimer = window.setTimeout(() => {
-          setExiting(true);
-          finishTimer = window.setTimeout(() => {
-            onCompleteRef.current();
-          }, exitFadeMs);
-        }, holdAtFullMs);
-        return;
-      }
-
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-
-    // Garantia absoluta contra congelamento em 92% caso rede/rAF demore
-    const hardFallbackTimer = window.setTimeout(() => {
+    const triggerImmediateExit = () => {
       if (completedRef.current) return;
       completedRef.current = true;
       setProgress(100);
@@ -95,19 +63,46 @@ export function BrandEntrySplash({
       finishTimer = window.setTimeout(() => {
         onCompleteRef.current();
       }, exitFadeMs);
-    }, 2600);
+    };
+
+    if (appReadyRef.current) {
+      triggerImmediateExit();
+      return () => {
+        if (finishTimer) window.clearTimeout(finishTimer);
+      };
+    }
+
+    const tick = (now: number) => {
+      if (completedRef.current) return;
+      if (appReadyRef.current) {
+        triggerImmediateExit();
+        return;
+      }
+      const elapsed = now - startTime;
+      const nextProgress = computeSplashProgress(
+        elapsed,
+        activeDurationMs,
+        false,
+      );
+      setProgress((prev) => (prev === nextProgress ? prev : nextProgress));
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    // Garantia absoluta contra congelamento em 92% caso rede/rAF demore
+    const hardFallbackTimer = window.setTimeout(() => {
+      triggerImmediateExit();
+    }, 2400);
 
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(hardFallbackTimer);
-      if (holdTimer) {
-        window.clearTimeout(holdTimer);
-      }
       if (finishTimer) {
         window.clearTimeout(finishTimer);
       }
     };
-  }, [prefersReduced, totalDurationMs]);
+  }, [appReady, prefersReduced, totalDurationMs]);
 
   const outerRingSize = geometry.ringRadiusPx * 2 + 28;
 

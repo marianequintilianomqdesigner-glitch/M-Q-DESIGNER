@@ -25,6 +25,7 @@ import {
   AgendaSkeleton,
   CardsGridSkeleton,
   CatalogServicesSkeleton,
+  ClientPendenciesSkeleton,
   ClientsCrmSkeleton,
   DashboardSkeleton,
   FinanceCashSkeleton,
@@ -32,6 +33,7 @@ import {
   SettingsAccountSkeleton,
   TableListSkeleton,
 } from '../ui/ScreenSkeleton';
+import { useClientPendenciesCount } from '../../hooks/useClientPendenciesCount';
 import { AdminActivePendenciesBanner } from '../admin/AdminActivePendenciesBanner';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
 import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
@@ -116,6 +118,11 @@ const ClientHistoryView = lazy(() =>
     default: m.ClientHistoryView,
   })),
 );
+const ClientPendenciesPage = lazy(() =>
+  import('../../pages/ClientPendenciesPage').then((m) => ({
+    default: m.ClientPendenciesPage,
+  })),
+);
 const AdminSettingsHub = lazy(() =>
   import('../admin/AdminSettingsHub').then((m) => ({
     default: m.AdminSettingsHub,
@@ -163,6 +170,8 @@ function resolveSkeletonForSlot(
     case 'agendar':
     case 'reservas':
       return <AgendaSkeleton />;
+    case 'pendencias':
+      return <ClientPendenciesSkeleton />;
     case 'historico':
       return <TableListSkeleton rows={6} />;
     case 'admin-crm':
@@ -281,6 +290,7 @@ export function CleanModuleCanvas({
   const [pendingArchiveCategory, setPendingArchiveCategory] =
     useState<ArchiveCategory | null>(null);
   const staff = user ? isStaffRole(user.role) : false;
+  const openClientPendenciesCount = useClientPendenciesCount(user);
 
   useEffect(() => {
     if (activeSlotId !== 'perfil' && pendingSettingsTab !== null) {
@@ -553,6 +563,7 @@ export function CleanModuleCanvas({
       return (
         <ClientDashboardView
           clientName={user.fullName}
+          openClientPendenciesCount={openClientPendenciesCount}
           onNavigateSlot={onNavigateSlot}
           onBookService={onBookService}
         />
@@ -659,6 +670,11 @@ export function CleanModuleCanvas({
         onNewBooking={() => onNavigateSlot('agendar')}
       />
     );
+  }
+
+  // Tela Pendências da Cliente (sem informações financeiras)
+  if (user && !staff && activeSlotId === 'pendencias') {
+    return <ClientPendenciesPage onNavigateSlot={onNavigateSlot} />;
   }
 
   // Tela Histórico e Avaliações (Cliente)

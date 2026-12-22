@@ -315,8 +315,8 @@ export async function fetchClientWaitlistEntries(): Promise<
     );
   }
 
-  const { data: userData } = await client.auth.getUser();
-  const userId = userData.user?.id;
+  const { data: sessionData } = await client.auth.getSession();
+  const userId = sessionData.session?.user?.id;
   if (!userId) return [];
 
   const { data: rows, error } = await client

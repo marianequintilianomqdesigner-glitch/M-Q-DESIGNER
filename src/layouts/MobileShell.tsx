@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  AlertCircle,
   Archive,
   Award,
   BarChart3,
@@ -34,6 +35,7 @@ import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { LiveServerClock } from '../components/ui/LiveServerClock';
+import { useClientPendenciesCount } from '../hooks/useClientPendenciesCount';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { UserRole } from '../types/database';
@@ -81,6 +83,7 @@ export const NAV_ICON_MAP: Record<NavIconKey, LucideIcon> = {
   'calendar-plus': CalendarPlus,
   'calendar-check': CalendarCheck,
   'calendar-clock': CalendarClock,
+  'alert-circle': AlertCircle,
   contact: ContactRound,
   wallet: Wallet,
   'bar-chart': BarChart3,
@@ -121,6 +124,7 @@ export function MobileShell({
     user,
     adminSessionToken,
   );
+  const openClientPendencies = useClientPendenciesCount(user);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -302,6 +306,8 @@ export function MobileShell({
                         ? unreadClientMessages
                         : 0;
                   const showUnreadBadge = badgeCount > 0;
+                  const showPendenciesDot =
+                    slot.id === 'pendencias' && openClientPendencies > 0;
                   const isDenseMenu = slots.length > 8;
                   return (
                     <button
@@ -329,7 +335,7 @@ export function MobileShell({
                         />
                         <span className="truncate">{slot.label}</span>
                       </span>
-                      {showUnreadBadge && (
+                      {showUnreadBadge ? (
                         <span
                           data-testid={
                             slot.id === 'mensagens'
@@ -340,7 +346,13 @@ export function MobileShell({
                         >
                           {badgeCount > 99 ? '99+' : badgeCount}
                         </span>
-                      )}
+                      ) : showPendenciesDot ? (
+                        <span
+                          data-testid="mobile-drawer-pendencies-dot"
+                          aria-label="Há pendências abertas"
+                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#D4AF55] ring-2 ring-[#D4AF55]/30"
+                        />
+                      ) : null}
                     </button>
                   );
                 })}

@@ -560,3 +560,45 @@ export function HelpCenterSkeleton({ cards = 6 }: { readonly cards?: number }) {
   );
 }
 
+/** Preset 11: Tela de Pendências da Cliente (header + cards de ação sem informações financeiras) */
+export function ClientPendenciesSkeleton({ cards = 3 }: { readonly cards?: number }) {
+  return (
+    <div
+      data-testid="client-pendencies-skeleton"
+      className="flex h-full min-h-0 flex-1 flex-col gap-3.5 overflow-hidden bg-[#1C1C1C] p-3.5 sm:gap-4 sm:p-5"
+    >
+      <div className="flex shrink-0 flex-col gap-2">
+        <SkeletonLine className="h-5 w-44" />
+        <SkeletonLine className="h-3 w-64 max-w-full" />
+        <div className="flex items-center gap-2 pt-0.5">
+          <SkeletonBlock className="h-9 w-28 rounded-lg" />
+        </div>
+      </div>
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-hidden md:grid-cols-2">
+        {Array.from({ length: cards }).map((_, idx) => (
+          <div
+            key={idx}
+            className="flex flex-col gap-3 rounded-xl border border-[#D4AF55]/15 bg-[#2A2A2A]/90 p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <SkeletonBlock className="h-6 w-36 rounded-md" />
+              <SkeletonLine className="h-3 w-20" />
+            </div>
+            <div className="space-y-1.5">
+              <SkeletonLine className="h-4 w-3/4" />
+              <SkeletonLine className="h-3 w-1/2" />
+            </div>
+            <SkeletonBlock className="h-12 w-full rounded-lg" />
+            <div className="flex items-center gap-2 pt-1">
+              <SkeletonBlock className="h-10 flex-1 rounded-lg" />
+              <SkeletonBlock className="h-10 w-28 rounded-lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+

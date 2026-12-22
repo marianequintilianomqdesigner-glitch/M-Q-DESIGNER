@@ -256,18 +256,68 @@ self.addEventListener('push', (event: PushEvent) => {
   );
 });
 
+function normalizeNotificationTargetUrl(raw: unknown): string {
+  const sanitized = sanitizeSafeTargetUrl(raw);
+  const normalizedLower = sanitized.toLowerCase();
+  if (
+    normalizedLower === '/cliente/pendencias' ||
+    normalizedLower.startsWith('/cliente/pendencias?') ||
+    normalizedLower === '/pendencias'
+  ) {
+    return '/cliente/pendencias';
+  }
+  if (
+    normalizedLower === '/admin/pendencias' ||
+    normalizedLower.startsWith('/admin/pendencias?')
+  ) {
+    return '/admin/pendencias';
+  }
+  if (
+    normalizedLower === '/admin/notificacoes' ||
+    normalizedLower.startsWith('/admin/notificacoes?')
+  ) {
+    return '/admin/notificacoes';
+  }
+  if (
+    normalizedLower === '/admin/equipe' ||
+    normalizedLower.startsWith('/admin/equipe?')
+  ) {
+    return '/admin/equipe';
+  }
+  if (
+    normalizedLower === '/cliente/historico' ||
+    normalizedLower.startsWith('/cliente/historico?')
+  ) {
+    return '/cliente/historico';
+  }
+  if (
+    normalizedLower === '/cliente/agendamentos' ||
+    normalizedLower.startsWith('/cliente/agendamentos?')
+  ) {
+    return '/cliente/agendamentos';
+  }
+  if (
+    normalizedLower === '/admin/agendamentos' ||
+    normalizedLower.startsWith('/admin/agendamentos?')
+  ) {
+    return '/admin/agendamentos';
+  }
+  return sanitized;
+}
+
 // 6. Clique na notificação — foca janela existente ou abre exatamente a rota de destino
 self.addEventListener('notificationclick', (event: NotificationEvent) => {
   event.notification.close();
 
   const data = (event.notification.data ?? {}) as {
     url?: string;
+    action_url?: string;
     type?: string;
     otpCode?: string | null;
     targetUserId?: string | null;
     notificationId?: string | null;
   };
-  const targetUrl = sanitizeSafeTargetUrl(data.url);
+  const targetUrl = normalizeNotificationTargetUrl(data.action_url ?? data.url);
   const notificationId =
     typeof data.notificationId === 'string' ? data.notificationId : null;
   const otpCode =
@@ -281,29 +331,32 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(async (clientList) => {
-        for (const client of clientList) {
-          if (
-            client.url.startsWith(self.location.origin) &&
-            'focus' in client
-          ) {
-            await client.focus();
-            if (otpCode) {
-              client.postMessage({
-                type: 'access_code_otp',
-                otpCode,
-                targetUserId,
-                url: targetUrl,
-              });
-            }
-            client.postMessage({
-              type: 'MQ_OPEN_NOTIFICATION_URL',
-              url: targetUrl,
+        const sameOriginClients = clientList.filter(
+          (client) =>
+            client.url.startsWith(self.location.origin) && 'focus' in client,
+        );
+        const preferredClient =
+          sameOriginClients.find((client) => client.focused) ??
+          sameOriginClients[0];
+
+        if (preferredClient) {
+          await preferredClient.focus();
+          if (otpCode) {
+            preferredClient.postMessage({
+              type: 'access_code_otp',
               otpCode,
               targetUserId,
-              notificationId,
+              url: targetUrl,
             });
-            return;
           }
+          preferredClient.postMessage({
+            type: 'MQ_OPEN_NOTIFICATION_URL',
+            url: targetUrl,
+            otpCode,
+            targetUserId,
+            notificationId,
+          });
+          return;
         }
         if (self.clients.openWindow) {
           await self.clients.openWindow(targetUrl);

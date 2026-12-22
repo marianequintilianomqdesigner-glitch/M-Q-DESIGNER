@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -247,6 +247,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   }, []);
 
   // Escuta cliques em Push Notifications vindos do Service Worker
+  const openPendenciesModalRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     if (
       typeof navigator === 'undefined' ||
@@ -275,6 +277,18 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         });
         setActiveSlotId('notificacoes');
         setActiveNotificationId(notifId);
+      } else if (
+        targetUrl.includes('/admin/pendencias') ||
+        targetUrl.endsWith('/pendencias')
+      ) {
+        setActiveNotificationId(null);
+        openPendenciesModalRef.current?.();
+      } else if (targetUrl.includes('/admin/equipe')) {
+        setActiveNotificationId(null);
+        setActiveSlotId('admin-equipe');
+      } else if (targetUrl.includes('/admin/agendamentos')) {
+        setActiveNotificationId(null);
+        setActiveSlotId('admin-agenda');
       } else if (targetUrl.includes('/mensagens') || convId) {
         setActiveNotificationId(null);
         if (convId) setFocusConversationId(convId);
@@ -373,6 +387,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     autoOpenModal: true,
   });
 
+  openPendenciesModalRef.current = () => {
+    pendencies.openModal(null, { includeSnoozed: true });
+  };
+
   useEffect(() => {
     if (!adminUser) return;
     if (
@@ -412,8 +430,15 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     const loadProfileIdentity = async () => {
       const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
       if (!client) return;
-      const { data: authData, error: authError } = await client.auth.getUser();
-      if (cancelled || authError || authData.user?.id !== adminUser.id) return;
+      const { data: sessionData, error: sessionError } =
+        await client.auth.getSession();
+      if (
+        cancelled ||
+        sessionError ||
+        sessionData.session?.user?.id !== adminUser.id
+      ) {
+        return;
+      }
       const { data } = await client
         .from('profiles')
         .select('full_name, cpf, phone, gender')

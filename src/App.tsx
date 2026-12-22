@@ -49,6 +49,11 @@ import {
 import { CLIENT_EXPERIENCE_CACHE_KEY } from './hooks/useClientExperienceConfig';
 import { seedServerClockFromBoot } from './hooks/useServerClock';
 import { STUDIO_CONTACT_LINKS_CACHE_KEY } from './services/clientExperienceService';
+import {
+  BOOT_OPEN_PENDENCIES_COUNT_KEY,
+  BOOT_UNREAD_NOTIFICATIONS_COUNT_KEY,
+  fetchClientPendenciesFast,
+} from './services/clientPendenciesService';
 import { normalizeClientExperienceConfig } from './utils/clientExperienceConfig';
 import { normalizeStudioContactLinks } from './utils/studioChannelsAndSchedule';
 import { DesktopShell } from './layouts/DesktopShell';
@@ -230,6 +235,14 @@ function isClientModulePathname(): boolean {
     pathname === '/confirmar-acesso' ||
     pathname === '/agendar' ||
     pathname === '/meus-agendamentos' ||
+    pathname === '/cliente/agendamentos' ||
+    pathname === '/cliente/pendencias' ||
+    pathname === '/pendencias' ||
+    pathname === '/cliente/historico' ||
+    pathname === '/admin/pendencias' ||
+    pathname === '/admin/notificacoes' ||
+    pathname === '/admin/equipe' ||
+    pathname === '/admin/agendamentos' ||
     pathname === '/pagamentos' ||
     pathname === '/perfil' ||
     pathname === '/fidelidade' ||
@@ -525,8 +538,29 @@ export default function App() {
     if (cleanPath === '/agendar') {
       return 'agendar';
     }
-    if (cleanPath === '/meus-agendamentos') {
+    if (
+      cleanPath === '/meus-agendamentos' ||
+      cleanPath === '/cliente/agendamentos'
+    ) {
       return 'reservas';
+    }
+    if (
+      cleanPath === '/cliente/pendencias' ||
+      cleanPath === '/pendencias'
+    ) {
+      return 'pendencias';
+    }
+    if (cleanPath === '/cliente/historico') {
+      return 'historico';
+    }
+    if (cleanPath === '/admin/notificacoes') {
+      return 'notificacoes';
+    }
+    if (cleanPath === '/admin/equipe') {
+      return 'admin-equipe';
+    }
+    if (cleanPath === '/admin/agendamentos') {
+      return 'admin-agenda';
     }
     if (initialPreviewUser && isStaffRole(initialPreviewUser.role)) {
       return resolveStaffTargetSlot(window.location.hash, initialPreviewUser);
@@ -642,7 +676,7 @@ export default function App() {
     userSummary && isStaffRole(userSummary.role) && portalStatus.state === 'public',
   );
 
-  // Adia rotinas secundárias do Admin em 800ms após abrir a tela principal para boot instantâneo
+  // Ativa rotinas secundárias do Admin no primeiro frame ocioso (zero espera artificial de 800ms)
   const [deferredStaffBootReady, setDeferredStaffBootReady] = useState<boolean>(false);
 
   useEffect(() => {
@@ -650,9 +684,22 @@ export default function App() {
       setDeferredStaffBootReady(false);
       return;
     }
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(
+        () => setDeferredStaffBootReady(true),
+        { timeout: 120 },
+      );
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
     const timer = window.setTimeout(() => {
       setDeferredStaffBootReady(true);
-    }, 800);
+    }, 0);
     return () => {
       window.clearTimeout(timer);
     };
@@ -667,6 +714,52 @@ export default function App() {
     sessionToken: null,
     autoOpenModal: true,
   });
+
+  // Se o app abriu diretamente em /admin/pendencias via clique em Push PWA, abre o modal automaticamente
+  useEffect(() => {
+    if (!canUseStaffPendencies || !deferredStaffBootReady) return;
+    if (typeof window === 'undefined') return;
+    const cleanPath = window.location.pathname.replace(/\/+$/, '');
+    if (cleanPath === '/admin/pendencias') {
+      staffPendencies.openModal(null, { includeSnoozed: true });
+    }
+  }, [canUseStaffPendencies, deferredStaffBootReady, staffPendencies]);
+
+  // Prefetch silencioso via requestIdleCallback das 2 telas mais usadas após entrar no portal
+  useEffect(() => {
+    if (!userSummary || portalStatus.state !== 'public') return;
+    const staffUser = isStaffRole(userSummary.role);
+    const runPrefetch = () => {
+      if (staffUser) {
+        void import('./components/admin/AdminAppointmentsManager').catch(
+          () => undefined,
+        );
+        void import('./components/admin/AdminCashFlowView').catch(
+          () => undefined,
+        );
+      } else {
+        void import('./pages/ClientPendenciesPage').catch(() => undefined);
+        void import('./components/client/ClientAppointmentsView').catch(
+          () => undefined,
+        );
+        void fetchClientPendenciesFast().catch(() => undefined);
+      }
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(runPrefetch, { timeout: 900 });
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(runPrefetch, 250);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [userSummary?.id, userSummary?.role, portalStatus.state]);
 
   useSmartRealtimeSync({
     userId: userSummary?.id ?? null,
@@ -882,11 +975,33 @@ export default function App() {
       }
     };
 
+    if (initialHasSessionHint) {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        const idleId = win.requestIdleCallback(
+          () => void loadCurrentTerms(),
+          { timeout: 1500 },
+        );
+        return () => {
+          active = false;
+          win.cancelIdleCallback?.(idleId);
+        };
+      }
+      const timer = window.setTimeout(() => void loadCurrentTerms(), 300);
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
+      };
+    }
+
     void loadCurrentTerms();
     return () => {
       active = false;
     };
-  }, [portalStatus.state, supabaseBootReady]);
+  }, [initialHasSessionHint, portalStatus.state, supabaseBootReady]);
 
   // Sincroniza sessão ativa do Supabase Auth e identifica o papel real (owner | admin | client)
   useEffect(() => {
@@ -1097,6 +1212,26 @@ export default function App() {
             }
             if (ctx.server_clock && typeof ctx.server_clock === 'object') {
               seedServerClockFromBoot(ctx.server_clock);
+            }
+            if (typeof ctx.unread_notifications_count === 'number') {
+              setSmartCache(
+                BOOT_UNREAD_NOTIFICATIONS_COUNT_KEY,
+                Math.max(0, ctx.unread_notifications_count),
+                { realtimeTables: ['notification_events'] },
+              );
+            }
+            if (typeof ctx.open_pendencies_count === 'number') {
+              setSmartCache(
+                BOOT_OPEN_PENDENCIES_COUNT_KEY,
+                Math.max(0, ctx.open_pendencies_count),
+                {
+                  realtimeTables: [
+                    'appointments',
+                    'admin_pendencies',
+                    'appointment_renewal_requests',
+                  ],
+                },
+              );
             }
           }
         } catch {
@@ -1460,11 +1595,38 @@ export default function App() {
         });
         setActiveSlotId('notificacoes');
         setActiveNotificationId(notifId);
+      } else if (
+        targetUrl.includes('/cliente/pendencias') ||
+        targetUrl === '/pendencias'
+      ) {
+        setActiveNotificationId(null);
+        setActiveSlotId('pendencias');
+      } else if (targetUrl.includes('/admin/pendencias')) {
+        setActiveNotificationId(null);
+        staffPendencies.openModal(null, { includeSnoozed: true });
+      } else if (targetUrl.includes('/admin/equipe')) {
+        setActiveNotificationId(null);
+        setActiveSlotId('admin-equipe');
+      } else if (targetUrl.includes('/admin/agendamentos')) {
+        setActiveNotificationId(null);
+        setActiveSlotId('admin-agenda');
+      } else if (targetUrl.includes('/cliente/historico')) {
+        setActiveNotificationId(null);
+        setActiveSlotId('historico');
+      } else if (
+        targetUrl.includes('/cliente/agendamentos') ||
+        targetUrl.includes('/meus-agendamentos')
+      ) {
+        setActiveNotificationId(null);
+        setActiveSlotId('reservas');
       } else if (isMessagesPathname(targetUrl) || convId) {
         setActiveNotificationId(null);
         if (convId) setFocusConversationId(convId);
         setActiveSlotId('mensagens');
-      } else if (isNotificationsPathname(targetUrl)) {
+      } else if (
+        targetUrl.includes('/admin/notificacoes') ||
+        isNotificationsPathname(targetUrl)
+      ) {
         setActiveNotificationId(null);
         setActiveSlotId('notificacoes');
       } else if (isArchivesPathname(targetUrl)) {
@@ -1477,7 +1639,7 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [activeSlotId]);
+  }, [activeSlotId, staffPendencies]);
 
   if (isPrivacyRoute) {
     return (

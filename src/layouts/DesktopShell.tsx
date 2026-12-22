@@ -4,6 +4,7 @@ import { BrandLogo } from '../components/brand/BrandLogo';
 import { NotificationsButton } from '../components/navigation/NotificationsButton';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { LiveServerClock } from '../components/ui/LiveServerClock';
+import { useClientPendenciesCount } from '../hooks/useClientPendenciesCount';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import { SECONDARY_STAGE_LABELS } from '../routes/slots';
@@ -46,6 +47,7 @@ export function DesktopShell({
     user,
     adminSessionToken,
   );
+  const openClientPendencies = useClientPendenciesCount(user);
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
   const staff = user ? isStaffRole(user.role) : false;
@@ -108,6 +110,8 @@ export function DesktopShell({
                   ? unreadClientMessages
                   : 0;
             const showUnreadBadge = badgeCount > 0;
+            const showPendenciesDot =
+              slot.id === 'pendencias' && openClientPendencies > 0;
             return (
               <button
                 key={slot.id}
@@ -136,7 +140,7 @@ export function DesktopShell({
                   />
                   <span className="truncate">{slot.label}</span>
                 </span>
-                {showUnreadBadge && (
+                {showUnreadBadge ? (
                   <span
                     data-testid={
                       slot.id === 'mensagens'
@@ -147,7 +151,13 @@ export function DesktopShell({
                   >
                     {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
-                )}
+                ) : showPendenciesDot ? (
+                  <span
+                    data-testid="sidebar-pendencies-dot"
+                    aria-label="Há pendências abertas"
+                    className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#D4AF55] ring-2 ring-[#D4AF55]/30"
+                  />
+                ) : null}
               </button>
             );
           })}

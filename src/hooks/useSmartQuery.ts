@@ -145,17 +145,37 @@ export function useSmartQuery<T>(
         const result = await getOrCreateSmartInFlight<T>(cacheKey, () =>
           fetcherRef.current(),
         );
+        const isUnchanged = (() => {
+          if (!cached) return false;
+          if (Object.is(cached.data, result)) return true;
+          try {
+            return JSON.stringify(cached.data) === JSON.stringify(result);
+          } catch {
+            return false;
+          }
+        })();
         setSmartCache(cacheKey, result, {
           realtimeTables: realtimeTablesRef.current,
           scope,
         });
         if (mountedRef.current) {
-          setState({
-            key: cacheKey,
-            data: result,
-            hasLoadedOnce: true,
-            isRefreshing: false,
-            error: null,
+          setState((prev) => {
+            if (
+              isUnchanged &&
+              prev.key === cacheKey &&
+              prev.hasLoadedOnce &&
+              !prev.isRefreshing &&
+              prev.error === null
+            ) {
+              return prev;
+            }
+            return {
+              key: cacheKey,
+              data: isUnchanged && prev.hasLoadedOnce ? prev.data : result,
+              hasLoadedOnce: true,
+              isRefreshing: false,
+              error: null,
+            };
           });
         }
         return result;

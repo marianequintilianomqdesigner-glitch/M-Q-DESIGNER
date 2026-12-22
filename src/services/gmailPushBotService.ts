@@ -517,7 +517,7 @@ export function triggerBotWorker(
   }
 
   const now = Date.now();
-  if (now - lastBotWorkerTriggerAt < 900) {
+  if (now - lastBotWorkerTriggerAt < 1500) {
     return;
   }
   lastBotWorkerTriggerAt = now;
