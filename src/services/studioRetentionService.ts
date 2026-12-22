@@ -608,14 +608,19 @@ export async function fetchClientAllergyMap(
   return result;
 }
 
-const INACTIVE_AGENDA_GRID_STATUSES = new Set([
-  'cancelled',
-  'cancelled_in_time',
-  'cancelled_by_admin',
-  'missed_deadline',
-  'cancelled_after_suspension',
-  'no_show',
-]);
+/**
+ * Somente concluidos e cancelados explicitos saem da Gestao para Arquivos.
+ * Vencidos, suspensos, reagendados, falta e nao comparecimento aguardando
+ * decisao permanecem visiveis na grade, na posicao cronologica marcada.
+ */
+function isFinalizedAgendaStatus(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return (
+    normalized === 'completed' ||
+    normalized.startsWith('cancelled') ||
+    normalized.startsWith('canceled')
+  );
+}
 
 function buildPreviewAgendaGrid(
   startDate: string,
@@ -649,7 +654,7 @@ function buildPreviewAgendaGrid(
           const st = String(apt.status ?? '').toLowerCase();
           return (
             apt.scheduledDate === cursor &&
-            !INACTIVE_AGENDA_GRID_STATUSES.has(st)
+            !isFinalizedAgendaStatus(st)
           );
         })
         .map((apt) => ({
@@ -820,7 +825,7 @@ export async function fetchAdminAgendaGrid(
         Array.isArray(day.appointments) ? day.appointments : []
       ).filter(
         (apt: AgendaGridAppointmentItem) =>
-          !INACTIVE_AGENDA_GRID_STATUSES.has(
+          !isFinalizedAgendaStatus(
             String(apt.status ?? '').toLowerCase(),
           ),
       );
