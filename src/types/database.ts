@@ -92,6 +92,9 @@ export type AdminPendencyType =
   | 'unresolved_past_appointment'
   | 'overdue_deferred_payment'
   | 'late_renewal_request'
+  | 'missed_time_reschedule'
+  | 'late_reschedule_request'
+  | 'late_cancellation_request'
   | 'client_reschedule_request'
   | 'rescheduled_appointment_review';
 export type AdminPendencyStatus =

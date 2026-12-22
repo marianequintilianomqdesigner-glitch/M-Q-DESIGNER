@@ -222,3 +222,63 @@ test('normalizePendencyRow e summarizeAdminPendencies suportam os 5 tipos restau
   assert.equal(summary.overdueCount, 1);
 });
 
+
+test('normalizePendencyRow reconhece cancelamento tardio, perda de tempo e reagendamento tardio', () => {
+  const lateCancel = normalizePendencyRow({
+    id: 'n-1',
+    pendency_type: 'late_cancellation_request',
+    status: 'open',
+    appointment_id: 'apt-n1',
+    client_name: 'Marina',
+    service_name: 'Alongamento',
+    appointment_date: '2026-12-11',
+    start_time: '10:00:00',
+    amount_due: 0,
+    metadata: { forecast_amount: 180 },
+  });
+  const missedTime = normalizePendencyRow({
+    id: 'n-2',
+    pendency_type: 'missed_time_reschedule',
+    status: 'open',
+    appointment_id: 'apt-n2',
+    renewal_request_id: 'ren-n2',
+    client_name: 'Paula',
+    service_name: 'Blindagem',
+    appointment_date: '2026-12-10',
+    start_time: '09:00:00',
+    metadata: {
+      requested_new_date: '2026-12-15',
+      requested_new_start_time: '14:00:00',
+    },
+  });
+  const lateReschedule = normalizePendencyRow({
+    id: 'n-3',
+    pendency_type: 'late_reschedule_request',
+    status: 'open',
+    appointment_id: 'apt-n3',
+    renewal_request_id: 'ren-n3',
+    client_name: 'Rita',
+    service_name: 'Manutenção',
+    appointment_date: '2026-12-11',
+    start_time: '13:00:00',
+  });
+
+  assert.equal(lateCancel.pendencyType, 'late_cancellation_request');
+  assert.equal(lateCancel.amountPending, 0);
+  assert.equal(missedTime.pendencyType, 'missed_time_reschedule');
+  assert.equal(missedTime.newAppointmentDate, '2026-12-15');
+  assert.equal(missedTime.newStartTime, '14:00');
+  assert.equal(lateReschedule.pendencyType, 'late_reschedule_request');
+
+  const summary = summarizeAdminPendencies(
+    [lateCancel, missedTime, lateReschedule],
+    {
+      nowMs: Date.parse('2026-12-10T18:00:00.000Z'),
+      todayIso: '2026-12-10',
+    },
+  );
+  assert.equal(summary.countsByType?.late_cancellation_request, 1);
+  assert.equal(summary.countsByType?.missed_time_reschedule, 1);
+  assert.equal(summary.countsByType?.late_reschedule_request, 1);
+  assert.equal(summary.dueAlerts.length, 3);
+});

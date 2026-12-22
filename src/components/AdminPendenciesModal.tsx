@@ -27,6 +27,7 @@ import { triggerBotWorker } from '../services/gmailPushBotService';
 import {
   dismissOrAckPendency,
   markPreviewPendencyResolved,
+  resolveAdminPendencyAction,
   resolveServicePendency,
   sendOverduePaymentReminder,
   settleDeferredPayment,
@@ -35,10 +36,13 @@ import {
 } from '../services/pendenciesService';
 import {
   isClientReschedulePendency,
-  isLateRenewalPendency,
+  isLateCancellationPendency,
+  isLateReschedulePendency,
+  isMissedTimeReschedulePendency,
   isOverduePaymentPendency,
   isPastAppointmentPendency,
   isPendencySnoozedNow,
+  isRenewalDecisionPendency,
   isRescheduledReviewPendency,
   type AdminPendenciesSummary,
   type AdminPendencyRecord,
@@ -163,7 +167,25 @@ function getPendencyBadgeMeta(item: AdminPendencyRecord): {
       badgeClass: 'border-red-400/50 bg-red-950/40 text-red-200',
     };
   }
-  if (isLateRenewalPendency(item.pendencyType)) {
+  if (isLateCancellationPendency(item.pendencyType)) {
+    return {
+      label: 'Cancelamento fora do prazo',
+      badgeClass: 'border-red-400/50 bg-red-950/40 text-red-200',
+    };
+  }
+  if (isMissedTimeReschedulePendency(item.pendencyType)) {
+    return {
+      label: 'Tempo de atendimento perdido',
+      badgeClass: 'border-orange-400/50 bg-orange-950/40 text-orange-200',
+    };
+  }
+  if (isLateReschedulePendency(item.pendencyType)) {
+    return {
+      label: 'Reagendamento fora do prazo',
+      badgeClass: 'border-orange-400/50 bg-orange-950/40 text-orange-200',
+    };
+  }
+  if (isRenewalDecisionPendency(item.pendencyType)) {
     return {
       label: 'Renovação de atraso',
       badgeClass: 'border-orange-400/50 bg-orange-950/40 text-orange-200',
@@ -316,8 +338,8 @@ export function AdminPendenciesModal({
 
   const openInlineRenewalApprove = (item: AdminPendencyRecord) => {
     setErrorMsg(null);
-    setNewDate(getLocalIsoDate(new Date()));
-    setNewTime('14:00');
+    setNewDate(item.newAppointmentDate ?? getLocalIsoDate(new Date()));
+    setNewTime(item.newStartTime ?? '14:00');
     setActionNote('');
     setInlineAction({ kind: 'renewal_approve', pendencyId: item.id });
   };
@@ -571,6 +593,43 @@ export function AdminPendenciesModal({
     }
   };
 
+  const handleLateCancellationDecision = async (
+    item: AdminPendencyRecord,
+    action: 'cancel_appointment' | 'dismiss',
+  ) => {
+    setBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      await resolveAdminPendencyAction(
+        {
+          pendencyId: item.id,
+          action,
+          reason:
+            action === 'cancel_appointment'
+              ? 'Cancelamento fora do prazo aprovado pela administração.'
+              : 'Cancelamento fora do prazo recusado; agendamento mantido pela administração.',
+        },
+        sessionToken,
+      );
+      markOptimisticallyResolved(item.id);
+      triggerBotWorker(sessionToken, 15);
+      toast.success(
+        action === 'cancel_appointment'
+          ? 'Atendimento cancelado e pendência encerrada.'
+          : 'Solicitação recusada; agendamento mantido.',
+      );
+      onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registrar a decisão sobre o cancelamento.',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDecideRenewal = async (
     item: AdminPendencyRecord,
     decision: 'reschedule_late' | 'require_new_booking',
@@ -707,7 +766,8 @@ export function AdminPendenciesModal({
                   const snoozed = isPendencySnoozedNow(item);
                   const isPast = isPastAppointmentPendency(item.pendencyType);
                   const isOverduePay = isOverduePaymentPendency(item.pendencyType);
-                  const isRenewal = isLateRenewalPendency(item.pendencyType);
+                  const isRenewal = isRenewalDecisionPendency(item.pendencyType);
+                  const isLateCancel = isLateCancellationPendency(item.pendencyType);
                   const isClientResched = isClientReschedulePendency(item.pendencyType);
                   const isReschedReview = isRescheduledReviewPendency(item.pendencyType);
 
@@ -909,6 +969,39 @@ export function AdminPendenciesModal({
                               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
                             >
                               <span>Pedir Novo Agendamento</span>
+                            </button>
+                          </>
+                        )}
+
+                        {isLateCancel && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleLateCancellationDecision(
+                                  item,
+                                  'cancel_appointment',
+                                )
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-red-500/90 px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                              ) : (
+                                <XCircle size={13} aria-hidden="true" />
+                              )}
+                              <span>Cancelar Atendimento</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleLateCancellationDecision(item, 'dismiss')
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-medium text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white disabled:opacity-50"
+                            >
+                              <span>Manter Agendamento</span>
                             </button>
                           </>
                         )}

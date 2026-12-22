@@ -5,6 +5,9 @@ export type AdminPendencyType =
   | 'unresolved_past_appointment'
   | 'overdue_deferred_payment'
   | 'late_renewal_request'
+  | 'missed_time_reschedule'
+  | 'late_reschedule_request'
+  | 'late_cancellation_request'
   | 'client_reschedule_request'
   | 'rescheduled_appointment_review'
   | 'service_closure'
@@ -22,6 +25,9 @@ export interface AdminPendenciesCountsByType {
   readonly unresolved_past_appointment: number;
   readonly overdue_deferred_payment: number;
   readonly late_renewal_request: number;
+  readonly missed_time_reschedule: number;
+  readonly late_reschedule_request: number;
+  readonly late_cancellation_request: number;
   readonly client_reschedule_request: number;
   readonly rescheduled_appointment_review: number;
 }
@@ -117,6 +123,30 @@ export function isOverduePaymentPendency(type: AdminPendencyType): boolean {
 
 export function isLateRenewalPendency(type: AdminPendencyType): boolean {
   return type === 'late_renewal_request';
+}
+
+export function isMissedTimeReschedulePendency(type: AdminPendencyType): boolean {
+  return type === 'missed_time_reschedule';
+}
+
+export function isLateReschedulePendency(type: AdminPendencyType): boolean {
+  return type === 'late_reschedule_request';
+}
+
+export function isLateCancellationPendency(type: AdminPendencyType): boolean {
+  return type === 'late_cancellation_request';
+}
+
+/**
+ * Pendências decididas pela mesma caixa de aprovação/rejeição de renovação:
+ * renovação clássica, perda de tempo e reagendamento fora do prazo.
+ */
+export function isRenewalDecisionPendency(type: AdminPendencyType): boolean {
+  return (
+    isLateRenewalPendency(type) ||
+    isMissedTimeReschedulePendency(type) ||
+    isLateReschedulePendency(type)
+  );
 }
 
 export function isClientReschedulePendency(type: AdminPendencyType): boolean {
@@ -232,6 +262,15 @@ export function summarizeAdminPendencies(
     late_renewal_request: openItems.filter((item) =>
       isLateRenewalPendency(item.pendencyType),
     ).length,
+    missed_time_reschedule: openItems.filter((item) =>
+      isMissedTimeReschedulePendency(item.pendencyType),
+    ).length,
+    late_reschedule_request: openItems.filter((item) =>
+      isLateReschedulePendency(item.pendencyType),
+    ).length,
+    late_cancellation_request: openItems.filter((item) =>
+      isLateCancellationPendency(item.pendencyType),
+    ).length,
     client_reschedule_request: openItems.filter((item) =>
       isClientReschedulePendency(item.pendencyType),
     ).length,
@@ -250,6 +289,15 @@ export function summarizeAdminPendencies(
     late_renewal_request:
       options.countsByTypeOverride?.late_renewal_request ??
       computedCounts.late_renewal_request,
+    missed_time_reschedule:
+      options.countsByTypeOverride?.missed_time_reschedule ??
+      computedCounts.missed_time_reschedule,
+    late_reschedule_request:
+      options.countsByTypeOverride?.late_reschedule_request ??
+      computedCounts.late_reschedule_request,
+    late_cancellation_request:
+      options.countsByTypeOverride?.late_cancellation_request ??
+      computedCounts.late_cancellation_request,
     client_reschedule_request:
       options.countsByTypeOverride?.client_reschedule_request ??
       computedCounts.client_reschedule_request,
@@ -300,6 +348,9 @@ const VALID_PENDENCY_TYPES: ReadonlySet<AdminPendencyType> = new Set([
   'unresolved_past_appointment',
   'overdue_deferred_payment',
   'late_renewal_request',
+  'missed_time_reschedule',
+  'late_reschedule_request',
+  'late_cancellation_request',
   'client_reschedule_request',
   'rescheduled_appointment_review',
   'service_closure',
@@ -446,7 +497,8 @@ export function normalizePendencyRow(
     raw.new_appointment_date ??
     raw.newAppointmentDate ??
     metadata?.new_appointment_date ??
-    metadata?.new_date;
+    metadata?.new_date ??
+    metadata?.requested_new_date;
   const newAppointmentDate =
     typeof rawNewDate === 'string' && rawNewDate.trim().length >= 10
       ? rawNewDate.trim().slice(0, 10)
@@ -456,7 +508,8 @@ export function normalizePendencyRow(
     raw.new_start_time ??
     raw.newStartTime ??
     metadata?.new_start_time ??
-    metadata?.new_time;
+    metadata?.new_time ??
+    metadata?.requested_new_start_time;
   const newStartTime =
     typeof rawNewTime === 'string' && rawNewTime.trim().length >= 4
       ? rawNewTime.trim().slice(0, 5)
