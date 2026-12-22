@@ -9,6 +9,10 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../server/lib/http.ts';
+import {
+  ensureOfficialLogoInEmailHtml,
+  renderBrandEmailShell,
+} from '../../api/_utils/emailBrandTemplate.ts';
 import { getSupabaseAdmin } from '../../server/lib/supabaseAdmin.ts';
 import type { Json } from '../../src/types/database.ts';
 import { resolveVapidConfig } from './dispatch.ts';

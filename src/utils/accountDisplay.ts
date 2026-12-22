@@ -1,4 +1,5 @@
 import type { UserRole } from '../types/database.ts';
+import { getAdminRoleLabel } from './genderLabels.ts';
 
 function looksLikeEmail(value: string): boolean {
   const trimmed = value.trim();
@@ -36,6 +37,7 @@ export function resolveAccountDisplayName(
   fullName: string | null | undefined,
   email: string | null | undefined,
   role: UserRole,
+  gender?: 'M' | 'F' | null,
 ): string {
   const cleanName = (fullName ?? '').trim();
   const cleanEmail = (email ?? '').trim().toLowerCase();
@@ -54,7 +56,9 @@ export function resolveAccountDisplayName(
   const derived = formatNameFromEmailPrefix(cleanEmail || cleanName);
   if (derived) return derived;
 
-  return role === 'admin' ? 'Administradora' : 'Cliente';
+  return role === 'admin'
+    ? getAdminRoleLabel('admin', { fullName: cleanName, gender })
+    : 'Cliente';
 }
 
 /**

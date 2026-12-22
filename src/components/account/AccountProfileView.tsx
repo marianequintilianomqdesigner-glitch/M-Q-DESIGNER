@@ -44,6 +44,11 @@ import {
   buildOwnerBackupPdfSpec,
 } from '../../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
+import {
+  getGenderedWord,
+  resolveUserGender,
+  type GenderCode,
+} from '../../utils/genderLabels';
 import { formatRoleLabel, isStaffRole } from '../../utils/scheduling';
 import { toast } from '../../utils/toastBus';
 import { invalidateSmartCache } from '../../store/smartDataCache';
@@ -136,12 +141,17 @@ export function AccountProfileView({
   const [localFullName, setLocalFullName] = useState(user.fullName);
   const [localCpf, setLocalCpf] = useState(user.cpf ?? '');
   const [localPhone, setLocalPhone] = useState(user.phone ?? '');
+  const [localGender, setLocalGender] = useState<GenderCode | null>(
+    user.gender ?? null,
+  );
+  const [savingGenderPref, setSavingGenderPref] = useState(false);
 
   useEffect(() => {
     setLocalFullName(user.fullName);
     setLocalCpf(user.cpf ?? '');
     setLocalPhone(user.phone ?? '');
-  }, [user.fullName, user.cpf, user.phone]);
+    setLocalGender(user.gender ?? null);
+  }, [user.fullName, user.cpf, user.phone, user.gender]);
 
   // Modal Editar Dados Cadastrais (Administrador e Cliente)
   const [editProfileOpen, setEditProfileOpen] = useState(false);
@@ -194,17 +204,58 @@ export function AccountProfileView({
   const isStaff = isStaffRole(user.role);
   const isOwner = user.role === 'owner';
   const showPrivacyTab = !isStaff || isOwner;
-  const roleLabel = formatRoleLabel(user.role);
 
   // Resolve SEMPRE o nome real (nunca exibe e-mail cortado como título principal)
   const displayName = resolveAccountDisplayName(
     localFullName,
     user.email,
     user.role,
+    localGender,
   );
+  const genderSubject = {
+    fullName: displayName,
+    gender: localGender,
+    resolvedGender: localGender ? null : user.resolvedGender ?? null,
+  };
+  const resolvedGender = resolveUserGender(genderSubject);
+  const roleLabel = formatRoleLabel(user.role, genderSubject);
   const displayInitials = getAccountInitials(displayName);
   const effectiveCpf = localCpf;
   const effectivePhone = localPhone;
+
+  const handleSelectGenderPreference = async (nextGender: GenderCode | null) => {
+    if (savingGenderPref || nextGender === localGender) return;
+    setSavingGenderPref(true);
+    try {
+      const supabase = await bootstrapSupabaseClient();
+      if (supabase) {
+        const { error } = await supabase
+          .from('profiles')
+          .update({ gender: nextGender })
+          .eq('id', user.id);
+        if (error) {
+          toast.error('Não foi possível salvar a preferência de tratamento.');
+          return;
+        }
+      }
+      setLocalGender(nextGender);
+      invalidateSmartCache(['profile', 'admin_profile', 'boot', 'admin:team'], {
+        backgroundRefresh: false,
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('mq:user-profile-updated', {
+            detail: { gender: nextGender },
+          }),
+        );
+      }
+      toast.success('Forma de tratamento atualizada.');
+    } catch {
+      toast.error('Não foi possível salvar a preferência de tratamento.');
+    } finally {
+      setSavingGenderPref(false);
+    }
+  };
 
   const openLegalDoc = (tab: LegalDocumentTab) => {
     setLegalModalTab(tab);
@@ -902,7 +953,12 @@ export function AccountProfileView({
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                          Salvaguarda Exclusiva da Proprietária
+                          Salvaguarda Exclusiva{' '}
+                          {getGenderedWord(
+                            'do Proprietário',
+                            'da Proprietária',
+                            resolvedGender,
+                          )}
                         </p>
                         <h2 className="mt-0.5 break-words font-display text-base font-semibold leading-tight text-mq-white sm:text-lg">
                           Salvaguarda Operacional em PDF
@@ -1294,8 +1350,8 @@ export function AccountProfileView({
                         className="min-w-0 text-right font-mono text-xs font-semibold text-mq-gold"
                       >
                         {isOwner
-                          ? 'Proprietária (Controle Total)'
-                          : 'Administradora (Gestão)'}
+                          ? `${roleLabel} (Controle Total)`
+                          : `${roleLabel} (Gestão)`}
                       </dd>
                     </div>
                   ) : (
@@ -1358,15 +1414,53 @@ export function AccountProfileView({
                   </div>
 
                   {isStaff && (
-                    <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <dt className="shrink-0 text-mq-muted">
-                        Permissões ativas
-                      </dt>
-                      <dd className="min-w-0 break-words text-xs leading-relaxed text-mq-white/90 sm:text-right">
-                        Agenda, Relatórios, Estoque, Serviços, Horários
-                        {isOwner ? ', Convites e Backup' : ''}
-                      </dd>
-                    </div>
+                    <>
+                      <div className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                        <dt className="shrink-0 text-mq-muted">
+                          Forma de tratamento
+                        </dt>
+                        <dd className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                          {(
+                            [
+                              { value: null, label: 'Automático pelo nome' },
+                              { value: 'M', label: 'Masculino' },
+                              { value: 'F', label: 'Feminino' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = localGender === opt.value;
+                            return (
+                              <button
+                                key={opt.value ?? 'auto'}
+                                type="button"
+                                data-testid={`account-gender-${opt.value ?? 'auto'}`}
+                                disabled={savingGenderPref}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  void handleSelectGenderPreference(opt.value);
+                                }}
+                                className={`h-7 rounded-md border px-2 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                                  active
+                                    ? 'border-mq-gold bg-mq-gold/15 text-mq-gold'
+                                    : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/45 hover:text-mq-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </dd>
+                      </div>
+
+                      <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                        <dt className="shrink-0 text-mq-muted">
+                          Permissões ativas
+                        </dt>
+                        <dd className="min-w-0 break-words text-xs leading-relaxed text-mq-white/90 sm:text-right">
+                          Agenda, Relatórios, Estoque, Serviços, Horários
+                          {isOwner ? ', Convites e Backup' : ''}
+                        </dd>
+                      </div>
+                    </>
                   )}
                 </dl>
 

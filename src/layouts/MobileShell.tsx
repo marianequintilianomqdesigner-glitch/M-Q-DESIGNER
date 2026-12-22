@@ -52,6 +52,8 @@ export interface AuthenticatedUserSummary {
   readonly email: string;
   readonly cpf: string;
   readonly phone: string;
+  readonly gender?: 'M' | 'F' | null;
+  readonly resolvedGender?: 'M' | 'F' | null;
   readonly accessCodeVerified?: boolean;
   readonly adminAccessLevel?: AdminAccessLevel | null;
   readonly adminPermissions?: AdminPermissions;
@@ -143,7 +145,7 @@ export function MobileShell({
   const staff = user ? isStaffRole(user.role) : false;
   const canSeeNotifications = !staff || hasAdminPermission(user, 'notifications');
   const canSeeAgenda = staff && hasAdminPermission(user, 'appointments');
-  const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
+  const roleLabel = user ? formatRoleLabel(user.role, user) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
   const bottomSlots = slots.filter(
     (slot) => slot.showInMobileBottomBar !== false,
@@ -351,8 +353,11 @@ export function MobileShell({
                   <p className="truncate text-[14px] font-semibold leading-[20px] text-[#F5F5F5]">
                     {user.fullName}
                   </p>
-                  <p className="truncate text-[12px] font-medium leading-[16px] text-[#D4AF37]">
-                    {staff ? `Administrador (${roleLabel})` : 'Cliente'}
+                  <p
+                    data-testid="mobile-sidebar-role-label"
+                    className="truncate text-[12px] font-medium leading-[16px] text-[#D4AF37]"
+                  >
+                    {staff ? roleLabel : 'Cliente'}
                   </p>
                 </article>
               )}

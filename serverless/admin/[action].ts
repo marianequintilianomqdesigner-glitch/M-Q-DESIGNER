@@ -1,5 +1,6 @@
 import {
   adminInviteAcceptHandler,
+  adminInviteCheckEmailHandler,
   adminInviteCreateAndSendHandler,
   adminInviteResendHandler,
   adminInviteRevokeHandler,

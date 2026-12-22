@@ -908,6 +908,7 @@ export interface Database {
           push_dispatched_at: string | null;
           origin?: string | null;
           deduplication_key?: string | null;
+          notification_code?: string | null;
           created_at: string;
         },
         {
@@ -928,6 +929,7 @@ export interface Database {
           push_dispatched_at?: string | null;
           origin?: string | null;
           deduplication_key?: string | null;
+          notification_code?: string | null;
           created_at?: string;
         }
       >;
@@ -2388,6 +2390,16 @@ export interface Database {
         Args: {
           p_limit?: number;
         };
+        Returns: Json;
+      };
+      admin_check_team_invite_email: {
+        Args: {
+          p_email: string;
+        };
+        Returns: Json;
+      };
+      sync_and_archive_admin_invites: {
+        Args: Record<string, never>;
         Returns: Json;
       };
       admin_create_team_invite: {

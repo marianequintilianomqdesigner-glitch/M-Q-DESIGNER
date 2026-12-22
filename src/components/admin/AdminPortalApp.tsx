@@ -36,6 +36,10 @@ import {
   isNotificationsPathname,
   parseNotificationIdFromPath,
 } from '../../utils/archivesNotifications';
+import {
+  normalizeGenderCode,
+  resolveUserGender,
+} from '../../utils/genderLabels';
 import { isValidEmail, stripDigits } from '../../utils/validators';
 import { subscribeNotificationsRealtime } from '../../services/notificationsService';
 import {
@@ -323,6 +327,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     readonly fullName?: string;
     readonly cpf?: string;
     readonly phone?: string;
+    readonly gender?: 'M' | 'F' | null;
   }>({});
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(
@@ -410,7 +415,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       if (cancelled || authError || authData.user?.id !== adminUser.id) return;
       const { data } = await client
         .from('profiles')
-        .select('full_name, cpf, phone')
+        .select('full_name, cpf, phone, gender')
         .eq('id', adminUser.id)
         .maybeSingle();
       if (cancelled || !data) return;
@@ -418,11 +423,13 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         full_name?: string | null;
         cpf?: string | null;
         phone?: string | null;
+        gender?: string | null;
       };
       setAdminIdentity({
         fullName: row.full_name?.trim() || undefined,
         cpf: row.cpf?.trim() || '',
         phone: row.phone?.trim() || '',
+        gender: normalizeGenderCode(row.gender),
       });
     };
 
@@ -434,6 +441,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           fullName?: string;
           phone?: string;
           cpf?: string;
+          gender?: 'M' | 'F' | null;
         }>
       ).detail;
       if (!detail) return;
@@ -444,6 +452,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             : prev.fullName,
         phone: typeof detail.phone === 'string' ? detail.phone : prev.phone,
         cpf: typeof detail.cpf === 'string' ? detail.cpf : prev.cpf,
+        gender:
+          detail.gender !== undefined ? detail.gender : prev.gender,
       }));
     };
 
@@ -819,13 +829,19 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       accessLevel: adminUser.accessLevel ?? null,
       permissions: adminUser.permissions ?? null,
     });
+    const resolvedAdminName = adminIdentity.fullName || adminUser.fullName;
     const adminSummary: AuthenticatedUserSummary = {
       id: adminUser.id,
       role: adminUser.role,
-      fullName: adminIdentity.fullName || adminUser.fullName,
+      fullName: resolvedAdminName,
       email: adminUser.email,
       cpf: adminIdentity.cpf ?? '',
       phone: adminIdentity.phone ?? '',
+      gender: adminIdentity.gender ?? null,
+      resolvedGender: resolveUserGender({
+        fullName: resolvedAdminName,
+        gender: adminIdentity.gender ?? null,
+      }),
       adminAccessLevel: adminUser.accessLevel ?? null,
       adminPermissions: adminUser.permissions ?? undefined,
     };

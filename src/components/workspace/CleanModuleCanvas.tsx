@@ -14,6 +14,8 @@ import type {
   PendingBookingIntent,
 } from '../../utils/catalog';
 import type { BookingDeepLinkParams } from '../../utils/retentionAndClosing';
+import type { ArchiveCategory } from '../../services/archivesService';
+import { getWelcomeLabel } from '../../utils/genderLabels';
 import { isStaffRole } from '../../utils/scheduling';
 import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { BrandLogo } from '../brand/BrandLogo';
@@ -272,13 +274,22 @@ export function CleanModuleCanvas({
     useState<NotificationsPageFilters>(INITIAL_NOTIFICATIONS_FILTERS);
   const [pendingSettingsTab, setPendingSettingsTab] =
     useState<AdminSettingsTabId | null>(null);
+  const [pendingArchiveCategory, setPendingArchiveCategory] =
+    useState<ArchiveCategory | null>(null);
   const staff = user ? isStaffRole(user.role) : false;
 
   useEffect(() => {
     if (activeSlotId !== 'perfil' && pendingSettingsTab !== null) {
       setPendingSettingsTab(null);
     }
-  }, [activeSlotId, pendingSettingsTab]);
+    if (
+      activeSlotId !== 'arquivos' &&
+      activeSlotId !== 'perfil' &&
+      pendingArchiveCategory !== null
+    ) {
+      setPendingArchiveCategory(null);
+    }
+  }, [activeSlotId, pendingSettingsTab, pendingArchiveCategory]);
 
   const renderSlotContent = (): ReactNode => {
     // Tela dedicada de Detalhe da Notificação (preserva filtros e contexto anterior)
@@ -382,6 +393,8 @@ export function CleanModuleCanvas({
           termsLoading={termsLoading}
           adminSessionToken={adminSessionToken}
           initialTab="arquivos"
+          initialArchiveCategory={pendingArchiveCategory}
+          onConsumeInitialArchiveCategory={() => setPendingArchiveCategory(null)}
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           onOpenTeam={
@@ -521,6 +534,10 @@ export function CleanModuleCanvas({
             permissions: user.adminPermissions ?? null,
           }}
           sessionToken={adminSessionToken}
+          onOpenArchivedInvites={() => {
+            setPendingArchiveCategory('admin_invites');
+            onNavigateSlot('arquivos');
+          }}
         />
       );
     }
@@ -553,7 +570,7 @@ export function CleanModuleCanvas({
           {user ? (
             <div className="flex flex-col items-center gap-4">
               <p className="text-sm text-mq-muted">
-                Bem-vinda,{' '}
+                {getWelcomeLabel(user)},{' '}
                 <span className="font-medium text-mq-white">
                   {user.fullName}
                 </span>
@@ -710,6 +727,8 @@ export function CleanModuleCanvas({
           termsLoading={termsLoading}
           adminSessionToken={adminSessionToken}
           initialTab={pendingSettingsTab ?? 'conta'}
+          initialArchiveCategory={pendingArchiveCategory}
+          onConsumeInitialArchiveCategory={() => setPendingArchiveCategory(null)}
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           onOpenTeam={

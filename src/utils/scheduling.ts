@@ -1,4 +1,5 @@
 import type { ServicePeriod } from './catalog.ts';
+import { getAdminRoleLabel, type GenderSubject } from './genderLabels.ts';
 
 export type AppointmentStatus =
   | 'pending'
@@ -976,10 +977,11 @@ export function isStaffRole(role: string | null | undefined): role is 'owner' | 
   return role === 'owner' || role === 'admin';
 }
 
-export function formatRoleLabel(role: string | null | undefined): string {
-  if (role === 'owner') return 'Proprietária';
-  if (role === 'admin') return 'Administradora';
-  return 'Cliente';
+export function formatRoleLabel(
+  role: string | null | undefined,
+  subject?: GenderSubject,
+): string {
+  return getAdminRoleLabel(role, subject);
 }
 
 /**

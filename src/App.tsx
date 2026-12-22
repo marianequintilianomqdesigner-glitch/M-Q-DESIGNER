@@ -63,6 +63,11 @@ import {
 } from './lib/supabase';
 import { clearCachedBearerToken } from './utils/adminAuthHeaders';
 import {
+  getAdminRoleLabel,
+  normalizeGenderCode,
+  resolveUserGender,
+} from './utils/genderLabels';
+import {
   OWNER_NAV_SLOTS,
   getDefaultSlotForRole,
   getSlotsForRole,
@@ -341,6 +346,20 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
       adminPermissions = normalizeAdminPermissions('custom', customMap);
     }
 
+    const previewName = params.get('previewName')?.trim() || '';
+    const previewGender = normalizeGenderCode(params.get('previewGender'));
+    const fullName =
+      previewName ||
+      (param === 'owner'
+        ? 'Mariane Quintiliano'
+        : adminAccessLevel === 'custom'
+          ? 'Recepção Personalizada'
+          : 'Equipe Administrativa MQ');
+    const resolvedGender = resolveUserGender({
+      fullName,
+      gender: previewGender,
+    });
+
     return {
       id:
         param === 'owner'
@@ -349,30 +368,34 @@ function resolveDevPreviewUser(): AuthenticatedUserSummary | null {
             ? 'preview-custom-admin-id'
             : 'preview-admin-id',
       role: param,
-      fullName:
-        param === 'owner'
-          ? 'Mariane Quintiliano'
-          : adminAccessLevel === 'custom'
-            ? 'Recepção Personalizada'
-            : 'Administradora MQ',
+      fullName,
       email:
         param === 'owner'
           ? 'mariane@mqdesigner.com'
           : 'admin@mqdesigner.com',
       cpf: '12345678909',
       phone: '69993626777',
+      gender: previewGender,
+      resolvedGender,
       adminAccessLevel,
       adminPermissions,
     };
   }
   if (param === 'client') {
+    const previewName = params.get('previewName')?.trim() || 'Camila Ferreira';
+    const previewGender = normalizeGenderCode(params.get('previewGender'));
     return {
       id: 'preview-client-id',
       role: 'client',
-      fullName: 'Camila Ferreira',
+      fullName: previewName,
       email: 'camila@cliente.com',
       cpf: '12345678909',
       phone: '69991112222',
+      gender: previewGender,
+      resolvedGender: resolveUserGender({
+        fullName: previewName,
+        gender: previewGender,
+      }),
     };
   }
   return null;
@@ -922,18 +945,27 @@ export default function App() {
         // Nunca confia em user_metadata para privilégios; fallback usa apenas app_metadata gerenciado pelo servidor
         const fallbackRole = parseUserRole(appMeta.role);
 
+        const fallbackName =
+          typeof meta.full_name === 'string' && meta.full_name.trim()
+            ? meta.full_name.trim()
+            : '';
+        const fallbackGender = normalizeGenderCode(meta.gender);
         const fallback: AuthenticatedUserSummary = {
           id: currentSession.user.id,
           role: fallbackRole,
           fullName:
-            typeof meta.full_name === 'string' && meta.full_name.trim()
-              ? meta.full_name
-              : fallbackRole === 'client'
-                ? 'Cliente'
-                : 'Administradora',
+            fallbackName ||
+            (fallbackRole === 'client'
+              ? 'Cliente'
+              : getAdminRoleLabel(fallbackRole, { gender: fallbackGender })),
           email: currentSession.user.email ?? '',
           cpf: typeof meta.cpf === 'string' ? meta.cpf : '',
           phone: typeof meta.phone === 'string' ? meta.phone : '',
+          gender: fallbackGender,
+          resolvedGender: resolveUserGender({
+            fullName: fallbackName,
+            gender: fallbackGender,
+          }),
           accessCodeVerified: fallbackRole !== 'client' ? true : undefined,
         };
 
@@ -944,6 +976,8 @@ export default function App() {
           email?: string | null;
           cpf?: string | null;
           phone?: string | null;
+          gender?: string | null;
+          resolved_gender?: string | null;
           is_active?: boolean | null;
           account_status?: string | null;
           blocked_until?: string | null;
@@ -1005,7 +1039,7 @@ export default function App() {
           const { data: directProfile } = await client
             .from('profiles')
             .select(
-              'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified, admin_access_level, admin_permissions',
+              'id, role, full_name, email, cpf, phone, gender, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified, admin_access_level, admin_permissions',
             )
             .eq('id', currentSession.user.id)
             .maybeSingle();
@@ -1090,15 +1124,24 @@ export default function App() {
             ? true
             : undefined;
 
+        const hydratedFullName =
+          profile &&
+          typeof profile.full_name === 'string' &&
+          profile.full_name.trim()
+            ? profile.full_name.trim()
+            : fallback.fullName;
+        const hydratedGender = normalizeGenderCode(profile?.gender);
+        const hydratedResolvedGender = resolveUserGender({
+          fullName: hydratedFullName,
+          gender: hydratedGender,
+          resolvedGender: normalizeGenderCode(profile?.resolved_gender),
+        });
+
         const hydrated: AuthenticatedUserSummary = profile
           ? {
               id: profile.id,
               role: resolvedRole,
-              fullName:
-                typeof profile.full_name === 'string' &&
-                profile.full_name.trim()
-                  ? profile.full_name
-                  : fallback.fullName,
+              fullName: hydratedFullName,
               email:
                 typeof profile.email === 'string' && profile.email.trim()
                   ? profile.email
@@ -1108,6 +1151,8 @@ export default function App() {
                 typeof profile.phone === 'string'
                   ? profile.phone
                   : fallback.phone,
+              gender: hydratedGender,
+              resolvedGender: hydratedResolvedGender,
               accessCodeVerified:
                 resolvedRole !== 'client' ? true : dbAccessVerified,
               adminAccessLevel: effectiveAdminAccessLevel(
@@ -1268,17 +1313,26 @@ export default function App() {
           fullName?: string;
           cpf?: string;
           phone?: string;
+          gender?: 'M' | 'F' | null;
         }>
       ).detail;
       if (!detail) return;
       setUserSummary((prev) => {
         if (!prev) return prev;
+        const nextFullName = detail.fullName?.trim() || prev.fullName;
+        const nextGender =
+          detail.gender !== undefined ? detail.gender : prev.gender ?? null;
         return {
           ...prev,
-          fullName: detail.fullName?.trim() || prev.fullName,
+          fullName: nextFullName,
           cpf: typeof detail.cpf === 'string' ? detail.cpf : prev.cpf,
           phone:
             typeof detail.phone === 'string' ? detail.phone : prev.phone,
+          gender: nextGender,
+          resolvedGender: resolveUserGender({
+            fullName: nextFullName,
+            gender: nextGender,
+          }),
         };
       });
     };

@@ -170,6 +170,32 @@ export async function adminInviteCreateAndSendHandler(
   }
 }
 
+/** POST /api/admin/admin_invite_check_email (legado: check-invite-email) */
+export async function adminInviteCheckEmailHandler(
+  req: ApiRequest,
+  res: ApiResponse,
+): Promise<void> {
+  applyApiSecurityHeaders(res, { noIndex: true });
+  if (!methodGuard(req, res, ['POST'])) return;
+  const actor = await guardTeamActor(req, res);
+  if (!actor) return;
+
+  try {
+    const body = readJsonBody<BodyRecord>(req) as BodyRecord;
+    const email = bodyString(body, 'email', 'invitedEmail', 'invited_email')
+      .trim()
+      .toLowerCase();
+    if (!isValidEmail(email)) {
+      res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
+      return;
+    }
+    const result = await checkTeamInviteEmail(actor, email);
+    res.status(200).json({ ...result, ok: true });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+}
+
 /** GET /api/admin/admin_team_list (legado: invites) */
 export async function adminTeamListHandler(
   req: ApiRequest,

@@ -1,5 +1,6 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import { reportBotChannelOutcome } from './botHealth.ts';
+import { ensureOfficialLogoInEmailHtml } from './emailBrandTemplate.ts';
 
 export interface TransactionalEmailInput {
   readonly to: string;
@@ -145,9 +146,13 @@ export async function sendTransactionalEmail(
 
   const fromName = sanitizeHeaderSenderName(input.senderName);
 
+  const brandedHtml = ensureOfficialLogoInEmailHtml(input.html, {
+    headline: input.subject,
+  });
+
   const plainText =
     input.text ??
-    input.html
+    brandedHtml
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
@@ -158,7 +163,7 @@ export async function sendTransactionalEmail(
       from: `"${fromName}" <${creds.user}>`,
       to: input.to,
       subject: input.subject,
-      html: input.html,
+      html: brandedHtml,
       text: plainText,
     });
     if (!input.skipHealthReport) {

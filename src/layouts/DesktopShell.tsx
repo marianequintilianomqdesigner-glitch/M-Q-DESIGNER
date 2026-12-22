@@ -51,7 +51,7 @@ export function DesktopShell({
   const staff = user ? isStaffRole(user.role) : false;
   const canSeeNotifications = !staff || hasAdminPermission(user, 'notifications');
   const canSeeAgenda = staff && hasAdminPermission(user, 'appointments');
-  const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
+  const roleLabel = user ? formatRoleLabel(user.role, user) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
 
   return (
@@ -161,8 +161,11 @@ export function DesktopShell({
                 <p className="truncate text-[11.5px] font-semibold leading-tight text-[#F7F7F5]">
                   {user.fullName}
                 </p>
-                <p className="truncate text-[10px] font-medium leading-tight text-[#D4AF55]">
-                  {staff ? `Administrador (${roleLabel})` : 'Cliente'}
+                <p
+                  data-testid="desktop-sidebar-role-label"
+                  className="truncate text-[10px] font-medium leading-tight text-[#D4AF55]"
+                >
+                  {staff ? roleLabel : 'Cliente'}
                 </p>
               </div>
             </article>

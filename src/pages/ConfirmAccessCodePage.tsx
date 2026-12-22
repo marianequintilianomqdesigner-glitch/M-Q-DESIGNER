@@ -26,6 +26,7 @@ import {
   normalizeSixDigitOtp,
   peekPendingAccessCode,
 } from '../utils/accessCodeOtp';
+import { getWelcomeLabel } from '../utils/genderLabels';
 import { toast } from '../utils/toastBus';
 
 export interface AccessCodeDeliveryMeta {
@@ -115,10 +116,11 @@ export function ConfirmAccessCodePage({
           await new Promise((resolve) => window.setTimeout(resolve, 180));
           verifiedRef.current = true;
           clearPendingAccessCode();
+          const welcome = getWelcomeLabel(userName);
           toast.success(
             source === 'auto'
-              ? 'Código confirmado automaticamente! Bem-vinda!'
-              : 'Código confirmado com sucesso! Bem-vinda!',
+              ? `Código confirmado automaticamente! ${welcome}!`
+              : `Código confirmado com sucesso! ${welcome}!`,
           );
           onVerified();
           return;
@@ -165,10 +167,11 @@ export function ConfirmAccessCodePage({
 
         verifiedRef.current = true;
         clearPendingAccessCode();
+        const welcome = getWelcomeLabel(userName);
         toast.success(
           source === 'auto'
-            ? 'Código confirmado automaticamente! Bem-vinda!'
-            : data.message ?? 'Código confirmado com sucesso! Bem-vinda!',
+            ? `Código confirmado automaticamente! ${welcome}!`
+            : data.message ?? `Código confirmado com sucesso! ${welcome}!`,
         );
         onVerified();
       } catch {
@@ -181,7 +184,7 @@ export function ConfirmAccessCodePage({
         setVerifying(false);
       }
     },
-    [onVerified, previewMode, pushGate, userEmail],
+    [onVerified, previewMode, pushGate, userEmail, userName],
   );
 
   // 1. Auto-detecção via URL (?code=123456&auto=1) ou sessionStorage capturado antes do login
@@ -327,7 +330,7 @@ export function ConfirmAccessCodePage({
           return;
         }
         if (statusPayload.access_code_verified === true) {
-          toast.success('Seu acesso já está confirmado! Bem-vinda!');
+          toast.success(`Seu acesso já está confirmado! ${getWelcomeLabel(userName)}!`);
           onVerified();
           return;
         }
@@ -383,7 +386,7 @@ export function ConfirmAccessCodePage({
       };
 
       if (data.alreadyVerified) {
-        toast.success('Seu acesso já está confirmado! Bem-vinda!');
+        toast.success(`Seu acesso já está confirmado! ${getWelcomeLabel(userName)}!`);
         onVerified();
         return;
       }

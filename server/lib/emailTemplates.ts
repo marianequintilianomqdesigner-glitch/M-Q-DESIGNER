@@ -11,6 +11,7 @@
  */
 
 import {
+  DEFAULT_PRODUCTION_APP_URL,
   escapeHtml,
   renderBrandEmailShell,
   renderCodeBox,

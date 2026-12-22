@@ -26,6 +26,10 @@ import {
   acceptPublicAdminInvite,
   validatePublicAdminInviteToken,
 } from '../../services/adminTeamService';
+import {
+  getAdminRoleLabel,
+  getWelcomeLabel,
+} from '../../utils/genderLabels';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { BrandLogo } from '../brand/BrandLogo';
 
@@ -109,10 +113,16 @@ export function AdminInviteRedemption({
 
       if (isDevPreview) {
         if (active) {
+          const previewParams = new URLSearchParams(window.location.search);
+          const previewName =
+            previewParams.get('previewName')?.trim() || 'Beatriz Oliveira';
+          const previewEmail =
+            previewParams.get('previewEmail')?.trim() ||
+            `${previewName.toLowerCase().split(/\s+/)[0] || 'equipe'}.admin@mqdesigner.com`;
           const mockInvite: VerifiedInviteData = {
             code: 'ADM-1001',
-            name: 'Beatriz Oliveira',
-            email: 'beatriz.admin@mqdesigner.com',
+            name: previewName,
+            email: previewEmail,
             phone: '69999994321',
             accessLevel: 'custom',
             permissions: normalizeAdminPermissions('custom', {
@@ -249,6 +259,10 @@ export function AdminInviteRedemption({
   const unlockedModules = invite
     ? getEnabledPermissionModules(invite.permissions)
     : [];
+  const resolvedInviteName = (fullName.trim() || invite?.name || '').trim();
+  const inviteWelcome = getWelcomeLabel(resolvedInviteName);
+  const inviteRoleLabel = getAdminRoleLabel('admin', resolvedInviteName);
+  const firstInviteName = resolvedInviteName.split(/\s+/)[0] || '';
 
   return (
     <div
@@ -258,8 +272,13 @@ export function AdminInviteRedemption({
       <div className="mq-scroll-isolated flex max-h-full w-full max-w-md flex-col overflow-y-auto rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-4 py-3.5 text-center sm:px-6 sm:py-4">
           <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
-          <p className="mt-2 text-[10px] font-medium tracking-[0.2em] text-mq-gold uppercase">
-            Ativação de Convite Administrativo
+          <p
+            data-testid="invite-redemption-role-heading"
+            className="mt-2 text-[10px] font-medium tracking-[0.2em] text-mq-gold uppercase"
+          >
+            {invite && firstInviteName
+              ? `${inviteWelcome}, ${firstInviteName} · ${inviteRoleLabel}`
+              : 'Ativação de Convite Administrativo'}
           </p>
           <h1 className="mt-0.5 text-lg font-semibold text-mq-white sm:text-xl">
             Mariane Quintiliano
@@ -511,11 +530,12 @@ export function AdminInviteRedemption({
               <button
                 type="submit"
                 disabled={submitting}
+                aria-label="Ativar conta administrativa"
                 className="flex h-11 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-bold whitespace-nowrap text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {submitting
                   ? 'Ativando conta...'
-                  : 'Ativar conta administrativa'}
+                  : `Ativar conta de ${inviteRoleLabel}`}
               </button>
             </form>
           )}

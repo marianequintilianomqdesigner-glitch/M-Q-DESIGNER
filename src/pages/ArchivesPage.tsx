@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  Mail,
   ReceiptText,
   RefreshCw,
   RotateCcw,
@@ -58,11 +59,20 @@ import {
 } from '../utils/pdfDocumentSpecs';
 import { downloadStudioPdf } from '../utils/pdfStudioEngine';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
+import {
+  ADMIN_PERMISSION_LABELS,
+  getEnabledPermissionModules,
+  normalizeAdminPermissions,
+} from '../utils/adminPermissions';
+import { getAdminRoleLabel } from '../utils/genderLabels';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
+import { maskPhoneDisplay } from '../utils/validators';
 
 export interface ArchivesPageProps {
   readonly isStaff: boolean;
   readonly sessionToken?: string | null;
+  readonly initialCategory?: ArchiveCategory | null;
+  readonly onConsumeInitialCategory?: () => void;
   readonly initialFocusArchiveId?: string | null;
   readonly onConsumeFocusArchiveId?: () => void;
 }
@@ -147,6 +157,120 @@ function parsePaymentStatus(raw: string | null): PaymentStatus {
   return 'paid';
 }
 
+type InviteArchiveStatusFilter = 'all' | 'accepted' | 'cancelled';
+
+interface ParsedAdminInviteArchive {
+  readonly inviteCode: string;
+  readonly invitedName: string;
+  readonly invitedEmail: string;
+  readonly invitedPhone: string | null;
+  readonly roleLabel: string;
+  readonly finalStatus: 'accepted' | 'cancelled_expired' | 'cancelled_manual';
+  readonly finalStatusLabel: string;
+  readonly finalStatusTone: 'emerald' | 'amber' | 'neutral';
+  readonly accessLevel: string;
+  readonly accessLevelLabel: string;
+  readonly moduleLabels: readonly string[];
+  readonly reason: string | null;
+  readonly createdAt: string | null;
+  readonly resolvedAt: string | null;
+  readonly resolvedDateLabel: string;
+  readonly archivedAt: string;
+}
+
+function parseAdminInviteArchive(
+  item: ArchiveItem,
+): ParsedAdminInviteArchive | null {
+  if (item.category !== 'admin_invites') return null;
+  const p = item.payload ?? {};
+  const inviteCode =
+    readString(p, 'invite_code', 'code') ??
+    item.title.replace(/^Convite de administrador\s*/i, '').trim() ??
+    'ADM-——';
+  const invitedName =
+    readString(p, 'invited_name', 'full_name', 'name') ??
+    item.subtitle ??
+    'Administrador convidado';
+  const invitedEmail =
+    readString(p, 'invited_email', 'email') ?? item.clientLabel ?? '';
+  const invitedPhone = readString(p, 'invited_phone', 'phone');
+  const rawFinal = (
+    readString(p, 'final_status') ??
+    item.originalStatus ??
+    ''
+  ).toLowerCase();
+  const autoCancelled = p.auto_cancelled === true;
+
+  let finalStatus: 'accepted' | 'cancelled_expired' | 'cancelled_manual' =
+    'cancelled_manual';
+  let finalStatusLabel = 'Cancelado manualmente';
+  let finalStatusTone: 'emerald' | 'amber' | 'neutral' = 'neutral';
+  let resolvedDateLabel = 'Cancelado em';
+
+  if (rawFinal === 'accepted') {
+    finalStatus = 'accepted';
+    finalStatusLabel = 'Aceito';
+    finalStatusTone = 'emerald';
+    resolvedDateLabel = 'Aceito em';
+  } else if (
+    rawFinal === 'cancelled_expired' ||
+    rawFinal === 'expired' ||
+    autoCancelled
+  ) {
+    finalStatus = 'cancelled_expired';
+    finalStatusLabel = 'Cancelado automaticamente (expirado)';
+    finalStatusTone = 'amber';
+    resolvedDateLabel = 'Cancelado em';
+  }
+
+  const accessLevel = (readString(p, 'access_level') ?? 'custom').toLowerCase();
+  const normalizedPerms = normalizeAdminPermissions(
+    accessLevel === 'full' ? 'full' : 'custom',
+    (p.permissions as Record<string, unknown> | null) ?? null,
+  );
+  const enabledMods = getEnabledPermissionModules(normalizedPerms);
+  const moduleLabels = enabledMods.map(
+    (mod) => ADMIN_PERMISSION_LABELS[mod.key],
+  );
+  const accessLevelLabel =
+    accessLevel === 'full'
+      ? 'Acesso total'
+      : `Acesso personalizado (${moduleLabels.length} ${
+          moduleLabels.length === 1 ? 'módulo' : 'módulos'
+        })`;
+
+  const roleLabel = getAdminRoleLabel('admin', {
+    fullName: invitedName,
+    gender: readString(p, 'invited_gender', 'gender'),
+    resolvedGender: readString(p, 'resolved_gender'),
+  });
+
+  const resolvedAt =
+    finalStatus === 'accepted'
+      ? readString(p, 'accepted_at') ?? item.referenceDate
+      : readString(p, 'cancelled_at', 'revoked_at', 'expires_at') ??
+        item.referenceDate;
+
+  return {
+    inviteCode: inviteCode || 'ADM-——',
+    invitedName,
+    invitedEmail,
+    invitedPhone,
+    roleLabel,
+    finalStatus,
+    finalStatusLabel,
+    finalStatusTone,
+    accessLevel,
+    accessLevelLabel,
+    moduleLabels,
+    reason: readString(p, 'cancellation_reason') ?? item.archiveReason,
+    createdAt: readString(p, 'created_at'),
+    resolvedAt,
+    resolvedDateLabel,
+    archivedAt: readString(p, 'archived_at') ?? item.archivedAt,
+  };
+}
+
 function extractStatusTimeline(
   payload: Record<string, unknown>,
 ): Array<{ readonly status: string; readonly at: string; readonly note: string }> {
@@ -219,17 +343,35 @@ function buildReceiptFallbackFromArchive(
 export function ArchivesPage({
   isStaff,
   sessionToken = null,
+  initialCategory = null,
+  onConsumeInitialCategory,
   initialFocusArchiveId = null,
   onConsumeFocusArchiveId,
 }: ArchivesPageProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
-  const [category, setCategory] = useState<ArchiveCategory>('all');
+  const [category, setCategory] = useState<ArchiveCategory>(
+    () => initialCategory ?? 'all',
+  );
+  const [inviteStatusFilter, setInviteStatusFilter] =
+    useState<InviteArchiveStatusFilter>('all');
   const [periodPreset, setPeriodPreset] = useState<ArchivePeriodPreset>('all');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+
+  useEffect(() => {
+    if (!initialCategory) return;
+    setCategory(initialCategory);
+    onConsumeInitialCategory?.();
+  }, [initialCategory, onConsumeInitialCategory]);
+
+  useEffect(() => {
+    if (category !== 'admin_invites' && inviteStatusFilter !== 'all') {
+      setInviteStatusFilter('all');
+    }
+  }, [category, inviteStatusFilter]);
 
   const archivesCacheKey = `archives:${isStaff ? 'admin' : 'client'}:${category}:${periodPreset}:${debouncedSearch}`;
   const cachedArchives = getSmartCacheEntry<ArchiveListResult>(archivesCacheKey);
@@ -389,7 +531,7 @@ export function ArchivesPage({
       });
       base.push({
         id: 'admin_invites',
-        label: 'Convites',
+        label: 'Convites de Administradores',
         count: result.counters.adminInvites,
         staffOnly: true,
       });
@@ -404,6 +546,20 @@ export function ArchivesPage({
     return base;
   }, [isStaff, result.counters]);
 
+  const displayedItems = useMemo(() => {
+    if (category !== 'admin_invites' || inviteStatusFilter === 'all') {
+      return result.items;
+    }
+    return result.items.filter((item) => {
+      const parsed = parseAdminInviteArchive(item);
+      if (!parsed) return false;
+      if (inviteStatusFilter === 'accepted') {
+        return parsed.finalStatus === 'accepted';
+      }
+      return parsed.finalStatus !== 'accepted';
+    });
+  }, [category, inviteStatusFilter, result.items]);
+
   const renderCategoryIcon = (cat: string) => {
     switch (cat) {
       case 'appointment_completed':
@@ -414,6 +570,8 @@ export function ArchivesPage({
         return <Trash2 size={15} className="text-red-300" aria-hidden="true" />;
       case 'client_account_deleted':
         return <UserX size={15} className="text-mq-gold" aria-hidden="true" />;
+      case 'admin_invites':
+        return <Mail size={15} className="text-mq-gold" aria-hidden="true" />;
       case 'payment_record':
         return <ReceiptText size={15} className="text-sky-300" aria-hidden="true" />;
       default:
@@ -423,6 +581,11 @@ export function ArchivesPage({
 
   const selectedReceiptCandidate = useMemo(
     () => (selectedItem ? buildReceiptFallbackFromArchive(selectedItem) : null),
+    [selectedItem],
+  );
+
+  const selectedInviteArchive = useMemo(
+    () => (selectedItem ? parseAdminInviteArchive(selectedItem) : null),
     [selectedItem],
   );
 
@@ -621,6 +784,7 @@ export function ArchivesPage({
                   key={tab.id}
                   role="tab"
                   type="button"
+                  data-testid={`archive-tab-${tab.id}`}
                   aria-selected={active}
                   onClick={() => setCategory(tab.id)}
                   className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
@@ -643,6 +807,44 @@ export function ArchivesPage({
               );
             })}
           </div>
+
+          {category === 'admin_invites' && (
+            <div
+              data-testid="archive-invites-status-filter"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-mq-border bg-mq-black/70 px-3 py-2"
+            >
+              <span className="text-[11px] font-medium text-mq-muted">
+                Convites de administradores arquivados automaticamente após 24h:
+              </span>
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Todos' },
+                    { id: 'accepted', label: 'Aceitos' },
+                    { id: 'cancelled', label: 'Cancelados' },
+                  ] as const
+                ).map((opt) => {
+                  const active = inviteStatusFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`archive-invites-filter-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => setInviteStatusFilter(opt.id)}
+                      className={`h-7 rounded-md border px-2.5 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-mq-gold bg-mq-gold text-mq-black'
+                          : 'border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/50 hover:text-mq-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -674,7 +876,7 @@ export function ArchivesPage({
                 />
               ))}
             </div>
-          ) : result.items.length === 0 ? (
+          ) : displayedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal/50 px-6 py-12 text-center">
               <Archive
                 size={28}
@@ -682,17 +884,95 @@ export function ArchivesPage({
                 aria-hidden="true"
               />
               <p className="mt-3 text-sm font-semibold text-mq-white">
-                Nenhum registro arquivado neste filtro
+                {category === 'admin_invites'
+                  ? 'Nenhum convite arquivado neste filtro'
+                  : 'Nenhum registro arquivado neste filtro'}
               </p>
               <p className="mt-1 max-w-md text-xs text-mq-muted">
-                {debouncedSearch || periodPreset !== 'all' || category !== 'all'
-                  ? 'Altere a busca, o período ou a aba selecionada para visualizar outros registros arquivados.'
-                  : 'Atendimentos concluídos, cancelados, excluídos e registros históricos aparecem automaticamente aqui.'}
+                {category === 'admin_invites'
+                  ? 'Convites aceitos ou cancelados são movidos automaticamente para cá após 24 horas.'
+                  : debouncedSearch || periodPreset !== 'all' || category !== 'all'
+                    ? 'Altere a busca, o período ou a aba selecionada para visualizar outros registros arquivados.'
+                    : 'Atendimentos concluídos, cancelados, excluídos e registros históricos aparecem automaticamente aqui.'}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-              {result.items.map((item) => {
+              {displayedItems.map((item) => {
+                const inviteRecord = parseAdminInviteArchive(item);
+                if (inviteRecord) {
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid="archive-invite-card"
+                      onClick={() => setSelectedItem(item)}
+                      className="group flex w-full flex-col gap-2 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 text-left transition-colors hover:border-mq-gold/65 hover:bg-mq-charcoal/90 focus:border-mq-gold focus:outline-none"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-mq-gold/40 bg-mq-black">
+                            <Mail
+                              size={14}
+                              className="text-mq-gold"
+                              aria-hidden="true"
+                            />
+                          </span>
+                          <span className="rounded border border-mq-gold/50 bg-mq-gold/10 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-mq-gold">
+                            {inviteRecord.inviteCode}
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold ${toneBadgeClasses(
+                            inviteRecord.finalStatusTone,
+                          )}`}
+                        >
+                          {inviteRecord.finalStatusLabel}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-mq-white group-hover:text-mq-gold">
+                          {inviteRecord.invitedName}
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-mq-muted">
+                          {inviteRecord.invitedEmail}
+                          {inviteRecord.invitedPhone
+                            ? ` · ${maskPhoneDisplay(inviteRecord.invitedPhone)}`
+                            : ''}
+                          {` · ${inviteRecord.roleLabel}`}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="rounded border border-mq-gold/35 bg-mq-black px-1.5 py-0.5 text-[10px] font-semibold text-mq-gold">
+                          {inviteRecord.accessLevelLabel}
+                        </span>
+                        {inviteRecord.accessLevel === 'custom' &&
+                          inviteRecord.moduleLabels.slice(0, 4).map((label) => (
+                            <span
+                              key={label}
+                              className="rounded border border-mq-border bg-mq-black px-1.5 py-0.5 text-[10px] text-mq-white/80"
+                            >
+                              {label}
+                            </span>
+                          ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-mq-border/70 pt-2 text-[10.5px] text-mq-muted">
+                        <span className="truncate">
+                          {inviteRecord.resolvedDateLabel}:{' '}
+                          {formatManausDateTimeBR(inviteRecord.resolvedAt)}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+                          <Clock size={11} aria-hidden="true" />
+                          Arquivado: {formatManausDateTimeBR(inviteRecord.archivedAt)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                }
+
                 const meta = getArchiveCategoryMeta(item.category);
                 return (
                   <button
@@ -828,8 +1108,122 @@ export function ArchivesPage({
 
             {/* Conteúdo do Modal com rolagem isolada */}
             <div className="mq-scroll-isolated min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
-              {/* Caso 1: Conta Excluída (LGPD) */}
-              {selectedLgpdDossier ? (
+              {/* Caso 0: Convite de Administrador Arquivado */}
+              {selectedInviteArchive ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/45 bg-mq-black px-4 py-3">
+                    <div>
+                      <p className="text-[11px] text-mq-muted">
+                        Código do convite
+                      </p>
+                      <p className="mt-0.5 font-mono text-base font-bold text-mq-gold">
+                        {selectedInviteArchive.inviteCode}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${toneBadgeClasses(
+                        selectedInviteArchive.finalStatusTone,
+                      )}`}
+                    >
+                      {selectedInviteArchive.finalStatusLabel}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">
+                        {selectedInviteArchive.roleLabel}
+                      </p>
+                      <p className="mt-0.5 text-sm font-semibold text-mq-white">
+                        {selectedInviteArchive.invitedName}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">E-mail</p>
+                      <p className="mt-0.5 break-all font-mono text-xs font-medium text-mq-white">
+                        {selectedInviteArchive.invitedEmail}
+                      </p>
+                    </div>
+                    {selectedInviteArchive.invitedPhone && (
+                      <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                        <p className="text-[11px] text-mq-muted">Telefone</p>
+                        <p className="mt-0.5 font-mono text-xs font-medium text-mq-white">
+                          {maskPhoneDisplay(selectedInviteArchive.invitedPhone)}
+                        </p>
+                      </div>
+                    )}
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">
+                        Nível de acesso
+                      </p>
+                      <p className="mt-0.5 text-sm font-semibold text-mq-gold">
+                        {selectedInviteArchive.accessLevelLabel}
+                      </p>
+                    </div>
+                  </div>
+
+                  {selectedInviteArchive.accessLevel === 'custom' &&
+                    selectedInviteArchive.moduleLabels.length > 0 && (
+                      <div className="rounded-xl border border-mq-border bg-mq-black px-4 py-3">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                          Módulos liberados no convite
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {selectedInviteArchive.moduleLabels.map((label) => (
+                            <span
+                              key={label}
+                              className="rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-xs text-mq-white"
+                            >
+                              {label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">Criado em</p>
+                      <p className="mt-0.5 font-mono text-xs text-mq-white tabular-nums">
+                        {selectedInviteArchive.createdAt
+                          ? formatManausDateTimeBR(selectedInviteArchive.createdAt)
+                          : '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">
+                        {selectedInviteArchive.resolvedDateLabel}
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs text-mq-white tabular-nums">
+                        {selectedInviteArchive.resolvedAt
+                          ? formatManausDateTimeBR(
+                              selectedInviteArchive.resolvedAt,
+                            )
+                          : '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-mq-border bg-mq-black px-3.5 py-2.5">
+                      <p className="text-[11px] text-mq-muted">Arquivado em</p>
+                      <p className="mt-0.5 font-mono text-xs text-mq-gold tabular-nums">
+                        {formatManausDateTimeBR(
+                          selectedInviteArchive.archivedAt,
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {selectedInviteArchive.reason && (
+                    <div className="rounded-xl border border-mq-border bg-mq-black px-4 py-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-mq-gold">
+                        Motivo registrado
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-mq-white/90 sm:text-sm">
+                        {selectedInviteArchive.reason}
+                      </p>
+                    </div>
+                  )}
+                </>
+              ) : selectedLgpdDossier ? (
                 <>
                   <div className="flex items-start gap-3 rounded-xl border border-mq-gold/50 bg-mq-gold/10 p-3.5 text-xs leading-relaxed text-mq-white">
                     <ShieldAlert

@@ -10,6 +10,7 @@ import {
   getAppBaseUrl,
 } from '../../../server/lib/adminAuth.ts';
 import { getSupabaseAdmin } from '../../../server/lib/supabaseAdmin.ts';
+import type { Json } from '../../../src/types/database.ts';
 import {
   canManageTeam,
   effectiveAdminAccessLevel,
@@ -131,7 +132,7 @@ async function audit(
       user_id: userId,
       action,
       resource: 'admin_invitations',
-      details,
+      details: details as unknown as Json,
       ip_address: extractRequestIp(headers ?? {}),
     });
   } catch {
@@ -820,7 +821,7 @@ export async function acceptAdminInvite(
       'Este e-mail já pertence a uma conta de cliente e não pode ser convertido em acesso administrativo.',
     );
   }
-  if (existingProfile && existingProfile.role !== 'client') {
+  if (existingProfile) {
     throw new AdminInviteServiceError(
       409,
       'Este e-mail já possui acesso administrativo. Faça login normalmente.',

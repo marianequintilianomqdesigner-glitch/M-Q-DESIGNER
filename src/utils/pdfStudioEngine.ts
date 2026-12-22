@@ -14,6 +14,16 @@ import type {
   PdfTone,
   StudioPdfDocumentSpec,
 } from './pdfDocumentSpecs';
+import {
+  drawOfficialPdfBrandLogo,
+  getCachedOfficialPdfLogoDataUrl,
+  loadOfficialPdfLogoDataUrl,
+  preloadOfficialPdfLogo,
+} from './pdfBrandLogo';
+
+if (typeof window !== 'undefined') {
+  preloadOfficialPdfLogo();
+}
 
 // Paleta oficial Mariane Quintiliano — Nail Designer
 const COLOR_OBSIDIAN: [number, number, number] = [28, 28, 28]; // #1C1C1C
@@ -141,6 +151,7 @@ function drawStudioHeader(
   spec: StudioPdfDocumentSpec,
   pageWidth: number,
   marginX: number,
+  logoDataUrl?: string | null,
 ): number {
   const headerHeight = 32;
 
@@ -152,18 +163,15 @@ function drawStudioHeader(
   doc.setFillColor(...COLOR_GOLD);
   doc.rect(0, headerHeight, pageWidth, 1.3, 'F');
 
-  // Monograma M&Q vetorial dourado
+  // Logo Oficial Atual da plataforma (circular com moldura dourada)
   const badgeCx = marginX + 7.5;
   const badgeCy = 15.8;
-  doc.setDrawColor(...COLOR_GOLD);
-  doc.setLineWidth(0.7);
-  doc.setFillColor(...COLOR_CHARCOAL);
-  doc.circle(badgeCx, badgeCy, 7.2, 'FD');
-
-  doc.setTextColor(...COLOR_GOLD);
-  doc.setFont('times', 'bold');
-  doc.setFontSize(9.5);
-  doc.text('M&Q', badgeCx, badgeCy + 1.2, { align: 'center' });
+  drawOfficialPdfBrandLogo(doc, {
+    cx: badgeCx,
+    cy: badgeCy,
+    radius: 7.4,
+    logoDataUrl,
+  });
 
   // Marca + categoria + título
   const textX = marginX + 18.5;
@@ -1044,6 +1052,7 @@ function drawFootersOnAllPages(
   doc: jsPDF,
   spec: StudioPdfDocumentSpec,
   marginX: number,
+  logoDataUrl?: string | null,
 ): void {
   const totalPages = doc.getNumberOfPages();
   for (let page = 1; page <= totalPages; page += 1) {
@@ -1052,18 +1061,24 @@ function drawFootersOnAllPages(
     const pageHeight = doc.internal.pageSize.getHeight();
     const footerY = pageHeight - 10;
 
-    // Cabeçalho compacto em páginas de continuação
+    // Cabeçalho compacto com a Logo Oficial em páginas de continuação
     if (page > 1) {
       doc.setFillColor(...COLOR_OBSIDIAN);
       doc.rect(0, 0, pageWidth, 10.5, 'F');
       doc.setFillColor(...COLOR_GOLD);
       doc.rect(0, 10.5, pageWidth, 0.8, 'F');
+      drawOfficialPdfBrandLogo(doc, {
+        cx: marginX + 3.2,
+        cy: 5.25,
+        radius: 3.1,
+        logoDataUrl,
+      });
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.3);
       doc.setTextColor(...COLOR_GOLD);
       doc.text(
         `MARIANE QUINTILIANO — NAIL DESIGNER  ·  ${spec.title}`,
-        marginX,
+        marginX + 8.4,
         6.8,
       );
       doc.setFont('helvetica', 'normal');
@@ -1096,10 +1111,14 @@ function drawFootersOnAllPages(
 }
 
 /**
- * Gera um documento PDF vetorial profissional com identidade visual
+ * Gera um documento PDF profissional com a Logo Oficial atual e identidade visual
  * Mariane Quintiliano — Nail Designer e retorna o Blob pronto para download.
  */
-export function renderStudioPdfBlob(spec: StudioPdfDocumentSpec): Blob {
+export function renderStudioPdfBlob(
+  spec: StudioPdfDocumentSpec,
+  logoDataUrl?: string | null,
+): Blob {
+  const resolvedLogoDataUrl = logoDataUrl ?? getCachedOfficialPdfLogoDataUrl();
   const doc = new jsPDF({
     orientation: spec.orientation ?? 'portrait',
     unit: 'mm',
@@ -1111,7 +1130,13 @@ export function renderStudioPdfBlob(spec: StudioPdfDocumentSpec): Blob {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
-  let cursorY = drawStudioHeader(doc, spec, pageWidth, marginX);
+  let cursorY = drawStudioHeader(
+    doc,
+    spec,
+    pageWidth,
+    marginX,
+    resolvedLogoDataUrl,
+  );
 
   if (spec.kpis && spec.kpis.length > 0) {
     cursorY = drawKpiStrip(doc, spec.kpis, cursorY, pageWidth, marginX);
@@ -1121,21 +1146,47 @@ export function renderStudioPdfBlob(spec: StudioPdfDocumentSpec): Blob {
     cursorY = drawSection(doc, section, cursorY, pageWidth, pageHeight, marginX);
   }
 
-  drawFootersOnAllPages(doc, spec, marginX);
+  drawFootersOnAllPages(doc, spec, marginX, resolvedLogoDataUrl);
   return doc.output('blob');
 }
 
 /**
- * Renderiza e inicia o download imediato do PDF profissional no navegador.
+ * Carrega a Logo Oficial atual (com cache em memória) e renderiza o Blob do PDF.
+ */
+export async function renderStudioPdfBlobWithOfficialLogo(
+  spec: StudioPdfDocumentSpec,
+): Promise<Blob> {
+  const logoDataUrl = await loadOfficialPdfLogoDataUrl();
+  return renderStudioPdfBlob(spec, logoDataUrl);
+}
+
+/**
+ * Renderiza com a Logo Oficial atual e inicia o download do PDF profissional no navegador.
  */
 export function downloadStudioPdf(spec: StudioPdfDocumentSpec): {
   readonly filename: string;
   readonly protocol: string;
 } {
-  const blob = renderStudioPdfBlob(spec);
   const safeName = spec.filename.endsWith('.pdf')
     ? spec.filename
     : `${spec.filename}.pdf`;
-  triggerPdfBlobDownload(blob, safeName);
+
+  const cachedLogo = getCachedOfficialPdfLogoDataUrl();
+  if (cachedLogo || typeof window === 'undefined') {
+    const blob = renderStudioPdfBlob(spec, cachedLogo);
+    triggerPdfBlobDownload(blob, safeName);
+    return { filename: safeName, protocol: spec.protocol };
+  }
+
+  void loadOfficialPdfLogoDataUrl()
+    .then((logoDataUrl) => {
+      const blob = renderStudioPdfBlob(spec, logoDataUrl);
+      triggerPdfBlobDownload(blob, safeName);
+    })
+    .catch(() => {
+      const blob = renderStudioPdfBlob(spec, null);
+      triggerPdfBlobDownload(blob, safeName);
+    });
+
   return { filename: safeName, protocol: spec.protocol };
 }

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { ArchivesPage } from '../../pages/ArchivesPage';
+import type { ArchiveCategory } from '../../services/archivesService';
 import {
   canManageAdminTeam,
   hasAdminPermission,
@@ -38,6 +39,8 @@ interface AdminSettingsHubProps {
   readonly termsLoading: boolean;
   readonly adminSessionToken?: string | null;
   readonly initialTab?: AdminSettingsTabId;
+  readonly initialArchiveCategory?: ArchiveCategory | null;
+  readonly onConsumeInitialArchiveCategory?: () => void;
   readonly focusArchiveId?: string | null;
   readonly onConsumeFocusArchiveId?: () => void;
   readonly onOpenTeam?: () => void;
@@ -88,6 +91,8 @@ export function AdminSettingsHub({
   termsLoading,
   adminSessionToken = null,
   initialTab = 'conta',
+  initialArchiveCategory = null,
+  onConsumeInitialArchiveCategory,
   focusArchiveId = null,
   onConsumeFocusArchiveId,
   onOpenTeam,
@@ -193,6 +198,8 @@ export function AdminSettingsHub({
           <ArchivesPage
             isStaff
             sessionToken={adminSessionToken}
+            initialCategory={initialArchiveCategory}
+            onConsumeInitialCategory={onConsumeInitialArchiveCategory}
             initialFocusArchiveId={focusArchiveId}
             onConsumeFocusArchiveId={onConsumeFocusArchiveId}
           />

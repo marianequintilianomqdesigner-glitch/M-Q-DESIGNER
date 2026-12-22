@@ -1,5 +1,6 @@
 export {
   adminInviteAcceptHandler,
+  adminInviteCheckEmailHandler,
   adminInviteCreateAndSendHandler,
   adminInviteResendHandler,
   adminInviteRevokeHandler,

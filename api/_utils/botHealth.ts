@@ -55,22 +55,28 @@ async function sendDirectOwnerEmailAlert(params: {
     await sendTransactionalEmail({
       to: email,
       subject: `Alerta do Robô: atenção necessária em ${channelLabel}`,
-      html: `
-        <div style="background:#1C1C1C;color:#F7F7F5;font-family:Arial,sans-serif;padding:24px;border-radius:12px;border:1px solid #D4AF55;">
-          <h2 style="margin:0 0 12px;color:#D4AF55;font-size:18px;">Alerta de Saúde do Robô</h2>
-          <p style="margin:0 0 10px;font-size:14px;line-height:1.5;">
-            O canal <strong>${escapeHtml(channelLabel)}</strong> acumulou
-            <strong>${params.consecutiveFailures} falhas consecutivas</strong>.
+      html: renderBrandEmailShell({
+        headline: 'Alerta de Saúde do Robô',
+        preheader: `Atenção necessária no canal ${channelLabel} (${params.consecutiveFailures} falhas consecutivas).`,
+        categoryLabel: 'MONITORAMENTO OPERACIONAL',
+        bodyHtml: `
+          <p style="margin:0 0 12px 0;">
+            O canal <strong style="color:#D4AF55;">${escapeHtml(channelLabel)}</strong> acumulou
+            <strong style="color:#F7F7F5;">${params.consecutiveFailures} falhas consecutivas</strong>.
           </p>
-          <p style="margin:0 0 14px;padding:12px;background:#2A2A2A;border-left:3px solid #D4AF55;font-size:13px;color:#F7F7F5;">
+          <div style="margin:14px 0;padding:12px 14px;background:#1C1C1C;border-left:3px solid #D4AF55;border-radius:6px;font-size:13px;color:#F7F7F5;">
             Último diagnóstico: ${safeDetail}
-          </p>
+          </div>
           <p style="margin:0;font-size:13px;color:#CFCFC8;">
-            Abra o painel administrativo em <strong>Configurações &gt; Robô Gmail e Push PWA</strong>
+            Abra o painel administrativo em <strong style="color:#F7F7F5;">Configurações &gt; Robô Gmail e Push PWA</strong>
             para revisar o diagnóstico e testar o envio.
           </p>
-        </div>
-      `,
+        `,
+        securityNoteHtml:
+          'Este alerta é enviado automaticamente apenas à Administração para garantir a entrega contínua de notificações.',
+        footerNote:
+          'Alerta operacional automático exclusivo da Administração — Mariane Quintiliano — Nail Designer.',
+      }),
       skipHealthReport: true,
     });
   }
