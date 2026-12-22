@@ -623,6 +623,11 @@ function parseRpcPendenciesSummary(
             rawCounts.overdue_deferred_payment ?? 0,
           ),
           late_renewal_request: Number(rawCounts.late_renewal_request ?? 0),
+          missed_time_reschedule: Number(rawCounts.missed_time_reschedule ?? 0),
+          late_reschedule_request: Number(rawCounts.late_reschedule_request ?? 0),
+          late_cancellation_request: Number(
+            rawCounts.late_cancellation_request ?? 0,
+          ),
           client_reschedule_request: Number(
             rawCounts.client_reschedule_request ?? 0,
           ),
@@ -1051,6 +1056,84 @@ export async function dismissOrAckPendency(
   // Fallback seguro: adia por 24h se RPC direta não disponível via cookie
   await snoozeAdminPendency(pendencyId, 24, sessionToken);
   return { ok: true, pendencyId };
+}
+
+export interface ResolvePendencyActionResult {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+  readonly pendencyId?: string;
+  readonly appointmentId?: string | null;
+  readonly newAppointmentId?: string | null;
+  readonly paymentId?: string | null;
+  readonly remainingOpenCount?: number;
+}
+
+/**
+ * Decisão unificada e atômica de pendência (cancelamento tardio, renovação,
+ * perda de tempo, reagendamento tardio, conclusão, falta ou ciência).
+ * O backend resolve a pendência, carimba `resolution_action`, atualiza o
+ * agendamento/caixa e devolve a contagem restante + overview atualizado.
+ */
+export async function resolveAdminPendencyAction(
+  input: {
+    readonly pendencyId: string;
+    readonly action:
+      | 'complete'
+      | 'approve_reschedule'
+      | 'reject_reschedule'
+      | 'cancel_appointment'
+      | 'mark_no_show'
+      | 'dismiss';
+    readonly newDate?: string | null;
+    readonly newStartTime?: string | null;
+    readonly reason?: string | null;
+    readonly paymentMethod?: PaymentMethod | 'deferred' | null;
+    readonly amountPaid?: number | null;
+    readonly notes?: string | null;
+  },
+  sessionToken?: string | null,
+): Promise<ResolvePendencyActionResult> {
+  if (isPreviewMode(sessionToken)) {
+    await dismissOrAckPendency(input.pendencyId, sessionToken);
+    return { ok: true, pendencyId: input.pendencyId };
+  }
+
+  const data = await safeSupabaseRpc<Record<string, unknown>>(
+    'admin_resolve_pendency_action',
+    {
+      p_pendency_id: input.pendencyId,
+      p_action: input.action,
+      p_new_date: input.newDate ?? null,
+      p_new_start_time: input.newStartTime ?? null,
+      p_reason: input.reason ?? null,
+      p_payment_method: input.paymentMethod ?? null,
+      p_amount_paid: input.amountPaid ?? null,
+      p_notes: input.notes ?? null,
+    },
+    { requireSession: true, emitSessionExpiredOnFail: true },
+  );
+
+  invalidateAllRelatedCaches();
+  emitPendenciesUpdated();
+  return {
+    ok: Boolean(data?.ok),
+    code: typeof data?.code === 'string' ? data.code : undefined,
+    message: typeof data?.message === 'string' ? data.message : undefined,
+    pendencyId:
+      typeof data?.pendency_id === 'string' ? data.pendency_id : input.pendencyId,
+    appointmentId:
+      typeof data?.appointment_id === 'string' ? data.appointment_id : null,
+    newAppointmentId:
+      typeof data?.new_appointment_id === 'string'
+        ? data.new_appointment_id
+        : null,
+    paymentId: typeof data?.payment_id === 'string' ? data.payment_id : null,
+    remainingOpenCount:
+      typeof data?.remaining_open_count === 'number'
+        ? data.remaining_open_count
+        : undefined,
+  };
 }
 
 export interface SendOverduePaymentReminderResult {
