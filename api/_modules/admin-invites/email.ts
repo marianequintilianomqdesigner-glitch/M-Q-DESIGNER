@@ -1,5 +1,11 @@
 import { buildAdminInviteEmailHtml } from '../../../server/lib/emailTemplates.ts';
 import { sendTransactionalEmail } from '../../../server/lib/mailer.ts';
+import {
+  administratorLabel,
+  greetingFor,
+  resolveGender,
+  type GenderCode,
+} from '../../_utils/genderLabels.ts';
 
 export interface AdminInviteEmailInput {
   readonly to: string;
@@ -8,6 +14,10 @@ export interface AdminInviteEmailInput {
   readonly expiresInHours: number;
   readonly inviteLink: string;
   readonly baseUrl?: string;
+  /** Genero explicito/resolvido da pessoa convidada (opcional). */
+  readonly gender?: GenderCode | null;
+  /** Rotulo profissional resolvido (Administrador/Administradora). */
+  readonly roleLabel?: string | null;
 }
 
 /**
@@ -19,12 +29,16 @@ export async function sendAdminInviteEmail(
   input: AdminInviteEmailInput,
 ): Promise<{ readonly sent: boolean }> {
   try {
+    const gender = resolveGender(input.gender, input.invitedName);
+    const roleLabel = input.roleLabel ?? administratorLabel(gender);
     const html = buildAdminInviteEmailHtml({
       inviteName: input.invitedName,
       inviteExpiresHours: input.expiresInHours,
       inviteLink: input.inviteLink,
       inviteCode: input.inviteCode,
       baseUrl: input.baseUrl,
+      gender,
+      roleLabel,
     });
     const result = await sendTransactionalEmail({
       to: input.to,
@@ -33,9 +47,9 @@ export async function sendAdminInviteEmail(
         : 'Convite de acesso administrativo — Mariane Quintiliano',
       html,
       text: [
-        `Prezada(o) ${input.invitedName},`,
+        `${greetingFor(gender, input.invitedName)},`,
         '',
-        `Você recebeu o convite ${input.inviteCode} para integrar a equipe administrativa (validade de ${input.expiresInHours} horas).`,
+        `Você recebeu o convite ${input.inviteCode} para integrar a equipe administrativa como ${roleLabel} (validade de ${input.expiresInHours} horas).`,
         'Acesse o link pessoal abaixo para criar sua senha e concluir o cadastro:',
         input.inviteLink,
         '',

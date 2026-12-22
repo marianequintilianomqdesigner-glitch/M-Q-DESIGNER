@@ -14,6 +14,7 @@ import {
 import {
   AdminInviteServiceError,
   acceptAdminInvite,
+  checkTeamInviteEmail,
   createAndSendTeamInvite,
   listTeamAndInvites,
   resendTeamInvite,

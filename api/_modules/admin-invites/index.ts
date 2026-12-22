@@ -11,6 +11,7 @@ export {
 export {
   AdminInviteServiceError,
   acceptAdminInvite,
+  checkTeamInviteEmail,
   createAndSendTeamInvite,
   listTeamAndInvites,
   resendTeamInvite,

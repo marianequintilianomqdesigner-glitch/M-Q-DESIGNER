@@ -289,7 +289,26 @@ export default async function backupDomainRouter(
       return;
     }
     const outcome = await runScheduledSystemBackup();
-    res.status(200).json({ ok: true, scheduled: outcome });
+    // Ciclo de vida dos convites de equipe no mesmo cron diario (Hobby):
+    // expira pendentes vencidos e arquiva finalizados apos 24h. Falha aqui
+    // nunca derruba o backup agendado.
+    let inviteSync: unknown = null;
+    try {
+      const supabaseAdmin = getSupabaseAdmin();
+      if (supabaseAdmin) {
+        const { data } = await supabaseAdmin.rpc(
+          'sync_and_archive_admin_invites',
+        );
+        inviteSync = data;
+      }
+    } catch {
+      inviteSync = null;
+    }
+    res.status(200).json({
+      ok: true,
+      scheduled: outcome,
+      admin_invites_sync: inviteSync,
+    });
     return;
   }
 

@@ -73,9 +73,14 @@ function escapeHtml(value: string): string {
 }
 
 function buildEmailHtml(row: QueueRow): string {
+  const headline = (row.subject ?? '').trim().slice(0, 90) || 'Mariane Quintiliano';
   const explicit = (row.email_body_html ?? '').trim();
   if (explicit) {
-    return explicit;
+    // A foto oficial da logo e garantida em 100% dos e-mails da fila.
+    return ensureOfficialLogoInEmailHtml(explicit, {
+      headline,
+      categoryLabel: 'ROBÔ GMAIL E PUSH',
+    });
   }
   const paragraphs = row.email_body_text
     .split(/\n{2,}/)
@@ -83,18 +88,21 @@ function buildEmailHtml(row: QueueRow): string {
     .filter(Boolean)
     .map(
       (block) =>
-        `<p style="margin:0 0 16px;line-height:1.6;color:#2b2b2b">${escapeHtml(
+        `<p style="margin:0 0 16px;font-size:14px;line-height:1.65;color:#D4D4D0">${escapeHtml(
           block,
         ).replace(/\n/g, '<br />')}</p>`,
     )
     .join('');
-  return [
-    '<div style="font-family:Georgia,serif;max-width:560px;margin:0 auto;padding:24px">',
-    `<h1 style="font-size:18px;color:#7a4b2a;margin:0 0 20px">Mariane Quintiliano — Nail Designer</h1>`,
-    paragraphs,
-    '<p style="margin:24px 0 0;font-size:12px;color:#8a8a8a">Mensagem automática. Não responda este e-mail.</p>',
-    '</div>',
-  ].join('');
+  return renderBrandEmailShell({
+    preheader: headline,
+    categoryLabel: 'ROBÔ GMAIL E PUSH',
+    headline,
+    bodyHtml:
+      paragraphs ||
+      '<p style="margin:0;font-size:14px;line-height:1.65;color:#D4D4D0">Mensagem automática.</p>',
+    securityNoteHtml:
+      'Mensagem automática. Não responda este e-mail. Em caso de dúvida, fale com o studio pelos canais oficiais.',
+  });
 }
 
 async function logChannel(

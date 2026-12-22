@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -36,6 +36,8 @@ import {
   type AdminPermissions,
 } from '../../utils/adminPermissions';
 import {
+  BLOCKED_CLIENT_INVITE_EMAIL_MESSAGE,
+  checkAdminInviteEmail,
   createAndSendAdminInvite,
   fetchAdminTeamAndInvites,
   resendAdminInvite,
@@ -43,6 +45,7 @@ import {
   toggleAdminTeamMemberStatus,
   updateAdminOrInvitePermissions,
   type AdminInviteItem,
+  type InviteEmailCheckResult,
   type TeamAdminMember,
 } from '../../services/adminTeamService';
 import {
@@ -131,7 +134,23 @@ const STATUS_DISPLAY: Record<
     label: 'Cancelado',
     className: 'border-red-400/50 bg-red-950/35 text-red-200',
   },
+  cancelled: {
+    label: 'Cancelado',
+    className: 'border-mq-border bg-mq-black text-mq-muted',
+  },
 };
+
+/** Rotulo profissional do banco (ASCII) convertido para exibicao acentuada. */
+function displayRoleLabel(
+  roleLabel: string | null | undefined,
+  fallback: string,
+): string {
+  const raw = roleLabel?.trim();
+  if (!raw) return fallback;
+  if (raw === 'Proprietaria') return 'Proprietária';
+  if (raw === 'Proprietario') return 'Proprietário';
+  return raw;
+}
 
 function formatDateTimePt(iso: string | null): string {
   if (!iso) return '—';
@@ -202,6 +221,10 @@ export function AdminInvitesManager({
   const [loadingList, setLoadingList] = useState<boolean>(
     () => !initialCache && canManage,
   );
+  const [emailCheck, setEmailCheck] =
+    useState<InviteEmailCheckResult | null>(null);
+  const [emailChecking, setEmailChecking] = useState<boolean>(false);
+  const emailCheckSeqRef = useRef<number>(0);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -223,6 +246,39 @@ export function AdminInvitesManager({
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Pre-validacao instantanea do e-mail do convite (debounce): bloqueia
+  // e-mail de cliente antes de criar convite, gerar link ou enviar e-mail.
+  useEffect(() => {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !isValidEmail(trimmed)) {
+      emailCheckSeqRef.current += 1;
+      setEmailCheck(null);
+      setEmailChecking(false);
+      return;
+    }
+    setEmailChecking(true);
+    const seq = ++emailCheckSeqRef.current;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await checkAdminInviteEmail(trimmed, sessionToken);
+          if (emailCheckSeqRef.current === seq) {
+            setEmailCheck(result);
+          }
+        } catch {
+          if (emailCheckSeqRef.current === seq) {
+            setEmailCheck(null);
+          }
+        } finally {
+          if (emailCheckSeqRef.current === seq) {
+            setEmailChecking(false);
+          }
+        }
+      })();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [email, sessionToken]);
+
   useAutoDismiss(feedback, () => setFeedback(null), 7000);
 
   const loadAll = useCallback(
@@ -232,7 +288,8 @@ export function AdminInvitesManager({
       try {
         const data = await fetchAdminTeamAndInvites(sessionToken);
         setTeam(data.team);
-        setInvitations(data.invites);
+        // Convites arquivados (apos 24h) saem da lista e vivem em Arquivos.
+        setInvitations(data.invites.filter((item) => !item.archivedAt));
         setSmartCache(
           ADMIN_TEAM_CACHE_KEY,
           { team: data.team, invites: data.invites },
@@ -294,6 +351,31 @@ export function AdminInvitesManager({
       setFeedback({
         type: 'error',
         message: 'Telefone inválido. Inclua DDD ou DDI.',
+      });
+      return;
+    }
+    // Bloqueio preventivo rigido (somente pelo e-mail), espelhando a
+    // pre-validacao: nenhum convite/link/e-mail nasce para e-mail cliente.
+    if (emailCheck?.isClientEmail) {
+      setFeedback({
+        type: 'error',
+        message: BLOCKED_CLIENT_INVITE_EMAIL_MESSAGE,
+      });
+      return;
+    }
+    if (emailCheck?.initialStatus === 'blocked_pending_duplicate') {
+      setFeedback({
+        type: 'info',
+        message:
+          emailCheck.message ||
+          'Ja existe um convite pendente ativo para este e-mail. Reenvie o convite existente.',
+      });
+      return;
+    }
+    if (emailCheck && !emailCheck.canInvite) {
+      setFeedback({
+        type: 'error',
+        message: emailCheck.message || 'Este e-mail nao pode receber um novo convite.',
       });
       return;
     }
@@ -953,7 +1035,13 @@ export function AdminInvitesManager({
             <button
               type="submit"
               data-testid="invite-submit-btn"
-              disabled={submitting}
+              disabled={
+                submitting ||
+                emailChecking ||
+                Boolean(emailCheck?.isClientEmail) ||
+                (emailCheck ? !emailCheck.canInvite : false) ||
+                emailCheck?.initialStatus === 'blocked_pending_duplicate'
+              }
               className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-sm font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Send size={15} aria-hidden="true" />
@@ -1077,7 +1165,16 @@ export function AdminInvitesManager({
                             {invite.phoneMasked
                               ? ` · ${invite.phoneMasked}`
                               : ''}
+                            {invite.roleLabel
+                              ? ` · ${displayRoleLabel(invite.roleLabel, 'Administrador')}`
+                              : ''}
                           </p>
+                          {invite.status === 'cancelled' &&
+                          invite.cancellationReason ? (
+                            <p className="mt-0.5 truncate text-[11px] text-mq-muted">
+                              {invite.cancellationReason}
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">

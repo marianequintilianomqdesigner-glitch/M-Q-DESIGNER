@@ -83,6 +83,12 @@ export const ARCHIVE_CATEGORY_META: Record<string, ArchiveCategoryMeta> = {
     shortLabel: 'Sistema',
     tone: 'neutral',
   },
+  admin_invites: {
+    id: 'admin_invites',
+    label: 'Convite de Administrador',
+    shortLabel: 'Convite',
+    tone: 'sky',
+  },
 };
 
 export function getArchiveCategoryMeta(category: string): ArchiveCategoryMeta {

@@ -24,7 +24,8 @@ export type ArchiveCategory =
   | 'client_account_deleted'
   | 'other'
   | 'payment_record'
-  | 'system_record';
+  | 'system_record'
+  | 'admin_invites';
 
 export interface ArchiveActor {
   readonly isStaff: boolean;
@@ -54,6 +55,7 @@ export interface ArchiveCounters {
   readonly deleted: number;
   readonly clientDeleted: number;
   readonly other: number;
+  readonly adminInvites: number;
   readonly total: number;
 }
 
@@ -83,6 +85,7 @@ export const EMPTY_ARCHIVE_LIST: ArchiveListResult = {
     deleted: 0,
     clientDeleted: 0,
     other: 0,
+    adminInvites: 0,
     total: 0,
   },
 };
@@ -173,6 +176,7 @@ export function mapArchiveList(payload: unknown): ArchiveListResult {
   const cancelled = toNumber(counters.cancelled);
   const deleted = toNumber(counters.deleted);
   const clientDeleted = toNumber(counters.client_deleted ?? counters.clientDeleted);
+  const adminInvites = toNumber(counters.admin_invites ?? counters.adminInvites);
   const explicitOther =
     counters.other !== undefined
       ? toNumber(counters.other)
@@ -193,6 +197,7 @@ export function mapArchiveList(payload: unknown): ArchiveListResult {
       deleted,
       clientDeleted,
       other: inferredOther,
+      adminInvites,
       total: derivedTotal,
     },
   };
@@ -421,6 +426,9 @@ function queryPreviewArchives(
     ).length,
     other: filteredByMeta.filter(
       (i) => i.category === 'payment_record' || i.category === 'system_record',
+    ).length,
+    adminInvites: filteredByMeta.filter(
+      (i) => i.category === 'admin_invites',
     ).length,
     total: filteredByMeta.length,
   };

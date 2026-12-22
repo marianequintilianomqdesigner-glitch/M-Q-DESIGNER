@@ -40,7 +40,12 @@ export interface TableSchema<
 }
 
 export type UserRole = 'client' | 'admin' | 'owner';
-export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
+export type InvitationStatus =
+  | 'pending'
+  | 'accepted'
+  | 'cancelled'
+  | 'expired'
+  | 'revoked';
 export type ServicePeriod = 'morning' | 'afternoon' | 'night';
 export type AppointmentBookingOrigin =
   | 'standard'
@@ -290,6 +295,7 @@ export interface Database {
           access_code_verified_at: string | null;
           admin_access_level: 'owner' | 'full' | 'custom' | null;
           admin_permissions: Json;
+          gender: 'M' | 'F' | null;
           created_at: string;
           updated_at: string;
         },
@@ -321,6 +327,7 @@ export interface Database {
           access_code_verified_at?: string | null;
           admin_access_level?: 'owner' | 'full' | 'custom' | null;
           admin_permissions?: Json;
+          gender?: 'M' | 'F' | null;
           created_at?: string;
           updated_at?: string;
         }
@@ -508,6 +515,13 @@ export interface Database {
           accepted_by: string | null;
           revoked_at: string | null;
           last_sent_at: string;
+          invited_gender: 'M' | 'F' | null;
+          auto_cancelled: boolean;
+          cancelled_at: string | null;
+          cancellation_reason: string | null;
+          archived_at: string | null;
+          archive_record_id: string | null;
+          updated_at: string;
         },
         {
           id?: string;
@@ -527,6 +541,13 @@ export interface Database {
           accepted_by?: string | null;
           revoked_at?: string | null;
           last_sent_at?: string;
+          invited_gender?: 'M' | 'F' | null;
+          auto_cancelled?: boolean;
+          cancelled_at?: string | null;
+          cancellation_reason?: string | null;
+          archived_at?: string | null;
+          archive_record_id?: string | null;
+          updated_at?: string;
         }
       >;
       admin_login_verifications: TableSchema<
