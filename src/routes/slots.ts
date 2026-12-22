@@ -1,5 +1,10 @@
 import type { UserRole } from '../types/database';
 import type { AppNavId, NavSlot } from '../types/layout';
+import {
+  SLOT_PERMISSION_MAP,
+  effectiveAdminAccessLevel,
+  effectiveAdminPermissions,
+} from '../types/adminPermissions';
 
 /**
  * Destinos estruturais base (mantidos compatíveis com hashes da Etapa 0).
@@ -285,9 +290,56 @@ export const SECONDARY_STAGE_LABELS: Partial<Record<AppNavId, string>> = {
 
 export const DEFAULT_SLOT_ID: AppNavId = 'inicio';
 
-export function getSlotsForRole(role: UserRole): readonly NavSlot[] {
+export interface RoleSlotsRbacOptions {
+  readonly accessLevel?: string | null;
+  readonly permissions?: Partial<Record<string, unknown>> | null;
+}
+
+function isSlotVisibleForPermissions(
+  slotId: AppNavId,
+  permissions: Record<string, boolean>,
+): boolean {
+  const moduleKey = SLOT_PERMISSION_MAP[slotId];
+  if (!moduleKey) return true;
+  return permissions[moduleKey] === true;
+}
+
+/**
+ * Slots por papel com RBAC opcional: owner sempre total; admin sem RBAC
+ * informado (legado) ou em acesso total ve todos os slots de admin;
+ * admin personalizado ve apenas os modulos liberados (telas sem modulo
+ * mapeado continuam visiveis) e ganha a tela de Equipe quando possui
+ * settings_team.
+ */
+export function getSlotsForRole(
+  role: UserRole,
+  rbac?: RoleSlotsRbacOptions,
+): readonly NavSlot[] {
   if (role === 'owner') return OWNER_NAV_SLOTS;
-  if (role === 'admin') return ADMIN_NAV_SLOTS;
+  if (role === 'admin') {
+    if (!rbac) return ADMIN_NAV_SLOTS;
+    const level = effectiveAdminAccessLevel(role, rbac.accessLevel ?? null);
+    if (level !== 'custom') return ADMIN_NAV_SLOTS;
+    const permissions = effectiveAdminPermissions(
+      role,
+      rbac.accessLevel ?? null,
+      rbac.permissions ?? null,
+    );
+    const visible: NavSlot[] = [
+      ...ADMIN_NAV_BASE_BEFORE_TEAM.filter((slot) =>
+        isSlotVisibleForPermissions(slot.id, permissions),
+      ),
+    ];
+    if (permissions.settings_team === true) {
+      visible.push(OWNER_TEAM_SLOT);
+    }
+    visible.push(
+      ...ADMIN_NAV_TAIL.filter((slot) =>
+        isSlotVisibleForPermissions(slot.id, permissions),
+      ),
+    );
+    return visible;
+  }
   return CLIENT_NAV_SLOTS;
 }
 

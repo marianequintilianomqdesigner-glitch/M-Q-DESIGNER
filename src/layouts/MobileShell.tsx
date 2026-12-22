@@ -37,6 +37,10 @@ import { LiveServerClock } from '../components/ui/LiveServerClock';
 import { useUnreadClientMessagesCount } from '../hooks/useUnreadClientMessagesCount';
 import { useUnreadNotificationsCount } from '../hooks/useUnreadNotificationsCount';
 import type { UserRole } from '../types/database';
+import type {
+  AdminAccessLevel,
+  AdminPermissions,
+} from '../types/adminPermissions';
 import type { AppNavId, NavIconKey, NavSlot } from '../types/layout';
 import { formatRoleLabel, isStaffRole } from '../utils/scheduling';
 
@@ -48,6 +52,8 @@ export interface AuthenticatedUserSummary {
   readonly cpf: string;
   readonly phone: string;
   readonly accessCodeVerified?: boolean;
+  readonly adminAccessLevel?: AdminAccessLevel | null;
+  readonly adminPermissions?: AdminPermissions;
 }
 
 /** Alias mantido para compatibilidade com importações existentes. */

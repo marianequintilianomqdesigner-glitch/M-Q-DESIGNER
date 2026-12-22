@@ -44,6 +44,8 @@ export default async function handler(
       role: authCheck.context.profile.role,
       fullName: authCheck.context.profile.full_name,
       email: authCheck.context.profile.email,
+      accessLevel: authCheck.context.profile.admin_access_level,
+      permissions: authCheck.context.profile.admin_permissions,
     },
     expiresAt: new Date(authCheck.context.session.exp * 1000).toISOString(),
   });
