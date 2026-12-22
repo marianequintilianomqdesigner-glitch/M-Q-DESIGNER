@@ -7,30 +7,49 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   ShieldCheck,
 } from 'lucide-react';
 import {
-  formatCpf,
   formatPhone,
-  isValidCpf,
-  isValidPhone,
+  stripDigits,
   validatePasswordStrength,
 } from '../../utils/validators';
+import {
+  ADMIN_PERMISSION_KEYS,
+  ADMIN_PERMISSION_LABELS,
+  normalizeAdminPermissions,
+  type AdminPermissions,
+} from '../../types/adminPermissions';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { BrandLogo } from '../brand/BrandLogo';
 
 interface VerifiedInviteData {
-  readonly fullName: string;
+  readonly code: string;
+  readonly name: string;
   readonly email: string;
-  readonly maskedCpf: string;
-  readonly maskedPhone: string;
-  readonly expiresAt: string;
+  readonly phone: string | null;
+  readonly accessLevel: string;
+  readonly permissions: AdminPermissions;
+  readonly expiresAt: string | null;
 }
 
 interface AdminInviteRedemptionProps {
   readonly portalBasePath: string;
   readonly onNavigateToLogin: () => void;
+}
+
+function formatExpiryPt(iso: string | null): string {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
 }
 
 export function AdminInviteRedemption({
@@ -41,18 +60,22 @@ export function AdminInviteRedemption({
     return new URLSearchParams(window.location.search).get('token')?.trim() ?? '';
   });
 
+  const isDevPreview =
+    token === 'preview-admin-invite' &&
+    typeof window !== 'undefined' &&
+    import.meta.env.DEV &&
+    !getSupabaseClient();
+
   const [verifying, setVerifying] = useState<boolean>(true);
   const [invite, setInvite] = useState<VerifiedInviteData | null>(null);
   const [blockReason, setBlockReason] = useState<string | null>(null);
 
-  const [cpf, setCpf] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
   const pushGate = useMandatoryPushGate();
-  const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activated, setActivated] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -71,18 +94,19 @@ export function AdminInviteRedemption({
         return;
       }
 
-      if (
-        import.meta.env.DEV &&
-        !getSupabaseClient() &&
-        token === 'preview-admin-invite'
-      ) {
+      if (isDevPreview) {
         if (active) {
           setInvite({
-            fullName: 'Beatriz Oliveira',
+            code: 'ADM-1001',
+            name: 'Beatriz Oliveira',
             email: 'beatriz.admin@mqdesigner.com',
-            maskedCpf: '***.456.789-**',
-            maskedPhone: '(69) 9****-4321',
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            phone: '69999994321',
+            accessLevel: 'custom',
+            permissions: normalizeAdminPermissions('custom', {
+              dashboard: true,
+              clients: true,
+            }),
+            expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
           });
           setVerifying(false);
         }
@@ -91,7 +115,7 @@ export function AdminInviteRedemption({
 
       try {
         const response = await fetch(
-          `/api/admin/verify-invite?token=${encodeURIComponent(token)}`,
+          `/api/admin/admin_invite_validate?token=${encodeURIComponent(token)}`,
           {
             method: 'GET',
             headers: { Accept: 'application/json' },
@@ -99,29 +123,51 @@ export function AdminInviteRedemption({
         );
         const data = (await response.json()) as {
           valid?: boolean;
-          invitation?: VerifiedInviteData;
+          invite?: {
+            code?: string;
+            name?: string;
+            email?: string;
+            phone?: string | null;
+            accessLevel?: string;
+            permissions?: AdminPermissions;
+            expiresAt?: string | null;
+          };
           error?: string;
         };
 
         if (!active) return;
 
-        if (!response.ok || !data.valid || !data.invitation) {
+        if (!response.ok || !data.valid || !data.invite) {
           setBlockReason(
             data.error ??
-              'Convite inválido ou expirado. Cadastros retroativos são bloqueados.',
+              'Este link de convite não é válido. Solicite um novo convite à proprietária.',
           );
+          setVerifying(false);
           return;
         }
 
-        setInvite(data.invitation);
+        const accessLevel = data.invite.accessLevel ?? 'custom';
+        setInvite({
+          code: data.invite.code ?? '',
+          name: data.invite.name ?? '',
+          email: data.invite.email ?? '',
+          phone: data.invite.phone ?? null,
+          accessLevel,
+          permissions: normalizeAdminPermissions(
+            accessLevel,
+            data.invite.permissions ?? null,
+          ),
+          expiresAt: data.invite.expiresAt ?? null,
+        });
+        if (data.invite.phone) {
+          setPhone(formatPhone(data.invite.phone));
+        }
+        setVerifying(false);
       } catch {
         if (active) {
           setBlockReason(
-            'Não foi possível validar este convite junto ao servidor no momento.',
+            'Não foi possível validar o convite agora. Verifique sua conexão e tente novamente em instantes.',
           );
-        }
-      } finally {
-        if (active) {
           setVerifying(false);
         }
       }
@@ -131,45 +177,11 @@ export function AdminInviteRedemption({
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, isDevPreview]);
 
-  const handleAdvanceStep = () => {
-    setErrorMessage(null);
-    if (!pushGate.guardAction()) {
-      return;
-    }
-    if (!isValidCpf(cpf)) {
-      setErrorMessage('Informe seu CPF completo e válido para confirmação.');
-      return;
-    }
-    if (!isValidPhone(phone)) {
-      setErrorMessage('Informe seu telefone completo para confirmação.');
-      return;
-    }
-    setStep(2);
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!pushGate.guardAction()) {
-      return;
-    }
-    if (step === 1) {
-      handleAdvanceStep();
-      return;
-    }
-    setErrorMessage(null);
-
-    if (!isValidCpf(cpf)) {
-      setStep(1);
-      setErrorMessage('Informe seu CPF completo e válido para confirmação.');
-      return;
-    }
-    if (!isValidPhone(phone)) {
-      setStep(1);
-      setErrorMessage('Informe seu telefone completo para confirmação.');
-      return;
-    }
+    if (!invite) return;
 
     const pwdCheck = validatePasswordStrength(password);
     if (!pwdCheck.valid) {
@@ -177,44 +189,70 @@ export function AdminInviteRedemption({
       return;
     }
     if (password !== confirmPassword) {
-      setErrorMessage('A confirmação de senha não confere.');
+      setErrorMessage('As senhas não conferem. Confira e tente novamente.');
+      return;
+    }
+    const phoneDigits = stripDigits(phone);
+    if (phoneDigits && phoneDigits.length !== 10 && phoneDigits.length !== 11) {
+      setErrorMessage('Telefone inválido. Inclua DDD ou DDI.');
+      return;
+    }
+    if (!pushGate.guardAction()) {
+      return;
+    }
+
+    if (isDevPreview) {
+      setActivated(true);
       return;
     }
 
     setSubmitting(true);
+    setErrorMessage(null);
     try {
-      const response = await fetch('/api/admin/accept-invite', {
+      const response = await fetch('/api/admin/admin_invite_accept', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           token,
-          cpf,
-          phone,
           password,
+          phone: phoneDigits || null,
         }),
       });
-
-      const data = (await response.json()) as { ok?: boolean; error?: string };
-      if (!response.ok || !data.ok) {
-        setErrorMessage(
-          data.error ?? 'Não foi possível concluir a ativação da conta.',
+      const data = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!response.ok || data.ok !== true) {
+        throw new Error(
+          data.error ?? 'Não foi possível concluir o cadastro administrativo.',
         );
-        return;
       }
-
       setActivated(true);
-    } catch {
+    } catch (submitError) {
       setErrorMessage(
-        'Falha na comunicação com o servidor ao concluir o convite.',
+        submitError instanceof Error
+          ? submitError.message
+          : 'Não foi possível concluir o cadastro administrativo.',
       );
     } finally {
       setSubmitting(false);
     }
   };
 
+  const accessSummary = invite
+    ? invite.accessLevel === 'full'
+      ? 'Acesso total a todos os módulos'
+      : ADMIN_PERMISSION_KEYS.filter((key) => invite.permissions[key])
+          .map((key) => ADMIN_PERMISSION_LABELS[key])
+          .join(' · ') || 'Acesso personalizado'
+    : '';
+
   return (
     <div className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-mq-black p-3 text-mq-white sm:p-5">
-      <div className="flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
+      <div className="mq-scroll-isolated flex max-h-full w-full max-w-md flex-col overflow-y-auto rounded-xl border border-mq-gold/50 bg-mq-charcoal shadow-2xl">
         <header className="flex shrink-0 flex-col items-center border-b border-mq-border bg-mq-black px-4 py-3.5 text-center sm:px-6 sm:py-4">
           <BrandLogo size="md" className="!h-14 !w-14 sm:!h-16 sm:!w-16" />
           <p className="mt-2 text-[10px] font-medium tracking-[0.2em] text-mq-gold uppercase">
@@ -264,8 +302,8 @@ export function AdminInviteRedemption({
                 Conta Administrativa Ativada
               </h2>
               <p className="text-xs leading-relaxed text-mq-muted sm:text-sm">
-                Confirme o e-mail enviado para liberar o acesso. Depois, entre
-                com seu e-mail, nova senha e código 2FA.
+                Sua conta já está ativa com o e-mail confirmado. Faça login no
+                portal administrativo com seu e-mail e sua nova senha.
               </p>
               <button
                 type="button"
@@ -283,192 +321,124 @@ export function AdminInviteRedemption({
                 void handleSubmit(event);
               }}
               noValidate
-              className="space-y-2 sm:space-y-2.5"
+              className="space-y-2.5 sm:space-y-3"
             >
+              <div className="rounded-lg border border-mq-gold/50 bg-mq-black px-3.5 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-mq-white">
+                    <ShieldCheck size={14} className="text-mq-gold" aria-hidden="true" />
+                    Convite {invite.code || 'ADM-——'}
+                  </p>
+                  {invite.expiresAt && (
+                    <span className="text-[11px] text-mq-muted">
+                      até {formatExpiryPt(invite.expiresAt)}
+                    </span>
+                  )}
+                </div>
+                <dl className="mt-2 space-y-1 text-xs">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-mq-muted">Nome</dt>
+                    <dd className="truncate font-medium text-mq-white">{invite.name}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-mq-muted">E-mail</dt>
+                    <dd className="truncate font-medium text-mq-white">{invite.email}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="shrink-0 text-mq-muted">Seu acesso</dt>
+                    <dd className="truncate text-right font-medium text-mq-gold">{accessSummary}</dd>
+                  </div>
+                </dl>
+                <p className="mt-2 text-[11px] leading-snug text-mq-muted">
+                  Nenhum CPF é necessário neste passo. O e-mail acima já está
+                  confirmado para você: basta criar sua senha pessoal.
+                </p>
+              </div>
+
               <PushPermissionGateCard
                 gate={pushGate}
                 contextLabel="obrigatório para ativar a conta"
               />
 
-              <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span className="text-mq-gold">
-                  {step === 1
-                    ? 'Passo 1 de 2 · Confirmar identidade'
-                    : 'Passo 2 de 2 · Criar senha pessoal'}
-                </span>
-                <span className="text-mq-muted">{step}/2</span>
-              </div>
-
               {errorMessage && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+                  className="flex items-center gap-2 rounded-lg border border-red-400/50 bg-red-950/40 px-3 py-2 text-xs text-red-200"
                 >
-                  <AlertCircle
-                    size={14}
-                    className="mt-0.5 shrink-0 text-red-300"
-                    aria-hidden="true"
-                  />
+                  <AlertCircle size={14} className="shrink-0 text-red-300" aria-hidden="true" />
                   <span>{errorMessage}</span>
                 </div>
               )}
 
-              {step === 1 ? (
-                <>
-                  {/* Dados pré-cadastrados pela proprietária */}
-                  <div className="rounded-lg border border-mq-border bg-mq-black p-2.5 text-[11px]">
-                    <div className="flex items-center gap-1.5 font-semibold text-mq-gold">
-                      <ShieldCheck size={14} aria-hidden="true" />
-                      <span>Dados pré-cadastrados</span>
-                    </div>
-                    <dl className="mt-1.5 space-y-1">
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-mq-muted">Nome</dt>
-                        <dd className="truncate font-medium text-mq-white">
-                          {invite.fullName}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-mq-muted">E-mail</dt>
-                        <dd className="truncate font-mono text-mq-white">
-                          {invite.email}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-mq-muted">CPF / Tel.</dt>
-                        <dd className="font-mono text-mq-gold tabular-nums">
-                          {invite.maskedCpf} · {invite.maskedPhone}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
+              <div>
+                <label htmlFor="invite-accept-phone" className="block text-xs font-medium text-mq-white">
+                  Telefone (opcional)
+                </label>
+                <input
+                  id="invite-accept-phone"
+                  type="tel"
+                  inputMode="tel"
+                  value={phone}
+                  onChange={(event) => setPhone(formatPhone(event.target.value))}
+                  placeholder="(69) 99999-9999"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3">
-                    <div>
-                      <label
-                        htmlFor="redeem-cpf"
-                        className="block text-xs font-medium text-mq-white"
-                      >
-                        Confirme seu CPF
-                      </label>
-                      <input
-                        id="redeem-cpf"
-                        type="text"
-                        inputMode="numeric"
-                        required
-                        value={cpf}
-                        onChange={(event) => setCpf(formatCpf(event.target.value))}
-                        placeholder="000.000.000-00"
-                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none sm:h-11"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="redeem-phone"
-                        className="block text-xs font-medium text-mq-white"
-                      >
-                        Confirme seu telefone
-                      </label>
-                      <input
-                        id="redeem-phone"
-                        type="tel"
-                        inputMode="tel"
-                        required
-                        value={phone}
-                        onChange={(event) =>
-                          setPhone(formatPhone(event.target.value))
-                        }
-                        placeholder="(69) 99999-9999"
-                        className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 font-mono text-sm text-mq-white tabular-nums focus:border-mq-gold focus:outline-none sm:h-11"
-                      />
-                    </div>
-                  </div>
-
+              <div>
+                <label htmlFor="invite-accept-password" className="block text-xs font-medium text-mq-white">
+                  Crie sua senha pessoal
+                </label>
+                <div className="relative mt-1">
+                  <KeyRound
+                    size={15}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mq-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="invite-accept-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder="Mínimo 8 caracteres, letras e números"
+                    className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-9 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
                   <button
                     type="button"
-                    onClick={handleAdvanceStep}
-                    className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap sm:h-11"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-mq-muted transition-colors hover:text-mq-gold"
                   >
-                    Continuar
+                    {showPassword ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
                   </button>
-                </>
-              ) : (
-                <>
-                  <div>
-                    <label
-                      htmlFor="redeem-password"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Crie sua senha pessoal
-                    </label>
-                    <div className="relative mt-1">
-                      <input
-                        id="redeem-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        required
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        placeholder="Mínimo 8 caracteres (letras e números)"
-                        className="h-10 w-full rounded-lg border border-mq-border bg-mq-black pr-10 pl-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={
-                          showPassword ? 'Ocultar senha' : 'Mostrar senha'
-                        }
-                        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-mq-muted hover:text-mq-gold"
-                      >
-                        {showPassword ? (
-                          <EyeOff size={15} aria-hidden="true" />
-                        ) : (
-                          <Eye size={15} aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
+                </div>
+              </div>
 
-                  <div>
-                    <label
-                      htmlFor="redeem-confirm-password"
-                      className="block text-xs font-medium text-mq-white"
-                    >
-                      Confirmar senha pessoal
-                    </label>
-                    <input
-                      id="redeem-confirm-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      value={confirmPassword}
-                      onChange={(event) => setConfirmPassword(event.target.value)}
-                      placeholder="Repita a senha criada"
-                      className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white focus:border-mq-gold focus:outline-none sm:h-11"
-                    />
-                  </div>
+              <div>
+                <label htmlFor="invite-accept-confirm" className="block text-xs font-medium text-mq-white">
+                  Confirme sua senha
+                </label>
+                <input
+                  id="invite-accept-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Repita a senha criada"
+                  className="mt-1 h-10 w-full rounded-lg border border-mq-border bg-mq-black px-3 text-sm text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
 
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setErrorMessage(null);
-                        setStep(1);
-                      }}
-                      className="inline-flex h-10 items-center justify-center rounded-lg border border-mq-border bg-mq-black px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/60 sm:h-11"
-                    >
-                      Voltar
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:opacity-60 whitespace-nowrap sm:h-11"
-                    >
-                      {submitting ? 'Ativando acesso...' : 'Ativar conta'}
-                    </button>
-                  </div>
-                </>
-              )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="flex h-11 w-full items-center justify-center rounded-lg bg-mq-gold px-5 text-sm font-bold whitespace-nowrap text-mq-black transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submitting ? 'Ativando conta...' : 'Ativar conta administrativa'}
+              </button>
             </form>
           )}
         </div>

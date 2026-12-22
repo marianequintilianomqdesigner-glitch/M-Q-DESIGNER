@@ -67,6 +67,10 @@ import {
   getSlotsForRole,
   resolveSlotForRole,
 } from './routes/slots';
+import {
+  effectiveAdminAccessLevel,
+  effectiveAdminPermissions,
+} from './types/adminPermissions';
 import type { UserRole } from './types/database';
 import type { AppNavId } from './types/layout';
 import {
@@ -468,8 +472,18 @@ export default function App() {
   const [termsLoading, setTermsLoading] = useState<boolean>(false);
 
   const roleSlots = useMemo(
-    () => getSlotsForRole(userSummary?.role ?? 'client'),
-    [userSummary?.role],
+    () =>
+      userSummary
+        ? getSlotsForRole(userSummary.role, {
+            accessLevel: userSummary.adminAccessLevel ?? null,
+            permissions: userSummary.adminPermissions ?? null,
+          })
+        : getSlotsForRole('client'),
+    [
+      userSummary?.role,
+      userSummary?.adminAccessLevel,
+      userSummary?.adminPermissions,
+    ],
   );
 
   const isStaffSessionActive = Boolean(
@@ -811,6 +825,8 @@ export default function App() {
           blocked_clause_code?: string | null;
           ios_preferred_channel?: 'gmail' | 'pwa_push' | null;
           access_code_verified?: boolean | null;
+          admin_access_level?: string | null;
+          admin_permissions?: Record<string, unknown> | null;
         };
 
         let profile: ProfileBootRow | null = null;
@@ -864,7 +880,7 @@ export default function App() {
           const { data: directProfile } = await client
             .from('profiles')
             .select(
-              'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified',
+              'id, role, full_name, email, cpf, phone, is_active, account_status, blocked_until, blocked_clause_code, ios_preferred_channel, access_code_verified, admin_access_level, admin_permissions',
             )
             .eq('id', currentSession.user.id)
             .maybeSingle();
@@ -969,6 +985,15 @@ export default function App() {
                   : fallback.phone,
               accessCodeVerified:
                 resolvedRole !== 'client' ? true : dbAccessVerified,
+              adminAccessLevel: effectiveAdminAccessLevel(
+                resolvedRole,
+                profile.admin_access_level ?? null,
+              ),
+              adminPermissions: effectiveAdminPermissions(
+                resolvedRole,
+                profile.admin_access_level ?? null,
+                profile.admin_permissions ?? null,
+              ),
             }
           : fallback;
 

@@ -466,6 +466,8 @@ export function CleanModuleCanvas({
             role: user.role === 'owner' ? 'owner' : 'admin',
             fullName: user.fullName,
             email: user.email,
+            accessLevel: user.adminAccessLevel ?? null,
+            permissions: user.adminPermissions ?? null,
           }}
           sessionToken={adminSessionToken}
         />

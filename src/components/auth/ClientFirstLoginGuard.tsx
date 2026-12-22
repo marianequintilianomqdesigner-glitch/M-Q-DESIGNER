@@ -1,3 +1,4 @@
+import { parseModerationStatusPayload, type ModerationNoticePayload } from '../../utils/moderationNotice';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, Loader2, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
@@ -34,6 +35,7 @@ export interface ClientFirstLoginGuardProps {
   readonly onAccessCodeVerified?: () => void;
   readonly onSignOut: () => Promise<void> | void;
   readonly onPhoneUpdated?: (newPhone: string) => void;
+  readonly onAccountModerated?: (notice: ModerationNoticePayload) => void;
   readonly children: ReactNode;
 }
 
@@ -70,6 +72,7 @@ export function ClientFirstLoginGuard({
   userEmail = '',
   initialAccessCodeVerified,
   onAccessCodeVerified,
+  onAccountModerated,
   onSignOut,
   children,
 }: ClientFirstLoginGuardProps) {
@@ -253,6 +256,10 @@ export function ClientFirstLoginGuard({
         }
 
         if (res.status === 403 && payload.code === 'ACCOUNT_MODERATED') {
+          const moderationNotice = parseModerationStatusPayload(payload);
+          if (moderationNotice) {
+            onAccountModerated?.(moderationNotice);
+          }
           setDispatchError(
             payload.respectful_message ??
               payload.message ??

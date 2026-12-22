@@ -171,10 +171,10 @@ function toNotificationItem(raw: unknown): NotificationItem {
     message: typeof row.message === 'string' ? row.message : '',
     summaryShort: toStringOrNull(row.summary_short ?? row.summaryShort),
     relatedEntityType: toStringOrNull(
-      row.related_entity_type ?? row.relatedEntityType,
+      row.entity_type ?? row.related_entity_type ?? row.relatedEntityType,
     ),
     relatedEntityId: toStringOrNull(
-      row.related_entity_id ?? row.relatedEntityId,
+      row.entity_id ?? row.related_entity_id ?? row.relatedEntityId,
     ),
     actionUrl: toStringOrNull(row.action_url ?? row.actionUrl),
     metadata: Object.keys(metadata).length > 0 ? metadata : null,

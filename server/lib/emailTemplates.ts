@@ -158,11 +158,13 @@ export function buildAdminInviteEmailHtml(params: {
   readonly inviteName: string;
   readonly inviteExpiresHours: number;
   readonly inviteLink: string;
+  readonly inviteCode?: string;
   readonly baseUrl?: string;
 }): string {
   const name = escapeHtml(params.inviteName);
   const hours = escapeHtml(String(params.inviteExpiresHours));
   const link = escapeHtml(params.inviteLink);
+  const code = params.inviteCode ? escapeHtml(params.inviteCode) : null;
 
   return renderBrandEmailShell({
     baseUrl: params.baseUrl,
@@ -170,17 +172,17 @@ export function buildAdminInviteEmailHtml(params: {
     categoryLabel: 'GESTÃO EXECUTIVA · CONVITE',
     headline: 'Convite de Acesso Administrativo',
     bodyHtml: `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#F7F7F5;">Prezada(o) <strong>${name}</strong>,</p>
-              <p style="margin:0 0 14px 0;font-size:14px;line-height:1.65;color:#D4D4D0;">A proprietária cadastrou previamente suas informações na plataforma <strong style="color:#F7F7F5;">Mariane Quintiliano — Nail Designer</strong> e convidou você para integrar a equipe administrativa.</p>
+              <p style="margin:0 0 14px 0;font-size:14px;line-height:1.65;color:#D4D4D0;">Você recebeu um convite exclusivo para integrar a equipe administrativa da plataforma <strong style="color:#F7F7F5;">Mariane Quintiliano — Nail Designer</strong>.</p>
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:16px 0;background-color:#1C1C1C;border:1px solid #3A3A38;border-radius:8px;">
                 <tr>
                   <td style="padding:12px 16px;font-size:13px;color:#E5E5E2;">
-                    <strong style="color:#D4AF55;">Validade do convite:</strong> ${hours} horas a partir do envio deste e-mail.
+                    <strong style="color:#D4AF55;">Validade do convite:</strong> ${hours} horas a partir do envio deste e-mail.${code ? `<br/><strong style="color:#D4AF55;">Código do convite:</strong> ${code}` : ''}
                   </td>
                 </tr>
               </table>
               ${renderPrimaryButton(link, 'Concluir cadastro administrativo')}`,
     securityNoteHtml:
-      'Por segurança, ao abrir o link será obrigatório <strong style="color:#F7F7F5;">confirmar seu CPF e telefone já registrados</strong> pela proprietária antes de criar sua senha pessoal.',
+      'Por segurança, o link é pessoal e intransferível. Ao abri-lo, você criará sua senha pessoal para acessar o portal administrativo. Se você não esperava este convite, ignore este e-mail.',
   });
 }
 

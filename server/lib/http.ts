@@ -255,7 +255,28 @@ export interface VerifiedAdminContext {
     readonly full_name: string;
     readonly email: string;
     readonly is_active: boolean;
+    readonly admin_access_level: 'owner' | 'full' | 'custom';
+    readonly admin_permissions: Record<string, boolean>;
   };
+}
+
+function toAdminPermissionsRecord(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  const result: Record<string, boolean> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    result[key] = entry === true;
+  }
+  return result;
+}
+
+function resolveAdminAccessLevel(
+  role: string,
+  level: string | null | undefined,
+): 'owner' | 'full' | 'custom' {
+  if (role === 'owner') return 'owner';
+  return level === 'custom' ? 'custom' : 'full';
 }
 
 export interface RequireAdminRoleOptions {
@@ -322,7 +343,7 @@ export async function requireAdminRole(
 
     const { data: profile, error } = await supabaseAdmin
       .from('profiles')
-      .select('id, role, full_name, email, is_active')
+      .select('id, role, full_name, email, is_active, admin_access_level, admin_permissions')
       .eq('id', hmacSession.sub)
       .maybeSingle();
 
@@ -355,6 +376,13 @@ export async function requireAdminRole(
           full_name: profile.full_name,
           email: profile.email,
           is_active: profile.is_active,
+          admin_access_level: resolveAdminAccessLevel(
+            profile.role,
+            profile.admin_access_level,
+          ),
+          admin_permissions: toAdminPermissionsRecord(
+            profile.admin_permissions,
+          ),
         },
       },
     };
@@ -388,7 +416,7 @@ export async function requireAdminRole(
 
           const { data: profile, error: profileError } = await supabaseAdmin
             .from('profiles')
-            .select('id, role, full_name, email, is_active')
+            .select('id, role, full_name, email, is_active, admin_access_level, admin_permissions')
             .eq('id', userData.user.id)
             .maybeSingle();
 
@@ -429,6 +457,13 @@ export async function requireAdminRole(
                 full_name: profile.full_name,
                 email: profile.email,
                 is_active: profile.is_active,
+                admin_access_level: resolveAdminAccessLevel(
+                  profile.role,
+                  profile.admin_access_level,
+                ),
+                admin_permissions: toAdminPermissionsRecord(
+                  profile.admin_permissions,
+                ),
               },
             },
           };

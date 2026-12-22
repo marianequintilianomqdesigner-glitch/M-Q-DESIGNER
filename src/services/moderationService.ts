@@ -202,7 +202,7 @@ export async function validateSignupIdentityRestrictions(input: {
     const { data, error } = await client.rpc(
       'validate_signup_identity_restrictions',
       {
-        p_full_name: input.fullName.trim() || null,
+        p_full_name: input.fullName.trim(),
         p_phone: input.phone.trim() || null,
         p_email: input.email.trim().toLowerCase() || null,
         p_cpf: input.cpf?.trim() ? input.cpf.trim() : null,

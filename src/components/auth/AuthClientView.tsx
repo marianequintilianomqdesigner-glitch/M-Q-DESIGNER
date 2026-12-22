@@ -54,6 +54,8 @@ import {
 import { LoginHelpModal } from '../help/LoginHelpModal';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
 import { IdentityRestrictionCard } from './IdentityRestrictionCard';
+import { ModerationNoticeModal } from './ModerationNoticeModal';
+import type { ModerationNoticePayload } from '../../utils/moderationNotice';
 import { PushPermissionGateCard } from './PushPermissionGateCard';
 import type { ActiveTermsVersion } from './TermsModal';
 
@@ -70,6 +72,8 @@ interface AuthClientViewProps {
   readonly terms: ActiveTermsVersion;
   readonly termsLoading: boolean;
   readonly initialRestriction?: IdentityAccessCheckResult | null;
+  readonly initialModerationNotice?: ModerationNoticePayload | null;
+  readonly onDismissModerationNotice?: () => void;
   readonly pendingBooking?: PendingBookingIntent | null;
   readonly backLabel?: string;
   readonly onBack?: () => void;
@@ -85,6 +89,8 @@ export function AuthClientView({
   terms,
   termsLoading,
   initialRestriction = null,
+  initialModerationNotice = null,
+  onDismissModerationNotice,
   pendingBooking = null,
   backLabel = 'Voltar à vitrine',
   onBack,
@@ -506,6 +512,12 @@ export function AuthClientView({
       data-testid="client-auth-screen"
       className="fixed inset-0 flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black text-mq-white"
     >
+      {initialModerationNotice && (
+        <ModerationNoticeModal
+          notice={initialModerationNotice}
+          onClose={() => onDismissModerationNotice?.()}
+        />
+      )}
       {(onBack || iosPwa.isIosBrowser) && (
         <header className="safe-header-bar flex min-h-11 shrink-0 items-center justify-between gap-2 sm:min-h-12 sm:px-5">
           {onBack ? (

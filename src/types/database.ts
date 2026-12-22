@@ -288,6 +288,8 @@ export interface Database {
           ios_channel_chosen_at: string | null;
           access_code_verified: boolean;
           access_code_verified_at: string | null;
+          admin_access_level: 'owner' | 'full' | 'custom' | null;
+          admin_permissions: Json;
           created_at: string;
           updated_at: string;
         },
@@ -317,6 +319,8 @@ export interface Database {
           ios_channel_chosen_at?: string | null;
           access_code_verified?: boolean;
           access_code_verified_at?: string | null;
+          admin_access_level?: 'owner' | 'full' | 'custom' | null;
+          admin_permissions?: Json;
           created_at?: string;
           updated_at?: string;
         }
@@ -498,6 +502,12 @@ export interface Database {
           status: InvitationStatus;
           created_at: string;
           accepted_at: string | null;
+          invite_code: string | null;
+          access_level: 'full' | 'custom';
+          permissions: Json;
+          accepted_by: string | null;
+          revoked_at: string | null;
+          last_sent_at: string;
         },
         {
           id?: string;
@@ -511,6 +521,12 @@ export interface Database {
           status?: InvitationStatus;
           created_at?: string;
           accepted_at?: string | null;
+          invite_code?: string | null;
+          access_level?: 'full' | 'custom';
+          permissions?: Json;
+          accepted_by?: string | null;
+          revoked_at?: string | null;
+          last_sent_at?: string;
         }
       >;
       admin_login_verifications: TableSchema<
@@ -2352,6 +2368,68 @@ export interface Database {
           p_limit?: number;
         };
         Returns: Json;
+      };
+      admin_create_team_invite: {
+        Args: {
+          p_actor_id: string;
+          p_invited_name: string;
+          p_invited_email: string;
+          p_invited_phone?: string | null;
+          p_access_level: string;
+          p_permissions?: Json | null;
+          p_expires_in_hours?: number;
+        };
+        Returns: Json;
+      };
+      admin_list_team_and_invites_fast: {
+        Args: {
+          p_actor_id?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_update_invite_or_admin_permissions: {
+        Args: {
+          p_actor_id: string;
+          p_target_type: string;
+          p_target_id: string;
+          p_access_level: string;
+          p_permissions?: Json | null;
+        };
+        Returns: Json;
+      };
+      admin_revoke_team_invite: {
+        Args: {
+          p_actor_id: string;
+          p_invite_id: string;
+        };
+        Returns: Json;
+      };
+      admin_set_team_member_status: {
+        Args: {
+          p_actor_id: string;
+          p_member_id: string;
+          p_active: boolean;
+        };
+        Returns: Json;
+      };
+      public_validate_admin_invite_token: {
+        Args: {
+          p_token: string;
+        };
+        Returns: Json;
+      };
+      normalize_admin_permissions: {
+        Args: {
+          p_access_level: string;
+          p_permissions?: Json | null;
+        };
+        Returns: Json;
+      };
+      admin_has_permission: {
+        Args: {
+          p_module: string;
+        };
+        Returns: boolean;
       };
       admin_mark_notifications_read: {
         Args: {

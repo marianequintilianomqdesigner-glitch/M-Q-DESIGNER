@@ -772,7 +772,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   // Tela Autenticada do Portal Administrativo (Shell unificado Mobile/Desktop em 100dvh)
   if (adminUser) {
-    const adminSlots = getSlotsForRole(adminUser.role);
+    const adminSlots = getSlotsForRole(adminUser.role, {
+      accessLevel: adminUser.accessLevel ?? null,
+      permissions: adminUser.permissions ?? null,
+    });
     const adminSummary: AuthenticatedUserSummary = {
       id: adminUser.id,
       role: adminUser.role,
@@ -780,6 +783,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       email: adminUser.email,
       cpf: adminIdentity.cpf ?? '',
       phone: adminIdentity.phone ?? '',
+      adminAccessLevel: adminUser.accessLevel ?? null,
+      adminPermissions: adminUser.permissions ?? undefined,
     };
 
     const handleSelectAdminSlot = (slotId: AppNavId) => {
