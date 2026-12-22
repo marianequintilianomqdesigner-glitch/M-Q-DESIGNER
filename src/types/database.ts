@@ -3232,6 +3232,16 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_list_active_appointments_fast: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      is_appointment_finalized_for_archive: {
+        Args: {
+          p_status: string | null;
+        };
+        Returns: boolean;
+      };
       get_server_clock_context: {
         Args: Record<PropertyKey, never>;
         Returns: Json;

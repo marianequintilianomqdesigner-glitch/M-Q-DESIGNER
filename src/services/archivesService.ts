@@ -719,6 +719,14 @@ export async function loadArchives(
             if (!recId || existingRecordIds.has(recId)) continue;
             const st = String(r.status ?? '').toLowerCase();
             const isCompleted = st === 'completed';
+            // Arquivos somente apos conclusao ou cancelamento explicito.
+            // Nao finalizado (mesmo vencido/reagendado) permanece na Gestao.
+            if (
+              !isCompleted &&
+              !st.startsWith('cancelled') &&
+              !st.startsWith('canceled')
+            )
+              continue;
             const mappedCat = isCompleted
               ? 'appointment_completed'
               : 'appointment_cancelled';
