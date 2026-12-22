@@ -21,6 +21,7 @@ import {
   updateAdminPreRegisteredClient,
   type PreregistrationPhoneRestrictionInfo,
 } from '../../services/appointmentsService';
+import { unblockClientAccount } from '../../services/moderationService';
 import type {
   PreRegisteredClientRecord,
   PreRegistrationContactChannel,
@@ -168,6 +169,9 @@ export function AdminPreRegistrationModal({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [bannedWarning, setBannedWarning] =
     useState<PreregistrationPhoneRestrictionInfo | null>(null);
+  const [blockedWarning, setBlockedWarning] =
+    useState<PreregistrationPhoneRestrictionInfo | null>(null);
+  const [unblocking, setUnblocking] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   useAutoDismiss(successMsg, () => setSuccessMsg(null));
@@ -208,6 +212,7 @@ export function AdminPreRegistrationModal({
     setSaving(true);
     setErrorMsg(null);
     setBannedWarning(null);
+    setBlockedWarning(null);
     try {
       const created = await createAdminPreRegisteredClient(sessionToken, {
         firstName: cleanName,
@@ -234,13 +239,17 @@ export function AdminPreRegistrationModal({
       setSuccessMsg(msg);
       onChanged(deduped, msg);
     } catch (err) {
-      if (
-        err instanceof PreregistrationPhoneRestrictionError &&
-        err.code === 'PHONE_BANNED_REQUIRES_CONFIRMATION'
-      ) {
-        setBannedWarning(err.restriction);
-        setErrorMsg(null);
-        return;
+      if (err instanceof PreregistrationPhoneRestrictionError) {
+        if (err.code === 'PHONE_BLOCKED' && err.restriction) {
+          setBlockedWarning(err.restriction);
+          setErrorMsg(null);
+          return;
+        }
+        if (err.code === 'PHONE_BANNED_REQUIRES_CONFIRMATION') {
+          setBannedWarning(err.restriction);
+          setErrorMsg(null);
+          return;
+        }
       }
       setErrorMsg(
         err instanceof Error
@@ -252,10 +261,39 @@ export function AdminPreRegistrationModal({
     }
   };
 
+  const handleUnblockBlockedClient = async () => {
+    const clientId = blockedWarning?.client_id;
+    if (!clientId) return;
+    setUnblocking(true);
+    setErrorMsg(null);
+    try {
+      await unblockClientAccount(
+        {
+          clientId,
+          adminNote: 'Desbloqueio direto pelo pré-cadastro (WhatsApp)',
+        },
+        sessionToken,
+      );
+      setBlockedWarning(null);
+      setSuccessMsg(
+        'Cliente desbloqueado com sucesso. Agora você já pode continuar.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível desbloquear a conta.',
+      );
+    } finally {
+      setUnblocking(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMsg(null);
     setBannedWarning(null);
+    setBlockedWarning(null);
     const cleanName = firstName.trim();
     if (cleanName.length < 2) {
       setErrorMsg('Informe o primeiro nome da cliente.');
@@ -266,7 +304,8 @@ export function AdminPreRegistrationModal({
       return;
     }
 
-    // Pré-checagem do WhatsApp: bloqueado nunca cria; banido pede confirmação.
+    // Pré-checagem do WhatsApp: bloqueado oferece desbloqueio direto;
+    // banido pede confirmação explícita. A criação segura reconfere no servidor.
     if (channel === 'whatsapp') {
       setSaving(true);
       try {
@@ -275,10 +314,8 @@ export function AdminPreRegistrationModal({
           phone,
         );
         if (restriction.restriction_kind === 'blocked') {
-          setErrorMsg(
-            restriction.message?.trim() ||
-              'O número de telefone informado está vinculado a uma conta bloqueada.',
-          );
+          setBlockedWarning(restriction);
+          setErrorMsg(null);
           return;
         }
         if (restriction.restriction_kind === 'banned') {
@@ -383,6 +420,56 @@ export function AdminPreRegistrationModal({
           {successMsg}
         </p>
       )}
+      {blockedWarning && (
+        <div
+          role="alert"
+          data-testid="prereg-blocked-warning"
+          className="space-y-2 rounded-lg border border-amber-400/50 bg-amber-950/40 px-3 py-2.5 text-xs text-amber-100"
+        >
+          <p className="font-semibold">Telefone vinculado a conta bloqueada</p>
+          <p>
+            O número de telefone informado está vinculado a uma conta bloqueada.
+            {typeof blockedWarning.client_name === 'string' &&
+            blockedWarning.client_name.trim()
+              ? ` Cliente: ${blockedWarning.client_name.trim()}.`
+              : ''}
+            {typeof blockedWarning.remaining_days === 'number' &&
+            blockedWarning.remaining_days > 0
+              ? ` Restam ${blockedWarning.remaining_days} dia(s) de bloqueio.`
+              : ''}
+          </p>
+          {typeof blockedWarning.reason === 'string' &&
+          blockedWarning.reason.trim() ? (
+            <p>Motivo do bloqueio: {blockedWarning.reason.trim()}</p>
+          ) : null}
+          <p>
+            Você pode desbloquear a cliente agora mesmo e continuar com este
+            pré-cadastro.
+          </p>
+          <div className="flex gap-2 pt-0.5">
+            <button
+              type="button"
+              data-testid="prereg-blocked-dismiss-btn"
+              disabled={unblocking}
+              onClick={() => setBlockedWarning(null)}
+              className="rounded-md border border-mq-border bg-mq-black px-3 py-1.5 text-[11px] font-semibold text-mq-white hover:border-mq-gold disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              data-testid="prereg-blocked-unblock-btn"
+              disabled={unblocking || !blockedWarning.client_id}
+              onClick={() => {
+                void handleUnblockBlockedClient();
+              }}
+              className="rounded-md bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-black hover:opacity-90 disabled:opacity-50"
+            >
+              {unblocking ? 'Desbloqueando...' : 'Desbloquear cliente agora'}
+            </button>
+          </div>
+        </div>
+      )}
       {bannedWarning && (
         <div
           role="alert"
@@ -391,12 +478,11 @@ export function AdminPreRegistrationModal({
         >
           <p className="font-semibold">Telefone vinculado a conta banida</p>
           <p>
-            O número de telefone informado está vinculado a uma conta banida
+            O número de telefone informado está vinculado a uma conta banida.
             {typeof bannedWarning.client_name === 'string' &&
             bannedWarning.client_name.trim()
-              ? ` de ${bannedWarning.client_name.trim()}`
+              ? ` Cliente: ${bannedWarning.client_name.trim()}.`
               : ''}
-            .
           </p>
           <p>
             {typeof bannedWarning.warning_prompt === 'string' &&
@@ -423,7 +509,7 @@ export function AdminPreRegistrationModal({
               }}
               className="rounded-md bg-red-500 px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-90 disabled:opacity-50"
             >
-              Criar mesmo assim
+              Sim, criar pré-cadastro mesmo assim
             </button>
           </div>
         </div>
