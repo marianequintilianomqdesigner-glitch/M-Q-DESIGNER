@@ -210,3 +210,72 @@ test('computeSettlementForExistingPendingPayments settles prior pending payments
   assert.equal(partialPatches[0].payment_type, 'partial');
   assert.equal(partialPatches[0].amount_pending, 90);
 });
+
+test('computeStalePendencyIds keeps past-appointment pendencies actionable while appointment is suspended', () => {
+  const pendencies: PendencyRowSnapshot[] = [
+    {
+      id: 'p-suspended-open',
+      pendency_type: 'unresolved_past_appointment',
+      status: 'open',
+      appointment_id: 'apt-suspended',
+    },
+    {
+      id: 'p-suspended-legacy',
+      pendency_type: 'service_closure',
+      status: 'snoozed',
+      appointment_id: 'apt-suspended-legacy',
+    },
+    {
+      id: 'p-suspended-future',
+      pendency_type: 'unresolved_past_appointment',
+      status: 'open',
+      appointment_id: 'apt-suspended-future',
+    },
+  ];
+
+  const appointmentsById = new Map<string, AppointmentStateSnapshot>([
+    [
+      'apt-suspended',
+      {
+        id: 'apt-suspended',
+        status: 'suspended',
+        scheduled_date: '2026-12-22',
+        start_time: '15:00',
+        end_time: '17:50',
+        payment_status: 'unpaid',
+      },
+    ],
+    [
+      'apt-suspended-legacy',
+      {
+        id: 'apt-suspended-legacy',
+        status: 'suspended',
+        scheduled_date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:30',
+        payment_status: 'unpaid',
+      },
+    ],
+    [
+      'apt-suspended-future',
+      {
+        id: 'apt-suspended-future',
+        status: 'suspended',
+        scheduled_date: '2026-12-23',
+        start_time: '09:00',
+        end_time: '10:00',
+        payment_status: 'unpaid',
+      },
+    ],
+  ]);
+
+  const stale = computeStalePendencyIds({
+    pendencies,
+    appointmentsById,
+    paymentsById: new Map(),
+    todayIso: '2026-12-22',
+    nowTimeHHMM: '20:38',
+  });
+
+  assert.deepEqual(stale, ['p-suspended-future']);
+});

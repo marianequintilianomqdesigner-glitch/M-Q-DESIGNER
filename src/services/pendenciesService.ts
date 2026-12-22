@@ -864,11 +864,15 @@ export async function syncAndGetAdminPendencies(
 
               if (staleIds.length > 0) {
                 const nowIso = now.toISOString();
+                const { data: sessData } = await client.auth
+                  .getSession()
+                  .catch(() => ({ data: { session: null } }));
                 await client
                   .from('admin_pendencies')
                   .update({
                     status: 'resolved',
                     resolved_at: nowIso,
+                    resolved_by: sessData.session?.user?.id ?? null,
                     updated_at: nowIso,
                   } as never)
                   .in('id', staleIds)

@@ -46,6 +46,8 @@ export interface ClientPendencyFastItem {
   readonly allowedActions: readonly ClientPendencyAllowedAction[];
   readonly statusMessage: string;
   readonly hasPendingRescheduleRequest: boolean;
+  readonly clientSnoozedUntil?: string | null;
+  readonly clientSnoozeCount?: number;
 }
 
 export interface ClientPendenciesFastResult {
@@ -183,6 +185,9 @@ function parseItem(row: Record<string, unknown>): ClientPendencyFastItem | null 
       asString(row.status_message) ??
       'Agendamento suspenso após o horário marcado.',
     hasPendingRescheduleRequest: row.has_pending_reschedule_request === true,
+    clientSnoozedUntil: asString(row.client_snoozed_until),
+    clientSnoozeCount:
+      typeof row.client_snooze_count === 'number' ? row.client_snooze_count : 0,
   };
 }
 
@@ -303,6 +308,23 @@ export async function fetchClientPendenciesFast(
     }
     return EMPTY_RESULT;
   }
+}
+
+export async function snoozeClientPendency(
+  appointmentId: string,
+): Promise<{ readonly clientSnoozedUntil: string | null }> {
+  const data = await safeSupabaseRpc<Record<string, unknown>>(
+    'client_snooze_pendency',
+    { p_appointment_id: appointmentId },
+    { requireSession: true, emitSessionExpiredOnFail: false },
+  );
+  triggerBotWorker(null, 5);
+  return {
+    clientSnoozedUntil:
+      typeof data?.client_snoozed_until === 'string'
+        ? data.client_snoozed_until
+        : null,
+  };
 }
 
 export async function deleteExpiredClientPendency(

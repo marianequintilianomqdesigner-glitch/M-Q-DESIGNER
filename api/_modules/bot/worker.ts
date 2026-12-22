@@ -15,6 +15,10 @@ import { getSupabaseAdmin } from '../../_utils/supabaseAdmin.ts';
 import { isVapidConfigured } from '../../_utils/webPush.ts';
 import { reportBotChannelOutcome } from '../../_utils/botHealth.ts';
 import {
+  resolveGender,
+  type GenderCode,
+} from '../../_utils/genderLabels.ts';
+import {
   dispatchPushInternal,
   verifyPushCaller,
   type PushTargetScope,
@@ -39,6 +43,71 @@ import {
   type EnqueueBotBody,
   type ProcessBotBatchResult,
 } from './config.ts';
+
+const GENDERED_WORD_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['bem-vindo', 'bem-vinda'],
+  ['obrigado', 'obrigada'],
+  ['sozinho', 'sozinha'],
+  ['pronto', 'pronta'],
+  ['cadastrado', 'cadastrada'],
+  ['convidado', 'convidada'],
+  ['preparado', 'preparada'],
+  ['avisado', 'avisada'],
+  ['escolhido', 'escolhida'],
+  ['liberado', 'liberada'],
+];
+
+function withInitialCase(source: string, replacement: string): string {
+  if (!source) return replacement;
+  const first = source.charAt(0);
+  const isUpper = first === first.toUpperCase() && first !== first.toLowerCase();
+  if (!isUpper) return replacement;
+  return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+}
+
+function applyGenderToCopy(
+  text: string,
+  gender: GenderCode | null | undefined,
+): string {
+  if (!gender) return text;
+  let next = text.replace(/Prezada\(o\)/gi, gender === 'F' ? 'Prezada' : 'Prezado');
+  for (const [masculine, feminine] of GENDERED_WORD_PAIRS) {
+    if (gender === 'F') {
+      next = next.replace(
+        new RegExp(`\\b${masculine}\\b`, 'gi'),
+        (match) => withInitialCase(match, feminine),
+      );
+    } else {
+      next = next.replace(
+        new RegExp(`\\b${feminine}\\b`, 'gi'),
+        (match) => withInitialCase(match, masculine),
+      );
+    }
+  }
+  return next;
+}
+
+async function fetchRecipientGender(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  userId: string | null | undefined,
+  fallbackName?: string | null,
+): Promise<GenderCode | null> {
+  if (!userId) return null;
+  try {
+    const { data } = await supabaseAdmin
+      .from('profiles')
+      .select('gender, full_name')
+      .eq('id', userId)
+      .maybeSingle();
+    return resolveGender(
+      (data as { gender?: unknown } | null)?.gender,
+      ((data as { full_name?: string | null } | null)?.full_name ??
+        fallbackName) as string | null | undefined,
+    );
+  } catch {
+    return resolveGender(null, fallbackName);
+  }
+}
 
 /**
  * Processa um lote de eventos pendentes da `gmail_push_bot_queue` via RPC
@@ -159,8 +228,12 @@ export async function processGmailPushBotBatch(
     );
 
     // 1. CANAL GMAIL SMTP
-    const emailTargets: Array<{ email: string; name: string; label: string }> =
-      [];
+    const emailTargets: Array<{
+      email: string;
+      name: string;
+      label: string;
+      userId?: string | null;
+    }> = [];
     if (
       (rawRow.target_scope === 'client_user' ||
         rawRow.target_scope === 'both') &&
@@ -173,6 +246,7 @@ export async function processGmailPushBotBatch(
         label:
           rawRow.recipient_name?.trim() ||
           maskEmailAddress(rawRow.recipient_email),
+        userId: rawRow.recipient_user_id,
       });
     }
 
@@ -245,29 +319,44 @@ export async function processGmailPushBotBatch(
       }
 
       for (const target of emailTargets) {
-        const html =
-          rawRow.email_body_html?.trim() ||
-          buildGmailPushBotEmailHtml({
-            botFlow: rawRow.bot_flow,
-            recipientName: target.name,
-            subject: effectiveSubject,
-            bodyText: effectiveEmailBodyText,
-            actionUrl: primaryActionUrl,
-            ctaLabel: primaryCtaLabel,
-            secondaryActionUrl,
-            secondaryCtaLabel,
-            baseUrl,
-            highlightCode,
-            signature: botConfig.email_signature,
-          });
+        const targetGender = target.userId
+          ? await fetchRecipientGender(
+              supabaseAdmin,
+              target.userId,
+              target.name,
+            )
+          : resolveGender(null, target.name);
+        const targetSubject = applyGenderToCopy(
+          effectiveSubject,
+          targetGender,
+        );
+        const targetBodyText = applyGenderToCopy(
+          effectiveEmailBodyText,
+          targetGender,
+        );
+        const html = rawRow.email_body_html?.trim()
+          ? applyGenderToCopy(rawRow.email_body_html, targetGender)
+          : buildGmailPushBotEmailHtml({
+              botFlow: rawRow.bot_flow,
+              recipientName: target.name,
+              subject: targetSubject,
+              bodyText: targetBodyText,
+              actionUrl: primaryActionUrl,
+              ctaLabel: primaryCtaLabel,
+              secondaryActionUrl,
+              secondaryCtaLabel,
+              baseUrl,
+              highlightCode,
+              signature: botConfig.email_signature,
+            });
 
         const textBody = botConfig.email_signature
-          ? `${effectiveEmailBodyText}\n\n— ${botConfig.email_signature}`
-          : effectiveEmailBodyText;
+          ? `${targetBodyText}\n\n— ${botConfig.email_signature}`
+          : targetBodyText;
 
         const mailResult = await sendTransactionalEmail({
           to: target.email,
-          subject: effectiveSubject,
+          subject: targetSubject,
           html,
           text: textBody,
           senderName: botConfig.sender_name,
@@ -314,13 +403,20 @@ export async function processGmailPushBotBatch(
         detail: 'Chaves VAPID não configuradas no servidor.',
       });
     } else {
+      const pushGender = rawRow.recipient_user_id
+        ? await fetchRecipientGender(
+            supabaseAdmin,
+            rawRow.recipient_user_id,
+            rawRow.recipient_name,
+          )
+        : null;
       const pushRes = await dispatchPushInternal(supabaseAdmin, {
         event_type: rawRow.bot_flow,
         category: resolvePushCategory(rawRow.push_category),
         target_scope: rawRow.target_scope,
         recipient_user_id: rawRow.recipient_user_id,
-        title: effectivePushTitle,
-        body: effectivePushBody,
+        title: applyGenderToCopy(effectivePushTitle, pushGender),
+        body: applyGenderToCopy(effectivePushBody, pushGender),
         url: rawRow.action_url,
         payload_type:
           typeof payloadObj.payload_type === 'string'
