@@ -1174,10 +1174,18 @@ export function AdminCrmView({
                   className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 transition-colors hover:border-mq-gold/45"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate text-xs font-semibold text-mq-white sm:text-sm">
                         {pre.firstName}
                       </p>
+                      {pre.preClientCode && (
+                        <span
+                          data-testid={`crm-prereg-code-${pre.id}`}
+                          className="shrink-0 rounded border border-mq-gold/45 bg-mq-gold/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-gold"
+                        >
+                          {pre.preClientCode}
+                        </span>
+                      )}
                       <ContactChannelBadge channel={pre.contactChannel} />
                     </div>
                     <p className="mt-1 truncate font-mono text-[11px] text-mq-muted">

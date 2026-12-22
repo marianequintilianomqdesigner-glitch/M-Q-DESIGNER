@@ -1,5 +1,10 @@
 import { formatPriceBRL } from './catalog.ts';
 import {
+  formatNotificationMetadataEntries,
+  isPreRegistrationCreatedEvent,
+  resolveNotificationDisplayMessage,
+} from './notificationMetadataFormatter.ts';
+import {
   APPOINTMENT_STATUS_LABELS,
   formatDateBR,
   formatTimeShort,
@@ -586,6 +591,25 @@ export function getClientSignupNotificationBadge(item: {
   const originRaw =
     typeof meta.origin === 'string' ? meta.origin.toLowerCase().trim() : '';
 
+  if (isPreRegistrationCreatedEvent(evt, meta)) {
+    return {
+      origin: 'preregistration_link',
+      badgeLabel: 'Pré-cadastro',
+      badgeClass: 'border-mq-gold/65 bg-mq-gold/15 text-mq-gold',
+      displayTitle:
+        item.title && item.title.trim().length > 0
+          ? item.title
+          : 'Novo pré-cadastro registrado',
+      displayMessage: resolveNotificationDisplayMessage({
+        eventType: item.eventType,
+        title: item.title,
+        message: item.message,
+        summaryShort: item.summaryShort,
+        metadata: meta,
+      }),
+    };
+  }
+
   const isPreRegLink =
     originRaw === 'preregistration_link' ||
     evt.includes('preregistration') ||
@@ -658,96 +682,6 @@ export interface HumanKeyValueEntry {
   readonly value: string;
 }
 
-const HUMAN_FIELD_LABELS: Record<string, string> = {
-  booking_code: 'Código da reserva',
-  new_booking_code: 'Novo código',
-  old_booking_code: 'Código anterior',
-  service_name: 'Serviço',
-  service_snapshot_name: 'Serviço',
-  client_name: 'Cliente',
-  full_name: 'Cliente',
-  first_name: 'Cliente',
-  client_phone: 'Telefone',
-  phone: 'Telefone',
-  contact_channel: 'Canal de contato',
-  scheduled_date: 'Data agendada',
-  appointment_date: 'Data do atendimento',
-  old_date: 'Data anterior',
-  new_date: 'Nova data',
-  start_time: 'Início',
-  end_time: 'Término',
-  old_start_time: 'Horário anterior',
-  new_start_time: 'Novo horário',
-  period: 'Turno',
-  duration_minutes: 'Duração',
-  price: 'Valor',
-  price_snapshot: 'Valor do serviço',
-  amount: 'Valor',
-  amount_paid: 'Valor pago',
-  amount_pending: 'Saldo pendente',
-  balance_due: 'Saldo restante',
-  method: 'Forma de pagamento',
-  payment_method: 'Forma de pagamento',
-  payment_type: 'Modalidade',
-  receipt_code: 'Código do recibo',
-  status: 'Status',
-  original_status: 'Status original',
-  previous_status: 'Status anterior',
-  new_status: 'Novo status',
-  cancellation_reason: 'Motivo do cancelamento',
-  archive_reason: 'Motivo do arquivamento',
-  reason: 'Motivo',
-  justification: 'Observação da cliente',
-  admin_note: 'Observação da equipe',
-  notes: 'Anotações',
-  cancelled_by: 'Cancelado por',
-  slot_released: 'Vaga liberada na agenda',
-  late_tolerance_minutes: 'Tolerância de atraso',
-  product_name: 'Produto',
-  current_quantity: 'Quantidade atual',
-  min_quantity: 'Estoque mínimo',
-  rating: 'Avaliação',
-  comment: 'Comentário',
-  stamps_count: 'Carimbos acumulados',
-  reward_label: 'Benefício liberado',
-  invite_email: 'E-mail convidado',
-  invited_role: 'Perfil convidado',
-  expires_at: 'Validade',
-  expiry_minutes: 'Tempo de validade (min)',
-  registered_phone: 'WhatsApp cadastrado',
-  client_email: 'E-mail da cliente',
-  approved_manually: 'Aprovação manual',
-  dispatch_mode: 'Modo de envio',
-  verified_at: 'Confirmado em',
-  ip_region: 'Origem do acesso',
-  channel: 'Canal de envio',
-};
-
-const HIDDEN_TECHNICAL_KEYS = new Set([
-  'id',
-  'user_id',
-  'client_id',
-  'verification_id',
-  'pre_registered_client_id',
-  'service_id',
-  'appointment_id',
-  'payment_id',
-  'receipt_id',
-  'archive_id',
-  'owner_user_id',
-  'archived_by',
-  'recipient_user_id',
-  'source_record_id',
-  'payload',
-  'metadata',
-  'created_at',
-  'updated_at',
-  'deleted_at',
-  'history',
-  'appointments_history',
-  'status_history',
-]);
-
 export function formatHumanFieldValue(key: string, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
@@ -806,27 +740,14 @@ export function formatPayloadEntries(
   extraSkipKeys: readonly string[] = [],
 ): HumanKeyValueEntry[] {
   if (!source) return [];
-  const skip = new Set([...HIDDEN_TECHNICAL_KEYS, ...extraSkipKeys]);
-  const entries: HumanKeyValueEntry[] = [];
-
-  for (const [key, rawValue] of Object.entries(source)) {
-    if (skip.has(key)) continue;
-    if (rawValue === null || rawValue === undefined || rawValue === '') continue;
-    if (typeof rawValue === 'object') continue;
-
-    const formatted = formatHumanFieldValue(key, rawValue);
-    if (!formatted || formatted === '—') continue;
-
-    const label =
-      HUMAN_FIELD_LABELS[key] ??
-      key
-        .replace(/_/g, ' ')
-        .replace(/^\w/, (ch) => ch.toUpperCase());
-
-    entries.push({ label, value: formatted });
-  }
-
-  return entries;
+  return formatNotificationMetadataEntries(
+    { metadata: source },
+    null,
+    extraSkipKeys,
+  ).map((entry) => ({
+    label: entry.label,
+    value: entry.value,
+  }));
 }
 
 export interface LgpdAttendanceRow {

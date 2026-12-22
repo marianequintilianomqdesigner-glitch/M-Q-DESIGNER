@@ -17,6 +17,10 @@ import {
   type ArchiveListResult,
 } from '../../services/archivesService';
 import { getClientSignupNotificationBadge } from '../../utils/archivesNotifications';
+import {
+  formatNotificationMetadataEntries,
+  resolveNotificationDisplayMessage,
+} from '../../utils/notificationMetadataFormatter';
 
 interface NotificationCenterPanelProps {
   readonly open: boolean;
@@ -38,34 +42,6 @@ function formatDateTime(iso: string): string {
     minute: '2-digit',
   });
 }
-
-function prettyValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return JSON.stringify(value);
-}
-
-const DETAIL_LABELS: Record<string, string> = {
-  booking_code: 'Código',
-  service_name: 'Serviço',
-  price: 'Valor',
-  scheduled_date: 'Data',
-  start_time: 'Início',
-  end_time: 'Fim',
-  status: 'Status',
-  cancellation_reason: 'Motivo do cancelamento',
-  method: 'Forma de pagamento',
-  amount_paid: 'Valor pago',
-  receipt_code: 'Recibo',
-  archive_reason: 'Motivo do arquivamento',
-  full_name: 'Cliente',
-  phone: 'Telefone',
-  first_name: 'Cliente',
-  notes: 'Observações',
-  title: 'Título',
-  subtitle: 'Detalhe',
-};
 
 export function NotificationCenterPanel({
   open,
@@ -156,31 +132,43 @@ export function NotificationCenterPanel({
   };
 
   const relatedRows = useMemo(() => {
-    const related = detail?.relatedData ?? {};
-    const rows: { key: string; value: string }[] = [];
+    if (!detail?.notification) return [];
+    const formatted = formatNotificationMetadataEntries(
+      detail.notification,
+      detail.relatedData ?? null,
+    );
+    const rows = formatted.map((entry) => ({
+      key: entry.label,
+      value: entry.value,
+    }));
 
+    const related = detail.relatedData ?? {};
+    const seen = new Set(rows.map((r) => r.key.toLowerCase()));
     for (const key of ['appointment', 'payment', 'receipt', 'archive', 'renewal_request']) {
       const block = related[key];
       if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
-      for (const [field, value] of Object.entries(block as Record<string, unknown>)) {
-        if (['id', 'payload', 'metadata', 'created_at', 'updated_at'].includes(field)) {
-          continue;
-        }
-        if (value === null || value === '' || typeof value === 'object') continue;
-        rows.push({
-          key: DETAIL_LABELS[field] ?? field,
-          value: prettyValue(value),
-        });
+      const blockEntries = formatNotificationMetadataEntries(
+        { metadata: block as Record<string, unknown> },
+        null,
+      );
+      for (const entry of blockEntries) {
+        if (seen.has(entry.label.toLowerCase())) continue;
+        seen.add(entry.label.toLowerCase());
+        rows.push({ key: entry.label, value: entry.value });
       }
     }
 
     const serviceName = related.service_name;
-    if (typeof serviceName === 'string' && serviceName.trim()) {
-      rows.unshift({ key: 'Serviço', value: serviceName });
+    if (
+      typeof serviceName === 'string' &&
+      serviceName.trim() &&
+      !seen.has('serviço')
+    ) {
+      rows.unshift({ key: 'Serviço', value: serviceName.trim() });
     }
 
     const history = related.status_history;
-    if (Array.isArray(history)) {
+    if (Array.isArray(history) && !seen.has('mudanças de status')) {
       rows.push({ key: 'Mudanças de status', value: String(history.length) });
     }
 
@@ -312,7 +300,10 @@ export function NotificationCenterPanel({
                 {detail.notification?.title ?? 'Notificação'}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-mq-muted">
-                {detail.notification?.message ?? ''}
+                {resolveNotificationDisplayMessage(
+                  detail.notification,
+                  detail.relatedData ?? null,
+                ) || detail.notification?.message || ''}
               </p>
               {detail.notification?.createdAt ? (
                 <p className="mt-1.5 font-mono text-[10px] text-mq-muted">

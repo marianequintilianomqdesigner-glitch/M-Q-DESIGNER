@@ -44,6 +44,7 @@ export function validateDirectMessageContent(text: string): {
 export interface PreRegistrationLinkMessageInput {
   readonly firstName: string;
   readonly linkUrl: string;
+  readonly preClientCode?: string | null;
   readonly lastAppointment?: {
     readonly serviceName?: string | null;
     readonly scheduledDate?: string | null;
@@ -78,6 +79,11 @@ export function buildPreRegistrationInviteMessage(
   );
   lines.push(input.linkUrl);
   lines.push('Qualquer dúvida, estou à disposição!');
+
+  const cleanCode = input.preClientCode?.trim();
+  if (cleanCode) {
+    lines.push(`Código de referência: ${cleanCode}`);
+  }
 
   return lines.join('\n\n');
 }

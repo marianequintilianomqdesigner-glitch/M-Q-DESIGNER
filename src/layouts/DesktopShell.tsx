@@ -47,10 +47,6 @@ export function DesktopShell({
   );
   const activeSlot =
     slots.find((slot) => slot.id === activeSlotId) ?? slots[0];
-  const firstName =
-    (typeof user?.fullName === 'string' ? user.fullName : '')
-      .trim()
-      .split(/\s+/)[0] || 'Conta';
   const staff = user ? isStaffRole(user.role) : false;
   const roleLabel = user ? formatRoleLabel(user.role) : 'Nail Designer';
   const defaultSlotId = slots[0]?.id ?? 'servicos';
@@ -236,10 +232,7 @@ export function DesktopShell({
                 ) : (
                   <User size={16} aria-hidden="true" />
                 )}
-                <span>{firstName}</span>
-                <span className="text-[11px] text-mq-muted">
-                  · {roleLabel}
-                </span>
+                <span>Conta</span>
               </button>
             ) : (
               <button

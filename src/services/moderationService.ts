@@ -8,6 +8,14 @@ import {
   computeTemporaryBlockUntilIso,
   extractUpdatedCashOverviewFromRpc,
 } from '../utils/clientModeration';
+import {
+  parseModerationStatusPayload,
+  parsePreregistrationPhoneRestrictionPayload,
+  parseSignupIdentityRestrictionPayload,
+  type ModerationNoticePayload,
+  type PreregistrationPhoneRestrictionResult,
+  type SignupIdentityRestrictionResult,
+} from '../utils/moderationNotice';
 import type { CashOverviewPayload } from '../utils/financialSync';
 import { invalidateFinanceCaches } from './financeService';
 import { triggerBotWorker } from './gmailPushBotService';
@@ -149,9 +157,161 @@ export async function checkIdentityAccess(input: {
   }
 }
 
+export async function checkClientLoginModerationStatus(
+  identifier: string,
+): Promise<ModerationNoticePayload | null> {
+  const cleanIdentifier = identifier.trim();
+  if (!cleanIdentifier) return null;
+
+  try {
+    const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+    if (!client) return null;
+
+    const { data, error } = await client.rpc(
+      'check_client_login_moderation_status',
+      { p_identifier: cleanIdentifier },
+    );
+    if (error || !data) return null;
+    return parseModerationStatusPayload(data);
+  } catch {
+    return null;
+  }
+}
+
+export async function validateSignupIdentityRestrictions(input: {
+  readonly fullName: string;
+  readonly phone: string;
+  readonly email: string;
+  readonly cpf?: string | null;
+}): Promise<SignupIdentityRestrictionResult> {
+  try {
+    const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+    if (!client) {
+      return {
+        allowed: true,
+        restrictionKind: 'none',
+        matchedFields: [],
+        respectfulMessage: null,
+        reason: null,
+        violatedClause: null,
+        blockedUntil: null,
+        remainingDays: null,
+      };
+    }
+
+    const { data, error } = await client.rpc(
+      'validate_signup_identity_restrictions',
+      {
+        p_full_name: input.fullName.trim() || null,
+        p_phone: input.phone.trim() || null,
+        p_email: input.email.trim().toLowerCase() || null,
+        p_cpf: input.cpf?.trim() ? input.cpf.trim() : null,
+      },
+    );
+    if (error || !data) {
+      return {
+        allowed: true,
+        restrictionKind: 'none',
+        matchedFields: [],
+        respectfulMessage: null,
+        reason: null,
+        violatedClause: null,
+        blockedUntil: null,
+        remainingDays: null,
+      };
+    }
+    return parseSignupIdentityRestrictionPayload(data);
+  } catch {
+    return {
+      allowed: true,
+      restrictionKind: 'none',
+      matchedFields: [],
+      respectfulMessage: null,
+      reason: null,
+      violatedClause: null,
+      blockedUntil: null,
+      remainingDays: null,
+    };
+  }
+}
+
+export async function adminCheckPreregistrationPhoneRestriction(
+  phone: string,
+): Promise<PreregistrationPhoneRestrictionResult> {
+  const cleanPhone = phone.trim();
+  if (!cleanPhone) {
+    return {
+      hasRestriction: false,
+      restrictionKind: 'none',
+      clientId: null,
+      clientName: null,
+      blockType: null,
+      blockedUntil: null,
+      remainingDays: null,
+      reason: null,
+      violatedClause: null,
+      message: null,
+    };
+  }
+
+  try {
+    const client = (await bootstrapSupabaseClient()) ?? getSupabaseClient();
+    if (!client) {
+      return {
+        hasRestriction: false,
+        restrictionKind: 'none',
+        clientId: null,
+        clientName: null,
+        blockType: null,
+        blockedUntil: null,
+        remainingDays: null,
+        reason: null,
+        violatedClause: null,
+        message: null,
+      };
+    }
+
+    const { data, error } = await client.rpc(
+      'admin_check_preregistration_phone_restriction',
+      { p_phone: cleanPhone },
+    );
+    if (error || !data) {
+      return {
+        hasRestriction: false,
+        restrictionKind: 'none',
+        clientId: null,
+        clientName: null,
+        blockType: null,
+        blockedUntil: null,
+        remainingDays: null,
+        reason: null,
+        violatedClause: null,
+        message: null,
+      };
+    }
+    return parsePreregistrationPhoneRestrictionPayload(data);
+  } catch {
+    return {
+      hasRestriction: false,
+      restrictionKind: 'none',
+      clientId: null,
+      clientName: null,
+      blockType: null,
+      blockedUntil: null,
+      remainingDays: null,
+      reason: null,
+      violatedClause: null,
+      message: null,
+    };
+  }
+}
+
 function invalidateModerationCaches(includeArchives = false): void {
   const keys = [
     'clients',
+    'pre_registered_clients',
+    'notifications',
+    'admin_notifications',
     'appointments',
     'agenda_grid',
     'cash',

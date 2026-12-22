@@ -180,11 +180,6 @@ export function MobileShell({
               <span className="block truncate font-display text-sm font-semibold leading-tight tracking-wide text-mq-white">
                 Mariane Quintiliano
               </span>
-              {staff && (
-                <span className="block truncate text-[10px] font-semibold tracking-wider text-mq-gold">
-                  {roleLabel}
-                </span>
-              )}
             </div>
           </a>
         </div>

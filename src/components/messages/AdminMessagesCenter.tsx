@@ -581,12 +581,17 @@ export function AdminMessagesCenter({
 
   const resolveOrGeneratePreLink = async (
     pre: PreRegisteredQuickSendItem,
-  ): Promise<string> => {
+  ): Promise<{ readonly url: string; readonly preClientCode: string | null }> => {
     const existing = cachedPreLinks[pre.id];
-    if (existing) return existing;
+    if (existing) {
+      return { url: existing, preClientCode: pre.preClientCode ?? null };
+    }
     const generated = await generatePreRegistrationLink(pre.id, sessionToken);
     setCachedPreLinks((prev) => ({ ...prev, [pre.id]: generated.url }));
-    return generated.url;
+    return {
+      url: generated.url,
+      preClientCode: generated.preClientCode ?? pre.preClientCode ?? null,
+    };
   };
 
   const handleSendPreWhatsapp = async (pre: PreRegisteredQuickSendItem) => {
@@ -598,10 +603,11 @@ export function AdminMessagesCenter({
     }
     setBusyPreId(pre.id);
     try {
-      const linkUrl = await resolveOrGeneratePreLink(pre);
+      const { url: linkUrl, preClientCode } = await resolveOrGeneratePreLink(pre);
       const message = buildPreRegistrationInviteMessage({
         firstName: pre.firstName,
         linkUrl,
+        preClientCode,
         lastAppointment: pre.lastAppointment,
       });
       const href = buildPreRegistrationWhatsappHref(pre.phone, message);
@@ -625,10 +631,11 @@ export function AdminMessagesCenter({
   const handleSendPreInstagram = async (pre: PreRegisteredQuickSendItem) => {
     setBusyPreId(pre.id);
     try {
-      const linkUrl = await resolveOrGeneratePreLink(pre);
+      const { url: linkUrl, preClientCode } = await resolveOrGeneratePreLink(pre);
       const message = buildPreRegistrationInviteMessage({
         firstName: pre.firstName,
         linkUrl,
+        preClientCode,
         lastAppointment: pre.lastAppointment,
       });
       const copied = await copyTextWithGuaranteedFallback(message);
@@ -654,10 +661,11 @@ export function AdminMessagesCenter({
   const handleCopyPreMessage = async (pre: PreRegisteredQuickSendItem) => {
     setBusyPreId(pre.id);
     try {
-      const linkUrl = await resolveOrGeneratePreLink(pre);
+      const { url: linkUrl, preClientCode } = await resolveOrGeneratePreLink(pre);
       const message = buildPreRegistrationInviteMessage({
         firstName: pre.firstName,
         linkUrl,
+        preClientCode,
         lastAppointment: pre.lastAppointment,
       });
       const copied = await copyTextWithGuaranteedFallback(message);
@@ -965,9 +973,19 @@ export function AdminMessagesCenter({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-mq-white">
-                          {pre.firstName}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-xs font-semibold text-mq-white">
+                            {pre.firstName}
+                          </p>
+                          {pre.preClientCode && (
+                            <span
+                              data-testid={`admin-prereg-code-${pre.id}`}
+                              className="shrink-0 rounded border border-mq-gold/40 bg-mq-gold/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-gold"
+                            >
+                              {pre.preClientCode}
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-0.5 truncate font-mono text-[11px] text-mq-muted">
                           {isWhatsapp
                             ? pre.phone || 'Sem telefone'

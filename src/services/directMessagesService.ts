@@ -37,6 +37,7 @@ export interface DirectConversationSummary {
 
 export interface PreRegisteredQuickSendItem {
   readonly id: string;
+  readonly preClientCode?: string | null;
   readonly firstName: string;
   readonly phone: string | null;
   readonly contactChannel: 'whatsapp' | 'instagram';
@@ -164,6 +165,7 @@ const PREVIEW_SELECTABLE_CLIENTS: SelectableClientItem[] = [
 const previewPreRegisteredList: PreRegisteredQuickSendItem[] = [
   {
     id: 'preview-pre-msg-01',
+    preClientCode: 'PRE-1001',
     firstName: 'Larissa',
     phone: '(69) 99210-3344',
     contactChannel: 'whatsapp',
@@ -179,6 +181,7 @@ const previewPreRegisteredList: PreRegisteredQuickSendItem[] = [
   },
   {
     id: 'preview-pre-msg-02',
+    preClientCode: 'PRE-1002',
     firstName: 'Fernanda',
     phone: null,
     contactChannel: 'instagram',
@@ -551,6 +554,7 @@ export async function listMyConversations(options: {
         const apt = row.last_appointment ? asObj(row.last_appointment) : null;
         return {
           id: String(row.id ?? ''),
+          preClientCode: row.pre_client_code ? String(row.pre_client_code) : null,
           firstName: String(row.first_name ?? 'Cliente'),
           phone: row.phone ? String(row.phone) : null,
           contactChannel:
@@ -1142,14 +1146,22 @@ export async function deleteConversationForMe(
 export async function generatePreRegistrationLink(
   preRegisteredClientId: string,
   sessionToken?: string | null,
-): Promise<{ readonly url: string; readonly expiresAt: string }> {
+): Promise<{
+  readonly url: string;
+  readonly expiresAt: string;
+  readonly preClientCode?: string | null;
+}> {
   const client = await resolveActiveSupabase();
   if (isPreviewEnvironment(client, sessionToken)) {
     const origin =
       typeof window !== 'undefined' ? window.location.origin : 'https://mqdesigner.app';
+    const previewMatch = previewPreRegisteredList.find(
+      (item) => item.id === preRegisteredClientId,
+    );
     return {
       url: `${origin}/concluir-cadastro?token=preview-${encodeURIComponent(preRegisteredClientId)}`,
       expiresAt: new Date(Date.now() + 72 * 3600_000).toISOString(),
+      preClientCode: previewMatch?.preClientCode ?? 'PRE-1001',
     };
   }
 
@@ -1171,6 +1183,8 @@ export async function generatePreRegistrationLink(
     registrationUrl?: string;
     url?: string;
     expiresAt?: string;
+    preClientCode?: string | null;
+    pre_client_code?: string | null;
     error?: unknown;
   }>(res);
   if (!res.ok || (!body?.ok && !body?.success)) {
@@ -1189,5 +1203,6 @@ export async function generatePreRegistrationLink(
   return {
     url,
     expiresAt: body.expiresAt ?? new Date(Date.now() + 72 * 3600_000).toISOString(),
+    preClientCode: body.preClientCode ?? body.pre_client_code ?? null,
   };
 }

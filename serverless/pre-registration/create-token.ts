@@ -42,6 +42,7 @@ function formatIsoDateBR(iso: string | null | undefined): string {
 function buildPreRegistrationShareMessage(params: {
   readonly firstName: string;
   readonly registrationLink: string;
+  readonly preClientCode?: string | null;
   readonly appointment: Record<string, unknown> | null;
 }): string {
   const firstName = params.firstName.trim() || 'Cliente';
@@ -60,16 +61,19 @@ function buildPreRegistrationShareMessage(params: {
     apt && typeof apt.start_time === 'string'
       ? apt.start_time.slice(0, 5)
       : null;
+  const codeFooter = params.preClientCode?.trim()
+    ? `\n\nCódigo de referência: ${params.preClientCode.trim()}`
+    : '';
 
   if (serviceName && scheduledDate && startTime) {
     return (
       `Olá, ${firstName}! Seu atendimento de ${serviceName} está reservado para ${scheduledDate} às ${startTime} no estúdio Mariane Quintiliano — Nail Designer.\n\n` +
-      `Para acompanhar seus horários, recibos e lembretes pelo aplicativo, conclua seu cadastro pelo seu link exclusivo:\n${params.registrationLink}`
+      `Para acompanhar seus horários, recibos e lembretes pelo aplicativo, conclua seu cadastro pelo seu link exclusivo:\n${params.registrationLink}${codeFooter}`
     );
   }
 
   return (
-    `Olá, ${firstName}! Aqui está o seu link exclusivo para concluir o cadastro no aplicativo Mariane Quintiliano — Nail Designer:\n${params.registrationLink}`
+    `Olá, ${firstName}! Aqui está o seu link exclusivo para concluir o cadastro no aplicativo Mariane Quintiliano — Nail Designer:\n${params.registrationLink}${codeFooter}`
   );
 }
 
@@ -163,7 +167,7 @@ export default async function handler(
 
   const { data: preClient, error: preErr } = await supabaseAdmin
     .from('pre_registered_clients')
-    .select('id, first_name, phone, contact_channel, claimed_user_id, status')
+    .select('id, pre_client_code, first_name, phone, contact_channel, claimed_user_id, status')
     .eq('id', preRegisteredClientId)
     .maybeSingle();
 
@@ -275,9 +279,16 @@ export default async function handler(
   const appBaseUrl = getAppBaseUrl(hostRaw, protoRaw, originRaw);
   const registrationLink = `${appBaseUrl}/concluir-cadastro?token=${encodeURIComponent(rawToken)}`;
 
+  const preClientCode =
+    (typeof prepared.pre_client_code === 'string' && prepared.pre_client_code.trim()) ||
+    (typeof (preClient as { pre_client_code?: string | null }).pre_client_code === 'string' &&
+      (preClient as { pre_client_code?: string | null }).pre_client_code?.trim()) ||
+    null;
+
   const message = buildPreRegistrationShareMessage({
     firstName: preClient.first_name,
     registrationLink,
+    preClientCode,
     appointment: preparedAppointment,
   });
 
@@ -289,6 +300,7 @@ export default async function handler(
     resource: 'pre_registration_tokens',
     details: {
       pre_registered_client_id: preRegisteredClientId,
+      pre_client_code: preClientCode,
       appointment_id: appointmentId,
       contact_channel: contactChannel,
       reused: reusedExistingToken,
@@ -307,6 +319,8 @@ export default async function handler(
     message,
     reused: reusedExistingToken,
     expiresAt,
+    preClientCode,
+    pre_client_code: preClientCode,
     clientName: preClient.first_name,
     firstName: preClient.first_name,
     clientPhone: preClient.phone ?? null,

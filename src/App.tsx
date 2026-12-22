@@ -14,6 +14,7 @@ import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
 import { ClientFirstLoginGuard } from './components/auth/ClientFirstLoginGuard';
+import { ModerationNoticeModal } from './components/auth/ModerationNoticeModal';
 import { PreRegistrationCompleteScreen } from './components/auth/PreRegistrationCompleteScreen';
 import {
   FALLBACK_LGPD_TERMS,
@@ -29,7 +30,14 @@ import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
 import { PwaInstallBar } from './components/pwa/PwaInstallBar';
 import { CleanModuleCanvas } from './components/workspace/CleanModuleCanvas';
-import type { IdentityAccessCheckResult } from './services/moderationService';
+import {
+  checkClientLoginModerationStatus,
+  type IdentityAccessCheckResult,
+} from './services/moderationService';
+import {
+  parseModerationStatusPayload,
+  type ModerationNoticePayload,
+} from './utils/moderationNotice';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { useSmartRealtimeSync } from './hooks/useSmartRealtimeSync';
@@ -409,6 +417,44 @@ export default function App() {
   );
   const [sessionRestriction, setSessionRestriction] =
     useState<IdentityAccessCheckResult | null>(null);
+  const [sessionModerationNotice, setSessionModerationNotice] =
+    useState<ModerationNoticePayload | null>(() => {
+      if (!import.meta.env.DEV || typeof window === 'undefined') return null;
+      const preview = new URLSearchParams(window.location.search).get(
+        'previewModeration',
+      );
+      if (preview === 'blocked_temporary') {
+        return {
+          status: 'blocked_temporary',
+          reason: 'Reincidência de faltas sem aviso prévio no mês.',
+          violatedClause: 'CL-04',
+          blockedUntil: new Date(Date.now() + 5 * 86400_000).toISOString(),
+          remainingDays: 5,
+          message: null,
+        };
+      }
+      if (preview === 'blocked_indefinite') {
+        return {
+          status: 'blocked_indefinite',
+          reason: 'Pendência administrativa em análise pela direção do estúdio.',
+          violatedClause: 'CL-06',
+          blockedUntil: null,
+          remainingDays: null,
+          message: null,
+        };
+      }
+      if (preview === 'banned') {
+        return {
+          status: 'banned',
+          reason: 'Descumprimento grave das normas de convivência do estúdio.',
+          violatedClause: 'CL-08',
+          blockedUntil: null,
+          remainingDays: null,
+          message: null,
+        };
+      }
+      return null;
+    });
   const [guestLegalModal, setGuestLegalModal] = useState<{
     readonly open: boolean;
     readonly tab: LegalDocumentTab;
@@ -492,6 +538,59 @@ export default function App() {
       },
     });
   }, [userSummary, portalStatus.state]);
+
+  // Guarda em tempo real: se a cliente logada for bloqueada ou banida durante a sessão ativa,
+  // encerra a sessão com segurança e exibe o ModerationNoticeModal respeitoso.
+  useEffect(() => {
+    if (
+      !userSummary ||
+      userSummary.role !== 'client' ||
+      portalStatus.state !== 'public' ||
+      initialPreviewUser
+    ) {
+      return undefined;
+    }
+    const client = getSupabaseClient();
+    if (!client) return undefined;
+
+    const channel = client
+      .channel(`mq-client-moderation-${userSummary.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${userSummary.id}`,
+        },
+        (payload) => {
+          const nextRow = payload.new as Record<string, unknown> | undefined;
+          const parsed = parseModerationStatusPayload(nextRow);
+          if (!parsed) return;
+          void (async () => {
+            const enriched =
+              (userSummary.email
+                ? await checkClientLoginModerationStatus(userSummary.email)
+                : null) ?? parsed;
+            lastHydratedSessionKeyRef.current = null;
+            inFlightSessionKeyRef.current = null;
+            clearSmartDataCache({ includePublic: false });
+            clearPrivateBrowserSessionState();
+            clearCachedBearerToken();
+            await client.auth.signOut().catch(() => undefined);
+            setUserSummary(null);
+            setAuthBootStatus('unauthenticated');
+            setSessionModerationNotice(enriched);
+            setGuestAuthView('login');
+          })();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [userSummary, portalStatus.state, initialPreviewUser]);
 
   useEffect(() => {
     if (isPreRegistrationRoute || authCallback || !isNonRootPathname()) {
@@ -807,10 +906,25 @@ export default function App() {
             accountStatus === 'blocked_indefinite' ||
             isStillTempBlocked
           ) {
+            const identifierForCheck =
+              (typeof profile.email === 'string' && profile.email.trim()) ||
+              currentSession.user.email ||
+              '';
+            const enrichedNotice =
+              (identifierForCheck
+                ? await checkClientLoginModerationStatus(identifierForCheck)
+                : null) ??
+              parseModerationStatusPayload({
+                account_status: accountStatus,
+                blocked_until: blockedUntil ?? null,
+                blocked_clause_code: blockedClauseCode ?? null,
+              });
+
             await client.auth.signOut().catch(() => undefined);
             if (!active) return;
             clearToUnauthenticated();
             resolvedAuthState = 'unauthenticated';
+            setSessionModerationNotice(enrichedNotice);
             setSessionRestriction({
               allowed: false,
               status:
@@ -1314,11 +1428,14 @@ export default function App() {
           terms={terms}
           termsLoading={termsLoading}
           initialRestriction={sessionRestriction}
+          initialModerationNotice={sessionModerationNotice}
+          onDismissModerationNotice={() => setSessionModerationNotice(null)}
           pendingBooking={pendingBookingIntent}
           backLabel="Voltar à vitrine"
           onBack={handleBackToShowcase}
           onAuthenticated={() => {
             setSessionRestriction(null);
+            setSessionModerationNotice(null);
           }}
         />
       );
@@ -1473,6 +1590,11 @@ export default function App() {
             prev ? { ...prev, phone: newPhone } : prev,
           )
         }
+        onAccountModerated={(notice) => {
+          setSessionModerationNotice(notice);
+          setGuestAuthView('login');
+          handleSignOut();
+        }}
         onSignOut={handleSignOut}
       >
         {authenticatedShell}
@@ -1483,6 +1605,12 @@ export default function App() {
   return (
     <>
       {content}
+      {!guestAuthView && sessionModerationNotice && (
+        <ModerationNoticeModal
+          notice={sessionModerationNotice}
+          onClose={() => setSessionModerationNotice(null)}
+        />
+      )}
       {isStaffSessionActive && (
         <>
           <AdminPendenciesModal

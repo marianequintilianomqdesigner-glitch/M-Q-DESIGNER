@@ -35,7 +35,6 @@ import type { AppNavId } from '../types/layout';
 import {
   classifyNotificationDetailKind,
   formatManausDateTimeBR,
-  formatPayloadEntries,
   getNotificationCategoryLabel,
   getNotificationSeverityMeta,
   translatePaymentMethod,
@@ -45,6 +44,10 @@ import {
   type NotificationDetailKind,
 } from '../utils/archivesNotifications';
 import { formatPriceBRL } from '../utils/catalog';
+import {
+  formatNotificationMetadataEntries,
+  resolveNotificationDisplayMessage,
+} from '../utils/notificationMetadataFormatter';
 import type { ReceiptFallbackInput } from '../utils/receiptFormatting';
 import { formatDateBR, formatTimeShort } from '../utils/scheduling';
 import { formatPhone } from '../utils/validators';
@@ -368,8 +371,26 @@ export function NotificationDetailPage({
     sources,
   ]);
 
+  const structuredModerationEntries = useMemo(() => {
+    if (!notification || kind !== 'account_moderation') return [];
+    return formatNotificationMetadataEntries(notification, related);
+  }, [kind, notification, related]);
+
+  const structuredPreRegistrationEntries = useMemo(() => {
+    if (!notification || kind !== 'preregistration') return [];
+    return formatNotificationMetadataEntries(notification, related);
+  }, [kind, notification, related]);
+
+  const displayNotificationMessage = useMemo(() => {
+    if (!notification) return '';
+    return resolveNotificationDisplayMessage(notification, related);
+  }, [notification, related]);
+
   const extraHumanEntries = useMemo(() => {
     if (!notification) return [];
+    if (kind === 'account_moderation' || kind === 'preregistration') {
+      return [];
+    }
     const skipForStructured =
       kind === 'general'
         ? []
@@ -426,8 +447,12 @@ export function NotificationDetailPage({
             'verified_at',
             'approved_manually',
           ];
-    return formatPayloadEntries(notification.metadata, skipForStructured);
-  }, [kind, notification]);
+    return formatNotificationMetadataEntries(
+      notification,
+      related,
+      skipForStructured,
+    );
+  }, [kind, notification, related]);
 
   const actionsSet = useMemo(
     () => new Set(detail?.availableActions ?? []),
@@ -559,8 +584,11 @@ export function NotificationDetailPage({
                   </div>
                 </div>
 
-                <p className="mt-4 rounded-lg border border-mq-border/80 bg-mq-black px-4 py-3 text-sm leading-relaxed text-mq-white/95">
-                  {notification.message}
+                <p
+                  data-testid="notification-detail-message"
+                  className="mt-4 rounded-lg border border-mq-border/80 bg-mq-black px-4 py-3 text-sm leading-relaxed text-mq-white/95"
+                >
+                  {displayNotificationMessage || notification.message}
                 </p>
               </div>
 
@@ -1049,58 +1077,46 @@ export function NotificationDetailPage({
 
               {/* 8C. Segurança e Moderação de Conta */}
               {kind === 'account_moderation' && (
-                <div className="rounded-xl border border-amber-400/45 bg-mq-charcoal p-4 sm:p-5">
+                <div
+                  data-testid="notification-moderation-card"
+                  className="rounded-xl border border-amber-400/45 bg-mq-charcoal p-4 sm:p-5"
+                >
+                  <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-mq-gold">
+                    Informações Adicionais
+                  </h2>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <DetailTile
-                      label="Cliente"
-                      value={
-                        readStr(sources, 'client_name', 'full_name', 'anonymized_label') ??
-                        'Conta de cliente'
-                      }
-                    />
-                    <DetailTile
-                      label="Cláusula da Política"
-                      value={
-                        readStr(sources, 'clause_code', 'violated_clause_code') ??
-                        'Política de Privacidade'
-                      }
-                      mono
-                      gold
-                    />
-                    {readStr(sources, 'blocked_until') && (
+                    {structuredModerationEntries.map((entry) => (
                       <DetailTile
-                        label="Liberação prevista"
-                        value={formatManausDateTimeBR(
-                          readStr(sources, 'blocked_until'),
-                        )}
-                        mono
+                        key={entry.label}
+                        label={entry.label}
+                        value={entry.value}
+                        mono={entry.mono}
+                        gold={entry.gold}
                       />
-                    )}
-                    {readStr(sources, 'clause_title', 'reason') && (
-                      <DetailTile
-                        label="Motivo registrado"
-                        value={readStr(sources, 'clause_title', 'reason')!}
-                      />
-                    )}
+                    ))}
                   </div>
                 </div>
               )}
 
-              {/* 8D. Pré-Cadastro Concluído */}
+              {/* 8D. Pré-Cadastro (Criado ou Migrado para Conta Oficial) */}
               {kind === 'preregistration' && (
-                <div className="rounded-xl border border-emerald-400/45 bg-mq-charcoal p-4 sm:p-5">
+                <div
+                  data-testid="notification-preregistration-card"
+                  className="rounded-xl border border-mq-gold/45 bg-mq-charcoal p-4 sm:p-5"
+                >
+                  <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-mq-gold">
+                    Informações Adicionais
+                  </h2>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <DetailTile
-                      label="Cliente cadastrada"
-                      value={
-                        readStr(sources, 'client_name', 'full_name') ?? 'Cliente'
-                      }
-                      gold
-                    />
-                    <DetailTile
-                      label="Situação"
-                      value="Pré-cadastro migrado para conta oficial"
-                    />
+                    {structuredPreRegistrationEntries.map((entry) => (
+                      <DetailTile
+                        key={entry.label}
+                        label={entry.label}
+                        value={entry.value}
+                        mono={entry.mono}
+                        gold={entry.gold}
+                      />
+                    ))}
                   </div>
                 </div>
               )}
@@ -1271,6 +1287,8 @@ export function NotificationDetailPage({
                         key={entry.label}
                         label={entry.label}
                         value={entry.value}
+                        mono={entry.mono}
+                        gold={entry.gold}
                       />
                     ))}
                   </dl>

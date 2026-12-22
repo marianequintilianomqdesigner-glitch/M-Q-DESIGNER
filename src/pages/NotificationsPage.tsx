@@ -46,6 +46,10 @@ import {
   getNotificationCategoryLabel,
   getNotificationSeverityMeta,
 } from '../utils/archivesNotifications';
+import {
+  resolveNotificationDisplayMessage,
+  resolvePreClientCode,
+} from '../utils/notificationMetadataFormatter';
 
 export interface NotificationsPageFilters {
   readonly filter: NotificationFilter;
@@ -487,10 +491,16 @@ export function NotificationsPage({
                 item.eventType,
               );
               const signupBadge = getClientSignupNotificationBadge(item);
+              const preClientCode = resolvePreClientCode(item);
               const isHighlightedLink =
                 signupBadge?.origin === 'preregistration_link';
               const isAutoResolved = isNotificationAutoResolved(item);
               const effectivelyRead = item.isRead || isAutoResolved;
+              const safePreviewMessage = signupBadge
+                ? signupBadge.displayMessage
+                : resolveNotificationDisplayMessage(item) ||
+                  item.summaryShort ||
+                  item.message;
               return (
                 <button
                   key={item.id}
@@ -529,6 +539,14 @@ export function NotificationsPage({
                             className="rounded-md border border-mq-border bg-mq-black px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-muted"
                           >
                             {item.notificationCode}
+                          </span>
+                        )}
+                        {preClientCode && (
+                          <span
+                            data-testid="notification-pre-client-code-badge"
+                            className="rounded-md border border-mq-gold/45 bg-mq-gold/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-mq-gold"
+                          >
+                            {preClientCode}
                           </span>
                         )}
                         {signupBadge ? (
@@ -581,9 +599,7 @@ export function NotificationsPage({
                     </p>
 
                     <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-mq-muted">
-                      {signupBadge
-                        ? signupBadge.displayMessage
-                        : item.summaryShort || item.message}
+                      {safePreviewMessage}
                     </p>
 
                     {isAutoResolved && item.autoReadReason && (
