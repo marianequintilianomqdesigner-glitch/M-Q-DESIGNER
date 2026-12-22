@@ -79,6 +79,11 @@ import { emitNotificationsSync } from './notificationsService';
 import { recordPreviewCompletedAppointmentArchive } from './archivesService';
 import { triggerBotWorker } from './gmailPushBotService';
 import { getPreviewAttendanceOverride } from './studioRetentionService';
+import {
+  APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
+  isAppointmentActiveInSchedule,
+  sortAppointmentsByScheduledDateTime,
+} from '../utils/appointmentArchiveRules';
 
 const CACHE_ADMIN_APPOINTMENTS = 'appointments:admin';
 const CACHE_ADMIN_SETTINGS = 'settings:admin';
@@ -125,15 +130,9 @@ function invalidateSchedulingCaches(): void {
       'studio_policies',
       'settings',
       'boot',
-      'appointments',
-      'agenda_grid',
-      'cash',
-      'dashboard',
-      'pendencies',
-      'archives',
+      ...APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
       'clients',
       'pre_registered_clients',
-      'notifications',
       'admin_notifications',
       'client_notifications',
       'history',
@@ -682,6 +681,27 @@ function buildInitialPreviewAppointments(): AppointmentRecord[] {
       cancellationReason: '',
       bookingCode: 'MQ-261209-CONC006',
       period: 'morning',
+      bookingOrigin: 'standard',
+      rescheduledFromId: null,
+    },
+    {
+      id: 'preview-apt-7',
+      clientId: 'preview-client-2',
+      clientName: 'Beatriz Oliveira',
+      clientPhone: '(69) 99122-3344',
+      clientEmail: 'beatriz@exemplo.com',
+      serviceId: PREVIEW_SERVICES[0]?.id ?? null,
+      serviceName: 'Banho de Gel Natural',
+      price: 140,
+      durationMinutes: 90,
+      scheduledDate: yesterdayIso,
+      startTime: '16:00',
+      endTime: '17:30',
+      status: 'confirmed',
+      notes: 'Horário já passado aguardando decisão administrativa (concluir, reagendar ou cancelar).',
+      cancellationReason: '',
+      bookingCode: 'MQ-261220-DEC007',
+      period: 'afternoon',
       bookingOrigin: 'standard',
       rescheduledFromId: null,
     },
@@ -2092,6 +2112,131 @@ export async function rebookMissedDeadlineQueue(input: {
 
 // --- API DO ADMINISTRADOR ---
 
+interface RawActiveAppointmentFastRow {
+  readonly id: string;
+  readonly booking_code?: string | null;
+  readonly status?: string | null;
+  readonly attendance_status?: string | null;
+  readonly attendance_confirmed_at?: string | null;
+  readonly period?: ServicePeriod | null;
+  readonly appointment_date?: string | null;
+  readonly scheduled_date?: string | null;
+  readonly start_time?: string | null;
+  readonly end_time?: string | null;
+  readonly duration_minutes?: number | null;
+  readonly price?: number | string | null;
+  readonly payment_status?: string | null;
+  readonly client_type?: string | null;
+  readonly client_id?: string | null;
+  readonly pre_registered_client_id?: string | null;
+  readonly client_name?: string | null;
+  readonly client_phone?: string | null;
+  readonly client_email?: string | null;
+  readonly service_id?: string | null;
+  readonly service_name?: string | null;
+  readonly is_past_due?: boolean | null;
+  readonly is_past_date?: boolean | null;
+  readonly has_open_pendency?: boolean | null;
+}
+
+function mapActiveAppointmentFastRow(
+  row: RawActiveAppointmentFastRow,
+): AppointmentRecord {
+  const scheduledDate = String(
+    row.appointment_date ?? row.scheduled_date ?? '',
+  ).slice(0, 10);
+  const startTime =
+    normalizeTimeHHMM(row.start_time ?? '') ??
+    String(row.start_time ?? '09:00').slice(0, 5);
+  const endTime =
+    normalizeTimeHHMM(row.end_time ?? '') ??
+    String(row.end_time ?? addMinutesToTime(startTime, Number(row.duration_minutes) || 60)).slice(0, 5);
+  const status = (String(row.status ?? 'confirmed').trim().toLowerCase() ||
+    'confirmed') as AppointmentStatus;
+
+  return {
+    id: row.id,
+    clientId: row.client_id ?? null,
+    preRegisteredClientId: row.pre_registered_client_id ?? null,
+    isPreRegistered:
+      row.client_type === 'pre_registered' ||
+      Boolean(!row.client_id && row.pre_registered_client_id),
+    clientName: row.client_name?.trim() || 'Cliente',
+    clientPhone: row.client_phone ?? undefined,
+    clientEmail: row.client_email ?? undefined,
+    serviceId: row.service_id ?? null,
+    serviceName: row.service_name?.trim() || 'Atendimento',
+    price: Number(row.price) || 0,
+    durationMinutes: Number(row.duration_minutes) || 60,
+    scheduledDate,
+    startTime,
+    endTime,
+    status,
+    notes: '',
+    cancellationReason: '',
+    bookingCode: row.booking_code ?? undefined,
+    period: row.period ?? derivePeriodFromTime(startTime),
+    bookingOrigin:
+      row.client_type === 'pre_registered'
+        ? 'admin_for_preregistered'
+        : 'standard',
+    rescheduledFromId: null,
+    paymentStatus: (row.payment_status as AppointmentRecord['paymentStatus']) ?? null,
+    attendanceStatus:
+      row.attendance_status === 'confirmed_by_client' ||
+      row.attendance_status === 'reschedule_requested'
+        ? row.attendance_status
+        : 'pending',
+    attendanceConfirmedAt: row.attendance_confirmed_at ?? null,
+  };
+}
+
+/**
+ * Carrega TODOS os agendamentos ativos (não finalizados e não excluídos) via RPC
+ * `public.admin_list_active_appointments_fast()`, já ordenados cronologicamente
+ * pela data e horário marcados — incluindo passados aguardando decisão.
+ */
+export async function fetchAdminActiveAppointmentsFast(
+  sessionToken: string | null = null,
+): Promise<AppointmentRecord[]> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const active = sortAppointmentsByScheduledDateTime(
+      previewAppointmentsStore.filter((item) => isAppointmentActiveInSchedule(item)),
+    );
+    setSmartCache('active_appointments', active, {
+      realtimeTables: ['appointments'],
+    });
+    return active;
+  }
+
+  if (!client) {
+    return [];
+  }
+
+  try {
+    const { data, error } = await client.rpc('admin_list_active_appointments_fast');
+    if (error || !data || typeof data !== 'object') {
+      return [];
+    }
+    const payload = data as { items?: RawActiveAppointmentFastRow[] };
+    if (!Array.isArray(payload.items)) {
+      return [];
+    }
+    const mapped = sortAppointmentsByScheduledDateTime(
+      payload.items
+        .map(mapActiveAppointmentFastRow)
+        .filter((item) => isAppointmentActiveInSchedule(item)),
+    );
+    setSmartCache('active_appointments', mapped, {
+      realtimeTables: ['appointments'],
+    });
+    return mapped;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchAdminAppointments(
   sessionToken: string | null,
   options: { readonly forceRefresh?: boolean } = {},
@@ -2103,10 +2248,12 @@ export async function fetchAdminAppointments(
       previewRenewalRequestsStore.map((r) => [r.appointmentId, r]),
     );
     return {
-      appointments: previewAppointmentsStore.map((item) => ({
-        ...item,
-        renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
-      })),
+      appointments: sortAppointmentsByScheduledDateTime(
+        previewAppointmentsStore.map((item) => ({
+          ...item,
+          renewalRequest: renewalMap.get(item.id) ?? item.renewalRequest ?? null,
+        })),
+      ),
       clients: [...PREVIEW_CLIENTS],
       preRegisteredClients: [...previewPreRegisteredClientsStore],
       renewalRequests: [...previewRenewalRequestsStore],
@@ -2126,11 +2273,16 @@ export async function fetchAdminAppointments(
     CACHE_ADMIN_APPOINTMENTS,
     async () => {
       const headers = await buildAuthHeaders(sessionToken);
-      const response = await apiFetch('/api/admin/services?resource=appointments', {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers,
-      });
+      const [response, fastActive] = await Promise.all([
+        apiFetch('/api/admin/services?resource=appointments', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers,
+        }),
+        client && !sessionToken
+          ? fetchAdminActiveAppointmentsFast(sessionToken)
+          : Promise.resolve<AppointmentRecord[]>([]),
+      ]);
 
       const data = await readApiJsonSafe<{
         ok?: boolean;
@@ -2156,8 +2308,23 @@ export async function fetchAdminAppointments(
       const mappedSettings = mapSettings(data.settings);
       writeCachedValue(CACHE_ADMIN_SETTINGS, mappedSettings);
 
+      const apiAppointments = (data.appointments ?? []).map(mapAppointment);
+      const mergedById = new Map<string, AppointmentRecord>();
+      for (const item of apiAppointments) {
+        mergedById.set(item.id, item);
+      }
+      // Garante que todo agendamento ativo (inclusive passados aguardando decisão)
+      // retornado pela RPC autoritativa admin_list_active_appointments_fast esteja presente.
+      for (const item of fastActive) {
+        if (!mergedById.has(item.id)) {
+          mergedById.set(item.id, item);
+        }
+      }
+
       return {
-        appointments: (data.appointments ?? []).map(mapAppointment),
+        appointments: sortAppointmentsByScheduledDateTime(
+          Array.from(mergedById.values()),
+        ),
         clients: (data.clients ?? [])
           .filter((c) => {
             const role = String(c.role ?? '').trim().toLowerCase();

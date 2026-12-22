@@ -6,6 +6,8 @@
  * - Filtragem estrita da tela ativa de Gestão de Agendamentos (apenas ativos).
  */
 
+import { isAppointmentActiveInSchedule } from './appointmentArchiveRules';
+
 export const OFFICIAL_STUDIO_WHATSAPP_URL =
   'https://wa.me/message/HAYNZGWGHWPUM1';
 export const OFFICIAL_STUDIO_INSTAGRAM_URL =
@@ -365,16 +367,10 @@ export function normalizeDayScheduleDetailedRpc(
 }
 
 /**
- * Na tela ativa de Gestão de Agendamentos exibimos exclusivamente atendimentos ativos.
- * Concluídos e cancelados saem automaticamente para Configurações > Arquivos.
+ * Na tela ativa de Gestão de Agendamentos exibimos TODOS os atendimentos não concluídos
+ * e não cancelados (inclusive os de datas passadas que aguardam decisão).
+ * Somente concluídos e cancelados explicitamente saem para Configurações > Arquivos.
  */
-const ACTIVE_MANAGEMENT_STATUSES = new Set([
-  'confirmed',
-  'suspended',
-  'pending',
-  'in_progress',
-]);
-
 export function isAppointmentActiveForManagement(status: string): boolean {
-  return ACTIVE_MANAGEMENT_STATUSES.has(String(status ?? '').toLowerCase());
+  return isAppointmentActiveInSchedule({ status });
 }

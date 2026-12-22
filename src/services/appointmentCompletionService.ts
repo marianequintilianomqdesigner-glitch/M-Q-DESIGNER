@@ -2,6 +2,8 @@ import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import type { CompletionPaymentMethod } from '../types/database';
 import { parseStrictCompletionError } from '../utils/appointmentCompletion';
+import { APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS } from '../utils/appointmentArchiveRules';
+import { invalidateSmartCache } from '../store/smartDataCache';
 import { invalidateQueryCache } from '../utils/queryCache';
 import {
   applyPreviewStrictCompletion,
@@ -75,6 +77,9 @@ function invalidateAllAppointmentAndFinanceCaches(): void {
   invalidateQueryCache('reports:');
   invalidateQueryCache('pendencies:');
   invalidateQueryCache('archives:');
+  invalidateSmartCache(APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS, {
+    backgroundRefresh: true,
+  });
   triggerFinancialRefresh();
   emitPendenciesUpdated();
 }

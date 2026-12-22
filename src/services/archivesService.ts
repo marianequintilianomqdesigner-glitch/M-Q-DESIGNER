@@ -5,6 +5,11 @@ import { resolveArchivedClientName } from '../utils/clientModeration';
 import { invalidateQueryCache } from '../utils/queryCache';
 import { invalidateSmartCache } from '../store/smartDataCache';
 import {
+  APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
+  isAppointmentFinalizedForArchive,
+  isArchiveEntryAllowedForDisplay,
+} from '../utils/appointmentArchiveRules';
+import {
   deleteAdminAppointmentStrict,
   removePreviewAppointment,
 } from './appointmentsService';
@@ -170,7 +175,8 @@ function toArchiveItem(raw: unknown): ArchiveItem {
 export function mapArchiveList(payload: unknown): ArchiveListResult {
   const data = asRecord(payload);
   const counters = asRecord(data.counters);
-  const items = Array.isArray(data.items) ? data.items.map(toArchiveItem) : [];
+  const items = (Array.isArray(data.items) ? data.items.map(toArchiveItem) : [])
+    .filter((item) => isArchiveEntryAllowedForDisplay(item));
 
   const completed = toNumber(counters.completed);
   const cancelled = toNumber(counters.cancelled);
@@ -718,15 +724,10 @@ export async function loadArchives(
             const recId = String(r.appointment_id ?? r.id ?? '');
             if (!recId || existingRecordIds.has(recId)) continue;
             const st = String(r.status ?? '').toLowerCase();
-            const isCompleted = st === 'completed';
             // Arquivos somente apos conclusao ou cancelamento explicito.
-            // Nao finalizado (mesmo vencido/reagendado) permanece na Gestao.
-            if (
-              !isCompleted &&
-              !st.startsWith('cancelled') &&
-              !st.startsWith('canceled')
-            )
-              continue;
+            // Nao finalizado (mesmo vencido/reagendado/suspenso) permanece na Gestao.
+            if (!isAppointmentFinalizedForArchive(st)) continue;
+            const isCompleted = st === 'completed';
             const mappedCat = isCompleted
               ? 'appointment_completed'
               : 'appointment_cancelled';
@@ -871,14 +872,9 @@ export async function softDeleteAppointment(
   invalidateQueryCache('slots:');
   invalidateQueryCache('finance:');
   invalidateQueryCache('reports:');
-  invalidateSmartCache([
-    'appointments',
-    'agenda_grid',
-    'cash',
-    'dashboard',
-    'pendencies',
-    'archives',
-  ]);
+  invalidateSmartCache(APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS, {
+    backgroundRefresh: true,
+  });
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('mq:finance-updated'));
   }

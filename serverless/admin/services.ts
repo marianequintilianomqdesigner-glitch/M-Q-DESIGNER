@@ -752,7 +752,35 @@ async function handleAdminServices(
 
           const { data: rawArc, error: rawArcErr } = await arcQuery;
           if (!rawArcErr) {
-            const allRows = (rawArc ?? []) as Array<Record<string, unknown>>;
+            const ARCHIVABLE_STATUSES = new Set([
+              'completed',
+              'cancelled',
+              'cancelled_by_client',
+              'cancelled_by_admin',
+              'cancelled_in_time',
+              'cancelled_after_suspension',
+              'canceled',
+              'canceled_by_client',
+              'canceled_by_admin',
+            ]);
+            const allRows = ((rawArc ?? []) as Array<Record<string, unknown>>).filter(
+              (row) => {
+                const sourceTable = String(row.source_table ?? '').trim().toLowerCase();
+                const archiveCategory = String(row.archive_category ?? '').trim().toLowerCase();
+                if (
+                  sourceTable === 'appointments' &&
+                  archiveCategory !== 'appointment_deleted'
+                ) {
+                  const originalStatus = String(row.original_status ?? '')
+                    .trim()
+                    .toLowerCase();
+                  if (originalStatus && !ARCHIVABLE_STATUSES.has(originalStatus)) {
+                    return false;
+                  }
+                }
+                return true;
+              },
+            );
             const searchLower = search.toLowerCase();
             const searchMatched = searchLower
               ? allRows.filter((row) =>
@@ -822,9 +850,9 @@ async function handleAdminServices(
           .from('appointments')
           .select(APPOINTMENT_LIST_COLUMNS)
           .is('history_deleted_at', null)
-          .order('scheduled_date', { ascending: false })
-          .order('start_time', { ascending: false })
-          .limit(250);
+          .order('scheduled_date', { ascending: true })
+          .order('start_time', { ascending: true })
+          .limit(500);
         if (!primary.error) return primary;
 
         return supabaseAdmin
@@ -832,8 +860,9 @@ async function handleAdminServices(
           .select(
             'id, client_id, pre_registered_client_id, service_id, service_name, price, duration_minutes, scheduled_date, start_time, end_time, status, payment_status, payment_due_date, notes, cancellation_reason, suspended_at, created_at',
           )
-          .order('created_at', { ascending: false })
-          .limit(250);
+          .order('scheduled_date', { ascending: true })
+          .order('start_time', { ascending: true })
+          .limit(500);
       };
 
       const [

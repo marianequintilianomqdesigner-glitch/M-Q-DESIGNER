@@ -41,6 +41,7 @@ import {
   type PreRegistrationContactChannel,
 } from '../utils/scheduling';
 import { triggerBotWorker } from './gmailPushBotService';
+import { APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS } from '../utils/appointmentArchiveRules';
 
 export interface PaymentReceiptRecord {
   readonly id: string;
@@ -565,14 +566,10 @@ function invalidateAllRelatedCaches(): void {
   invalidateQueryCache('pendencies:');
   invalidateSmartCache(
     [
-      'pendencies',
-      'appointments',
+      ...APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
       'agenda_grid',
-      'cash',
       'cash_overview',
-      'notifications',
       'admin_notifications',
-      'dashboard',
       'admin:dashboard',
       'admin:agenda',
       'admin:cash',

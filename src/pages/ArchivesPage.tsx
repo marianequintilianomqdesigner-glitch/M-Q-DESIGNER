@@ -7,6 +7,8 @@ import {
   getSmartCacheEntry,
   setSmartCache,
 } from '../store/smartDataCache';
+import { MQ_REALTIME_DOMAIN_EVENT } from '../hooks/useSmartRealtimeSync';
+import { isArchiveEntryAllowedForDisplay } from '../utils/appointmentArchiveRules';
 import { useAutoDismiss } from '../hooks/useAutoDismiss';
 import {
   Archive,
@@ -477,6 +479,28 @@ export function ArchivesPage({
     void fetchArchives(false);
   }, [archivesCacheKey, fetchArchives]);
 
+  useEffect(() => {
+    const onRealtimeDomain = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
+      if (
+        !detail?.keys ||
+        detail.keys.some(
+          (k) =>
+            k === 'archives' ||
+            k === 'archived_appointments' ||
+            k.startsWith('archives:') ||
+            k === 'appointments',
+        )
+      ) {
+        void fetchArchives(true);
+      }
+    };
+    window.addEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    return () => {
+      window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
+    };
+  }, [fetchArchives]);
+
   // Se veio de uma notificação apontando para um arquivo específico, abre o detalhe
   useEffect(() => {
     if (!initialFocusArchiveId || loading) return;
@@ -513,7 +537,7 @@ export function ArchivesPage({
       },
       {
         id: 'appointment_cancelled',
-        label: 'Cancelados / Faltas',
+        label: 'Cancelados',
         count: result.counters.cancelled,
       },
       {
@@ -547,10 +571,13 @@ export function ArchivesPage({
   }, [isStaff, result.counters]);
 
   const displayedItems = useMemo(() => {
+    const safeItems = result.items.filter((item) =>
+      isArchiveEntryAllowedForDisplay(item),
+    );
     if (category !== 'admin_invites' || inviteStatusFilter === 'all') {
-      return result.items;
+      return safeItems;
     }
-    return result.items.filter((item) => {
+    return safeItems.filter((item) => {
       const parsed = parseAdminInviteArchive(item);
       if (!parsed) return false;
       if (inviteStatusFilter === 'accepted') {

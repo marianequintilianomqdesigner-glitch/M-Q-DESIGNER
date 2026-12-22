@@ -64,7 +64,13 @@ import {
   triggerBotWorkerSilently,
   type AgendaGridAppointmentItem,
 } from '../../services/studioRetentionService';
-import { isAppointmentActiveForManagement } from '../../utils/studioChannelsAndSchedule';
+import {
+  APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
+  isActiveAppointmentPastDue,
+  isAppointmentActiveInSchedule,
+  isAppointmentFinalizedForArchive,
+  sortAppointmentsByScheduledDateTime,
+} from '../../utils/appointmentArchiveRules';
 import {
   whatsappService,
   type WhatsappMessageResult,
@@ -188,26 +194,12 @@ function statusTextColor(status: AppointmentStatus): string {
   }
 }
 
-const INACTIVE_CANCELLED_STATUSES = new Set<string>([
-  'cancelled',
-  'cancelled_in_time',
-  'cancelled_by_admin',
-  'missed_deadline',
-  'cancelled_after_suspension',
-  'no_show',
-]);
-
-function isInactiveCancelledStatus(status: string | null | undefined): boolean {
-  return INACTIVE_CANCELLED_STATUSES.has(String(status ?? '').toLowerCase());
+function isFinalizedArchiveStatus(status: string | null | undefined): boolean {
+  return isAppointmentFinalizedForArchive(status);
 }
 
 function isActionableStatus(status: AppointmentStatus): boolean {
-  return (
-    status === 'pending' ||
-    status === 'confirmed' ||
-    status === 'in_progress' ||
-    status === 'suspended'
-  );
+  return !isAppointmentFinalizedForArchive(status);
 }
 
 export function AdminAppointmentsManager({
@@ -476,7 +468,9 @@ export function AdminAppointmentsManager({
 
   const activeAppointments = useMemo(
     () =>
-      appointments.filter((item) => !isInactiveCancelledStatus(item.status)),
+      sortAppointmentsByScheduledDateTime(
+        appointments.filter((item) => isAppointmentActiveInSchedule(item)),
+      ),
     [appointments],
   );
 
@@ -513,10 +507,7 @@ export function AdminAppointmentsManager({
     };
   }, [activeAppointments, clock.todayIso]);
 
-  const activeAgendaCount = useMemo(
-    () => activeAppointments.filter((item) => item.status !== 'completed').length,
-    [activeAppointments],
-  );
+  const activeAgendaCount = activeAppointments.length;
 
   const pendingRenewalByAppointmentId = useMemo(() => {
     const map = new Map<string, AppointmentRenewalRequestRecord>();
@@ -530,9 +521,9 @@ export function AdminAppointmentsManager({
 
   const filteredAppointments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return activeAppointments.filter((item) => {
+    const list = activeAppointments.filter((item) => {
       if (statusFilter === 'todos') {
-        if (!isAppointmentActiveForManagement(item.status)) return false;
+        if (!isAppointmentActiveInSchedule(item)) return false;
       } else if (item.status !== statusFilter) {
         return false;
       }
@@ -551,6 +542,7 @@ export function AdminAppointmentsManager({
       }
       return true;
     });
+    return sortAppointmentsByScheduledDateTime(list);
   }, [activeAppointments, statusFilter, dateFilter, searchQuery, viewMode]);
 
   const activeMobileFilterCount = useMemo(() => {
@@ -934,15 +926,14 @@ export function AdminAppointmentsManager({
           notes: form.notes.trim(),
           cancellationReason: form.cancellationReason.trim(),
         });
-        if (isInactiveCancelledStatus(form.status)) {
-          const cancelledId = editingAppointment.id;
+        if (isAppointmentFinalizedForArchive(form.status)) {
+          const finalizedId = editingAppointment.id;
           setAppointments((prev) =>
-            prev.filter((row) => row.id !== cancelledId),
+            prev.filter((row) => row.id !== finalizedId),
           );
-          invalidateSmartCache(
-            ['appointments', 'cash', 'dashboard', 'pendencies'],
-            { backgroundRefresh: true },
-          );
+          invalidateSmartCache(APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS, {
+            backgroundRefresh: true,
+          });
           triggerFinancialRefresh();
         }
         setGridRefreshKey((prev) => prev + 1);
@@ -1458,7 +1449,7 @@ export function AdminAppointmentsManager({
               >
                 <option value="todos">Ativos ({activeAgendaCount})</option>
                 {APPOINTMENT_STATUS_ORDER.filter(
-                  (status) => !isInactiveCancelledStatus(status),
+                  (status) => !isFinalizedArchiveStatus(status),
                 ).map((status) => (
                   <option key={status} value={status}>
                     {APPOINTMENT_STATUS_LABELS[status]}
@@ -1938,6 +1929,19 @@ export function AdminAppointmentsManager({
                               >
                                 {APPOINTMENT_STATUS_LABELS[item.status]}
                               </span>
+                              {isActiveAppointmentPastDue(
+                                item,
+                                clock.todayIso,
+                                clock.minutesNow,
+                              ) && (
+                                <span
+                                  data-testid={`agenda-past-due-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-amber-400/55 bg-amber-950/50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                                >
+                                  <Clock size={10} aria-hidden="true" />
+                                  <span>Aguardando decisão</span>
+                                </span>
+                              )}
                               {item.attendanceStatus === 'confirmed_by_client' && (
                                 <span
                                   data-testid={`agenda-attendance-confirmed-${item.id}`}
@@ -2038,9 +2042,7 @@ export function AdminAppointmentsManager({
                                   <span>Confirmar</span>
                                 </button>
                               )}
-                              {(item.status === 'confirmed' ||
-                                item.status === 'in_progress' ||
-                                item.status === 'pending') && (
+                              {isActionableStatus(item.status) && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -2229,6 +2231,19 @@ export function AdminAppointmentsManager({
                               )}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {isActiveAppointmentPastDue(
+                                item,
+                                clock.todayIso,
+                                clock.minutesNow,
+                              ) && (
+                                <span
+                                  data-testid={`agenda-past-due-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-amber-400/55 bg-amber-950/50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                                >
+                                  <Clock size={10} aria-hidden="true" />
+                                  <span>Aguardando decisão</span>
+                                </span>
+                              )}
                               {item.attendanceStatus === 'confirmed_by_client' && (
                                 <span
                                   data-testid={`agenda-attendance-confirmed-${item.id}`}
@@ -2326,9 +2341,7 @@ export function AdminAppointmentsManager({
                               <span>Confirmar</span>
                             </button>
                           )}
-                          {(item.status === 'confirmed' ||
-                            item.status === 'in_progress' ||
-                            item.status === 'pending') && (
+                          {isActionableStatus(item.status) && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -3298,16 +3311,7 @@ export function AdminAppointmentsManager({
             );
             setGridRefreshKey((prev) => prev + 1);
             invalidateSmartCache(
-              [
-                'appointments',
-                'cash',
-                'dashboard',
-                'pendencies',
-                'admin:agenda',
-                'admin:cash',
-                'admin:dashboard',
-                'admin:pendencies',
-              ],
+              APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
               { backgroundRefresh: true },
             );
             triggerFinancialRefresh();
@@ -3631,21 +3635,14 @@ export function AdminAppointmentsManager({
         onClose={() => setCompleteTarget(null)}
         onCompleted={(result) => {
           setAppointments((prev) =>
-            prev.map((row) =>
-              row.id === result.appointmentId
-                ? {
-                    ...row,
-                    status: 'completed',
-                    actualCompletionDate: result.actualCompletionDate,
-                    completedEarly: result.completedEarly,
-                    completionPaymentMethod: result.completionPaymentMethod,
-                    paymentStatus: result.paymentStatus,
-                    paymentPendingAmount: result.amountPending,
-                  }
-                : row,
-            ),
+            prev.filter((row) => row.id !== result.appointmentId),
           );
           setGridRefreshKey((prev) => prev + 1);
+          invalidateSmartCache(
+            APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
+            { backgroundRefresh: true },
+          );
+          triggerFinancialRefresh();
           void loadData({ forceRefresh: true, silent: true });
         }}
       />

@@ -54,6 +54,11 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'admin:reports',
     'admin:goals',
     'admin:pendencies',
+    'active_appointments',
+    'agenda_grid',
+    'archived_appointments',
+    'archives',
+    'archives:',
     'client:dashboard',
     'client:appointments',
     'client:history',
@@ -210,9 +215,23 @@ export const VERSION_DOMAIN_TO_CACHE_PREFIXES: Readonly<
     'admin:agenda',
     'admin:reports',
     'admin:goals',
+    'active_appointments',
+    'agenda_grid',
+    'archived_appointments',
+    'archives',
+    'archives:',
     'appointments:',
     'reports:',
   ],
+  active_appointments: [
+    'active_appointments',
+    'admin:agenda',
+    'agenda_grid',
+    'appointments:',
+  ],
+  agenda_grid: ['agenda_grid', 'admin:agenda', 'appointments:'],
+  archived_appointments: ['archived_appointments', 'archives', 'archives:'],
+  archives: ['archives', 'archives:', 'archived_appointments'],
   pendencies: [
     'admin:pendencies',
     'admin:dashboard',
@@ -628,8 +647,68 @@ const LEGACY_PREFIX_TO_SMART_DOMAINS: Readonly<
   'pendencies:': ['admin:pendencies', 'admin:dashboard'],
 };
 
+export const SMART_CACHE_SCHEMA_VERSION_STORAGE_KEY =
+  'mq_smart_cache_schema_version';
+export const SMART_CACHE_ARCHIVE_RULE_VERSION =
+  '20261222_archive_only_finalized_v2';
+
+/**
+ * Garante que dispositivos com sessão aberta ou cache local anterior à
+ * restauração dos agendamentos (2026-12-22) invalidem imediatamente o cache
+ * antigo de agenda e arquivos na primeira carga após a atualização.
+ */
+export function ensureSmartCacheSchemaVersion(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const current = window.localStorage.getItem(
+      SMART_CACHE_SCHEMA_VERSION_STORAGE_KEY,
+    );
+    if (current === SMART_CACHE_ARCHIVE_RULE_VERSION) {
+      return false;
+    }
+
+    const keysToRemove: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const storageKey = window.localStorage.key(index);
+      if (!storageKey) continue;
+      if (
+        storageKey.includes('appointments') ||
+        storageKey.includes('agenda_grid') ||
+        storageKey.includes('archives')
+      ) {
+        keysToRemove.push(storageKey);
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key);
+    }
+
+    window.localStorage.setItem(
+      SMART_CACHE_SCHEMA_VERSION_STORAGE_KEY,
+      SMART_CACHE_ARCHIVE_RULE_VERSION,
+    );
+
+    invalidateQueryCache('appointments:', { silent: true });
+    invalidateSmartCache(
+      [
+        'appointments',
+        'active_appointments',
+        'agenda_grid',
+        'archived_appointments',
+        'archives',
+      ],
+      { backgroundRefresh: true },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 registerQueryCacheInvalidationHook((prefix) => {
   if (!prefix) return;
   const targets = LEGACY_PREFIX_TO_SMART_DOMAINS[prefix] ?? [prefix];
   invalidateSmartCache(targets, { backgroundRefresh: true });
 });
+
+ensureSmartCacheSchemaVersion();

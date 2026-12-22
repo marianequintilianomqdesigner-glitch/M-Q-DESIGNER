@@ -120,8 +120,11 @@ test('isIsoDatePast, isSlotTimePast e isAppointmentActiveForManagement aplicam r
   assert.equal(isAppointmentActiveForManagement('confirmed'), true);
   assert.equal(isAppointmentActiveForManagement('pending'), true);
   assert.equal(isAppointmentActiveForManagement('suspended'), true);
+  assert.equal(isAppointmentActiveForManagement('rescheduled'), true);
+  assert.equal(isAppointmentActiveForManagement('missed_deadline'), true);
+  assert.equal(isAppointmentActiveForManagement('no_show'), true);
   assert.equal(isAppointmentActiveForManagement('completed'), false);
   assert.equal(isAppointmentActiveForManagement('cancelled'), false);
   assert.equal(isAppointmentActiveForManagement('cancelled_by_client'), false);
-  assert.equal(isAppointmentActiveForManagement('no_show'), false);
+  assert.equal(isAppointmentActiveForManagement('cancelled_by_admin'), false);
 });

@@ -17,6 +17,10 @@ import {
   type AppointmentRecord,
 } from '../utils/scheduling';
 import type { Json } from '../types/database';
+import {
+  isAppointmentFinalizedForArchive,
+  sortAppointmentsByScheduledDateTime,
+} from '../utils/appointmentArchiveRules';
 import { resolveArchivedClientName } from '../utils/clientModeration';
 
 const ADMIN_RETENTION_SYNC_KEY = 'mq_admin_retention_sync_v1';
@@ -613,14 +617,6 @@ export async function fetchClientAllergyMap(
  * Vencidos, suspensos, reagendados, falta e nao comparecimento aguardando
  * decisao permanecem visiveis na grade, na posicao cronologica marcada.
  */
-function isFinalizedAgendaStatus(status: string): boolean {
-  const normalized = status.trim().toLowerCase();
-  return (
-    normalized === 'completed' ||
-    normalized.startsWith('cancelled') ||
-    normalized.startsWith('canceled')
-  );
-}
 
 function buildPreviewAgendaGrid(
   startDate: string,
@@ -654,7 +650,7 @@ function buildPreviewAgendaGrid(
           const st = String(apt.status ?? '').toLowerCase();
           return (
             apt.scheduledDate === cursor &&
-            !isFinalizedAgendaStatus(st)
+            !isAppointmentFinalizedForArchive(st)
           );
         })
         .map((apt) => ({
@@ -821,14 +817,13 @@ export async function fetchAdminAgendaGrid(
   return {
     ...payload,
     days: payload.days.map((day) => {
-      const filteredApts: AgendaGridAppointmentItem[] = (
-        Array.isArray(day.appointments) ? day.appointments : []
-      ).filter(
-        (apt: AgendaGridAppointmentItem) =>
-          !isFinalizedAgendaStatus(
-            String(apt.status ?? '').toLowerCase(),
+      const filteredApts: AgendaGridAppointmentItem[] =
+        sortAppointmentsByScheduledDateTime(
+          (Array.isArray(day.appointments) ? day.appointments : []).filter(
+            (apt: AgendaGridAppointmentItem) =>
+              !isAppointmentFinalizedForArchive(apt.status),
           ),
-      );
+        );
       return {
         ...day,
         appointments: filteredApts,
