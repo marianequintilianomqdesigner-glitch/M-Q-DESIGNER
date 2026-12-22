@@ -708,6 +708,12 @@ async function handleAdminServices(
     }
 
     if (resource === 'archives') {
+      // Ciclo de vida dos convites: expira pendentes vencidos e arquiva
+      // finalizados apos 24h antes de montar a lista (falha nunca bloqueia).
+      await supabaseAdmin.rpc('sync_and_archive_admin_invites').then(
+        () => undefined,
+        () => undefined,
+      );
       // RPC list_system_archives com as claims da administradora.
       const category = (readQueryParam(req, 'category') || 'all').toLowerCase();
       const search = readQueryParam(req, 'search').trim();

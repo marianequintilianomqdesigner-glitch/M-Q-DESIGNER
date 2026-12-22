@@ -30,6 +30,8 @@ const ADMIN_ACTION_HANDLERS: Record<string, RouteHandler> = {
   session: adminSessionHandler,
   // Convites de equipe com RBAC (actions oficiais) + rotas legadas remapeadas
   admin_invite_create_and_send: adminInviteCreateAndSendHandler,
+  admin_invite_check_email: adminInviteCheckEmailHandler,
+  'check-invite-email': adminInviteCheckEmailHandler,
   admin_invite_resend: adminInviteResendHandler,
   admin_invite_revoke: adminInviteRevokeHandler,
   admin_team_list: adminTeamListHandler,

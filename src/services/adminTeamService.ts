@@ -12,6 +12,12 @@ import {
   type AdminPermissions,
 } from '../utils/adminPermissions';
 
+export type InviteGenderCode = 'M' | 'F';
+
+/** Mensagem oficial do bloqueio preventivo rigido (somente por e-mail). */
+export const BLOCKED_CLIENT_INVITE_EMAIL_MESSAGE =
+  'Nao e permitido enviar convite de administrador para um e-mail ja cadastrado como cliente. Informe outro e-mail.';
+
 export interface AdminInviteItem {
   readonly id: string;
   readonly code: string;
@@ -20,12 +26,25 @@ export interface AdminInviteItem {
   readonly phoneMasked: string | null;
   readonly accessLevel: 'full' | 'custom' | string;
   readonly permissions: AdminPermissions;
-  readonly status: 'pending' | 'accepted' | 'expired' | 'revoked' | string;
+  readonly status:
+    | 'pending'
+    | 'accepted'
+    | 'cancelled'
+    | 'expired'
+    | 'revoked'
+    | string;
   readonly expiresAt: string | null;
   readonly createdAt: string | null;
   readonly acceptedAt: string | null;
   readonly revokedAt: string | null;
   readonly lastSentAt: string | null;
+  readonly gender?: InviteGenderCode | null;
+  readonly resolvedGender?: InviteGenderCode;
+  readonly roleLabel?: string | null;
+  readonly autoCancelled?: boolean;
+  readonly cancelledAt?: string | null;
+  readonly cancellationReason?: string | null;
+  readonly archivedAt?: string | null;
 }
 
 export interface TeamAdminMember {
@@ -39,6 +58,32 @@ export interface TeamAdminMember {
   readonly isActive: boolean;
   readonly accountStatus: string;
   readonly createdAt: string | null;
+  readonly gender?: InviteGenderCode | null;
+  readonly resolvedGender?: InviteGenderCode;
+  readonly roleLabel?: string | null;
+}
+
+/** Resultado da pre-validacao instantanea de e-mail para convite. */
+export interface InviteEmailCheckResult {
+  readonly ok: boolean;
+  readonly isBlocked: boolean;
+  readonly canInvite: boolean;
+  readonly message: string;
+  readonly normalizedEmail: string;
+  readonly profileRole: string | null;
+  readonly isClientEmail: boolean;
+  readonly initialStatus: string;
+  readonly hasPendingInvite: boolean;
+  readonly pendingInviteCount: number;
+  readonly pendingExpiresAt: string | null;
+  readonly pendingInviteCode: string | null;
+  readonly lastSentAt: string | null;
+  readonly duplicates: readonly Record<string, unknown>[];
+  readonly nextAction: {
+    readonly action: string;
+    readonly label: string;
+    readonly url: string | null;
+  };
 }
 
 export interface AdminTeamListPayload {
@@ -87,6 +132,9 @@ export interface ValidatedAdminInvitePayload {
     readonly accessLevel: string;
     readonly permissions: AdminPermissions;
     readonly expiresAt: string | null;
+    readonly gender?: InviteGenderCode | null;
+    readonly resolvedGender?: InviteGenderCode;
+    readonly roleLabel?: string | null;
   };
 }
 
@@ -111,6 +159,7 @@ export interface AcceptAdminInviteResult {
 
 export const ADMIN_TEAM_API_ROUTES = {
   list: '/api/admin/admin_team_list',
+  checkEmail: '/api/admin/admin_invite_check_email',
   createAndSend: '/api/admin/admin_invite_create_and_send',
   resend: '/api/admin/admin_invite_resend',
   revoke: '/api/admin/admin_invite_revoke',
@@ -202,6 +251,9 @@ const previewTeamStore: {
       acceptedAt: '2026-11-18T12:30:00.000Z',
       revokedAt: null,
       lastSentAt: '2026-11-18T12:00:00.000Z',
+      gender: 'F',
+      resolvedGender: 'F',
+      roleLabel: 'Administradora',
     },
   ],
 };
@@ -260,6 +312,179 @@ export async function fetchAdminTeamAndInvites(
   };
 }
 
+function previewEmailCheck(normalizedEmail: string): InviteEmailCheckResult {
+  const base = {
+    normalizedEmail,
+    lastSentAt: null,
+    duplicates: [] as readonly Record<string, unknown>[],
+  };
+  if (previewKnownClientEmails.has(normalizedEmail)) {
+    return {
+      ...base,
+      ok: false,
+      isBlocked: true,
+      canInvite: false,
+      message: BLOCKED_CLIENT_INVITE_EMAIL_MESSAGE,
+      profileRole: 'client',
+      isClientEmail: true,
+      initialStatus: 'blocked_client_email',
+      hasPendingInvite: false,
+      pendingInviteCount: 0,
+      pendingExpiresAt: null,
+      pendingInviteCode: null,
+      nextAction: { action: 'none', label: 'Usar outro e-mail', url: null },
+    };
+  }
+  const teamMember = previewTeamStore.team.find(
+    (m) => m.email.toLowerCase() === normalizedEmail && m.isActive,
+  );
+  if (teamMember) {
+    return {
+      ...base,
+      ok: false,
+      isBlocked: true,
+      canInvite: false,
+      message:
+        'Este e-mail ja esta cadastrado como equipe. Para liberar um novo convite, use outro e-mail.',
+      profileRole: teamMember.role,
+      isClientEmail: false,
+      initialStatus: 'existing_team_profile',
+      hasPendingInvite: false,
+      pendingInviteCount: 0,
+      pendingExpiresAt: null,
+      pendingInviteCode: null,
+      nextAction: {
+        action: 'none',
+        label: 'E-mail ja cadastrado como equipe',
+        url: null,
+      },
+    };
+  }
+  const pending = previewTeamStore.invites.find(
+    (i) => i.email.toLowerCase() === normalizedEmail && i.status === 'pending',
+  );
+  if (pending) {
+    return {
+      ...base,
+      ok: false,
+      isBlocked: true,
+      canInvite: true,
+      message: `Ja existe um convite pendente ativo para este e-mail (codigo ${pending.code}). Voce pode reenviar ou editar o convite existente em vez de criar um novo.`,
+      profileRole: null,
+      isClientEmail: false,
+      initialStatus: 'blocked_pending_duplicate',
+      hasPendingInvite: true,
+      pendingInviteCount: 1,
+      pendingExpiresAt: pending.expiresAt,
+      pendingInviteCode: pending.code,
+      lastSentAt: pending.lastSentAt,
+      nextAction: { action: 'resend_invite', label: 'Reenviar convite', url: null },
+    };
+  }
+  const accepted = previewTeamStore.invites.find(
+    (i) => i.email.toLowerCase() === normalizedEmail && i.status === 'accepted',
+  );
+  if (accepted) {
+    return {
+      ...base,
+      ok: false,
+      isBlocked: true,
+      canInvite: false,
+      message:
+        'Este e-mail ja aceitou um convite de administrador anteriormente. Use outro e-mail para um novo membro da equipe.',
+      profileRole: null,
+      isClientEmail: false,
+      initialStatus: 'blocked_accepted_duplicate',
+      hasPendingInvite: false,
+      pendingInviteCount: 0,
+      pendingExpiresAt: null,
+      pendingInviteCode: null,
+      nextAction: {
+        action: 'none',
+        label: 'E-mail ja cadastrado como administrador',
+        url: null,
+      },
+    };
+  }
+  return {
+    ...base,
+    ok: true,
+    isBlocked: false,
+    canInvite: true,
+    message: 'E-mail liberado. Pode criar o convite de administrador.',
+    profileRole: null,
+    isClientEmail: false,
+    initialStatus: 'clean',
+    hasPendingInvite: false,
+    pendingInviteCount: 0,
+    pendingExpiresAt: null,
+    pendingInviteCode: null,
+    nextAction: { action: 'create_invite', label: 'Criar convite', url: null },
+  };
+}
+
+/**
+ * Pre-validacao instantanea do e-mail de convite (bloqueio somente por
+ * e-mail, antes de criar convite, gerar link ou enviar e-mail).
+ */
+export async function checkAdminInviteEmail(
+  email: string,
+  sessionToken?: string | null,
+): Promise<InviteEmailCheckResult> {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (isDevPreview(sessionToken)) {
+    return previewEmailCheck(normalizedEmail);
+  }
+
+  const headers = await buildAuthenticatedHeaders(sessionToken, true);
+  const response = await apiFetch(ADMIN_TEAM_API_ROUTES.checkEmail, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({ invitedEmail: normalizedEmail }),
+  });
+  notifyIfAdminUnauthorized(response);
+  const payload = await readApiJsonSafe<
+    Partial<InviteEmailCheckResult> & { error?: unknown }
+  >(response);
+  if (!response.ok) {
+    throw new Error(
+      extractApiErrorMessage(
+        payload,
+        'Não foi possível verificar o e-mail agora.',
+      ),
+    );
+  }
+  return {
+    ok: payload.ok === true,
+    isBlocked: payload.isBlocked === true,
+    canInvite: payload.canInvite === true,
+    message: typeof payload.message === 'string' ? payload.message : '',
+    normalizedEmail:
+      typeof payload.normalizedEmail === 'string'
+        ? payload.normalizedEmail
+        : normalizedEmail,
+    profileRole: payload.profileRole ?? null,
+    isClientEmail: payload.isClientEmail === true,
+    initialStatus:
+      typeof payload.initialStatus === 'string' ? payload.initialStatus : '',
+    hasPendingInvite: payload.hasPendingInvite === true,
+    pendingInviteCount:
+      typeof payload.pendingInviteCount === 'number'
+        ? payload.pendingInviteCount
+        : 0,
+    pendingExpiresAt: payload.pendingExpiresAt ?? null,
+    pendingInviteCode: payload.pendingInviteCode ?? null,
+    lastSentAt: payload.lastSentAt ?? null,
+    duplicates: Array.isArray(payload.duplicates) ? payload.duplicates : [],
+    nextAction: payload.nextAction ?? {
+      action: 'none',
+      label: '',
+      url: null,
+    },
+  };
+}
+
 export async function createAndSendAdminInvite(
   input: CreateAdminInviteInput,
   sessionToken?: string | null,
@@ -267,9 +492,7 @@ export async function createAndSendAdminInvite(
   if (isDevPreview(sessionToken)) {
     const normalizedEmail = input.invitedEmail.trim().toLowerCase();
     if (previewKnownClientEmails.has(normalizedEmail)) {
-      throw new Error(
-        'Este e-mail já pertence a uma conta de cliente. Utilize um e-mail exclusivo para convidar como administrador.',
-      );
+      throw new Error(BLOCKED_CLIENT_INVITE_EMAIL_MESSAGE);
     }
     if (
       previewTeamStore.team.some(
@@ -277,6 +500,15 @@ export async function createAndSendAdminInvite(
       )
     ) {
       throw new Error('Este e-mail já pertence a um administrador ativo.');
+    }
+    const pendingPreview = previewTeamStore.invites.find(
+      (item) =>
+        item.email.toLowerCase() === normalizedEmail && item.status === 'pending',
+    );
+    if (pendingPreview) {
+      throw new Error(
+        `Ja existe um convite pendente ativo para este e-mail (codigo ${pendingPreview.code}). Reenvie ou edite o convite existente em vez de criar um novo.`,
+      );
     }
 
     const code = `ADM-${previewInviteCounter}`;
@@ -575,6 +807,9 @@ export async function validatePublicAdminInviteToken(
       accessLevel?: string;
       permissions?: AdminPermissions;
       expiresAt?: string | null;
+      gender?: InviteGenderCode | null;
+      resolvedGender?: InviteGenderCode;
+      roleLabel?: string | null;
     };
   }>(response);
 
@@ -603,6 +838,9 @@ export async function validatePublicAdminInviteToken(
         data.invite.permissions ?? null,
       ),
       expiresAt: data.invite.expiresAt ?? null,
+      gender: data.invite.gender ?? null,
+      resolvedGender: data.invite.resolvedGender,
+      roleLabel: data.invite.roleLabel ?? null,
     },
   };
 }

@@ -387,6 +387,12 @@ export function ArchivesPage({
         count: result.counters.clientDeleted,
         staffOnly: true,
       });
+      base.push({
+        id: 'admin_invites',
+        label: 'Convites',
+        count: result.counters.adminInvites,
+        staffOnly: true,
+      });
     }
     if (isStaff || result.counters.other > 0) {
       base.push({

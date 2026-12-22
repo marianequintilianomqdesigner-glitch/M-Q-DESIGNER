@@ -1,4 +1,5 @@
 import type { BotHealthChannel } from '../../src/types/database.ts';
+import { renderBrandEmailShell } from './emailBrandTemplate.ts';
 import { getSupabaseAdmin } from './supabaseAdmin.ts';
 import { sendDirectOwnerPushAlert } from './webPush.ts';
 

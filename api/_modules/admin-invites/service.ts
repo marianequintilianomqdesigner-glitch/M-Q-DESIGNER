@@ -20,6 +20,21 @@ import {
 } from '../../../src/types/adminPermissions.ts';
 import { sendAdminInviteEmail } from './email.ts';
 import type { TeamActorProfile } from './permissions.ts';
+import {
+  administratorLabel,
+  inferGenderFromName,
+  normalizeGenderCode,
+  resolveGender,
+  roleLabelFor,
+  type GenderCode,
+} from '../../_utils/genderLabels.ts';
+
+/**
+ * Mensagem oficial do bloqueio preventivo rigido (somente por e-mail).
+ * Nenhuma tentativa bloqueada cria convite, link ou e-mail.
+ */
+export const BLOCKED_CLIENT_EMAIL_MESSAGE =
+  'Nao e permitido enviar convite de administrador para um e-mail ja cadastrado como cliente. Informe outro e-mail.';
 
 export class AdminInviteServiceError extends Error {
   readonly status: number;
@@ -42,6 +57,9 @@ interface InvitePreview {
   readonly accessLevel: string;
   readonly permissions: AdminPermissions;
   readonly expiresAt: string | null;
+  readonly gender: GenderCode | null;
+  readonly resolvedGender: GenderCode;
+  readonly roleLabel: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -143,10 +161,17 @@ function buildInviteLink(
 
 function toInvitePreview(row: Record<string, unknown>): InvitePreview {
   const accessLevel = strValue(row.access_level) || 'custom';
+  const name = strValue(row.invited_name ?? row.full_name);
+  const explicitGender = normalizeGenderCode(
+    row.invited_gender ?? row.resolved_gender ?? row.gender,
+  );
+  const resolvedGender = resolveGender(explicitGender, name);
+  const roleLabel =
+    strValue(row.role_label) || administratorLabel(resolvedGender);
   return {
     id: strValue(row.id),
     code: strValue(row.invite_code),
-    name: strValue(row.invited_name ?? row.full_name),
+    name,
     email: strValue(row.invited_email ?? row.email),
     phone: realPhoneOrNull(row.invited_phone ?? row.phone),
     accessLevel,
@@ -155,6 +180,9 @@ function toInvitePreview(row: Record<string, unknown>): InvitePreview {
       (row.permissions as Record<string, unknown> | null) ?? null,
     ),
     expiresAt: (row.expires_at as string | null) ?? null,
+    gender: explicitGender,
+    resolvedGender,
+    roleLabel,
   };
 }
 
@@ -165,6 +193,82 @@ export interface CreateInviteInput {
   readonly accessLevel: string;
   readonly permissions: Record<string, unknown> | null;
   readonly expiresInHours: number;
+}
+
+export interface TeamInviteEmailCheckResult {
+  readonly ok: boolean;
+  readonly isBlocked: boolean;
+  readonly canInvite: boolean;
+  readonly message: string;
+  readonly normalizedEmail: string;
+  readonly profileRole: string | null;
+  readonly isClientEmail: boolean;
+  readonly initialStatus: string;
+  readonly hasPendingInvite: boolean;
+  readonly pendingInviteCount: number;
+  readonly pendingExpiresAt: string | null;
+  readonly pendingInviteCode: string | null;
+  readonly lastSentAt: string | null;
+  readonly duplicates: readonly Record<string, unknown>[];
+  readonly nextAction: {
+    readonly action: string;
+    readonly label: string;
+    readonly url: string | null;
+  };
+}
+
+/**
+ * Pre-validacao instantanea do e-mail antes de criar convite, gerar link
+ * ou enviar e-mail. Bloqueio somente pelo e-mail: mesmo nome/telefone de
+ * um cliente continua permitido.
+ */
+export async function checkTeamInviteEmail(
+  actor: TeamActorProfile,
+  email: string,
+): Promise<TeamInviteEmailCheckResult> {
+  if (
+    !canManageTeam(actor.role, actor.admin_access_level, actor.admin_permissions)
+  ) {
+    throw new AdminInviteServiceError(
+      403,
+      'Você não possui permissão para gerenciar a equipe.',
+    );
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const supabaseAdmin = requireSupabaseAdmin();
+  const { data, error } = await supabaseAdmin.rpc(
+    'admin_check_team_invite_email',
+    { p_email: normalizedEmail },
+  );
+  if (error) throw mapRpcError(error);
+  const rec = asRecord(data);
+  const nextAction = asRecord(rec.next_action);
+  return {
+    ok: rec.ok === true,
+    isBlocked: rec.is_blocked === true,
+    canInvite: rec.can_invite === true,
+    message: strValue(rec.message),
+    normalizedEmail: strValue(rec.normalized_email) || normalizedEmail,
+    profileRole: (rec.profile_role as string | null) ?? null,
+    isClientEmail: rec.is_client_email === true,
+    initialStatus: strValue(rec.initial_status),
+    hasPendingInvite: rec.has_pending_invite === true,
+    pendingInviteCount:
+      typeof rec.pending_invite_count === 'number'
+        ? rec.pending_invite_count
+        : 0,
+    pendingExpiresAt: (rec.pending_expires_at as string | null) ?? null,
+    pendingInviteCode: (rec.pending_invite_code as string | null) ?? null,
+    lastSentAt: (rec.last_sent_at as string | null) ?? null,
+    duplicates: Array.isArray(rec.duplicates)
+      ? (rec.duplicates as Record<string, unknown>[])
+      : [],
+    nextAction: {
+      action: strValue(nextAction.action) || 'none',
+      label: strValue(nextAction.label),
+      url: (nextAction.url as string | null) ?? null,
+    },
+  };
 }
 
 /**
@@ -178,6 +282,33 @@ export async function createAndSendTeamInvite(
   headers: HeaderMap,
 ) {
   const supabaseAdmin = requireSupabaseAdmin();
+
+  // BLOQUEIO PREVENTIVO RIGIDO: nenhum convite/link/e-mail nasce daqui
+  // para e-mail ja cadastrado como cliente (regra somente pelo e-mail).
+  const preCheck = await checkTeamInviteEmail(actor, input.invitedEmail);
+  if (preCheck.isClientEmail) {
+    await audit(
+      actor.id,
+      'admin_team_invite_blocked_client_email',
+      {
+        invited_email: preCheck.normalizedEmail,
+        initial_status: preCheck.initialStatus,
+        profile_role: preCheck.profileRole,
+      },
+      headers,
+    );
+    throw new AdminInviteServiceError(409, BLOCKED_CLIENT_EMAIL_MESSAGE);
+  }
+  if (
+    preCheck.initialStatus === 'blocked_pending_duplicate' ||
+    preCheck.initialStatus === 'blocked_accepted_duplicate' ||
+    preCheck.initialStatus === 'existing_team_profile'
+  ) {
+    throw new AdminInviteServiceError(
+      409,
+      preCheck.message || 'Este e-mail nao pode receber um novo convite agora.',
+    );
+  }
   const { data, error } = await supabaseAdmin.rpc('admin_create_team_invite', {
     p_actor_id: actor.id,
     p_invited_name: input.invitedName,
@@ -205,6 +336,8 @@ export async function createAndSendTeamInvite(
     expiresInHours: hours,
     inviteLink: link,
     baseUrl,
+    gender: preview.resolvedGender,
+    roleLabel: preview.roleLabel,
   });
 
   await audit(
@@ -264,9 +397,14 @@ export async function listTeamAndInvites(actor: TeamActorProfile) {
         role,
         (row.admin_access_level as string | null) ?? null,
       );
+      const fullName = strValue(row.full_name);
+      const explicitGender = normalizeGenderCode(
+        row.gender ?? row.resolved_gender,
+      );
+      const resolvedGender = resolveGender(explicitGender, fullName);
       return {
         id: strValue(row.id),
-        fullName: strValue(row.full_name),
+        fullName,
         email: strValue(row.email),
         phoneMasked: row.phone ? maskPhoneDisplay(strValue(row.phone)) : null,
         role,
@@ -279,6 +417,10 @@ export async function listTeamAndInvites(actor: TeamActorProfile) {
         isActive: row.is_active === true,
         accountStatus: strValue(row.account_status) || 'active',
         createdAt: (row.created_at as string | null) ?? null,
+        gender: explicitGender,
+        resolvedGender,
+        roleLabel:
+          strValue(row.role_label) ?? roleLabelFor(role, resolvedGender),
       };
     }),
     invites: inviteRows.map((entry) => {
@@ -299,6 +441,14 @@ export async function listTeamAndInvites(actor: TeamActorProfile) {
         revokedAt: (row.revoked_at as string | null) ?? null,
         lastSentAt: (row.last_sent_at as string | null) ?? null,
         acceptedBy: (row.accepted_by as string | null) ?? null,
+        gender: preview.gender,
+        resolvedGender: preview.resolvedGender,
+        roleLabel: preview.roleLabel,
+        autoCancelled: row.auto_cancelled === true,
+        cancelledAt: (row.cancelled_at as string | null) ?? null,
+        cancellationReason:
+          (row.cancellation_reason as string | null) ?? null,
+        archivedAt: (row.archived_at as string | null) ?? null,
       };
     }),
   };
@@ -319,9 +469,16 @@ export async function resendTeamInvite(
     );
   }
   const supabaseAdmin = requireSupabaseAdmin();
+  // Ciclo de vida primeiro: pendentes vencidos viram cancelled antes do reenvio.
+  await supabaseAdmin.rpc('sync_and_archive_admin_invites').then(
+    () => undefined,
+    () => undefined,
+  );
   const { data: row, error: readError } = await supabaseAdmin
     .from('admin_invitations')
-    .select('id, invite_code, full_name, email, phone, status, expires_at')
+    .select(
+      'id, invite_code, full_name, email, phone, status, expires_at, invited_gender, archived_at, auto_cancelled',
+    )
     .eq('id', inviteId)
     .maybeSingle();
   if (readError || !row) {
@@ -339,6 +496,12 @@ export async function resendTeamInvite(
       'Este convite foi revogado. Crie um novo convite para este e-mail.',
     );
   }
+  if (row.status === 'cancelled' || row.status === 'expired' || row.archived_at) {
+    throw new AdminInviteServiceError(
+      409,
+      'Este convite foi cancelado automaticamente por expiração do prazo. Crie um novo convite para este e-mail.',
+    );
+  }
 
   const rawToken = `mqt_${randomBytes(32).toString('hex')}`;
   const nowIso = new Date().toISOString();
@@ -354,6 +517,10 @@ export async function resendTeamInvite(
       expires_at: expiresIso,
       last_sent_at: nowIso,
       revoked_at: null,
+      auto_cancelled: false,
+      cancelled_at: null,
+      cancellation_reason: null,
+      updated_at: nowIso,
     })
     .eq('id', inviteId);
   if (updateError) {
@@ -694,12 +861,15 @@ export async function acceptAdminInvite(
   }
 
   const userId = createdAuth.user.id;
+  const acceptedGender: GenderCode =
+    invite.resolvedGender ?? inferGenderFromName(invite.name);
   const { error: profileError } = await supabaseAdmin
     .from('profiles')
     .update({
       role: 'admin',
       full_name: invite.name,
       phone: finalPhone,
+      gender: acceptedGender,
       admin_access_level: level,
       admin_permissions: permissions,
       is_active: true,
@@ -742,6 +912,8 @@ export async function acceptAdminInvite(
       invite_code: invite.code,
       access_level: level,
       email_confirmed: true,
+      gender: acceptedGender,
+      role_label: administratorLabel(acceptedGender),
     },
     headers,
   );
