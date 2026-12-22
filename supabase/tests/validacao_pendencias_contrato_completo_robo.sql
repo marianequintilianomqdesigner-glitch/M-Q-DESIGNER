@@ -243,7 +243,7 @@ begin
   if not exists (
     select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
      where n.nspname='public' and p.proname='sync_and_list_admin_pendencies'
-       and pg_get_functiondef(p.oid) ilike '%pcr.email%'
+       and pg_get_functiondef(p.oid) ilike '%pre_registered_client_id is not null%'
   ) then
     raise notice 'CONTRATO150000 patch pre-cadastradas nao aplicado (ancora divergente) — verificar manualmente';
   end if;

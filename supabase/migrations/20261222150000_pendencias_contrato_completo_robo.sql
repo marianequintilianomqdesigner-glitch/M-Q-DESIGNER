@@ -13,8 +13,9 @@
 --   * Tipos de pendência tardios no CHECK (late_cancellation_request,
 --     missed_time_reschedule, late_reschedule_request).
 --   * Patches cirúrgicos idempotentes (pg_get_functiondef + replace guardado):
---       - sync_and_list_admin_pendencies: suspensão e aviso por Robô também
---         para pré-cadastradas (hoje só client_id NOT NULL).
+--       - sync_and_list_admin_pendencies: suspensão automática por término
+--         também para pré-cadastradas (hoje só client_id NOT NULL; aviso por
+--         Gmail segue só para cadastradas — pré-cadastrada não tem e-mail).
 --       - admin_resolve_service_pendency: resolve também
 --         unresolved_past_appointment ao concluir/cancelar/falta.
 -- Regras preservadas:
@@ -1436,7 +1437,10 @@ grant execute on function public.client_list_pendencies_fast() to authenticated,
 
 -- ----------------------------------------------------------------------------
 -- 9) Patch cirúrgico: sync do Admin inclui PRÉ-CADASTRADAS na suspensão
---    automática e no aviso por Robô (hoje restrito a client_id NOT NULL).
+--    automática por término (hoje restrito a client_id NOT NULL).
+--    Pré-cadastradas não têm e-mail (só telefone/Instagram), portanto o
+--    aviso por Gmail segue apenas para cadastradas; a pendência do Admin
+--    já é criada para todos os não finalizados após o término.
 --    Âncora ausente -> NOTICE e função viva permanece intacta.
 -- ----------------------------------------------------------------------------
 do $do$
@@ -1451,45 +1455,18 @@ begin
 
   if v_def is null then
     raise notice 'mq150000: sync_and_list_admin_pendencies nao encontrada; patch ignorado.';
-  elsif position('pcr.email' in v_def) > 0 then
+  elsif position('(a.client_id is not null or a.pre_registered_client_id is not null)' in v_def) > 0 then
     null; -- já aplicado
   elsif position('MQ_PEND_SUSP_BY_END' in v_def) = 0
      or position($frag$     and a.client_id is not null
-     and a.status = 'confirmed'$frag$ in v_def) = 0
-     or position($frag$'client_user', a.client_id, nullif(lower(btrim(coalesce(pr.email, ''))), ''), coalesce(nullif(btrim(pr.full_name), ''), 'Cliente'),$frag$ in v_def) = 0
-     or position($frag$      from public.appointments a
-      join public.profiles pr on pr.id = a.client_id
-     where a.deleted_at is null
-       and a.history_deleted_at is null
-       and a.client_id is not null
-       and a.status = 'suspended'$frag$ in v_def) = 0 then
-    raise notice 'mq150000: fragmento do bloco MQ_PEND_SUSP_BY_END nao localizado; patch de pre-cadastradas ignorado.';
+     and a.status = 'confirmed'$frag$ in v_def) = 0 then
+    raise notice 'mq150000: fragmento de suspensao do bloco MQ_PEND_SUSP_BY_END nao localizado; patch de pre-cadastradas ignorado.';
   else
     v_def := replace(v_def,
       $frag$     and a.client_id is not null
      and a.status = 'confirmed'$frag$,
       $frag$     and (a.client_id is not null or a.pre_registered_client_id is not null)
      and a.status = 'confirmed'$frag$);
-    v_def := replace(v_def,
-      $frag$'client_user', a.client_id, nullif(lower(btrim(coalesce(pr.email, ''))), ''), coalesce(nullif(btrim(pr.full_name), ''), 'Cliente'),$frag$,
-      $frag$'client_user', a.client_id, nullif(lower(btrim(coalesce(pr.email, pcr.email, ''))), ''), coalesce(nullif(btrim(pr.full_name), ''), nullif(btrim(pcr.first_name), ''), 'Cliente'),$frag$);
-    v_def := replace(v_def,
-      $frag$coalesce(nullif(btrim(pr.full_name), ''), 'Cliente') || ' • '$frag$,
-      $frag$coalesce(nullif(btrim(pr.full_name), ''), nullif(btrim(pcr.first_name), ''), 'Cliente') || ' • '$frag$);
-    v_def := replace(v_def,
-      $frag$      from public.appointments a
-      join public.profiles pr on pr.id = a.client_id
-     where a.deleted_at is null
-       and a.history_deleted_at is null
-       and a.client_id is not null
-       and a.status = 'suspended'$frag$,
-      $frag$      from public.appointments a
-      left join public.profiles pr on pr.id = a.client_id
-      left join public.pre_registered_clients pcr on pcr.id = a.pre_registered_client_id
-     where a.deleted_at is null
-       and a.history_deleted_at is null
-       and (a.client_id is not null or a.pre_registered_client_id is not null)
-       and a.status = 'suspended'$frag$);
     begin
       execute v_def;
     exception when others then
@@ -1498,7 +1475,6 @@ begin
   end if;
 end $do$;
 
--- ----------------------------------------------------------------------------
 -- 10) Patch cirúrgico: admin_resolve_service_pendency também resolve
 --     unresolved_past_appointment (hoje só service_closure). Âncora ausente
 --     -> NOTICE e função viva permanece intacta.
