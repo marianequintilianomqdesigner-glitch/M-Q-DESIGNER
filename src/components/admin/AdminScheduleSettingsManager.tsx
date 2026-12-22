@@ -4,6 +4,7 @@ import {
   SmartScreenGate,
 } from '../ui/ScreenSkeleton';
 import { isCachedValueFresh } from '../../utils/queryCache';
+import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   Bot,
   CheckCircle2,
@@ -152,6 +153,10 @@ export function AdminScheduleSettingsManager({
         validated.data,
       );
       setSettings(saved);
+      invalidateSmartCache(
+        ['studio_policies', 'settings', 'appointments', 'pendencies', 'boot'],
+        { backgroundRefresh: true },
+      );
       setFeedback({
         type: 'success',
         message:

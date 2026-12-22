@@ -630,15 +630,87 @@ export function AdminPendenciesModal({
     }
   };
 
+  const handleStrictRescheduleDecision = async (
+    item: AdminPendencyRecord,
+    action:
+      | 'approve_reschedule'
+      | 'reject_reschedule'
+      | 'cancel_appointment'
+      | 'mark_no_show',
+  ) => {
+    const targetDate = newDate || item.newAppointmentDate || '';
+    const targetTime = newTime || item.newStartTime || '';
+    if (action === 'approve_reschedule' && (!targetDate || !targetTime)) {
+      setErrorMsg('Informe a nova data e horário para aprovar o reagendamento.');
+      return;
+    }
+    setBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      await resolveAdminPendencyAction(
+        {
+          pendencyId: item.id,
+          action,
+          newDate: action === 'approve_reschedule' ? targetDate : null,
+          newStartTime: action === 'approve_reschedule' ? targetTime : null,
+          reason:
+            actionNote.trim() ||
+            (action === 'approve_reschedule'
+              ? 'Reagendamento aprovado pela administração.'
+              : action === 'reject_reschedule'
+                ? 'Solicitação de reagendamento recusada pela administração.'
+                : action === 'mark_no_show'
+                  ? 'Falta registrada pela central de pendências.'
+                  : 'Atendimento cancelado pela administração.'),
+        },
+        sessionToken,
+      );
+      markOptimisticallyResolved(item.id);
+      markPreviewPendencyResolved(item.id);
+      setInlineAction(null);
+      toast.success(
+        action === 'approve_reschedule'
+          ? `Reagendamento aprovado para ${formatDateBR(targetDate)} às ${targetTime}. Cliente notificada via Gmail e Push PWA.`
+          : action === 'reject_reschedule'
+            ? 'Solicitação de reagendamento recusada e pendência encerrada.'
+            : action === 'mark_no_show'
+              ? 'Falta registrada e pendência encerrada.'
+              : 'Atendimento cancelado e pendência encerrada.',
+      );
+      onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registrar a decisão sobre esta solicitação.',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDecideRenewal = async (
     item: AdminPendencyRecord,
     decision: 'reschedule_late' | 'require_new_booking',
   ) => {
-    const renewalId = item.renewalRequestId;
-    if (!renewalId) {
-      setErrorMsg('Solicitação de renovação não identificada.');
+    // Pendências de reagendamento por perda de tempo / fora do prazo (ou renovação sem renewalRequestId)
+    // são decididas atomicamente via `admin_resolve_pendency_action`.
+    const isStrictResched =
+      isMissedTimeReschedulePendency(item.pendencyType) ||
+      isLateReschedulePendency(item.pendencyType) ||
+      !item.renewalRequestId;
+
+    if (isStrictResched) {
+      await handleStrictRescheduleDecision(
+        item,
+        decision === 'reschedule_late'
+          ? 'approve_reschedule'
+          : 'reject_reschedule',
+      );
       return;
     }
+
+    const renewalId = item.renewalRequestId;
     if (decision === 'reschedule_late' && (!newDate || !newTime)) {
       setErrorMsg('Informe a nova data e horário para aprovar com atraso.');
       return;
@@ -834,22 +906,27 @@ export function AdminPendenciesModal({
                         )}
                       </div>
 
-                      {/* Destaque visual Antes -> Novo para reagendamentos em revisão */}
-                      {isReschedReview && (
+                      {/* Destaque visual Antes -> Novo / Solicitado */}
+                      {(isReschedReview ||
+                        ((isMissedTimeReschedulePendency(item.pendencyType) ||
+                          isLateReschedulePendency(item.pendencyType)) &&
+                          (item.newAppointmentDate || item.newStartTime))) && (
                         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-mq-gold/40 bg-mq-gold/10 px-3 py-2 text-xs text-mq-white">
                           <CalendarClock size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
                           <span className="font-medium text-mq-muted">
-                            Antes:{' '}
+                            Original:{' '}
                             <strong className="text-mq-white">
                               {item.previousAppointmentDate
                                 ? formatDateBR(item.previousAppointmentDate)
-                                : 'Data anterior'}
-                              {item.previousStartTime ? ` às ${item.previousStartTime}` : ''}
+                                : formatDateBR(item.scheduledDate)}
+                              {item.previousStartTime
+                                ? ` às ${item.previousStartTime}`
+                                : ` às ${item.startTime}`}
                             </strong>
                           </span>
                           <ArrowRight size={13} className="shrink-0 text-mq-gold" aria-hidden="true" />
                           <span className="font-medium text-mq-gold">
-                            Novo:{' '}
+                            {isReschedReview ? 'Novo:' : 'Solicitado:'}{' '}
                             <strong>
                               {formatDateBR(item.newAppointmentDate ?? item.scheduledDate)} às{' '}
                               {item.newStartTime ?? item.startTime}
@@ -958,7 +1035,12 @@ export function AdminPendenciesModal({
                               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
                               <CalendarClock size={14} aria-hidden="true" />
-                              <span>Aprovar e Reagendar com Atraso</span>
+                              <span>
+                                {isMissedTimeReschedulePendency(item.pendencyType) ||
+                                isLateReschedulePendency(item.pendencyType)
+                                  ? 'Aprovar Reagendamento'
+                                  : 'Aprovar e Reagendar com Atraso'}
+                              </span>
                             </button>
                             <button
                               type="button"
@@ -968,8 +1050,44 @@ export function AdminPendenciesModal({
                               }
                               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-50"
                             >
-                              <span>Pedir Novo Agendamento</span>
+                              <span>
+                                {isMissedTimeReschedulePendency(item.pendencyType) ||
+                                isLateReschedulePendency(item.pendencyType)
+                                  ? 'Recusar Reagendamento'
+                                  : 'Pedir Novo Agendamento'}
+                              </span>
                             </button>
+                            {(isMissedTimeReschedulePendency(item.pendencyType) ||
+                              isLateReschedulePendency(item.pendencyType)) && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleStrictRescheduleDecision(
+                                      item,
+                                      'mark_no_show',
+                                    )
+                                  }
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-1.5 text-xs font-semibold text-red-200 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+                                >
+                                  <span>Marcar Falta</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleStrictRescheduleDecision(
+                                      item,
+                                      'cancel_appointment',
+                                    )
+                                  }
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-mq-border bg-mq-charcoal px-3 py-1.5 text-xs font-medium text-mq-muted transition-colors hover:border-red-400/50 hover:text-red-200 disabled:opacity-50"
+                                >
+                                  <span>Cancelar</span>
+                                </button>
+                              </>
+                            )}
                           </>
                         )}
 

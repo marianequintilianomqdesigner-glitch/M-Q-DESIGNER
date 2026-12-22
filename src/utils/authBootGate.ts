@@ -4,7 +4,17 @@
  * e o perfil real (admin/owner ou client) ainda estão sendo verificados.
  */
 
-export type AuthBootStatus = 'checking' | 'authenticated' | 'unauthenticated';
+import {
+  clearAuthSessionHint,
+  MQ_AUTH_SESSION_HINT_KEY,
+  readSyncAuthSessionHint,
+} from './authBootHint';
+
+export type AuthBootStatus =
+  | 'booting'
+  | 'checking'
+  | 'authenticated'
+  | 'unauthenticated';
 export type BootUserRole = 'owner' | 'admin' | 'client' | null | undefined;
 export type AppBootScreen =
   | 'boot_gate'
@@ -19,96 +29,33 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
-const SESSION_HINT_PREFIXES = ['sb-', 'supabase.auth.', 'mq_admin_session', 'mq_auth_'];
 const PRIVATE_STORAGE_KEYS_TO_CLEAR = [
+  MQ_AUTH_SESSION_HINT_KEY,
   'mq_admin_session_token',
   'mq_admin_portal_token',
   'mq_last_auth_role',
   'mq_pending_access_code',
 ];
 
-function isSupabaseAuthTokenKey(key: string): boolean {
-  return (
-    (key.startsWith('sb-') && key.endsWith('-auth-token')) ||
-    key === 'supabase.auth.token' ||
-    key.startsWith('mq_admin_session')
-  );
+export function isAuthBootPending(status: AuthBootStatus): boolean {
+  return status === 'booting' || status === 'checking';
 }
 
 /**
  * Detecta de forma síncrona (antes da primeira renderização de rota) se existe
- * algum indício de sessão persistida no navegador (Supabase Auth ou portal admin).
+ * algum indício de sessão persistida no navegador (Supabase Auth, hint ou portal admin).
  */
 export function hasPersistedSessionHint(
   localStorageRef?: StorageLike | null,
   sessionStorageRef?: StorageLike | null,
 ): boolean {
-  const stores: StorageLike[] = [];
-  if (localStorageRef) {
-    stores.push(localStorageRef);
-  } else if (typeof window !== 'undefined') {
-    try {
-      stores.push(window.localStorage);
-    } catch {
-      // Storage bloqueado
-    }
-  }
-  if (sessionStorageRef) {
-    stores.push(sessionStorageRef);
-  } else if (typeof window !== 'undefined') {
-    try {
-      stores.push(window.sessionStorage);
-    } catch {
-      // Storage bloqueado
-    }
-  }
-
-  for (const store of stores) {
-    try {
-      for (let i = 0; i < store.length; i += 1) {
-        const key = store.key(i);
-        if (!key) continue;
-        if (!SESSION_HINT_PREFIXES.some((prefix) => key.startsWith(prefix))) {
-          continue;
-        }
-        if (!isSupabaseAuthTokenKey(key) && key !== 'mq_last_auth_role') {
-          continue;
-        }
-        const raw = store.getItem(key);
-        if (!raw || raw.trim() === '' || raw === 'null' || raw === '{}') {
-          continue;
-        }
-        // Para tokens JSON do Supabase, garante que há access_token ou refresh_token
-        if (key.startsWith('sb-') && key.endsWith('-auth-token')) {
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            const hasToken =
-              (typeof parsed.access_token === 'string' &&
-                parsed.access_token.length > 10) ||
-              (typeof parsed.refresh_token === 'string' &&
-                parsed.refresh_token.length > 5) ||
-              (parsed.currentSession &&
-                typeof parsed.currentSession === 'object');
-            if (hasToken) return true;
-          } catch {
-            // Valor malformado não conta como sessão válida
-          }
-          continue;
-        }
-        return true;
-      }
-    } catch {
-      // Ignora erro de leitura do storage
-    }
-  }
-
-  return false;
+  return readSyncAuthSessionHint(localStorageRef, sessionStorageRef).hasSession;
 }
 
 /**
  * Decide qual tela deve ser montada no boot principal.
  * Regra de ouro:
- * - Enquanto `authBootStatus === 'checking'` -> SEMPRE `'boot_gate'` (NUNCA `'public_showcase'`).
+ * - Enquanto `authBootStatus` for `'booting'` ou `'checking'` -> SEMPRE `'boot_gate'` (NUNCA `'public_showcase'`).
  * - Quando `authBootStatus === 'authenticated'` e `hasUser === true`:
  *   - `role === 'admin' | 'owner'` -> `'admin'`
  *   - `role === 'client'` -> `'client'`
@@ -119,7 +66,7 @@ export function resolveAppBootScreen(input: {
   readonly role: BootUserRole;
   readonly hasUser: boolean;
 }): AppBootScreen {
-  if (input.authBootStatus === 'checking') {
+  if (isAuthBootPending(input.authBootStatus)) {
     return 'boot_gate';
   }
   if (input.authBootStatus === 'authenticated' && input.hasUser) {
@@ -132,6 +79,27 @@ export function resolveAppBootScreen(input: {
 }
 
 /**
+ * Regra pura de concorrência para chamadas simultâneas de hidratação
+ * (`getSession()` + `onAuthStateChange(INITIAL_SESSION)` + `TOKEN_REFRESHED`):
+ * - `'skip_in_flight'`: outra chamada para a mesma sessão está em andamento; NÃO alterar `authBootStatus`.
+ * - `'already_hydrated'`: mesma sessão já hidratada; manter `'authenticated'`.
+ * - `'hydrate'`: iniciar hidratação completa do perfil.
+ */
+export function resolveHydrationConcurrencyAction(input: {
+  readonly sessionKey: string;
+  readonly inFlightSessionKey: string | null;
+  readonly lastHydratedSessionKey: string | null;
+}): 'skip_in_flight' | 'already_hydrated' | 'hydrate' {
+  if (input.inFlightSessionKey === input.sessionKey) {
+    return 'skip_in_flight';
+  }
+  if (input.lastHydratedSessionKey === input.sessionKey) {
+    return 'already_hydrated';
+  }
+  return 'hydrate';
+}
+
+/**
  * Limpa atomicamente chaves privadas de sessão/estado no storage local/sessão
  * ao efetuar logout ou detectar sessão inválida/expirada.
  */
@@ -139,6 +107,8 @@ export function clearPrivateBrowserSessionState(
   localStorageRef?: StorageLike | null,
   sessionStorageRef?: StorageLike | null,
 ): void {
+  clearAuthSessionHint(localStorageRef);
+
   const stores: StorageLike[] = [];
   if (localStorageRef) {
     stores.push(localStorageRef);
@@ -169,6 +139,7 @@ export function clearPrivateBrowserSessionState(
           (key.startsWith('sb-') && key.endsWith('-auth-token')) ||
           key === 'supabase.auth.token' ||
           key.startsWith('mq_admin_session') ||
+          key.startsWith('mq_auth_') ||
           key.startsWith('mq_private_cache')
         ) {
           keysToRemove.push(key);

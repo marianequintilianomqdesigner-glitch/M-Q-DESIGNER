@@ -25,6 +25,7 @@ import {
   PrivacyPolicyPage,
   type LegalDocumentTab,
 } from './components/legal/LegalDocumentsModal';
+import { BrandBootGate } from './components/brand/BrandBootGate';
 import { BrandEntrySplash } from './components/brand/BrandEntrySplash';
 import { BrandLogo } from './components/brand/BrandLogo';
 import { PublicServicesShowcase } from './components/catalog/PublicServicesShowcase';
@@ -125,10 +126,20 @@ import {
 import { syncAdminRetentionAutomationsOnce } from './services/studioRetentionService';
 import {
   clearPrivateBrowserSessionState,
-  hasPersistedSessionHint,
+  isAuthBootPending,
   resolveAppBootScreen,
+  resolveHydrationConcurrencyAction,
   type AuthBootStatus,
 } from './utils/authBootGate';
+import {
+  clearAuthSessionHint,
+  readSyncAuthSessionHint,
+  writeAuthSessionHint,
+} from './utils/authBootHint';
+import {
+  normalizeStudioSchedulePolicies,
+  STUDIO_POLICIES_CACHE_KEY,
+} from './utils/studioPolicies';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -473,17 +484,19 @@ export default function App() {
     Boolean(getSupabaseClient()),
   );
 
-  // Detecta de forma síncrona indício de sessão persistida antes da primeira pintura de rota
-  const initialHasSessionHint = useMemo(() => hasPersistedSessionHint(), []);
+  // Detecta de forma síncrona (frame 0) indício de sessão persistida antes da primeira pintura de rota
+  const initialSessionHint = useMemo(() => readSyncAuthSessionHint(), []);
+  const initialHasSessionHint = initialSessionHint.hasSession;
 
-  // Sessão ativa com máquina de estados explícita ('checking' | 'authenticated' | 'unauthenticated')
-  // Enquanto estiver em 'checking', NUNCA monta a Vitrine Pública (zero flash no reload/PWA)
+  // Sessão ativa com máquina de estados explícita ('booting' | 'authenticated' | 'unauthenticated')
+  // Enquanto estiver em 'booting', NUNCA monta a Vitrine Pública ou tela de login (zero flash no reload/PWA)
   const [authBootStatus, setAuthBootStatus] = useState<AuthBootStatus>(() =>
-    initialPreviewUser ? 'authenticated' : 'checking',
+    initialPreviewUser ? 'authenticated' : 'booting',
   );
-  const authLoading = authBootStatus === 'checking';
+  const authLoading = isAuthBootPending(authBootStatus);
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
+  const isAuthenticatedRef = useRef<boolean>(Boolean(initialPreviewUser));
   const lastHydratedSessionKeyRef = useRef<string | null>(null);
   const inFlightSessionKeyRef = useRef<string | null>(null);
   const initialSessionResolvedRef = useRef<boolean>(Boolean(initialPreviewUser));
@@ -665,8 +678,10 @@ export default function App() {
     const handleExpired = () => {
       if (initialPreviewUser) return;
       clearSmartDataCache({ includePublic: false });
+      clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
+      isAuthenticatedRef.current = false;
       setUserSummary(null);
       setAuthBootStatus('unauthenticated');
       setGuestAuthView('login');
@@ -813,11 +828,12 @@ export default function App() {
   useEffect(() => {
     if (authCallback || supabaseBootReady) return;
     let active = true;
+    const bootGuardMs = initialHasSessionHint ? 5500 : 2800;
     const bootGuard = window.setTimeout(() => {
       if (active) {
         setSupabaseBootReady(true);
       }
-    }, 2600);
+    }, bootGuardMs);
     void bootstrapSupabaseClient()
       .catch(() => null)
       .finally(() => {
@@ -830,7 +846,7 @@ export default function App() {
       active = false;
       window.clearTimeout(bootGuard);
     };
-  }, [authCallback, supabaseBootReady]);
+  }, [authCallback, initialHasSessionHint, supabaseBootReady]);
 
   // Carrega versão vigente dos Termos LGPD quando Supabase estiver ativo
   useEffect(() => {
@@ -876,6 +892,7 @@ export default function App() {
   useEffect(() => {
     if (initialPreviewUser) {
       initialSessionResolvedRef.current = true;
+      isAuthenticatedRef.current = true;
       setAuthBootStatus('authenticated');
       return;
     }
@@ -884,6 +901,7 @@ export default function App() {
     const client = getSupabaseClient();
     if (!client) {
       initialSessionResolvedRef.current = true;
+      isAuthenticatedRef.current = false;
       clearSmartDataCache({ includePublic: false });
       setUserSummary(null);
       setAuthBootStatus('unauthenticated');
@@ -892,34 +910,57 @@ export default function App() {
     if (authCallback || portalStatus.state !== 'public') return;
     let active = true;
 
-    // Anti-travamento seguro: evita congelamento em 92% caso rede/banco demorem além do limite
-    const safetyTimeoutMs = initialHasSessionHint ? 4200 : 3000;
-    const safetyTimer = window.setTimeout(() => {
-      if (!active) return;
-      if (!initialSessionResolvedRef.current) {
-        initialSessionResolvedRef.current = true;
-        setAuthBootStatus((prev) =>
-          prev === 'checking' ? 'unauthenticated' : prev,
-        );
-      }
-    }, safetyTimeoutMs);
-
     const clearToUnauthenticated = () => {
       lastHydratedSessionKeyRef.current = null;
       inFlightSessionKeyRef.current = null;
+      isAuthenticatedRef.current = false;
       clearSmartDataCache({ includePublic: false });
+      clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
       setUserSummary(null);
       setAuthBootStatus('unauthenticated');
     };
 
+    // Anti-travamento seguro (nunca congela em 92%): se demorar demais, valida localmente getSession() antes de liberar
+    const safetyTimeoutMs = initialHasSessionHint ? 6000 : 3500;
+    const safetyTimer = window.setTimeout(() => {
+      if (!active || initialSessionResolvedRef.current) return;
+      void client.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!active || initialSessionResolvedRef.current) return;
+          if (!data.session?.user) {
+            initialSessionResolvedRef.current = true;
+            clearToUnauthenticated();
+          } else if (!inFlightSessionKeyRef.current) {
+            initialSessionResolvedRef.current = true;
+            setAuthBootStatus((prev) =>
+              isAuthBootPending(prev) ? 'unauthenticated' : prev,
+            );
+          }
+        })
+        .catch(() => {
+          if (!active || initialSessionResolvedRef.current) return;
+          initialSessionResolvedRef.current = true;
+          setAuthBootStatus((prev) =>
+            isAuthBootPending(prev) ? 'unauthenticated' : prev,
+          );
+        });
+    }, safetyTimeoutMs);
+
     const hydrateProfile = async (
       currentSession: Session | null,
-      options?: { readonly fromInitialCheck?: boolean },
+      options?: {
+        readonly fromInitialCheck?: boolean;
+        readonly authEvent?: string;
+      },
     ) => {
       if (!active) return;
-      let resolvedAuthState: AuthBootStatus = 'unauthenticated';
+      let shouldCommitStatus = true;
+      let resolvedAuthState: AuthBootStatus = isAuthenticatedRef.current
+        ? 'authenticated'
+        : 'unauthenticated';
       try {
         if (!currentSession?.user) {
           clearToUnauthenticated();
@@ -928,16 +969,36 @@ export default function App() {
         }
 
         const sessionKey = `${currentSession.user.id}:${currentSession.access_token.slice(-16)}`;
-        if (
-          lastHydratedSessionKeyRef.current === sessionKey ||
-          inFlightSessionKeyRef.current === sessionKey
-        ) {
-          if (lastHydratedSessionKeyRef.current === sessionKey) {
-            resolvedAuthState = 'authenticated';
-            setAuthBootStatus('authenticated');
-          }
+        const concurrencyAction = resolveHydrationConcurrencyAction({
+          sessionKey,
+          inFlightSessionKey: inFlightSessionKeyRef.current,
+          lastHydratedSessionKey: lastHydratedSessionKeyRef.current,
+        });
+
+        // CRÍTICO: se já existe hidratação em andamento para a mesma sessão (ex.: getSession + INITIAL_SESSION simultâneos),
+        // retorna sem alterar `authBootStatus` no finally (elimina 100% o flash da Vitrine Pública!)
+        if (concurrencyAction === 'skip_in_flight') {
+          shouldCommitStatus = false;
           return;
         }
+        if (concurrencyAction === 'already_hydrated') {
+          resolvedAuthState = 'authenticated';
+          isAuthenticatedRef.current = true;
+          setAuthBootStatus('authenticated');
+          return;
+        }
+
+        // Durante TOKEN_REFRESHED com usuária já autenticada, atualiza a chave e mantém o portal ativo sem piscar
+        if (
+          options?.authEvent === 'TOKEN_REFRESHED' &&
+          isAuthenticatedRef.current
+        ) {
+          lastHydratedSessionKeyRef.current = sessionKey;
+          resolvedAuthState = 'authenticated';
+          setAuthBootStatus('authenticated');
+          return;
+        }
+
         inFlightSessionKeyRef.current = sessionKey;
 
         const meta = currentSession.user.user_metadata ?? {};
@@ -997,7 +1058,7 @@ export default function App() {
             new Promise<{ data: null; error: Error }>((resolve) =>
               window.setTimeout(
                 () => resolve({ data: null, error: new Error('fast_boot_timeout') }),
-                2500,
+                2800,
               ),
             ),
           ]);
@@ -1025,6 +1086,13 @@ export default function App() {
                 STUDIO_CONTACT_LINKS_CACHE_KEY,
                 normalizeStudioContactLinks(ctx.contact_links),
                 { scope: 'public' },
+              );
+            }
+            if (ctx.studio_policies && typeof ctx.studio_policies === 'object') {
+              setSmartCache(
+                STUDIO_POLICIES_CACHE_KEY,
+                normalizeStudioSchedulePolicies(ctx.studio_policies),
+                { scope: 'public', realtimeTables: ['business_settings'] },
               );
             }
             if (ctx.server_clock && typeof ctx.server_clock === 'object') {
@@ -1170,7 +1238,13 @@ export default function App() {
         setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
+        isAuthenticatedRef.current = true;
         resolvedAuthState = 'authenticated';
+        writeAuthSessionHint({
+          hasSession: true,
+          role: hydrated.role,
+          fullName: hydrated.fullName,
+        });
         setAuthBootStatus('authenticated');
         // Sincronização silenciosa de push e canal iOS em background (nunca trava o login)
         void silentlySyncDevicePushSubscription(2000);
@@ -1218,11 +1292,16 @@ export default function App() {
       } catch {
         inFlightSessionKeyRef.current = null;
         if (active) {
-          clearToUnauthenticated();
-          resolvedAuthState = 'unauthenticated';
+          // Nunca derruba uma sessão já autenticada por erro transitório de rede durante refresh
+          if (isAuthenticatedRef.current && options?.authEvent === 'TOKEN_REFRESHED') {
+            resolvedAuthState = 'authenticated';
+          } else {
+            clearToUnauthenticated();
+            resolvedAuthState = 'unauthenticated';
+          }
         }
       } finally {
-        if (active) {
+        if (active && shouldCommitStatus) {
           if (options?.fromInitialCheck) {
             initialSessionResolvedRef.current = true;
           }
@@ -1248,6 +1327,12 @@ export default function App() {
     const { data: subscription } = client.auth.onAuthStateChange(
       (event, nextSession) => {
         clearCachedBearerToken();
+        if (event === 'SIGNED_OUT') {
+          initialSessionResolvedRef.current = true;
+          window.clearTimeout(safetyTimer);
+          clearToUnauthenticated();
+          return;
+        }
         // Ignora INITIAL_SESSION nulo antes de getSession() concluir para evitar flash indevido da Vitrine Pública
         if (
           event === 'INITIAL_SESSION' &&
@@ -1256,7 +1341,7 @@ export default function App() {
         ) {
           return;
         }
-        void hydrateProfile(nextSession);
+        void hydrateProfile(nextSession, { authEvent: event });
       },
     );
 
@@ -1486,15 +1571,7 @@ export default function App() {
     );
   }
 
-  const brandedTransitionView = (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-mq-white">
-      <BrandLogo size="md" />
-      <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
-        <Loader2 size={14} className="animate-spin text-mq-gold" aria-hidden="true" />
-        <span>Carregando...</span>
-      </div>
-    </div>
-  );
+  const brandedTransitionView = <BrandBootGate />;
 
   if (portalStatus.state === 'checking') {
     return brandedTransitionView;
@@ -1616,7 +1693,9 @@ export default function App() {
     void (async () => {
       lastHydratedSessionKeyRef.current = null;
       inFlightSessionKeyRef.current = null;
+      isAuthenticatedRef.current = false;
       clearSmartDataCache({ includePublic: false });
+      clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
       await unlinkCurrentDevicePushSubscription();
@@ -1643,22 +1722,7 @@ export default function App() {
   let content: ReactNode;
 
   if (bootScreen === 'boot_gate') {
-    content = (
-      <div
-        data-testid="auth-boot-gate"
-        className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-mq-black text-mq-white"
-      >
-        <BrandLogo size="md" />
-        <div className="flex items-center gap-2 text-xs font-medium text-mq-muted">
-          <Loader2
-            size={14}
-            className="animate-spin text-mq-gold"
-            aria-hidden="true"
-          />
-          <span>Carregando...</span>
-        </div>
-      </div>
-    );
+    content = <BrandBootGate />;
   } else if (bootScreen === 'public_showcase' || !userSummary) {
     // MODO CONVIDADO (DESLOGADO)
     if (guestAuthView) {
@@ -1778,6 +1842,9 @@ export default function App() {
         onClearBookingIntent={handleClearBookingIntent}
         openPendenciesCount={
           canUseStaffPendencies ? staffPendencies.totalOpenCount : 0
+        }
+        pendenciesSummary={
+          canUseStaffPendencies ? staffPendencies.summary : null
         }
         onOpenPendencies={
           canUseStaffPendencies

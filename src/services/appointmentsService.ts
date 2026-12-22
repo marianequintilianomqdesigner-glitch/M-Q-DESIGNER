@@ -39,7 +39,19 @@ import {
   safeSupabaseRpc,
   translateSupabaseError,
 } from '../lib/safeSupabaseCall';
-import { invalidateSmartCache, setSmartCache } from '../store/smartDataCache';
+import {
+  getSmartCacheEntry,
+  invalidateSmartCache,
+  setSmartCache,
+} from '../store/smartDataCache';
+import {
+  evaluateLocalAppointmentPolicy,
+  normalizeAppointmentPolicyEvaluation,
+  normalizeStudioSchedulePolicies,
+  STUDIO_POLICIES_CACHE_KEY,
+  type AppointmentPolicyEvaluation,
+  type StudioSchedulePolicies,
+} from '../utils/studioPolicies';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import {
   ADMIN_HISTORY_DELETE_INVALIDATION_KEYS,
@@ -110,6 +122,9 @@ function invalidateSchedulingCaches(): void {
   invalidateQueryCache('reports:');
   invalidateSmartCache(
     [
+      'studio_policies',
+      'settings',
+      'boot',
       'appointments',
       'agenda_grid',
       'cash',
@@ -1404,6 +1419,463 @@ export async function cancelClientAppointmentWithCheck(
   return {
     outcome: 'cancelled_in_time',
     appointment: mapAppointment(data.appointment),
+  };
+}
+
+export interface CancelAppointmentPolicyResult {
+  readonly ok: boolean;
+  readonly code: string;
+  readonly mode: 'direct_within_deadline' | 'pending_admin_decision';
+  readonly cancelled: boolean;
+  readonly appointmentId: string;
+  readonly status: AppointmentStatus;
+  readonly pendencyId: string | null;
+  readonly cancellationDeadlineHours: number;
+  readonly message: string;
+  readonly policyEvaluation: AppointmentPolicyEvaluation | null;
+}
+
+export interface StrictClientRescheduleResult {
+  readonly ok: boolean;
+  readonly code: string;
+  readonly mode: 'direct_rescheduled' | 'pending_admin_approval';
+  readonly appointmentId: string;
+  readonly newAppointmentId: string | null;
+  readonly pendencyId: string | null;
+  readonly pendencyType: string | null;
+  readonly requestedDate: string;
+  readonly requestedStartTime: string;
+  readonly message: string;
+}
+
+/**
+ * Busca as políticas dinâmicas de agendamento diretamente da RPC
+ * `public.get_studio_schedule_policies()` (zero prazos hardcoded).
+ */
+export async function fetchStudioSchedulePolicies(
+  options: { readonly forceRefresh?: boolean } = {},
+): Promise<StudioSchedulePolicies> {
+  if (!options.forceRefresh) {
+    const cached = getSmartCacheEntry<StudioSchedulePolicies>(
+      STUDIO_POLICIES_CACHE_KEY,
+    );
+    if (cached && !cached.stale && cached.data) {
+      return cached.data;
+    }
+  }
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const previewPolicies = normalizeStudioSchedulePolicies({
+      timezone: 'America/Manaus',
+      cancellation_deadline_hours: previewSettingsStore.cancellationLimitHours,
+      delay_tolerance_minutes: previewSettingsStore.lateToleranceMinutes,
+      slot_interval_minutes: previewSettingsStore.slotIntervalMinutes,
+    });
+    setSmartCache(STUDIO_POLICIES_CACHE_KEY, previewPolicies, {
+      scope: 'public',
+      realtimeTables: ['business_settings'],
+    });
+    return previewPolicies;
+  }
+
+  if (client) {
+    try {
+      const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+        'get_studio_schedule_policies',
+        {},
+        { requireSession: false, emitSessionExpiredOnFail: false },
+      );
+      if (rpcData && typeof rpcData === 'object') {
+        const normalized = normalizeStudioSchedulePolicies(rpcData);
+        setSmartCache(STUDIO_POLICIES_CACHE_KEY, normalized, {
+          scope: 'public',
+          realtimeTables: ['business_settings'],
+        });
+        return normalized;
+      }
+    } catch {
+      // Fallback abaixo via cache existente ou settings padrão
+    }
+  }
+
+  const cachedFallback = getSmartCacheEntry<StudioSchedulePolicies>(
+    STUDIO_POLICIES_CACHE_KEY,
+  );
+  if (cachedFallback?.data) {
+    return cachedFallback.data;
+  }
+
+  return normalizeStudioSchedulePolicies({
+    cancellation_deadline_hours: previewSettingsStore.cancellationLimitHours,
+    delay_tolerance_minutes: previewSettingsStore.lateToleranceMinutes,
+    slot_interval_minutes: previewSettingsStore.slotIntervalMinutes,
+  });
+}
+
+/**
+ * Avalia em tempo real no banco (`public.get_appointment_policy_evaluation`)
+ * as políticas dinâmicas de cancelamento e reagendamento para um agendamento específico.
+ */
+export async function evaluateAppointmentPolicy(
+  appointmentId: string,
+  fallbackStub?: Pick<AppointmentRecord, 'scheduledDate' | 'startTime' | 'status'>,
+): Promise<AppointmentPolicyEvaluation> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const target =
+      previewAppointmentsStore.find((item) => item.id === appointmentId) ??
+      fallbackStub;
+    const policies = await fetchStudioSchedulePolicies();
+    return evaluateLocalAppointmentPolicy({
+      appointmentId,
+      scheduledDate: target?.scheduledDate ?? getLocalIsoDate(),
+      startTime: target?.startTime ?? '10:00',
+      status: target?.status ?? 'confirmed',
+      policies,
+    });
+  }
+
+  if (client) {
+    const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+      'get_appointment_policy_evaluation',
+      { p_appointment_id: appointmentId },
+      { requireSession: true, emitSessionExpiredOnFail: false },
+    );
+    if (rpcData && typeof rpcData === 'object') {
+      const normalized = normalizeAppointmentPolicyEvaluation(
+        rpcData,
+        appointmentId,
+      );
+      setSmartCache(STUDIO_POLICIES_CACHE_KEY, normalized.studioPolicies, {
+        scope: 'public',
+        realtimeTables: ['business_settings'],
+      });
+      return normalized;
+    }
+  }
+
+  const policies = await fetchStudioSchedulePolicies();
+  return evaluateLocalAppointmentPolicy({
+    appointmentId,
+    scheduledDate: fallbackStub?.scheduledDate ?? getLocalIsoDate(),
+    startTime: fallbackStub?.startTime ?? '10:00',
+    status: fallbackStub?.status ?? 'confirmed',
+    policies,
+  });
+}
+
+/**
+ * Cancelamento conectado 100% à RPC `public.client_cancel_appointment_with_policy`:
+ * - Dentro do prazo configurado -> cancela diretamente (`mode: 'direct_within_deadline'`).
+ * - Fora do prazo configurado -> NÃO cancela livremente; mantém agendamento e abre pendência
+ *   persistente `late_cancellation_request` para decisão do Administrador (`mode: 'pending_admin_decision'`).
+ */
+export async function cancelClientAppointmentWithPolicy(
+  appointmentId: string,
+  reason?: string,
+): Promise<CancelAppointmentPolicyResult> {
+  const cleanId = appointmentId.trim();
+  if (!cleanId) {
+    throw new SchedulingApiError('Agendamento não identificado.', 'invalid_id', 400);
+  }
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const target = previewAppointmentsStore.find((item) => item.id === cleanId);
+    if (!target) {
+      throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
+    }
+
+    const policies = await fetchStudioSchedulePolicies();
+    const evaluation = evaluateLocalAppointmentPolicy({
+      appointmentId: cleanId,
+      scheduledDate: target.scheduledDate,
+      startTime: target.startTime,
+      status: target.status,
+      policies,
+    });
+
+    if (evaluation.canClientCancelDirectly) {
+      const cancelled: AppointmentRecord = {
+        ...target,
+        status: 'cancelled_in_time',
+        cancellationReason: reason?.trim() || 'Cancelado pela cliente dentro do prazo',
+      };
+      previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+        item.id === cleanId ? cancelled : item,
+      );
+      invalidateSchedulingCaches();
+      return {
+        ok: true,
+        code: 'cancelled_within_deadline',
+        mode: 'direct_within_deadline',
+        cancelled: true,
+        appointmentId: cleanId,
+        status: 'cancelled_in_time',
+        pendencyId: null,
+        cancellationDeadlineHours: evaluation.cancellationDeadlineHours,
+        message: 'Agendamento cancelado dentro do prazo configurado pelo estúdio.',
+        policyEvaluation: evaluation,
+      };
+    }
+
+    const pendencyId = `preview-late-cancel-${Date.now()}`;
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.id === cleanId
+        ? {
+            ...item,
+            cancellationReason:
+              reason?.trim() ||
+              `Solicitação de cancelamento fora do prazo (${evaluation.cancellationDeadlineHours}h) aguardando decisão da administração.`,
+          }
+        : item,
+    );
+    invalidateSchedulingCaches();
+    return {
+      ok: true,
+      code: 'late_cancellation_pending_admin',
+      mode: 'pending_admin_decision',
+      cancelled: false,
+      appointmentId: cleanId,
+      status: target.status,
+      pendencyId,
+      cancellationDeadlineHours: evaluation.cancellationDeadlineHours,
+      message: `Solicitação de cancelamento fora do prazo (${evaluation.cancellationDeadlineHours}h) enviada para análise da administração.`,
+      policyEvaluation: evaluation,
+    };
+  }
+
+  const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+    'client_cancel_appointment_with_policy',
+    {
+      p_appointment_id: cleanId,
+      p_reason: reason?.trim() || null,
+    },
+    { requireSession: true, emitSessionExpiredOnFail: false },
+  );
+
+  if (!rpcData || typeof rpcData !== 'object' || rpcData.ok === false) {
+    throw new SchedulingApiError(
+      typeof rpcData?.message === 'string'
+        ? rpcData.message
+        : 'Não foi possível processar o cancelamento deste agendamento.',
+      typeof rpcData?.code === 'string' ? rpcData.code : 'cancel_failed',
+      400,
+    );
+  }
+
+  const rawMode = String(rpcData.mode ?? '');
+  const mode: 'direct_within_deadline' | 'pending_admin_decision' =
+    rawMode === 'direct_within_deadline' || rpcData.cancelled === true
+      ? 'direct_within_deadline'
+      : 'pending_admin_decision';
+
+  const policyEvaluation =
+    rpcData.policy_evaluation && typeof rpcData.policy_evaluation === 'object'
+      ? normalizeAppointmentPolicyEvaluation(rpcData.policy_evaluation, cleanId)
+      : null;
+
+  invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
+
+  return {
+    ok: true,
+    code: typeof rpcData.code === 'string' ? rpcData.code : mode,
+    mode,
+    cancelled: Boolean(rpcData.cancelled ?? mode === 'direct_within_deadline'),
+    appointmentId: String(rpcData.appointment_id ?? cleanId),
+    status: (typeof rpcData.status === 'string'
+      ? rpcData.status
+      : mode === 'direct_within_deadline'
+        ? 'cancelled_in_time'
+        : 'confirmed') as AppointmentStatus,
+    pendencyId:
+      typeof rpcData.pendency_id === 'string' ? rpcData.pendency_id : null,
+    cancellationDeadlineHours:
+      typeof rpcData.cancellation_deadline_hours === 'number'
+        ? rpcData.cancellation_deadline_hours
+        : (policyEvaluation?.cancellationDeadlineHours ?? 24),
+    message:
+      typeof rpcData.message === 'string' && rpcData.message.trim()
+        ? rpcData.message.trim()
+        : mode === 'direct_within_deadline'
+          ? 'Agendamento cancelado dentro do prazo configurado.'
+          : 'Solicitação de cancelamento fora do prazo enviada para decisão da administração.',
+    policyEvaluation,
+  };
+}
+
+/**
+ * Reagendamento estrito conectado à RPC `public.client_request_reschedule_strict`:
+ * - Valida que data e horário são estritamente futuros e livres.
+ * - Para perda de tempo (`missed_time_reschedule`) ou fora do prazo (`late_reschedule_request`),
+ *   cria pendência persistente para aprovação da administração.
+ * - Para dentro do prazo configurado, reagenda diretamente.
+ */
+export async function requestClientRescheduleStrict(input: {
+  readonly appointmentId: string;
+  readonly newDate: string;
+  readonly newStartTime: string;
+  readonly reason?: string;
+  readonly clientNote?: string;
+}): Promise<StrictClientRescheduleResult> {
+  const appointmentId = input.appointmentId.trim();
+  const newDate = input.newDate.trim();
+  const newStartTime = normalizeTimeHHMM(input.newStartTime);
+
+  if (!appointmentId || !newDate || !newStartTime) {
+    throw new SchedulingApiError(
+      'Selecione uma nova data e horário futuros para solicitar o reagendamento.',
+      'invalid_params',
+      400,
+    );
+  }
+
+  const todayIso = getLocalIsoDate();
+  if (newDate < todayIso) {
+    throw new SchedulingApiError(
+      'Escolha uma data futura para o reagendamento.',
+      'past_date_forbidden',
+      400,
+    );
+  }
+  if (newDate === todayIso && timeToMinutes(newStartTime) <= getManausMinutesNow()) {
+    throw new SchedulingApiError(
+      'Escolha um horário futuro para o reagendamento.',
+      'past_time_forbidden',
+      400,
+    );
+  }
+
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, null)) {
+    const target = previewAppointmentsStore.find((item) => item.id === appointmentId);
+    if (!target) {
+      throw new SchedulingApiError('Reserva não encontrada.', 'not_found', 404);
+    }
+
+    const policies = await fetchStudioSchedulePolicies();
+    const evaluation = evaluateLocalAppointmentPolicy({
+      appointmentId,
+      scheduledDate: target.scheduledDate,
+      startTime: target.startTime,
+      status: target.status,
+      policies,
+    });
+
+    if (evaluation.canClientRescheduleDirectly) {
+      const direct = await rescheduleClientAppointment({
+        appointmentId,
+        serviceId: target.serviceId,
+        scheduledDate: newDate,
+        startTime: newStartTime,
+        notes: input.clientNote || target.notes,
+      });
+      return {
+        ok: true,
+        code: 'direct_rescheduled',
+        mode: 'direct_rescheduled',
+        appointmentId,
+        newAppointmentId: direct.appointment.id,
+        pendencyId: null,
+        pendencyType: null,
+        requestedDate: newDate,
+        requestedStartTime: newStartTime,
+        message: `Agendamento reagendado para ${newDate} às ${newStartTime}.`,
+      };
+    }
+
+    const pendencyType = evaluation.hasMissedTime
+      ? 'missed_time_reschedule'
+      : 'late_reschedule_request';
+    const pendencyId = `preview-resched-${Date.now()}`;
+    previewAppointmentsStore = previewAppointmentsStore.map((item) =>
+      item.id === appointmentId
+        ? {
+            ...item,
+            attendanceStatus: 'reschedule_requested',
+            notes: input.clientNote?.trim()
+              ? `${item.notes ? `${item.notes} · ` : ''}Solicitação para ${newDate} às ${newStartTime}: ${input.clientNote.trim()}`
+              : item.notes,
+          }
+        : item,
+    );
+    invalidateSchedulingCaches();
+    return {
+      ok: true,
+      code: pendencyType,
+      mode: 'pending_admin_approval',
+      appointmentId,
+      newAppointmentId: null,
+      pendencyId,
+      pendencyType,
+      requestedDate: newDate,
+      requestedStartTime: newStartTime,
+      message: `Solicitação de reagendamento para ${newDate} às ${newStartTime} enviada para aprovação da administração.`,
+    };
+  }
+
+  const rpcData = await safeSupabaseRpc<Record<string, unknown>>(
+    'client_request_reschedule_strict',
+    {
+      p_appointment_id: appointmentId,
+      p_new_date: newDate,
+      p_new_start_time: newStartTime,
+      p_new_reason: input.reason?.trim() || null,
+      p_client_note: input.clientNote?.trim() || null,
+    },
+    { requireSession: true, emitSessionExpiredOnFail: false },
+  );
+
+  if (!rpcData || typeof rpcData !== 'object' || rpcData.ok === false) {
+    throw new SchedulingApiError(
+      typeof rpcData?.message === 'string'
+        ? rpcData.message
+        : 'Não foi possível enviar a solicitação de reagendamento.',
+      typeof rpcData?.code === 'string' ? rpcData.code : 'reschedule_failed',
+      400,
+    );
+  }
+
+  const rawMode = String(rpcData.mode ?? '');
+  const mode: 'direct_rescheduled' | 'pending_admin_approval' =
+    rawMode === 'direct_rescheduled' ||
+    rawMode === 'direct_within_deadline' ||
+    Boolean(rpcData.new_appointment_id)
+      ? 'direct_rescheduled'
+      : 'pending_admin_approval';
+
+  invalidateSchedulingCaches();
+  triggerBotWorker(null, 5);
+
+  return {
+    ok: true,
+    code: typeof rpcData.code === 'string' ? rpcData.code : mode,
+    mode,
+    appointmentId: String(rpcData.appointment_id ?? appointmentId),
+    newAppointmentId:
+      typeof rpcData.new_appointment_id === 'string'
+        ? rpcData.new_appointment_id
+        : null,
+    pendencyId:
+      typeof rpcData.pendency_id === 'string' ? rpcData.pendency_id : null,
+    pendencyType:
+      typeof rpcData.pendency_type === 'string' ? rpcData.pendency_type : null,
+    requestedDate:
+      typeof rpcData.requested_date === 'string'
+        ? rpcData.requested_date
+        : newDate,
+    requestedStartTime:
+      typeof rpcData.requested_start_time === 'string'
+        ? rpcData.requested_start_time
+        : newStartTime,
+    message:
+      typeof rpcData.message === 'string' && rpcData.message.trim()
+        ? rpcData.message.trim()
+        : mode === 'direct_rescheduled'
+          ? 'Reagendamento confirmado com sucesso.'
+          : 'Solicitação de reagendamento enviada para análise da administração.',
   };
 }
 
@@ -4055,6 +4527,15 @@ export async function updateAdminBusinessSettings(
 
   const mapped = mapSettings(data.settings);
   writeCachedValue(CACHE_ADMIN_SETTINGS, mapped);
+  setSmartCache(
+    STUDIO_POLICIES_CACHE_KEY,
+    normalizeStudioSchedulePolicies({
+      cancellation_deadline_hours: mapped.cancellationLimitHours,
+      delay_tolerance_minutes: mapped.lateToleranceMinutes,
+      slot_interval_minutes: mapped.slotIntervalMinutes,
+    }),
+    { scope: 'public', realtimeTables: ['business_settings'] },
+  );
   invalidateSchedulingCaches();
   return mapped;
 }

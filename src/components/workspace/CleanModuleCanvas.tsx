@@ -32,9 +32,11 @@ import {
   SettingsAccountSkeleton,
   TableListSkeleton,
 } from '../ui/ScreenSkeleton';
+import { AdminActivePendenciesBanner } from '../admin/AdminActivePendenciesBanner';
 import { AdminDashboardView } from '../admin/AdminDashboardView';
 import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
 import { ClientDashboardView } from '../client/ClientDashboardView';
+import type { AdminPendenciesSummary } from '../../utils/adminPendencies';
 
 const NotificationDetailPage = lazy(() =>
   import('../../pages/NotificationDetailPage').then((m) => ({
@@ -237,6 +239,7 @@ interface CleanModuleCanvasProps {
   readonly onOpenAuth: (initialTab?: 'login' | 'signup') => void;
   readonly onSignOut: () => void;
   readonly openPendenciesCount?: number;
+  readonly pendenciesSummary?: AdminPendenciesSummary | null;
   readonly onOpenPendencies?: () => void;
 }
 
@@ -267,6 +270,7 @@ export function CleanModuleCanvas({
   onOpenAuth,
   onSignOut,
   openPendenciesCount = 0,
+  pendenciesSummary = null,
   onOpenPendencies,
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
@@ -754,6 +758,36 @@ export function CleanModuleCanvas({
       />
     );
   };
+
+  const showPersistentPendenciesBanner = Boolean(
+    staff &&
+      user &&
+      hasAdminPermission(user, 'pendencies') &&
+      onOpenPendencies &&
+      (openPendenciesCount > 0 ||
+        (pendenciesSummary?.totalOpen ?? 0) > 0 ||
+        (pendenciesSummary?.allPendencies.length ?? 0) > 0),
+  );
+
+  if (showPersistentPendenciesBanner && onOpenPendencies) {
+    return (
+      <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
+        <AdminActivePendenciesBanner
+          summary={pendenciesSummary}
+          openPendenciesCount={openPendenciesCount}
+          onResolveClick={onOpenPendencies}
+        />
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <ModuleSuspense
+            slotId={activeSlotId}
+            activeNotificationId={activeNotificationId}
+          >
+            {renderSlotContent()}
+          </ModuleSuspense>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ModuleSuspense

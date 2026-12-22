@@ -51,6 +51,7 @@ import { toast } from '../../utils/toastBus';
 import { AdminPendenciesModal } from '../AdminPendenciesModal';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
+import { BrandBootGate } from '../brand/BrandBootGate';
 import { BrandLogo } from '../brand/BrandLogo';
 import { LoginHelpModal } from '../help/LoginHelpModal';
 import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
@@ -928,6 +929,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         onConsumeFocusArchiveId={() => setFocusArchiveId(null)}
         onClearBookingIntent={() => undefined}
         openPendenciesCount={canUsePendencies ? pendencies.totalOpenCount : 0}
+        pendenciesSummary={canUsePendencies ? pendencies.summary : null}
         onOpenPendencies={
           canUsePendencies
             ? () => pendencies.openModal(null, { includeSnoozed: true })
@@ -1007,6 +1009,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
         {pendenciesOverlay}
       </>
     );
+  }
+
+  if (checkingSession) {
+    return <BrandBootGate label="Verificando sessão..." />;
   }
 
   // Tela Minimalista de Entrada e 2FA (Zero rolagem em 100dvh — Mobile e Desktop)

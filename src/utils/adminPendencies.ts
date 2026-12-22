@@ -330,6 +330,97 @@ export function summarizeAdminPendencies(
   };
 }
 
+export interface ActivePendenciesBannerData {
+  readonly visible: boolean;
+  readonly totalOpenCount: number;
+  readonly overdueAppointmentsCount: number;
+  readonly missedTimeOrLateRescheduleCount: number;
+  readonly lateCancellationCount: number;
+  readonly overduePaymentsCount: number;
+  readonly summaryChips: readonly string[];
+}
+
+/**
+ * Monta os contadores e selos do Banner Persistente de Pendências Ativas do Admin.
+ * Regra de persistência: visível enquanto `totalOpenCount > 0` e oculto automaticamente
+ * quando `totalOpenCount === 0`.
+ */
+export function buildActivePendenciesBannerData(
+  summary: AdminPendenciesSummary | null | undefined,
+  fallbackOpenCount = 0,
+): ActivePendenciesBannerData {
+  const totalOpenCount = Math.max(
+    0,
+    summary
+      ? Math.max(summary.totalOpen ?? 0, summary.allPendencies.length)
+      : fallbackOpenCount,
+  );
+
+  if (totalOpenCount <= 0) {
+    return {
+      visible: false,
+      totalOpenCount: 0,
+      overdueAppointmentsCount: 0,
+      missedTimeOrLateRescheduleCount: 0,
+      lateCancellationCount: 0,
+      overduePaymentsCount: 0,
+      summaryChips: [],
+    };
+  }
+
+  const counts = summary?.countsByType;
+  const overdueAppointmentsCount =
+    counts?.unresolved_past_appointment ?? summary?.serviceClosureCount ?? 0;
+  const missedTimeOrLateRescheduleCount =
+    (counts?.missed_time_reschedule ?? 0) +
+    (counts?.late_reschedule_request ?? 0) +
+    (counts?.late_renewal_request ?? 0) +
+    (counts?.client_reschedule_request ?? 0);
+  const lateCancellationCount = counts?.late_cancellation_request ?? 0;
+  const overduePaymentsCount =
+    counts?.overdue_deferred_payment ?? summary?.overdueCount ?? 0;
+
+  const summaryChips: string[] = [];
+  if (overdueAppointmentsCount > 0) {
+    summaryChips.push(
+      overdueAppointmentsCount === 1
+        ? '1 atendimento vencido'
+        : `${overdueAppointmentsCount} atendimentos vencidos`,
+    );
+  }
+  if (missedTimeOrLateRescheduleCount > 0) {
+    summaryChips.push(
+      missedTimeOrLateRescheduleCount === 1
+        ? '1 reagendamento pendente'
+        : `${missedTimeOrLateRescheduleCount} reagendamentos pendentes`,
+    );
+  }
+  if (lateCancellationCount > 0) {
+    summaryChips.push(
+      lateCancellationCount === 1
+        ? '1 cancelamento fora do prazo'
+        : `${lateCancellationCount} cancelamentos fora do prazo`,
+    );
+  }
+  if (overduePaymentsCount > 0) {
+    summaryChips.push(
+      overduePaymentsCount === 1
+        ? '1 pagamento vencido'
+        : `${overduePaymentsCount} pagamentos vencidos`,
+    );
+  }
+
+  return {
+    visible: true,
+    totalOpenCount,
+    overdueAppointmentsCount,
+    missedTimeOrLateRescheduleCount,
+    lateCancellationCount,
+    overduePaymentsCount,
+    summaryChips,
+  };
+}
+
 /**
  * Formata o selo oficial exibido na Agenda e no Portal do Cliente para agendamentos
  * com pagamento combinado em outra data até serem quitados.

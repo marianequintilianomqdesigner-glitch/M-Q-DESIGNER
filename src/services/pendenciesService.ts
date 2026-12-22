@@ -562,6 +562,27 @@ function isPreviewMode(sessionToken?: string | null): boolean {
 function invalidateAllRelatedCaches(): void {
   invalidateQueryCache('finance:');
   invalidateQueryCache('appointments:');
+  invalidateQueryCache('pendencies:');
+  invalidateSmartCache(
+    [
+      'pendencies',
+      'appointments',
+      'agenda_grid',
+      'cash',
+      'cash_overview',
+      'notifications',
+      'admin_notifications',
+      'dashboard',
+      'admin:dashboard',
+      'admin:agenda',
+      'admin:cash',
+      'admin:pendencies',
+      'admin:crm',
+      'finance:crm',
+      'client:appointments',
+    ],
+    { backgroundRefresh: true },
+  );
 }
 
 function parseRpcPendenciesSummary(
@@ -1067,6 +1088,7 @@ export interface ResolvePendencyActionResult {
   readonly newAppointmentId?: string | null;
   readonly paymentId?: string | null;
   readonly remainingOpenCount?: number;
+  readonly updatedCashOverview?: Record<string, unknown> | null;
 }
 
 /**
@@ -1095,8 +1117,24 @@ export async function resolveAdminPendencyAction(
   sessionToken?: string | null,
 ): Promise<ResolvePendencyActionResult> {
   if (isPreviewMode(sessionToken)) {
-    await dismissOrAckPendency(input.pendencyId, sessionToken);
-    return { ok: true, pendencyId: input.pendencyId };
+    previewPendenciesStore = ensurePreviewPendencies().map((item) =>
+      item.id === input.pendencyId ? { ...item, status: 'resolved' } : item,
+    );
+    invalidateAllRelatedCaches();
+    emitPendenciesUpdated();
+    triggerFinancialRefresh();
+    const remainingOpenCount = previewPendenciesStore.filter(
+      (item) =>
+        item.status !== 'resolved' &&
+        item.status !== 'dismissed' &&
+        item.status !== 'cancelled',
+    ).length;
+    return {
+      ok: true,
+      pendencyId: input.pendencyId,
+      remainingOpenCount,
+      updatedCashOverview: null,
+    };
   }
 
   const data = await safeSupabaseRpc<Record<string, unknown>>(
@@ -1114,10 +1152,30 @@ export async function resolveAdminPendencyAction(
     { requireSession: true, emitSessionExpiredOnFail: true },
   );
 
+  if (data && typeof data === 'object' && data.ok === false) {
+    throw new Error(
+      typeof data.message === 'string' && data.message.trim()
+        ? data.message.trim()
+        : 'Não foi possível concluir a ação nesta pendência.',
+    );
+  }
+
   invalidateAllRelatedCaches();
   emitPendenciesUpdated();
+  triggerFinancialRefresh();
+  void Promise.resolve(triggerBotWorker(sessionToken ?? null, 15)).catch(
+    () => undefined,
+  );
+
+  const updatedCashOverview =
+    data?.updated_cash_overview &&
+    typeof data.updated_cash_overview === 'object' &&
+    !Array.isArray(data.updated_cash_overview)
+      ? (data.updated_cash_overview as Record<string, unknown>)
+      : null;
+
   return {
-    ok: Boolean(data?.ok),
+    ok: Boolean(data?.ok ?? true),
     code: typeof data?.code === 'string' ? data.code : undefined,
     message: typeof data?.message === 'string' ? data.message : undefined,
     pendencyId:
@@ -1133,6 +1191,7 @@ export async function resolveAdminPendencyAction(
       typeof data?.remaining_open_count === 'number'
         ? data.remaining_open_count
         : undefined,
+    updatedCashOverview,
   };
 }
 

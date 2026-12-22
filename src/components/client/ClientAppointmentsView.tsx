@@ -27,11 +27,14 @@ import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { isManualBookingOrigin } from '../../utils/clientExperienceConfig';
 import {
-  cancelClientAppointmentWithCheck,
+  cancelClientAppointmentWithPolicy,
+  evaluateAppointmentPolicy,
   fetchClientAppointments,
   fetchServiceAvailableSlots,
+  fetchStudioSchedulePolicies,
   peekCachedClientAppointments,
   rebookMissedDeadlineQueue,
+  requestClientRescheduleStrict,
   requestClientSuspendedRenewal,
   rescheduleClientAppointment,
   SchedulingApiError,
@@ -54,11 +57,21 @@ import {
   derivePeriodFromTime,
   formatDateBR,
   getLocalIsoDate,
+  getManausMinutesNow,
+  timeToMinutes,
   type AppointmentRecord,
   type AppointmentStatus,
   type AvailableTimeSlot,
   type BusinessSettingsData,
 } from '../../utils/scheduling';
+import {
+  evaluateLocalAppointmentPolicy,
+  formatDeadlineHoursLabel,
+  formatToleranceMinutesLabel,
+  isAppointmentMissedTimeClientView,
+  type AppointmentPolicyEvaluation,
+  type StudioSchedulePolicies,
+} from '../../utils/studioPolicies';
 import { fetchClientLoyaltyAndReviews } from '../../services/loyaltyPrivacyService';
 import {
   fetchClientWaitlistEntries,
@@ -83,6 +96,14 @@ type ClientFilterTab = 'proximas' | 'historico' | 'todas';
 
 type SlotPickerMode =
   | { readonly kind: 'reschedule'; readonly appointment: AppointmentRecord }
+  | {
+      readonly kind: 'missed_time_reschedule';
+      readonly appointment: AppointmentRecord;
+    }
+  | {
+      readonly kind: 'late_reschedule';
+      readonly appointment: AppointmentRecord;
+    }
   | {
       readonly kind: 'queue';
       readonly appointment: AppointmentRecord;
@@ -144,6 +165,8 @@ export function ClientAppointmentsView({
   const [settings, setSettings] = useState<BusinessSettingsData>(
     () => initialCached?.settings ?? DEFAULT_BUSINESS_SETTINGS,
   );
+  const [studioPolicies, setStudioPolicies] =
+    useState<StudioSchedulePolicies | null>(null);
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -161,6 +184,24 @@ export function ClientAppointmentsView({
 
   useAutoDismiss(feedback, () => setFeedback(null));
 
+  // Estado local imediato para pedidos pendentes de análise administrativa (cancelamento tardio e reagendamento)
+  const [pendingLateCancelIds, setPendingLateCancelIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [pendingRescheduleByApt, setPendingRescheduleByApt] = useState<
+    Readonly<Record<string, { readonly date: string; readonly startTime: string }>>
+  >({});
+
+  // Modal transparente de confirmação de cancelamento com avaliação dinâmica de política
+  const [cancelModalApt, setCancelModalApt] =
+    useState<AppointmentRecord | null>(null);
+  const [cancelPolicyEval, setCancelPolicyEval] =
+    useState<AppointmentPolicyEvaluation | null>(null);
+  const [cancelPolicyLoading, setCancelPolicyLoading] =
+    useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>('');
+  const [cancelSubmitting, setCancelSubmitting] = useState<boolean>(false);
+
   // Modal de Solicitação de Renovação para agendamento suspenso por atraso
   const [renewalModalApt, setRenewalModalApt] =
     useState<AppointmentRecord | null>(null);
@@ -172,7 +213,7 @@ export function ClientAppointmentsView({
   const [reviewModalApt, setReviewModalApt] =
     useState<AppointmentRecord | null>(null);
 
-  // Modal unificado para Reagendamento no Prazo (Fluxo 3) e Nova Reserva pela Fila (Fluxo 4)
+  // Modal unificado para Reagendamento no Prazo, Reagendamento por Perda de Tempo / Fora do Prazo e Fila
   const [pickerMode, setPickerMode] = useState<SlotPickerMode | null>(null);
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
   const [pickerWeekIndex, setPickerWeekIndex] = useState<0 | 1>(0);
@@ -184,18 +225,32 @@ export function ClientAppointmentsView({
   const [pickerLoading, setPickerLoading] = useState<boolean>(false);
   const [pickerSelectedSlot, setPickerSelectedSlot] =
     useState<AvailableTimeSlot | null>(null);
+  const [pickerClientNote, setPickerClientNote] = useState<string>('');
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [pickerSubmitting, setPickerSubmitting] = useState<boolean>(false);
+
+  const effectiveCancelHours =
+    studioPolicies?.cancellationDeadlineHours ?? settings.cancellationLimitHours;
+  const effectiveToleranceMinutes =
+    studioPolicies?.delayToleranceMinutes ?? settings.lateToleranceMinutes;
 
   const loadAppointments = useCallback(
     async (options: { forceRefresh?: boolean; silent?: boolean } = {}) => {
       if (!options.silent) setLoading(true);
       try {
-        const res = await fetchClientAppointments({
-          forceRefresh: options.forceRefresh,
-        });
+        const [res, policies] = await Promise.all([
+          fetchClientAppointments({
+            forceRefresh: options.forceRefresh,
+          }),
+          fetchStudioSchedulePolicies({
+            forceRefresh: options.forceRefresh,
+          }).catch(() => null),
+        ]);
         setAppointments(res.appointments);
         setSettings(res.settings);
+        if (policies) {
+          setStudioPolicies(policies);
+        }
       } catch (err) {
         setFeedback({
           type: 'error',
@@ -225,6 +280,10 @@ export function ClientAppointmentsView({
       }).then(() => {
         hasLoadedOnceRef.current = true;
       });
+    } else {
+      void fetchStudioSchedulePolicies()
+        .then((policies) => setStudioPolicies(policies))
+        .catch(() => undefined);
     }
     void fetchClientLoyaltyAndReviews()
       .then((res) => setReviews(res.reviews))
@@ -240,7 +299,10 @@ export function ClientAppointmentsView({
         detail.keys.some(
           (k) =>
             k.startsWith('client:appointments') ||
-            k.startsWith('appointments:client'),
+            k.startsWith('appointments:client') ||
+            k === 'studio_policies' ||
+            k === 'settings' ||
+            k.startsWith('settings:'),
         )
       ) {
         void loadAppointments({ forceRefresh: true, silent: true });
@@ -290,13 +352,19 @@ export function ClientAppointmentsView({
           excludeAppointmentId: mode.kind === 'reschedule' ? apt.id : undefined,
         });
         setSettings(res.settings);
-        setPickerSlots(res.slots);
+        const nowIso = getLocalIsoDate();
+        const nowMin = getManausMinutesNow();
+        const strictlyFutureSlots =
+          dateIso === nowIso
+            ? res.slots.filter((slot) => timeToMinutes(slot.startTime) > nowMin)
+            : res.slots;
+        setPickerSlots(strictlyFutureSlots);
         const firstAvailable = PERIOD_TABS.find((p) =>
-          res.slots.some((slot) => slot.period === p.id),
+          strictlyFutureSlots.some((slot) => slot.period === p.id),
         );
         if (firstAvailable) {
           setPickerPeriod((current) =>
-            res.slots.some((slot) => slot.period === current)
+            strictlyFutureSlots.some((slot) => slot.period === current)
               ? current
               : firstAvailable.id,
           );
@@ -325,6 +393,7 @@ export function ClientAppointmentsView({
     const defaultDate = upcomingDates[1]?.iso ?? getLocalIsoDate();
     setPickerDate(defaultDate);
     setPickerSelectedSlot(null);
+    setPickerClientNote('');
     setPickerError(null);
     setPickerMode(mode);
   };
@@ -369,9 +438,16 @@ export function ClientAppointmentsView({
 
   const filteredAppointments = useMemo(() => {
     return appointments.filter((item) => {
+      const missedNow = isAppointmentMissedTimeClientView({
+        scheduledDate: item.scheduledDate,
+        startTime: item.startTime,
+        status: item.status,
+        delayToleranceMinutes: effectiveToleranceMinutes,
+      });
       const isActiveUpcoming =
         item.status === 'suspended' ||
         item.status === 'missed_deadline' ||
+        missedNow ||
         ((item.status === 'pending' ||
           item.status === 'confirmed' ||
           item.status === 'in_progress') &&
@@ -380,7 +456,7 @@ export function ClientAppointmentsView({
       if (filterTab === 'historico') return !isActiveUpcoming;
       return true;
     });
-  }, [appointments, filterTab, todayIso]);
+  }, [appointments, effectiveToleranceMinutes, filterTab, todayIso]);
 
   const pickerWeekDates = useMemo(
     () => upcomingDates.slice(pickerWeekIndex * 7, pickerWeekIndex * 7 + 7),
@@ -399,53 +475,104 @@ export function ClientAppointmentsView({
     return grouped;
   }, [pickerSlots]);
 
-  // FLUXO 2 (Cancelamento no Prazo) ou transição automática para FLUXO 4 (Perda de Prazo -> Fila)
-  const handleCancel = async (appointment: AppointmentRecord) => {
+  // Abre modal transparente de cancelamento pré-avaliando a política dinâmica no servidor
+  const openCancelPolicyModal = (appointment: AppointmentRecord) => {
+    setCancelModalApt(appointment);
+    setCancelReason('');
+    setCancelPolicyLoading(true);
+    setCancelPolicyEval(
+      evaluateLocalAppointmentPolicy({
+        appointmentId: appointment.id,
+        scheduledDate: appointment.scheduledDate,
+        startTime: appointment.startTime,
+        status: appointment.status,
+        policies: studioPolicies ?? {
+          timezone: 'America/Manaus',
+          cancellationDeadlineHours: effectiveCancelHours,
+          delayToleranceMinutes: effectiveToleranceMinutes,
+          slotIntervalMinutes: settings.slotIntervalMinutes,
+          serverNowLocal: null,
+          serverNow: null,
+        },
+      }),
+    );
+
+    void evaluateAppointmentPolicy(appointment.id, appointment)
+      .then((evaluated) => {
+        setCancelPolicyEval(evaluated);
+        setStudioPolicies(evaluated.studioPolicies);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        setCancelPolicyLoading(false);
+      });
+  };
+
+  // Cancelamento 100% conectado à política dinâmica configurada no Admin
+  const handleConfirmCancelWithPolicy = async () => {
+    if (!cancelModalApt) return;
+    const appointment = cancelModalApt;
+    setCancelSubmitting(true);
     setBusyId(appointment.id);
     setFeedback(null);
     try {
-      const result = await cancelClientAppointmentWithCheck(
+      const result = await cancelClientAppointmentWithPolicy(
         appointment.id,
-        'Cancelado pela cliente pelo aplicativo',
+        cancelReason.trim() || 'Cancelamento solicitado pela cliente pelo aplicativo',
       );
 
-      setAppointments((prev) =>
-        prev.map((row) =>
-          row.id === appointment.id ? result.appointment : row,
-        ),
-      );
+      void triggerBotWorkerSilently();
+      setCancelModalApt(null);
+      setCancelPolicyEval(null);
+      setCancelReason('');
 
-      if (result.outcome === 'cancelled_in_time') {
-        void triggerBotWorkerSilently();
+      if (result.mode === 'direct_within_deadline' && result.cancelled) {
+        setAppointments((prev) =>
+          prev.map((row) =>
+            row.id === appointment.id
+              ? {
+                  ...row,
+                  status: result.status,
+                  cancellationReason:
+                    cancelReason.trim() || 'Cancelado dentro do prazo configurado',
+                }
+              : row,
+          ),
+        );
         toast.success(
-          `Reserva "${appointment.serviceName}" cancelada no prazo. Comprovante enviado via Gmail e Push.`,
+          result.message ||
+            `Reserva "${appointment.serviceName}" cancelada dentro do prazo configurado.`,
         );
         setFeedback({
           type: 'success',
-          message: `Reserva "${appointment.serviceName}" cancelada dentro do prazo (notificação enviada via Gmail e Push).`,
+          message:
+            result.message ||
+            `Reserva "${appointment.serviceName}" cancelada dentro do prazo configurado.`,
         });
       } else {
-        void triggerBotWorkerSilently();
-        // FLUXO 4: Banco registrou perda de prazo (missed_deadline) e libera entrada na Fila
+        // Fora do prazo configurado -> mantém o agendamento e aguarda decisão administrativa
+        setPendingLateCancelIds((prev) => {
+          const next = new Set(prev);
+          next.add(appointment.id);
+          return next;
+        });
+        toast.info(result.message);
         setFeedback({
           type: 'warning',
           message: result.message,
         });
-        openSlotPicker({
-          kind: 'queue',
-          appointment: result.appointment,
-          deadlineNotice: result.message,
-        });
       }
+      void loadAppointments({ forceRefresh: true, silent: true });
     } catch (err) {
       setFeedback({
         type: 'error',
         message:
           err instanceof Error
             ? err.message
-            : 'Não foi possível cancelar a reserva.',
+            : 'Não foi possível processar o cancelamento da reserva.',
       });
     } finally {
+      setCancelSubmitting(false);
       setBusyId(null);
     }
   };
@@ -516,7 +643,52 @@ export function ClientAppointmentsView({
     setPickerError(null);
 
     try {
-      if (pickerMode.kind === 'reschedule') {
+      if (
+        pickerMode.kind === 'missed_time_reschedule' ||
+        pickerMode.kind === 'late_reschedule'
+      ) {
+        const res = await requestClientRescheduleStrict({
+          appointmentId: pickerMode.appointment.id,
+          newDate: pickerDate,
+          newStartTime: pickerSelectedSlot.startTime,
+          reason:
+            pickerMode.kind === 'missed_time_reschedule'
+              ? 'Reagendamento solicitado após horário ultrapassado'
+              : 'Reagendamento solicitado fora do prazo de antecedência',
+          clientNote: pickerClientNote.trim() || undefined,
+        });
+
+        void triggerBotWorkerSilently();
+        setPickerMode(null);
+
+        if (res.mode === 'direct_rescheduled') {
+          toast.success(
+            res.message ||
+              `Agendamento reagendado para ${formatDateBR(res.requestedDate)} às ${res.requestedStartTime}.`,
+          );
+          setFeedback({
+            type: 'success',
+            message:
+              res.message ||
+              `Agendamento reagendado para ${formatDateBR(res.requestedDate)} às ${res.requestedStartTime}.`,
+          });
+        } else {
+          setPendingRescheduleByApt((prev) => ({
+            ...prev,
+            [pickerMode.appointment.id]: {
+              date: res.requestedDate,
+              startTime: res.requestedStartTime,
+            },
+          }));
+          toast.info(res.message);
+          setFeedback({
+            type: 'warning',
+            message: res.message,
+          });
+        }
+
+        void loadAppointments({ forceRefresh: true, silent: true });
+      } else if (pickerMode.kind === 'reschedule') {
         const res = await rescheduleClientAppointment({
           appointmentId: pickerMode.appointment.id,
           serviceId: pickerMode.appointment.serviceId,
@@ -850,12 +1022,24 @@ export function ClientAppointmentsView({
               {filteredAppointments.map((item) => {
               const cancelCheck = canClientCancelAppointment(
                 item,
-                settings.cancellationLimitHours,
+                effectiveCancelHours,
               );
+              const isMissedTimeNow = isAppointmentMissedTimeClientView({
+                scheduledDate: item.scheduledDate,
+                startTime: item.startTime,
+                status: item.status,
+                delayToleranceMinutes: effectiveToleranceMinutes,
+              });
               const isActive =
-                item.status === 'pending' || item.status === 'confirmed';
+                (item.status === 'pending' || item.status === 'confirmed') &&
+                !isMissedTimeNow;
               const isSuspended = item.status === 'suspended';
               const isMissedDeadline = item.status === 'missed_deadline';
+              const isOverdueActive =
+                (item.status === 'pending' || item.status === 'confirmed') &&
+                isMissedTimeNow;
+              const hasPendingLateCancel = pendingLateCancelIds.has(item.id);
+              const pendingResched = pendingRescheduleByApt[item.id] ?? null;
               const isBusy = busyId === item.id;
               const periodLabel =
                 SERVICE_PERIOD_LABELS[
@@ -995,7 +1179,7 @@ export function ClientAppointmentsView({
                           ) : null}
                           {manualBookingCfg.show_late_tolerance_notice && (
                             <p className="mt-0.5 text-[10px] text-mq-gold/90">
-                              Tolerância máxima de atraso: {settings.lateToleranceMinutes} minutos.
+                              Tolerância máxima de atraso: {formatToleranceMinutesLabel(effectiveToleranceMinutes)}.
                             </p>
                           )}
                         </div>
@@ -1014,20 +1198,53 @@ export function ClientAppointmentsView({
                     )}
                   </div>
 
-                  {/* Ações dinâmicas conforme o prazo e status */}
+                  {/* Ações dinâmicas conforme a política configurada no Admin */}
                   {isActive && (
                     <div className="space-y-2 border-t border-mq-border pt-3">
-                      {!cancelCheck.allowed && (
-                        <p className="flex items-start gap-1.5 rounded-lg border border-amber-400/35 bg-amber-950/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                      {hasPendingLateCancel && (
+                        <p
+                          data-testid={`pending-late-cancel-badge-${item.id}`}
+                          className="flex items-start gap-1.5 rounded-lg border border-amber-400/50 bg-amber-950/40 px-2.5 py-1.5 text-[11px] font-medium leading-relaxed text-amber-100"
+                        >
+                          <Clock
+                            size={13}
+                            className="mt-0.5 shrink-0 text-amber-300"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Solicitação de cancelamento fora do prazo enviada — aguardando decisão da administração.
+                          </span>
+                        </p>
+                      )}
+
+                      {pendingResched && (
+                        <p
+                          data-testid={`pending-reschedule-badge-${item.id}`}
+                          className="flex items-start gap-1.5 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-2.5 py-1.5 text-[11px] font-medium leading-relaxed text-mq-gold"
+                        >
+                          <CalendarClock
+                            size={13}
+                            className="mt-0.5 shrink-0 text-mq-gold"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Reagendamento solicitado para {formatDateBR(pendingResched.date)} às {pendingResched.startTime} — aguardando aprovação da administração.
+                          </span>
+                        </p>
+                      )}
+
+                      {!cancelCheck.allowed && !hasPendingLateCancel && (
+                        <p
+                          data-testid={`outside-deadline-policy-notice-${item.id}`}
+                          className="flex items-start gap-1.5 rounded-lg border border-amber-400/35 bg-amber-950/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200"
+                        >
                           <AlertTriangle
                             size={13}
                             className="mt-0.5 shrink-0 text-amber-300"
                             aria-hidden="true"
                           />
                           <span>
-                            Prazo regulamentar de {settings.cancellationLimitHours}h
-                            encerrado. Ao cancelar agora, o horário entra como perda
-                            de prazo com acesso imediato à fila de remarcação.
+                            Prazo configurado de {formatDeadlineHoursLabel(effectiveCancelHours)} de antecedência encerrado. Cancelamentos ou reagendamentos agora passam pela análise da administração.
                           </span>
                         </p>
                       )}
@@ -1054,7 +1271,7 @@ export function ClientAppointmentsView({
                           </button>
                         )}
 
-                        {cancelCheck.allowed && (
+                        {cancelCheck.allowed ? (
                           <button
                             type="button"
                             disabled={
@@ -1081,6 +1298,22 @@ export function ClientAppointmentsView({
                             <CalendarClock size={14} aria-hidden="true" />
                             <span>Preciso reagendar</span>
                           </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`request-late-reschedule-btn-${item.id}`}
+                            onClick={() =>
+                              openSlotPicker({
+                                kind: 'late_reschedule',
+                                appointment: item,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
+                          >
+                            <CalendarClock size={14} aria-hidden="true" />
+                            <span>Solicitar Reagendamento</span>
+                          </button>
                         )}
 
                         <button
@@ -1088,7 +1321,7 @@ export function ClientAppointmentsView({
                           disabled={isBusy}
                           data-testid={`cancel-btn-${item.id}`}
                           onClick={() => {
-                            void handleCancel(item);
+                            openCancelPolicyModal(item);
                           }}
                           className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-45 ${
                             cancelCheck.allowed
@@ -1109,21 +1342,84 @@ export function ClientAppointmentsView({
                     </div>
                   )}
 
-                  {isSuspended && (
+                  {/* Horário ultrapassado para agendamento confirmado/pendente (tolerância excedida) */}
+                  {isOverdueActive && (
                     <div
-                      data-testid={`suspended-banner-${item.id}`}
+                      data-testid={`missed-time-section-${item.id}`}
                       className="space-y-2.5 border-t border-amber-400/45 pt-3"
                     >
-                      <div className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-100">
+                      <div
+                        data-testid={`missed-time-badge-${item.id}`}
+                        className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-100"
+                      >
                         <p className="flex items-center gap-1.5 font-semibold text-amber-200">
                           <AlertTriangle
                             size={14}
                             className="shrink-0 text-amber-300"
                             aria-hidden="true"
                           />
-                          <span>Agendamento Suspenso por Atraso</span>
+                          <span>
+                            Horário ultrapassado - disponível para solicitar reagendamento
+                          </span>
                         </p>
-                        {item.renewalRequest?.status === 'require_new_booking' ? (
+                        {pendingResched ? (
+                          <p className="mt-1 text-[11px] text-mq-gold">
+                            Solicitação enviada para {formatDateBR(pendingResched.date)} às {pendingResched.startTime} — aguardando aprovação da administração.
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-amber-100/90">
+                            A tolerância de{' '}
+                            <strong className="text-mq-gold">
+                              {formatToleranceMinutesLabel(effectiveToleranceMinutes)}
+                            </strong>{' '}
+                            foi ultrapassada. Escolha uma nova data e horário futuros para análise da administração.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          data-testid={`request-missed-reschedule-btn-${item.id}`}
+                          onClick={() =>
+                            openSlotPicker({
+                              kind: 'missed_time_reschedule',
+                              appointment: item,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
+                        >
+                          <CalendarClock size={14} aria-hidden="true" />
+                          <span>Solicitar Reagendamento</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isSuspended && (
+                    <div
+                      data-testid={`suspended-banner-${item.id}`}
+                      className="space-y-2.5 border-t border-amber-400/45 pt-3"
+                    >
+                      <div
+                        data-testid={`missed-time-badge-${item.id}`}
+                        className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-100"
+                      >
+                        <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+                          <AlertTriangle
+                            size={14}
+                            className="shrink-0 text-amber-300"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Horário ultrapassado - disponível para solicitar reagendamento
+                          </span>
+                        </p>
+                        {pendingResched ? (
+                          <p className="mt-1 text-[11px] text-mq-gold">
+                            Reagendamento solicitado para {formatDateBR(pendingResched.date)} às {pendingResched.startTime} — aguardando aprovação da administração.
+                          </p>
+                        ) : item.renewalRequest?.status === 'require_new_booking' ? (
                           <p className="mt-1 text-[11px] text-amber-100/90">
                             O estúdio solicitou que você faça um novo agendamento em
                             outro horário disponível. Ao confirmar o novo horário, esta
@@ -1134,18 +1430,17 @@ export function ClientAppointmentsView({
                           </p>
                         ) : item.renewalRequest?.status === 'pending' ? (
                           <p className="mt-1 text-[11px] text-amber-100/90">
-                            Solicitação de renovação enviada — você receberá o retorno
-                            do estúdio automaticamente via Gmail e Push, ou pode
-                            realizar um novo agendamento se preferir.
+                            Solicitação em análise pela administração — você receberá o
+                            retorno automaticamente via Gmail e Push.
                           </p>
                         ) : (
                           <p className="mt-1 text-[11px] text-amber-100/90">
-                            A tolerância de{' '}
+                            A tolerância configurada de{' '}
                             <strong className="text-mq-gold">
-                              {settings.lateToleranceMinutes} minutos
+                              {formatToleranceMinutesLabel(effectiveToleranceMinutes)}
                             </strong>{' '}
-                            foi excedida. Solicite a renovação deste atendimento ou faça
-                            um novo agendamento.
+                            foi excedida. Você pode solicitar reagendamento escolhendo
+                            uma nova data e horário futuros.
                           </p>
                         )}
                       </div>
@@ -1157,15 +1452,6 @@ export function ClientAppointmentsView({
                             data-testid={`suspended-new-booking-btn-${item.id}`}
                             onClick={onNewBooking}
                             className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
-                          >
-                            <CalendarPlus size={14} aria-hidden="true" />
-                            <span>Fazer Novo Agendamento</span>
-                          </button>
-                        ) : item.renewalRequest?.status === 'pending' ? (
-                          <button
-                            type="button"
-                            onClick={onNewBooking}
-                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
                           >
                             <CalendarPlus size={14} aria-hidden="true" />
                             <span>Fazer Novo Agendamento</span>
@@ -1182,15 +1468,17 @@ export function ClientAppointmentsView({
                             </button>
                             <button
                               type="button"
-                              data-testid={`request-renewal-btn-${item.id}`}
-                              onClick={() => {
-                                setRenewalJustification('');
-                                setRenewalModalApt(item);
-                              }}
+                              data-testid={`request-missed-reschedule-btn-${item.id}`}
+                              onClick={() =>
+                                openSlotPicker({
+                                  kind: 'missed_time_reschedule',
+                                  appointment: item,
+                                })
+                              }
                               className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
                             >
-                              <Send size={13} aria-hidden="true" />
-                              <span>Solicitar Renovação do Agendamento</span>
+                              <CalendarClock size={14} aria-hidden="true" />
+                              <span>Solicitar Reagendamento</span>
                             </button>
                           </>
                         )}
@@ -1200,50 +1488,43 @@ export function ClientAppointmentsView({
 
                   {isMissedDeadline && (
                     <div className="space-y-2 border-t border-amber-400/35 pt-3">
-                      {missedQueueCfg.show_rule_banner_to_client && (
-                        <div className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
-                          <p className="font-semibold text-amber-200">
-                            {missedQueueCfg.banner_title}
-                          </p>
-                          <p className="mt-0.5 text-amber-100/90">
-                            {missedQueueCfg.banner_message}
-                          </p>
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-amber-200">
-                          Prazo encerrado · Solicitação de novo agendamento liberada
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={onNewBooking}
-                            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
-                          >
-                            <CalendarPlus size={14} aria-hidden="true" />
-                            <span>Novo agendamento</span>
-                          </button>
-                          {missedQueueCfg.enabled &&
-                            missedQueueCfg.allow_self_rebook_in_queue && (
-                              <button
-                                type="button"
-                                data-testid={`queue-rebook-btn-${item.id}`}
-                                onClick={() =>
-                                  openSlotPicker({
-                                    kind: 'queue',
-                                    appointment: item,
-                                  })
-                                }
-                                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
-                              >
-                                <CalendarClock size={14} aria-hidden="true" />
-                                <span>
-                                  {missedQueueCfg.button_label ||
-                                    'Escolher nova data na fila'}
-                                </span>
-                              </button>
-                            )}
-                        </div>
+                      <div
+                        data-testid={`missed-time-badge-${item.id}`}
+                        className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-3 py-2 text-[11px] leading-relaxed text-amber-100"
+                      >
+                        <p className="font-semibold text-amber-200">
+                          Horário ultrapassado - disponível para solicitar reagendamento
+                        </p>
+                        <p className="mt-0.5 text-amber-100/90">
+                          {pendingResched
+                            ? `Reagendamento solicitado para ${formatDateBR(pendingResched.date)} às ${pendingResched.startTime} — aguardando aprovação da administração.`
+                            : missedQueueCfg.banner_message ||
+                              'Selecione uma nova data e horário futuros para solicitar seu reagendamento.'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={onNewBooking}
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+                        >
+                          <CalendarPlus size={14} aria-hidden="true" />
+                          <span>Novo agendamento</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`request-missed-reschedule-btn-${item.id}`}
+                          onClick={() =>
+                            openSlotPicker({
+                              kind: 'missed_time_reschedule',
+                              appointment: item,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          <CalendarClock size={14} aria-hidden="true" />
+                          <span>Solicitar Reagendamento</span>
+                        </button>
                       </div>
                     </div>
                   )}
@@ -1343,7 +1624,11 @@ export function ClientAppointmentsView({
                 <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
                   {pickerMode.kind === 'reschedule'
                     ? 'Reagendamento no prazo'
-                    : 'Perda de prazo · Fila de reagendamento'}
+                    : pickerMode.kind === 'missed_time_reschedule'
+                      ? 'Solicitar Reagendamento · Horário ultrapassado'
+                      : pickerMode.kind === 'late_reschedule'
+                        ? `Solicitar Reagendamento · Fora do prazo (${formatDeadlineHoursLabel(effectiveCancelHours)})`
+                        : 'Perda de prazo · Fila de reagendamento'}
                 </p>
                 <h2 className="mt-0.5 truncate font-display text-lg font-semibold text-mq-white">
                   {pickerMode.appointment.serviceName}
@@ -1368,17 +1653,34 @@ export function ClientAppointmentsView({
             </header>
 
             <div className="mq-scroll-isolated min-h-0 flex-1 space-y-3 p-4">
+              {(pickerMode.kind === 'missed_time_reschedule' ||
+                pickerMode.kind === 'late_reschedule') && (
+                <div className="rounded-lg border border-amber-400/45 bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
+                  <p className="flex items-center gap-1.5 font-semibold text-amber-200">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    {pickerMode.kind === 'missed_time_reschedule'
+                      ? 'Escolha uma nova data e horário futuros'
+                      : `Fora do prazo de ${formatDeadlineHoursLabel(effectiveCancelHours)}`}
+                  </p>
+                  <p className="mt-1">
+                    {pickerMode.kind === 'missed_time_reschedule'
+                      ? `O horário original já ultrapassou a tolerância de ${formatToleranceMinutesLabel(effectiveToleranceMinutes)}. Sua solicitação de reagendamento será enviada para análise e aprovação da administração.`
+                      : `Como faltam menos de ${formatDeadlineHoursLabel(effectiveCancelHours)} para o atendimento, sua solicitação de reagendamento será enviada para aprovação da administração.`}
+                  </p>
+                </div>
+              )}
+
               {pickerMode.kind === 'queue' && (
                 <div className="rounded-lg border border-amber-400/45 bg-amber-950/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
                   <p className="flex items-center gap-1.5 font-semibold text-amber-200">
                     <AlertTriangle size={14} aria-hidden="true" />
                     {missedQueueCfg.banner_title ||
-                      `Prazo regulamentar encerrado (${settings.cancellationLimitHours}h)`}
+                      `Prazo configurado encerrado (${formatDeadlineHoursLabel(effectiveCancelHours)})`}
                   </p>
                   <p className="mt-1">
                     {pickerMode.deadlineNotice ??
                       missedQueueCfg.banner_message ??
-                      'O horário anterior foi registrado como perda de prazo. Selecione abaixo uma nova data e horário livres para formalizar sua nova marcação pela fila.'}
+                      'Selecione abaixo uma nova data e horário livres para formalizar sua remarcação.'}
                   </p>
                 </div>
               )}
@@ -1518,6 +1820,26 @@ export function ClientAppointmentsView({
                   </div>
                 )}
               </div>
+              {(pickerMode.kind === 'missed_time_reschedule' ||
+                pickerMode.kind === 'late_reschedule') && (
+                <div>
+                  <label
+                    htmlFor="picker-reschedule-note"
+                    className="block text-xs font-medium text-mq-white"
+                  >
+                    Observação ou justificativa (opcional)
+                  </label>
+                  <textarea
+                    id="picker-reschedule-note"
+                    rows={2}
+                    maxLength={260}
+                    value={pickerClientNote}
+                    onChange={(event) => setPickerClientNote(event.target.value)}
+                    placeholder="Ex.: Tive um imprevisto no horário e gostaria de remarcar..."
+                    className="mt-1 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
@@ -1539,10 +1861,148 @@ export function ClientAppointmentsView({
                 className="inline-flex min-h-[42px] items-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-45"
               >
                 {pickerSubmitting
-                  ? 'Confirmando...'
+                  ? 'Enviando...'
                   : pickerMode.kind === 'reschedule'
                     ? 'Confirmar reagendamento'
-                    : 'Confirmar nova marcação na fila'}
+                    : pickerMode.kind === 'missed_time_reschedule' ||
+                        pickerMode.kind === 'late_reschedule'
+                      ? 'Enviar solicitação de reagendamento'
+                      : 'Confirmar nova marcação na fila'}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Transparente de Confirmação de Cancelamento (Política Dinâmica do Admin) */}
+      {cancelModalApt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar cancelamento do agendamento"
+          data-testid="cancel-policy-modal"
+          className={`safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs ${
+            isDesktop ? 'lg:p-6' : ''
+          }`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !cancelSubmitting) {
+              setCancelModalApt(null);
+            }
+          }}
+        >
+          <div
+            className={`safe-modal-panel flex w-full flex-col overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl ${
+              isDesktop ? 'max-w-lg' : 'max-w-md'
+            }`}
+          >
+            <header className="flex items-start justify-between gap-3 border-b border-mq-border bg-mq-black px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
+                  Política de Cancelamento ({formatDeadlineHoursLabel(cancelPolicyEval?.cancellationDeadlineHours ?? effectiveCancelHours)})
+                </p>
+                <h2 className="mt-0.5 truncate font-display text-lg font-semibold text-mq-white">
+                  {cancelPolicyEval?.canClientCancelDirectly
+                    ? 'Cancelar Agendamento'
+                    : 'Solicitar Cancelamento'}
+                </h2>
+                <p className="mt-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                  {cancelModalApt.serviceName} ·{' '}
+                  {formatDateBR(cancelModalApt.scheduledDate)} às{' '}
+                  {cancelModalApt.startTime}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cancelSubmitting}
+                onClick={() => setCancelModalApt(null)}
+                aria-label="Fechar modal de cancelamento"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="space-y-3 p-4">
+              {cancelPolicyLoading ? (
+                <p className="py-2 text-xs text-mq-muted">
+                  Verificando prazo configurado pelo estúdio...
+                </p>
+              ) : (
+                <div
+                  data-testid="cancel-policy-evaluation-box"
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    cancelPolicyEval?.canClientCancelDirectly
+                      ? 'border-emerald-500/45 bg-emerald-950/30 text-emerald-100'
+                      : 'border-amber-400/50 bg-amber-950/35 text-amber-100'
+                  }`}
+                >
+                  <p className="flex items-center gap-1.5 font-semibold">
+                    {cancelPolicyEval?.canClientCancelDirectly ? (
+                      <CheckCircle2 size={14} className="shrink-0 text-emerald-300" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle size={14} className="shrink-0 text-amber-300" aria-hidden="true" />
+                    )}
+                    <span>
+                      {cancelPolicyEval?.canClientCancelDirectly
+                        ? 'Cancelamento direto liberado'
+                        : 'Fora do prazo configurado — análise da administração'}
+                    </span>
+                  </p>
+                  <p className="mt-1 opacity-90">
+                    {cancelPolicyEval?.policySummaryMessage}
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="cancel-policy-reason-input"
+                  className="block text-xs font-medium text-mq-white"
+                >
+                  Motivo do cancelamento (opcional)
+                </label>
+                <textarea
+                  id="cancel-policy-reason-input"
+                  rows={2}
+                  maxLength={260}
+                  value={cancelReason}
+                  onChange={(event) => setCancelReason(event.target.value)}
+                  placeholder="Informe brevemente o motivo, se desejar..."
+                  className="mt-1.5 w-full resize-none rounded-lg border border-mq-border bg-mq-black px-3 py-2 text-xs text-mq-white placeholder:text-mq-muted/60 focus:border-mq-gold focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <footer className="flex items-center justify-end gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
+              <button
+                type="button"
+                disabled={cancelSubmitting}
+                onClick={() => setCancelModalApt(null)}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-mq-border bg-mq-charcoal px-4 text-xs font-semibold text-mq-white hover:border-mq-gold/50"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={cancelSubmitting || cancelPolicyLoading}
+                data-testid="confirm-cancel-policy-btn"
+                onClick={() => {
+                  void handleConfirmCancelWithPolicy();
+                }}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 text-xs font-bold transition-opacity hover:opacity-90 disabled:opacity-50 ${
+                  cancelPolicyEval?.canClientCancelDirectly
+                    ? 'bg-red-500 text-white'
+                    : 'bg-mq-gold text-mq-black'
+                }`}
+              >
+                <XCircle size={14} aria-hidden="true" />
+                <span>
+                  {cancelSubmitting
+                    ? 'Processando...'
+                    : cancelPolicyEval?.canClientCancelDirectly
+                      ? 'Confirmar cancelamento'
+                      : 'Enviar para análise'}
+                </span>
               </button>
             </footer>
           </div>
