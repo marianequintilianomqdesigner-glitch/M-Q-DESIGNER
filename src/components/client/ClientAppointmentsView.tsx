@@ -18,6 +18,7 @@ import {
   Star,
   Sun,
   Sunset,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -40,6 +41,11 @@ import {
   SchedulingApiError,
 } from '../../services/appointmentsService';
 import { getPreviewDeferredDueDatesByAppointment } from '../../services/pendenciesService';
+import {
+  deleteExpiredClientPendency,
+  fetchClientPendenciesFast,
+  type ClientPendencyFastItem,
+} from '../../services/clientPendenciesService';
 import { toast } from '../../utils/toastBus';
 import { formatDeferredPaymentBadge } from '../../utils/adminPendencies';
 import {
@@ -167,6 +173,9 @@ export function ClientAppointmentsView({
   );
   const [studioPolicies, setStudioPolicies] =
     useState<StudioSchedulePolicies | null>(null);
+  const [clientPendencies, setClientPendencies] = useState<
+    ReadonlyMap<string, ClientPendencyFastItem>
+  >(() => new Map());
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
   const [filterTab, setFilterTab] = useState<ClientFilterTab>('proximas');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -266,6 +275,17 @@ export function ClientAppointmentsView({
     [],
   );
 
+  const loadClientPendencies = useCallback(async () => {
+    try {
+      const res = await fetchClientPendenciesFast();
+      setClientPendencies(
+        new Map(res.items.map((item) => [item.appointmentId, item])),
+      );
+    } catch {
+      // Portal defensivo: sem dados ricos, a agenda continua utilizável.
+    }
+  }, []);
+
   const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCached));
 
   useEffect(() => {
@@ -291,6 +311,7 @@ export function ClientAppointmentsView({
     void fetchClientWaitlistEntries()
       .then((entries) => setWaitlistEntries(entries))
       .catch(() => undefined);
+    void loadClientPendencies();
 
     const onRealtimeDomain = (event: Event) => {
       const detail = (event as CustomEvent<{ keys?: string[] }>).detail;
@@ -312,7 +333,7 @@ export function ClientAppointmentsView({
     return () => {
       window.removeEventListener(MQ_REALTIME_DOMAIN_EVENT, onRealtimeDomain);
     };
-  }, [loadAppointments, refreshKey]);
+  }, [loadAppointments, loadClientPendencies, refreshKey]);
 
   useEffect(() => {
     if (!focusConfirmAppointmentId || appointments.length === 0) return;
@@ -573,6 +594,42 @@ export function ClientAppointmentsView({
       });
     } finally {
       setCancelSubmitting(false);
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteExpiredPendency = async (
+    appointment: AppointmentRecord,
+  ) => {
+    setBusyId(appointment.id);
+    setFeedback(null);
+    try {
+      const result = await deleteExpiredClientPendency(appointment.id);
+      if (result.deleted) {
+        setAppointments((prev) =>
+          prev.filter((row) => row.id !== appointment.id),
+        );
+        void triggerBotWorkerSilently();
+        toast.success(result.message);
+        setFeedback({ type: 'success', message: result.message });
+        void loadAppointments({ forceRefresh: true, silent: true });
+        void loadClientPendencies();
+      } else {
+        setFeedback({
+          type: result.code === 'within_deadline' ? 'warning' : 'error',
+          message: result.message,
+        });
+        void loadClientPendencies();
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir esta pendência.',
+      });
+    } finally {
       setBusyId(null);
     }
   };
@@ -1034,6 +1091,8 @@ export function ClientAppointmentsView({
                 (item.status === 'pending' || item.status === 'confirmed') &&
                 !isMissedTimeNow;
               const isSuspended = item.status === 'suspended';
+              const pendency = clientPendencies.get(item.id) ?? null;
+              const pendencyActions = pendency?.allowedActions ?? [];
               const isMissedDeadline = item.status === 'missed_deadline';
               const isOverdueActive =
                 (item.status === 'pending' || item.status === 'confirmed') &&
@@ -1444,6 +1503,73 @@ export function ClientAppointmentsView({
                           </p>
                         )}
                       </div>
+
+                      {pendency && (
+                        <div
+                          data-testid={`suspended-pendency-panel-${item.id}`}
+                          className="space-y-2 rounded-lg border border-mq-border bg-mq-black px-3 py-2.5 text-xs leading-relaxed text-mq-muted"
+                        >
+                          <p>{pendency.statusMessage}</p>
+                          {pendencyActions.includes('delete') &&
+                            !pendencyActions.includes('reschedule') &&
+                            !pendencyActions.includes('cancel') && (
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`suspended-delete-expired-btn-${item.id}`}
+                                  onClick={() => {
+                                    void handleDeleteExpiredPendency(item);
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-red-400/55 bg-red-950/35 px-3.5 text-xs font-semibold text-red-200 transition-colors hover:border-red-400 hover:bg-red-950/60 disabled:opacity-45"
+                                >
+                                  <Trash2 size={14} aria-hidden="true" />
+                                  <span>
+                                    {isBusy
+                                      ? 'Excluindo...'
+                                      : 'Excluir pendência expirada'}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+                          {(pendencyActions.includes('reschedule') ||
+                            pendencyActions.includes('cancel')) && (
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              {pendencyActions.includes('reschedule') && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`suspended-reschedule-btn-${item.id}`}
+                                  onClick={() =>
+                                    openSlotPicker({
+                                      kind: 'reschedule',
+                                      appointment: item,
+                                    })
+                                  }
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-45"
+                                >
+                                  <CalendarClock size={14} aria-hidden="true" />
+                                  <span>Reagendar no prazo</span>
+                                </button>
+                              )}
+                              {pendencyActions.includes('cancel') && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`suspended-cancel-btn-${item.id}`}
+                                  onClick={() => {
+                                    openCancelPolicyModal(item);
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-red-400/45 bg-mq-black px-3 text-xs font-semibold text-red-300 transition-colors hover:border-red-400 hover:bg-red-950/40 disabled:opacity-45"
+                                >
+                                  <XCircle size={14} aria-hidden="true" />
+                                  <span>Cancelar no prazo</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {item.renewalRequest?.status === 'require_new_booking' ? (
