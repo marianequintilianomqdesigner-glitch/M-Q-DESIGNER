@@ -2707,6 +2707,38 @@ export interface Database {
         };
         Returns: Json;
       };
+      client_list_pendencies_fast: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      client_delete_expired_pendency: {
+        Args: {
+          p_appointment_id: string;
+        };
+        Returns: Json;
+      };
+      get_studio_schedule_policies: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      enqueue_bot_notification: {
+        Args: {
+          p_bot_flow: string;
+          p_target_scope?: string;
+          p_recipient_user_id?: string | null;
+          p_recipient_email?: string | null;
+          p_recipient_name?: string | null;
+          p_subject?: string | null;
+          p_email_body_text?: string | null;
+          p_push_title?: string | null;
+          p_push_body?: string | null;
+          p_push_category?: string | null;
+          p_action_url?: string | null;
+          p_payload?: Json;
+          p_dedupe_key?: string | null;
+        };
+        Returns: string;
+      };
       admin_snooze_pendencies_24h: {
         Args: {
           p_pendency_ids?: string[] | null;

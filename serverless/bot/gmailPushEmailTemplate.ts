@@ -39,7 +39,25 @@ export type GmailPushBotFlow =
   | 'inventory_low_stock'
   | 'monthly_goal_reached'
   | 'admin_invite_accepted'
-  | 'account_anonymized';
+  | 'account_anonymized'
+  | 'system_backup_success'
+  | 'system_backup_failure'
+  | 'admin_pendency_after_service_end'
+  | 'client_pendency_suspended_within_deadline'
+  | 'client_pendency_deadline_expired'
+  | 'client_pendency_deleted_by_client'
+  | 'pendency_resolved_by_admin'
+  | 'suspended_reschedule_confirmed'
+  | 'suspended_cancel_confirmed'
+  | 'client_signup_welcome'
+  | 'pre_registered_client_created'
+  | 'pre_registered_converted'
+  | 'account_blocked_temporary'
+  | 'account_blocked_indefinite'
+  | 'account_unblocked'
+  | 'account_banned'
+  | 'admin_invite_created'
+  | 'admin_invite_revoked';
 
 export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'first_login_code',
@@ -76,6 +94,24 @@ export const ALLOWED_GMAIL_PUSH_BOT_FLOWS: readonly GmailPushBotFlow[] = [
   'monthly_goal_reached',
   'admin_invite_accepted',
   'account_anonymized',
+  'system_backup_success',
+  'system_backup_failure',
+  'admin_pendency_after_service_end',
+  'client_pendency_suspended_within_deadline',
+  'client_pendency_deadline_expired',
+  'client_pendency_deleted_by_client',
+  'pendency_resolved_by_admin',
+  'suspended_reschedule_confirmed',
+  'suspended_cancel_confirmed',
+  'client_signup_welcome',
+  'pre_registered_client_created',
+  'pre_registered_converted',
+  'account_blocked_temporary',
+  'account_blocked_indefinite',
+  'account_unblocked',
+  'account_banned',
+  'admin_invite_created',
+  'admin_invite_revoked',
 ];
 
 const FLOW_CATEGORY_META: Record<
@@ -217,6 +253,78 @@ const FLOW_CATEGORY_META: Record<
   account_anonymized: {
     categoryLabel: 'PRIVACIDADE · CONFIRMAÇÃO LGPD',
     ctaLabel: 'Acessar Vitrine do Estúdio',
+  },
+  system_backup_success: {
+    categoryLabel: 'SISTEMA · BACKUP CONCLUÍDO',
+    ctaLabel: 'Abrir Backups no Painel',
+  },
+  system_backup_failure: {
+    categoryLabel: 'SISTEMA · FALHA NO BACKUP',
+    ctaLabel: 'Verificar Backups no Painel',
+  },
+  admin_pendency_after_service_end: {
+    categoryLabel: 'GESTÃO · ATENDIMENTO ENCERRADO SEM BAIXA',
+    ctaLabel: 'Abrir Pendências no Painel',
+  },
+  client_pendency_suspended_within_deadline: {
+    categoryLabel: 'AGENDA · ATENDIMENTO SUSPENSO APÓS O HORÁRIO',
+    ctaLabel: 'Ver Minhas Pendências',
+  },
+  client_pendency_deadline_expired: {
+    categoryLabel: 'AGENDA · PRAZO ENCERRADO PARA O ATENDIMENTO',
+    ctaLabel: 'Resolver Minha Pendência',
+  },
+  client_pendency_deleted_by_client: {
+    categoryLabel: 'GESTÃO · PENDÊNCIA EXCLUÍDA PELA CLIENTE',
+    ctaLabel: 'Abrir Pendências no Painel',
+  },
+  pendency_resolved_by_admin: {
+    categoryLabel: 'AGENDA · PENDÊNCIA RESOLVIDA PELO ESTÚDIO',
+    ctaLabel: 'Ver Minha Agenda',
+  },
+  suspended_reschedule_confirmed: {
+    categoryLabel: 'AGENDA · REAGENDAMENTO CONFIRMADO',
+    ctaLabel: 'Ver Meu Novo Horário',
+  },
+  suspended_cancel_confirmed: {
+    categoryLabel: 'AGENDA · CANCELAMENTO CONFIRMADO',
+    ctaLabel: 'Abrir Minha Agenda',
+  },
+  client_signup_welcome: {
+    categoryLabel: 'BOAS-VINDAS · CADASTRO CONFIRMADO',
+    ctaLabel: 'Agendar Meu Horário',
+  },
+  pre_registered_client_created: {
+    categoryLabel: 'AGENDA · PRÉ-CADASTRO REGISTRADO',
+    ctaLabel: 'Ver Detalhes do Agendamento',
+  },
+  pre_registered_converted: {
+    categoryLabel: 'BOAS-VINDAS · CADASTRO ATIVADO',
+    ctaLabel: 'Acessar Meu Portal',
+  },
+  account_blocked_temporary: {
+    categoryLabel: 'CONTA · ACESSO TEMPORARIAMENTE SUSPENSO',
+    ctaLabel: 'Acessar Minha Conta',
+  },
+  account_blocked_indefinite: {
+    categoryLabel: 'CONTA · ACESSO SUSPENSO',
+    ctaLabel: 'Falar com o Estúdio',
+  },
+  account_unblocked: {
+    categoryLabel: 'CONTA · ACESSO LIBERADO',
+    ctaLabel: 'Acessar Minha Conta',
+  },
+  account_banned: {
+    categoryLabel: 'CONTA · ACESSO ENCERRADO PELO ESTÚDIO',
+    ctaLabel: 'Acessar Vitrine do Estúdio',
+  },
+  admin_invite_created: {
+    categoryLabel: 'EQUIPE · NOVO CONVITE ADMINISTRATIVO',
+    ctaLabel: 'Aceitar Convite e Entrar',
+  },
+  admin_invite_revoked: {
+    categoryLabel: 'EQUIPE · CONVITE ADMINISTRATIVO ENCERRADO',
+    ctaLabel: 'Gerenciar Equipe no Painel',
   },
 };
 
