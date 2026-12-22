@@ -26,6 +26,7 @@ import {
   CLIENT_PENDENCIES_CACHE_KEY,
   deleteExpiredClientPendency,
   fetchClientPendenciesFast,
+  snoozeClientPendency,
   markClientPendencyRescheduleRequestedOptimistically,
   removeClientPendencyOptimistically,
   type ClientPendenciesFastResult,
@@ -129,6 +130,7 @@ export function ClientPendenciesPage({
   const [deleteTarget, setDeleteTarget] =
     useState<ClientPendencyFastItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState<boolean>(false);
+  const [snoozingId, setSnoozingId] = useState<string | null>(null);
 
   useEffect(() => {
     setLoadedAtMs(Date.now());
@@ -337,6 +339,25 @@ export function ClientPendenciesPage({
     }
   };
 
+  const handleSnoozePendency = async (item: ClientPendencyFastItem) => {
+    setSnoozingId(item.appointmentId);
+    try {
+      await snoozeClientPendency(item.appointmentId);
+      toast.info(
+        'Aviso adiado por 24 horas. A pendência continua na sua lista.',
+      );
+      void refetch({ force: true });
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível adiar este aviso agora.',
+      );
+    } finally {
+      setSnoozingId(null);
+    }
+  };
+
   return (
     <SmartScreenGate
       isInitialLoading={isInitialLoading}
@@ -529,6 +550,23 @@ export function ClientPendenciesPage({
                         </div>
                       )}
 
+                      {/* Aviso adiado pela cliente (Resolver depois, 24h) */}
+                      {!expired &&
+                        item.clientSnoozedUntil &&
+                        Date.parse(item.clientSnoozedUntil) > Date.now() && (
+                          <p
+                            data-testid={`client-pendency-snoozed-${item.appointmentId}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 py-1 text-[11px] text-mq-muted"
+                          >
+                            <Clock size={12} aria-hidden="true" />
+                            <span>
+                              Aviso adiado até{' '}
+                              {formatDateBR(item.clientSnoozedUntil.slice(0, 10))}{' '}
+                              às {item.clientSnoozedUntil.slice(11, 16)}
+                            </span>
+                          </p>
+                        )}
+
                       {/* Mensagem dinâmica sobre o prazo */}
                       <div
                         className={`rounded-xl border px-3 py-2.5 text-xs leading-relaxed ${
@@ -575,6 +613,23 @@ export function ClientPendenciesPage({
                         >
                           <XCircle size={15} aria-hidden="true" />
                           <span>Cancelar</span>
+                        </button>
+                      )}
+
+                      {!expired && (
+                        <button
+                          type="button"
+                          data-testid={`client-pendency-snooze-${item.appointmentId}`}
+                          disabled={snoozingId === item.appointmentId}
+                          onClick={() => void handleSnoozePendency(item)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-3.5 text-xs font-semibold text-mq-white transition-colors hover:border-mq-gold/60 hover:text-mq-gold disabled:opacity-60"
+                        >
+                          <Clock size={15} aria-hidden="true" />
+                          <span>
+                            {snoozingId === item.appointmentId
+                              ? 'Adiando...'
+                              : 'Resolver depois'}
+                          </span>
                         </button>
                       )}
 

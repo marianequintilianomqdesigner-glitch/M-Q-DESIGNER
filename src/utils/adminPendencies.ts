@@ -72,6 +72,7 @@ export interface AdminPendencyRecord {
 
 export interface AdminPendenciesSummary {
   readonly dueAlerts: AdminPendencyRecord[];
+  readonly modalItems?: AdminPendencyRecord[];
   readonly allPendencies: AdminPendencyRecord[];
   readonly totalPendingAmount: number;
   readonly overdueCount: number;
@@ -316,6 +317,7 @@ export function summarizeAdminPendencies(
 
   return {
     dueAlerts,
+    modalItems: dueAlerts,
     allPendencies: openItems,
     totalPendingAmount,
     overdueCount,

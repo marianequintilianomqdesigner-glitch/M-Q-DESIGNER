@@ -104,7 +104,7 @@ export function useAdminPendencies({
           dismissedAlertSignatureRef.current = null;
         }
         if (autoOpenModal && shouldOpen && visibleCount > 0) {
-          const signature = next.dueAlerts
+          const signature = (next.modalItems ?? next.dueAlerts)
             .map((item) => item.id)
             .sort()
             .join(',');
@@ -293,8 +293,9 @@ export function useAdminPendencies({
     setFocusedPendencyId(null);
     showSnoozedRef.current = false;
     setShowSnoozedInModal(false);
-    if (summary && summary.dueAlerts.length > 0) {
-      dismissedAlertSignatureRef.current = summary.dueAlerts
+    const modalItems = summary?.modalItems ?? summary?.dueAlerts ?? [];
+    if (summary && modalItems.length > 0) {
+      dismissedAlertSignatureRef.current = modalItems
         .map((item) => item.id)
         .sort()
         .join(',');

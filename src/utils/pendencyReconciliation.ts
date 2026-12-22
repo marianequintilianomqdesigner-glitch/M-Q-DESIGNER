@@ -160,6 +160,17 @@ export function computeStalePendencyIds(params: {
         stale.add(row.id);
         continue;
       }
+      const aptDate = (apt.scheduled_date ?? '').slice(0, 10);
+      // Agendamento suspenso apos o termino e acionavel ate ser concluido,
+      // cancelado, reagendado para o futuro ou excluido. Nunca marcar como
+      // obsoleto so pelo status: isso resolvia a pendencia recem-criada e
+      // alimentava um loop de criar/resolver a cada sincronizacao.
+      if (apt.status === 'suspended') {
+        if (aptDate && aptDate > todayIso) {
+          stale.add(row.id);
+        }
+        continue;
+      }
       const isActionableStatus =
         apt.status === 'pending' ||
         apt.status === 'confirmed' ||
@@ -168,8 +179,6 @@ export function computeStalePendencyIds(params: {
         stale.add(row.id);
         continue;
       }
-      // Se foi reagendado para o futuro, deixa de ser atendimento passado vencido
-      const aptDate = (apt.scheduled_date ?? '').slice(0, 10);
       if (aptDate && aptDate > todayIso) {
         stale.add(row.id);
         continue;
