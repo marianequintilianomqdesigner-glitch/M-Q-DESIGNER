@@ -124,7 +124,10 @@ import {
   isNotificationsPathname,
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
-import { subscribeNotificationsRealtime } from './services/notificationsService';
+import {
+  markNotificationRead,
+  subscribeNotificationsRealtime,
+} from './services/notificationsService';
 import {
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
@@ -1927,6 +1930,10 @@ export default function App() {
   };
 
   const handleOpenNotificationDetail = (notificationId: string) => {
+    // Clique em qualquer superfície persiste a leitura na hora (idempotente).
+    void markNotificationRead({ isStaff: false }, { id: notificationId }).catch(
+      () => undefined,
+    );
     const currentSlotMeta = roleSlots.find((slot) => slot.id === activeSlotId);
     const backLabel = currentSlotMeta
       ? `Voltar para ${currentSlotMeta.label}`

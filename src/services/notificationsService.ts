@@ -1068,7 +1068,10 @@ export async function markNotificationRead(
           const payload = asRecord(fastReadData);
           if (
             !fastReadErr &&
-            (payload.success === true || fastReadData === true)
+            (payload.success === true ||
+              payload.ok === true ||
+              typeof payload.updated === 'number' ||
+              fastReadData === true)
           ) {
             emitNotificationsSync();
             return true;

@@ -3223,7 +3223,9 @@ async function handleAdminServices(
       const fastReadPayload = toEnginePayload(fastReadData);
       if (
         !fastReadErr &&
-        (fastReadPayload.success === true || fastReadData === true)
+        (fastReadPayload.success === true ||
+          typeof fastReadPayload.updated === 'number' ||
+          fastReadData === true)
       ) {
         res.status(200).json({ ok: true });
         return;
@@ -3255,7 +3257,9 @@ async function handleAdminServices(
       const fastReadAllPayload = toEnginePayload(fastReadAllData);
       if (
         !fastReadAllErr &&
-        (fastReadAllPayload.success === true || fastReadAllData === true)
+        (fastReadAllPayload.success === true ||
+          typeof fastReadAllPayload.updated === 'number' ||
+          fastReadAllData === true)
       ) {
         res.status(200).json({ ok: true });
         return;
