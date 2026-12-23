@@ -600,6 +600,24 @@ async function handleAdminFinance(
 
         const spend = spendByClient.get(id) ?? { paid: 0, pending: 0 };
         const active = isClientActiveLast30Days(apts, todayDate);
+        const lastPortalVisitAt = p.last_portal_visit_at ?? null;
+        const daysSinceLastVisit = lastPortalVisitAt
+          ? Math.floor(
+              (Date.now() - new Date(lastPortalVisitAt).getTime()) / 86400000,
+            )
+          : null;
+        const inactivityStatus:
+          | 'active'
+          | 'attention'
+          | 'inactive'
+          | 'never_accessed' =
+          !lastPortalVisitAt
+            ? 'never_accessed'
+            : daysSinceLastVisit !== null && daysSinceLastVisit <= 15
+              ? 'active'
+              : daysSinceLastVisit !== null && daysSinceLastVisit <= 30
+                ? 'attention'
+                : 'inactive';
 
         return {
           id,
@@ -625,6 +643,11 @@ async function handleAdminFinance(
           lastVisitDate: completedDates[0] ?? null,
           activityStatus: active ? 'active' : 'inactive',
           notesCount: notesCountByClient.get(id) ?? 0,
+          lastPortalVisitAt,
+          portalVisitsCount: p.portal_visits_count ?? 0,
+          lastVisitDevice: p.last_visit_device ?? null,
+          daysSinceLastVisit,
+          inactivityStatus,
         };
       });
 

@@ -35,6 +35,9 @@ export interface ClientProfileRow {
   readonly whatsapp_verified_at: string | null;
   readonly whatsapp_verified_phone: string | null;
   readonly created_at: string;
+  readonly last_portal_visit_at?: string | null;
+  readonly portal_visits_count?: number;
+  readonly last_visit_device?: string | null;
 }
 
 const AUTH_BACKFILL_COOLDOWN_MS = 15_000;

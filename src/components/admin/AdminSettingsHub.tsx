@@ -7,6 +7,7 @@ import {
   HelpCircle,
   LayoutDashboard,
   ShieldCheck,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
@@ -22,6 +23,7 @@ import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { HelpCenterView } from '../help/HelpCenterView';
 import { AdminBackupCenter } from './AdminBackupCenter';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
+import { AdminCommemorativeCampaignsPanel } from './AdminCommemorativeCampaignsPanel';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 
 export type AdminSettingsTabId =
@@ -31,6 +33,7 @@ export type AdminSettingsTabId =
   | 'arquivos'
   | 'alertas'
   | 'backup'
+  | 'comemorativas'
   | 'ajuda';
 
 interface AdminSettingsHubProps {
@@ -78,6 +81,12 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     icon: DatabaseBackup,
   },
   {
+    id: 'comemorativas',
+    label: 'Datas Comemorativas',
+    shortLabel: 'Comemorativas',
+    icon: Sparkles,
+  },
+  {
     id: 'ajuda',
     label: 'Central de Ajuda',
     shortLabel: 'Ajuda',
@@ -101,11 +110,13 @@ export function AdminSettingsHub({
   const [activeTab, setActiveTab] = useState<AdminSettingsTabId>(initialTab);
   const isOwner = user.role === 'owner';
   const canAccessBackup = hasAdminPermission(user, 'backup');
+  const canAccessCommemoratives = hasAdminPermission(user, 'settings_team');
   const canManageTeam = canManageAdminTeam(user);
 
   const visibleTabs = ADMIN_SETTINGS_TABS.filter((tab) => {
     if (tab.ownerOnly && !isOwner) return false;
     if (tab.id === 'backup' && !canAccessBackup) return false;
+    if (tab.id === 'comemorativas' && !canAccessCommemoratives) return false;
     return true;
   });
 
@@ -186,6 +197,10 @@ export function AdminSettingsHub({
         )}
 
         {activeTab === 'dashboard' && <AdminClientDashboardConfigPage />}
+
+        {activeTab === 'comemorativas' && canAccessCommemoratives && (
+          <AdminCommemorativeCampaignsPanel />
+        )}
 
         {activeTab === 'robo' && (
           <AdminGmailPushBotPanel

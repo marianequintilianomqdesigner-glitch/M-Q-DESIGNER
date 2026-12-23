@@ -38,6 +38,7 @@ import { AdminActivePendenciesBanner } from '../admin/AdminActivePendenciesBanne
 import { AdminDashboardView } from '../admin/AdminDashboardView';
 import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
 import { ClientDashboardView } from '../client/ClientDashboardView';
+import { CommemorativeCampaignModal } from '../client/CommemorativeCampaignModal';
 import type { AdminPendenciesSummary } from '../../utils/adminPendencies';
 
 const NotificationDetailPage = lazy(() =>
@@ -561,12 +562,15 @@ export function CleanModuleCanvas({
   if (activeSlotId === 'inicio') {
     if (user && !staff) {
       return (
-        <ClientDashboardView
-          clientName={user.fullName}
-          openClientPendenciesCount={openClientPendenciesCount}
-          onNavigateSlot={onNavigateSlot}
-          onBookService={onBookService}
-        />
+        <>
+          <CommemorativeCampaignModal />
+          <ClientDashboardView
+            clientName={user.fullName}
+            openClientPendenciesCount={openClientPendenciesCount}
+            onNavigateSlot={onNavigateSlot}
+            onBookService={onBookService}
+          />
+        </>
       );
     }
 

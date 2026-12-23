@@ -145,6 +145,15 @@ export interface CrmClientSummary {
   readonly lastVisitDate: string | null;
   readonly activityStatus: 'active' | 'inactive';
   readonly notesCount: number;
+  readonly lastPortalVisitAt?: string | null;
+  readonly portalVisitsCount?: number;
+  readonly lastVisitDevice?: string | null;
+  readonly daysSinceLastVisit?: number | null;
+  readonly inactivityStatus?:
+    | 'active'
+    | 'attention'
+    | 'inactive'
+    | 'never_accessed';
 }
 
 export function roundMoney(value: number): number {

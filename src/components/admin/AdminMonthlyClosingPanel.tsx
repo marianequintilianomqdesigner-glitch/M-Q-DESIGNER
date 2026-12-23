@@ -13,7 +13,10 @@ import {
   RefreshCw,
   Wallet,
 } from 'lucide-react';
-import { fetchAdminMonthlyClosing } from '../../services/studioRetentionService';
+import {
+  fetchAdminAvailableClosingYears,
+  fetchAdminMonthlyClosing,
+} from '../../services/studioRetentionService';
 import { formatPriceBRL } from '../../utils/catalog';
 import { resolveArchivedClientName } from '../../utils/clientModeration';
 import type { StudioPdfDocumentSpec } from '../../utils/pdfDocumentSpecs';
@@ -186,9 +189,27 @@ export function AdminMonthlyClosingPanel({
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const yearOptions = useMemo(() => {
-    const baseYear = new Date().getFullYear();
-    return [baseYear - 2, baseYear - 1, baseYear, baseYear + 1];
+  const [yearOptions, setYearOptions] = useState<number[]>(() => {
+    const now = new Date();
+    const baseYear = now.getFullYear();
+    const smartMax = now.getMonth() + 1 >= 9 ? baseYear + 1 : baseYear;
+    return Array.from(
+      { length: smartMax - (baseYear - 2) + 1 },
+      (_, i) => smartMax - i,
+    );
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAdminAvailableClosingYears()
+      .then((available) => {
+        if (cancelled || available.years.length === 0) return;
+        setYearOptions(available.years);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadReport = useCallback(async (targetYear: number, targetMonth: number) => {
