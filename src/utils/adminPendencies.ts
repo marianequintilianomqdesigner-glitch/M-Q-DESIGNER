@@ -1,4 +1,9 @@
-import { getLocalIsoDate, type PreRegistrationContactChannel } from './scheduling.js';
+import {
+  getLocalIsoDate,
+  minutesToTimeHHMM,
+  timeToMinutes,
+  type PreRegistrationContactChannel,
+} from './scheduling.js';
 import type { PaymentMethod } from '../types/database.js';
 
 export type AdminPendencyType =
@@ -50,8 +55,8 @@ export interface AdminPendencyRecord {
   readonly serviceName: string;
   readonly serviceCategory: string;
   readonly scheduledDate: string; // YYYY-MM-DD
-  readonly startTime: string; // HH:MM
-  readonly endTime: string; // HH:MM
+  readonly startTime: string | null; // HH:MM marcado no agendamento
+  readonly endTime: string | null; // HH:MM real (nunca fallback fixo)
   readonly previousAppointmentDate?: string | null;
   readonly previousStartTime?: string | null;
   readonly newAppointmentDate?: string | null;
@@ -631,6 +636,25 @@ export function normalizePendencyRow(
       ? rawNewTime.trim().slice(0, 5)
       : null;
 
+  const rawStartTime =
+    raw.start_time ?? raw.startTime ?? rawNewTime ?? metadata?.start_time;
+  const startTime =
+    typeof rawStartTime === 'string' && rawStartTime.trim().length >= 4
+      ? rawStartTime.trim().slice(0, 5)
+      : null;
+  const rawEndTime = raw.end_time ?? raw.endTime ?? metadata?.end_time;
+  let endTime =
+    typeof rawEndTime === 'string' && rawEndTime.trim().length >= 4
+      ? rawEndTime.trim().slice(0, 5)
+      : null;
+  const durationMinutes =
+    Number(raw.duration_minutes ?? raw.durationMinutes ?? 0) || 0;
+  if (startTime && durationMinutes > 0) {
+    if (!endTime || timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+      endTime = minutesToTimeHHMM(timeToMinutes(startTime) + durationMinutes);
+    }
+  }
+
   return {
     id,
     pendencyType,
@@ -659,10 +683,8 @@ export function normalizePendencyRow(
         rawDueDate ??
         getLocalIsoDate(new Date()),
     ).slice(0, 10),
-    startTime: String(
-      raw.start_time ?? raw.startTime ?? rawNewTime ?? '09:00',
-    ).slice(0, 5),
-    endTime: String(raw.end_time ?? raw.endTime ?? '10:00').slice(0, 5),
+    startTime,
+    endTime,
     previousAppointmentDate,
     previousStartTime,
     newAppointmentDate,

@@ -314,6 +314,33 @@ export function formatTimeShort(value: string | null | undefined): string {
   return normalizeTimeHHMM(value) ?? value.slice(0, 5);
 }
 
+/**
+ * Rotulo de faixa a partir do inicio marcado e do termino real do
+ * agendamento. Se o termino vier ausente ou invertido (<= inicio),
+ * recalcula pela duracao quando disponivel; nunca exibe faixa invertida.
+ */
+export function getSafeTimeRangeLabel(
+  startTime: string | null | undefined,
+  endTime: string | null | undefined,
+  durationMinutes?: number | null,
+): string {
+  const start = startTime ? normalizeTimeHHMM(startTime) : null;
+  let end = endTime ? normalizeTimeHHMM(endTime) : null;
+  if (start && (!end || timeToMinutes(end) <= timeToMinutes(start))) {
+    const duration =
+      typeof durationMinutes === 'number' && durationMinutes > 0
+        ? durationMinutes
+        : 0;
+    end =
+      duration > 0
+        ? minutesToTimeHHMM(timeToMinutes(start) + duration)
+        : null;
+  }
+  if (start && end) return `${start} às ${end}`;
+  if (start) return start;
+  return 'Horário a confirmar';
+}
+
 export function formatDateBR(isoDate: string | null | undefined): string {
   if (typeof isoDate !== 'string' || !isoDate.trim()) return '—';
   const normalized = isoDate.trim().slice(0, 10);
