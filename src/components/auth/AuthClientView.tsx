@@ -28,6 +28,7 @@ import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { triggerBotWorker } from '../../services/gmailPushBotService';
 import { silentlySyncDevicePushSubscription } from '../../services/pushService';
 import { invalidateSmartCache } from '../../store/smartDataCache';
+import { clearAllPrivateSessionData } from '../../utils/sessionIsolation';
 import {
   formatDuration,
   formatPriceBRL,
@@ -208,6 +209,10 @@ export function AuthClientView({
         return;
       }
 
+      // Limpeza atômica antes de iniciar login: elimina qualquer cache, canal Realtime
+      // ou resquício privado de uma sessão anterior (ex.: Admin -> Cliente no mesmo aparelho)
+      clearAllPrivateSessionData({ supabaseClient: supabase });
+
       const authPassword = encodeClientPasswordForSupabase(loginPassword);
       let { error } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
@@ -381,6 +386,9 @@ export function AuthClientView({
         setIdentityRestriction(accessCheck);
         return;
       }
+
+      // Limpeza atômica antes de iniciar novo cadastro: garante sessão 100% zerada
+      clearAllPrivateSessionData({ supabaseClient: supabase });
 
       const signupResponse = await apiFetch('/api/client/signup', {
         method: 'POST',

@@ -13,7 +13,7 @@ import { useAdminPendencies } from '../../hooks/useAdminPendencies';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { useSmartRealtimeSync } from '../../hooks/useSmartRealtimeSync';
-import { clearSmartDataCache } from '../../store/smartDataCache';
+import { clearAllPrivateSessionData } from '../../utils/sessionIsolation';
 import { DesktopShell } from '../../layouts/DesktopShell';
 import {
   MobileShell,
@@ -415,6 +415,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   useSmartRealtimeSync({
     userId: adminUser?.id ?? null,
+    role: adminUser?.role ?? null,
     enabled: Boolean(adminUser),
   });
 
@@ -506,7 +507,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   useEffect(() => {
     const handleExpired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
-      clearSmartDataCache({ includePublic: false });
+      clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
       setAdminUser(null);
       setSessionToken(null);
       setAuthStep('credentials');
@@ -630,6 +631,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
     setSubmitting(true);
     try {
+      clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
       const response = await fetch('/api/admin/send-login-code', {
         method: 'POST',
         credentials: 'same-origin',
@@ -829,19 +831,19 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
   };
 
   const handleLogout = async () => {
+    const sbClient = getSupabaseClient();
     try {
-      clearSmartDataCache({ includePublic: false });
+      clearAllPrivateSessionData({ supabaseClient: sbClient });
       await unlinkCurrentDevicePushSubscription();
       await fetch('/api/admin/session', {
         method: 'DELETE',
         credentials: 'same-origin',
       });
-      const sbClient = getSupabaseClient();
       if (sbClient) {
         await sbClient.auth.signOut().catch(() => undefined);
       }
     } finally {
-      clearSmartDataCache({ includePublic: false });
+      clearAllPrivateSessionData({ supabaseClient: sbClient });
       setAdminUser(null);
       setSessionToken(null);
       setAuthStep('credentials');

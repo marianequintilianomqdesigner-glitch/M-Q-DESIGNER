@@ -2,17 +2,20 @@ import { bootstrapSupabaseClient, getSupabaseClient } from '../lib/supabase';
 import { buildAuthenticatedHeaders } from '../utils/adminAuthHeaders';
 import { extractApiErrorMessage, readApiJsonSafe } from '../utils/apiError';
 import { matchesNotificationCategoryOption } from '../utils/archivesNotifications';
+import { isClientAllowedNotification } from '../utils/sessionIsolation';
+
+export { isClientAllowedNotification };
 
 /**
  * Camada única das RPCs de notificação do contrato:
- *   • get_my_notifications        (cliente autenticada e equipe)
+ *   • client_list_notifications_fast / get_my_notifications (cliente autenticada)
+ *   • admin_list_notifications_fast / /api/admin/services   (equipe/admin)
  *   • clear_quick_notifications_panel
- *   • mark_notification_read
+ *   • client_mark_notifications_read / admin_mark_notifications_read
  *   • get_notification_detail
  *
- * Cliente: chama a RPC direto no Supabase (auth.uid() real).
- * Equipe:  chama `/api/admin/services`, que usa as pontes staff_* com Service Role,
- *          porque o painel usa sessão 2FA própria e não tem JWT do Supabase.
+ * Isolamento absoluto: Cliente NUNCA chama RPCs administrativas nem recebe
+ * eventos administrativos (defesa em profundidade via isClientAllowedNotification).
  */
 
 export type NotificationScope = 'popover' | 'full';
@@ -20,6 +23,7 @@ export type NotificationFilter = 'all' | 'unread' | 'read';
 
 export interface NotificationActor {
   readonly isStaff: boolean;
+  readonly userId?: string | null;
   readonly sessionToken?: string | null;
 }
 
@@ -892,8 +896,12 @@ export async function loadNotifications(
     );
     if (!fastClientError && fastClientData !== null && fastClientData !== undefined) {
       const mapped = mapNotificationList(fastClientData);
+      // Defesa em profundidade: bloqueia 100% qualquer evento administrativo ou de outro destinatário
+      const safeClientItems = mapped.items.filter((item) =>
+        isClientAllowedNotification(item, actor.userId ?? null),
+      );
       const searchLower = (query.search ?? '').trim().toLowerCase();
-      const filtered = mapped.items.filter((item) => {
+      const filtered = safeClientItems.filter((item) => {
         if (scope === 'popover' && item.clearedFromPopover) return false;
         if (filter === 'unread' && !isNotificationEffectivelyUnread(item)) {
           return false;
@@ -918,7 +926,7 @@ export async function loadNotifications(
         requestedOffset,
         requestedOffset + requestedLimit,
       );
-      const totalUnread = mapped.items.filter(
+      const totalUnread = safeClientItems.filter(
         isNotificationEffectivelyUnread,
       ).length;
       return {
@@ -926,7 +934,7 @@ export async function loadNotifications(
         items: sliced,
         total: filtered.length,
         unreadCount: filtered.filter(isNotificationEffectivelyUnread).length,
-        unreadPopoverCount: mapped.items.filter(
+        unreadPopoverCount: safeClientItems.filter(
           (item) =>
             isNotificationEffectivelyUnread(item) && !item.clearedFromPopover,
         ).length,
@@ -951,13 +959,28 @@ export async function loadNotifications(
   }
 
   const mapped = mapNotificationList(data);
-  if (category !== 'all' && serverCategory === 'all') {
-    const items = mapped.items.filter((item) =>
-      matchesNotificationCategoryOption(item, category, false),
-    );
-    return { ...mapped, items, total: items.length };
-  }
-  return mapped;
+  const safeClientItems = mapped.items.filter((item) =>
+    isClientAllowedNotification(item, actor.userId ?? null),
+  );
+  const finalItems =
+    category !== 'all' && serverCategory === 'all'
+      ? safeClientItems.filter((item) =>
+          matchesNotificationCategoryOption(item, category, false),
+        )
+      : safeClientItems;
+
+  return {
+    ok: mapped.ok,
+    items: finalItems,
+    total: finalItems.length,
+    unreadCount: finalItems.filter(isNotificationEffectivelyUnread).length,
+    unreadPopoverCount: safeClientItems.filter(
+      (item) =>
+        isNotificationEffectivelyUnread(item) && !item.clearedFromPopover,
+    ).length,
+    totalUnreadCount: safeClientItems.filter(isNotificationEffectivelyUnread)
+      .length,
+  };
 }
 
 /**
@@ -1215,18 +1238,39 @@ export function subscribeNotificationsRealtime(params: {
     }, 300);
   };
 
-  const topic = `mq-notif-realtime-${params.userId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const topic = `mq-notif-realtime-${params.isStaff ? 'staff' : 'client'}-${params.userId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const notificationEventsInsertFilter = params.isStaff
+    ? {
+        event: 'INSERT' as const,
+        schema: 'public',
+        table: 'notification_events',
+      }
+    : {
+        event: 'INSERT' as const,
+        schema: 'public',
+        table: 'notification_events',
+        filter: `recipient_user_id=eq.${params.userId}`,
+      };
+  const notificationEventsUpdateFilter = params.isStaff
+    ? {
+        event: 'UPDATE' as const,
+        schema: 'public',
+        table: 'notification_events',
+      }
+    : {
+        event: 'UPDATE' as const,
+        schema: 'public',
+        table: 'notification_events',
+        filter: `recipient_user_id=eq.${params.userId}`,
+      };
+
   let channel: ReturnType<typeof client.channel> | null = null;
   try {
     channel = client
       .channel(topic)
       .on(
         'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notification_events',
-        },
+        notificationEventsInsertFilter,
         (payload) => {
           const row = (payload.new ?? {}) as Record<string, unknown>;
           const targetRole = String(row.recipient_role ?? '').toLowerCase();
@@ -1236,9 +1280,10 @@ export function subscribeNotificationsRealtime(params: {
 
           const isRelevant = params.isStaff
             ? targetRole === 'admin' ||
+              targetRole === 'owner' ||
               targetRole === 'all' ||
               recipientUserId === params.userId
-            : recipientUserId === params.userId || targetRole === 'all';
+            : isClientAllowedNotification(row, params.userId);
 
           if (!isRelevant) return;
           scheduleSync();
@@ -1255,11 +1300,7 @@ export function subscribeNotificationsRealtime(params: {
       )
       .on(
         'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'notification_events',
-        },
+        notificationEventsUpdateFilter,
         () => {
           // Auto-resoluções e marcações de leitura no banco atualizam o contador silenciosamente
           scheduleSync();

@@ -19,6 +19,7 @@ import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import {
   clearNotificationsPanel,
   emitNotificationsSync,
+  isClientAllowedNotification,
   loadNotifications as fetchNotifications,
   markNotificationRead,
   subscribeNotificationsSync,
@@ -29,6 +30,7 @@ import {
   formatNotificationRelativeTime,
   getClientSignupNotificationBadge,
 } from '../../utils/archivesNotifications';
+import { subscribePrivateSessionCleared } from '../../utils/sessionIsolation';
 import {
   isStaffRole,
   type NotificationEventRecord,
@@ -134,7 +136,7 @@ export function NotificationsButton({
   onOpenNotificationDetail,
 }: NotificationsButtonProps) {
   const staff = isStaffRole(user?.role);
-  const isAuthenticated = Boolean(user?.id);
+  const isAuthenticated = Boolean(user?.id && user?.role);
   const [open, setOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationEventRecord[]>(
@@ -152,24 +154,47 @@ export function NotificationsButton({
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
+  useEffect(() => {
+    return subscribePrivateSessionCleared(() => {
+      setNotifications([]);
+      setTotalUnread(0);
+      setOpen(false);
+      setPanelClearedNotice(false);
+    });
+  }, []);
+
   const actor = useMemo<NotificationActor>(
-    () => ({ isStaff: staff, sessionToken: adminSessionToken }),
-    [staff, adminSessionToken],
+    () => ({
+      isStaff: staff,
+      userId: user?.id ?? null,
+      sessionToken: adminSessionToken,
+    }),
+    [staff, user?.id, adminSessionToken],
   );
 
   // O sininho usa scope=popover: o que foi limpo sai do painel rápido,
   // mas permanece 100% visível na tela Notificações (scope=full).
   const loadPopoverNotifications = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !user?.id) return;
     setLoading(true);
     try {
       const result = await fetchNotifications(actor, {
         scope: 'popover',
         limit: 15,
       });
-      setNotifications(result.items.map(toEventRecord));
-      setTotalUnread(result.unreadPopoverCount);
-      if (result.items.length > 0) {
+      const safeItems = staff
+        ? result.items
+        : result.items.filter((item) =>
+            isClientAllowedNotification(item, user.id),
+          );
+      setNotifications(safeItems.map(toEventRecord));
+      setTotalUnread(
+        staff
+          ? result.unreadPopoverCount
+          : safeItems.filter((item) => !item.isRead && !item.clearedFromPopover)
+              .length,
+      );
+      if (safeItems.length > 0) {
         setPanelClearedNotice(false);
       }
     } catch {
@@ -177,7 +202,7 @@ export function NotificationsButton({
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, actor]);
+  }, [isAuthenticated, actor, staff, user?.id]);
 
   const handleClearPanel = async () => {
     if (clearing) return;
@@ -218,34 +243,45 @@ export function NotificationsButton({
         const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
         if (!active || !client) return;
 
-        const topic = `mq-notification-events-${user?.id ?? 'user'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const topic = `mq-notification-events-${staff ? 'staff' : 'client'}-${user?.id ?? 'user'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const insertSubFilter = staff
+          ? {
+              event: 'INSERT' as const,
+              schema: 'public',
+              table: 'notification_events',
+            }
+          : {
+              event: 'INSERT' as const,
+              schema: 'public',
+              table: 'notification_events',
+              filter: `recipient_user_id=eq.${user?.id ?? ''}`,
+            };
+        const updateSubFilter = staff
+          ? {
+              event: 'UPDATE' as const,
+              schema: 'public',
+              table: 'notification_events',
+            }
+          : {
+              event: 'UPDATE' as const,
+              schema: 'public',
+              table: 'notification_events',
+              filter: `recipient_user_id=eq.${user?.id ?? ''}`,
+            };
         const channel = client
           .channel(topic)
           .on(
             'postgres_changes',
-            {
-              event: 'INSERT',
-              schema: 'public',
-              table: 'notification_events',
-            },
+            insertSubFilter,
             (payload) => {
               const raw = payload.new as Record<string, unknown> | null;
               if (!raw || typeof raw.id !== 'string') return;
 
-              const incoming = mapRawNotificationEvent(raw);
-
-              if (!staff) {
-                if (incoming.recipientRole !== 'client') return;
-                const targetUserId =
-                  typeof raw.recipient_user_id === 'string'
-                    ? raw.recipient_user_id
-                    : typeof incoming.metadata?.client_id === 'string'
-                      ? incoming.metadata.client_id
-                      : null;
-                if (targetUserId && user?.id && targetUserId !== user.id) {
-                  return;
-                }
+              if (!staff && !isClientAllowedNotification(raw, user?.id ?? null)) {
+                return;
               }
+
+              const incoming = mapRawNotificationEvent(raw);
 
               setPanelClearedNotice(false);
               setNotifications((prev) => {
@@ -264,11 +300,7 @@ export function NotificationsButton({
           )
           .on(
             'postgres_changes',
-            {
-              event: 'UPDATE',
-              schema: 'public',
-              table: 'notification_events',
-            },
+            updateSubFilter,
             () => {
               if (active) {
                 void loadPopoverNotifications();

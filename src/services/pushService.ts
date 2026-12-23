@@ -338,6 +338,18 @@ export async function silentlySyncDevicePushSubscription(
       );
       const deviceLabel = getDefaultDeviceLabel(detectedType);
 
+      // Isolamento absoluto de Push por aparelho: desvincula qualquer conta anterior
+      // (ex.: Admin -> Cliente no mesmo celular/navegador) antes de enriquecer metadados
+      const { error: isolatedBindError } = await client.rpc(
+        'bind_push_subscription_isolated',
+        {
+          p_endpoint: endpoint,
+          p_p256dh: p256dh,
+          p_auth: auth,
+          p_user_agent: navigator.userAgent || null,
+        },
+      );
+
       const { error } = await client.rpc('upsert_push_subscription', {
         p_device_fingerprint: deviceFingerprint,
         p_device_type: deviceTypeForRpc,
@@ -365,8 +377,8 @@ export async function silentlySyncDevicePushSubscription(
             p_sound_enabled: true,
             p_user_agent: navigator.userAgent || null,
           });
-          if (retryErr) return false;
-        } else {
+          if (retryErr && isolatedBindError) return false;
+        } else if (isolatedBindError) {
           return false;
         }
       }

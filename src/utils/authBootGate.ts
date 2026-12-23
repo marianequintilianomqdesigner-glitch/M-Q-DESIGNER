@@ -106,8 +106,11 @@ export function resolveHydrationConcurrencyAction(input: {
 export function clearPrivateBrowserSessionState(
   localStorageRef?: StorageLike | null,
   sessionStorageRef?: StorageLike | null,
+  options?: { readonly preserveSupabaseAuthToken?: boolean },
 ): void {
   clearAuthSessionHint(localStorageRef);
+  const preserveSupabaseAuthToken =
+    options?.preserveSupabaseAuthToken === true;
 
   const stores: StorageLike[] = [];
   if (localStorageRef) {
@@ -135,12 +138,25 @@ export function clearPrivateBrowserSessionState(
       for (let i = 0; i < store.length; i += 1) {
         const key = store.key(i);
         if (!key) continue;
-        if (
+        const isSupabaseToken =
           (key.startsWith('sb-') && key.endsWith('-auth-token')) ||
-          key === 'supabase.auth.token' ||
-          key.startsWith('mq_admin_session') ||
+          key === 'supabase.auth.token';
+        if (isSupabaseToken && preserveSupabaseAuthToken) {
+          continue;
+        }
+        const lower = key.toLowerCase();
+        if (
+          isSupabaseToken ||
+          key.startsWith('mq_admin_') ||
           key.startsWith('mq_auth_') ||
-          key.startsWith('mq_private_cache')
+          key.startsWith('mq_private_cache') ||
+          key.startsWith('mq_notifications') ||
+          key.startsWith('mq_pendencies') ||
+          key.startsWith('mq_client_pendencies') ||
+          key.startsWith('mq_push_preview:') ||
+          lower.includes('admin_notifications') ||
+          lower.includes('admin_pendencies') ||
+          lower.includes('admin_filter')
         ) {
           keysToRemove.push(key);
         }

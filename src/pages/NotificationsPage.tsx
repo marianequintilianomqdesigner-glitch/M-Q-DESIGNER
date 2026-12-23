@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   EMPTY_NOTIFICATION_LIST,
+  isClientAllowedNotification,
   isNotificationAutoResolved,
   loadNotifications,
   markNotificationRead,
@@ -36,6 +37,7 @@ import {
   type NotificationItem,
   type NotificationListResult,
 } from '../services/notificationsService';
+import { subscribePrivateSessionCleared } from '../utils/sessionIsolation';
 import {
   ADMIN_NOTIFICATION_CATEGORIES,
   CLIENT_NOTIFICATION_CATEGORIES,
@@ -171,10 +173,24 @@ export function NotificationsPage({
             limit: 100,
           },
         );
+        const safeData: NotificationListResult = isStaff
+          ? data
+          : (() => {
+              const allowed = data.items.filter((item) =>
+                isClientAllowedNotification(item),
+              );
+              return {
+                ...data,
+                items: allowed,
+                total: allowed.length,
+              };
+            })();
         hasLoadedOnceRef.current = true;
-        setResult(data);
-        setSmartCache(notifCacheKey, data, {
-          realtimeTables: ['notification_events', 'admin_pendencies'],
+        setResult(safeData);
+        setSmartCache(notifCacheKey, safeData, {
+          realtimeTables: isStaff
+            ? ['notification_events', 'admin_pendencies']
+            : ['notification_events'],
         });
       } catch (err) {
         setError(
@@ -195,6 +211,14 @@ export function NotificationsPage({
       sessionToken,
     ],
   );
+
+  useEffect(() => {
+    return subscribePrivateSessionCleared(() => {
+      hasLoadedOnceRef.current = false;
+      setResult(EMPTY_NOTIFICATION_LIST);
+      setLoading(true);
+    });
+  }, []);
 
   useEffect(() => {
     const existing = getSmartCacheEntry<NotificationListResult>(notifCacheKey);
@@ -242,7 +266,9 @@ export function NotificationsPage({
     };
     setResult(optimisticResult);
     setSmartCache(notifCacheKey, optimisticResult, {
-      realtimeTables: ['notification_events', 'admin_pendencies'],
+      realtimeTables: isStaff
+        ? ['notification_events', 'admin_pendencies']
+        : ['notification_events'],
     });
     setMarkingAll(true);
     setError(null);

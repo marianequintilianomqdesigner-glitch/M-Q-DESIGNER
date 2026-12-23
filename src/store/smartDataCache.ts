@@ -25,6 +25,7 @@ export interface SmartCacheEntry<T = unknown> {
   readonly stale: boolean;
   readonly scope: SmartCacheScope;
   readonly userId: string | null;
+  readonly role?: string | null;
   readonly realtimeTables: readonly string[];
 }
 
@@ -340,6 +341,21 @@ const cacheMap = new Map<string, SmartCacheEntry<unknown>>();
 const inFlightMap = new Map<string, Promise<unknown>>();
 const listenersMap = new Map<string, Set<CacheListener>>();
 let activeUserScope: string | null = null;
+let activeRoleScope: string | null = null;
+
+function normalizeScopeRole(role: string | null | undefined): string | null {
+  if (!role || !role.trim()) return null;
+  return role.trim().toLowerCase();
+}
+
+function buildStorageKey(key: string, scope: SmartCacheScope): string {
+  if (scope === 'public') {
+    return `public::${key}`;
+  }
+  const rolePart = activeRoleScope ?? 'anon';
+  const userPart = activeUserScope ?? 'anon';
+  return `${rolePart}:${userPart}:${key}`;
+}
 
 function notifyKey(
   key: string,
@@ -362,28 +378,68 @@ export function getSmartCacheUserScope(): string | null {
   return activeUserScope;
 }
 
+export function getSmartCacheRoleScope(): string | null {
+  return activeRoleScope;
+}
+
+export function getSmartCacheSessionNamespace(): string {
+  return `${activeRoleScope ?? 'anon'}:${activeUserScope ?? 'anon'}`;
+}
+
 /**
- * Define o escopo do usuário autenticado atual.
- * Se mudar de conta (ex.: Cliente A -> Cliente B ou Admin -> Cliente),
- * limpa imediatamente todos os dados privados da conta anterior.
+ * Define o escopo completo da sessão autenticada atual (`role` + `userId`).
+ * Se mudar de conta OU de papel (ex.: Admin -> Cliente ou Cliente A -> Cliente B),
+ * limpa imediatamente 100% dos dados privados da sessão anterior.
  */
-export function setSmartCacheUserScope(userId: string | null): void {
-  const normalized = userId && userId.trim() ? userId.trim() : null;
-  if (activeUserScope === normalized) return;
-  const hadPreviousUser = activeUserScope !== null;
-  activeUserScope = normalized;
-  if (hadPreviousUser) {
+export function setSmartCacheSessionScope(
+  userId: string | null,
+  role: string | null,
+): void {
+  const normalizedUser = userId && userId.trim() ? userId.trim() : null;
+  const normalizedRole = normalizeScopeRole(role);
+  if (
+    activeUserScope === normalizedUser &&
+    activeRoleScope === normalizedRole
+  ) {
+    return;
+  }
+  const hadPreviousSession =
+    activeUserScope !== null || activeRoleScope !== null;
+  activeUserScope = normalizedUser;
+  activeRoleScope = normalizedRole;
+  if (hadPreviousSession) {
     clearSmartDataCache({ includePublic: false });
   }
 }
 
+/**
+ * Compatibilidade legada: define o `userId` do escopo atual preservando ou
+ * limpando o cache privado ao trocar de conta.
+ */
+export function setSmartCacheUserScope(userId: string | null): void {
+  setSmartCacheSessionScope(userId, activeRoleScope);
+}
+
 export function getSmartCacheEntry<T>(key: string): SmartCacheEntry<T> | null {
-  const entry = cacheMap.get(key);
-  if (!entry) return null;
-  if (entry.scope === 'user' && entry.userId !== activeUserScope) {
+  const publicEntry = cacheMap.get(buildStorageKey(key, 'public'));
+  if (publicEntry && publicEntry.scope === 'public') {
+    return publicEntry as SmartCacheEntry<T>;
+  }
+
+  const privateEntry = cacheMap.get(buildStorageKey(key, 'user'));
+  if (!privateEntry) return null;
+  if (
+    privateEntry.scope === 'user' &&
+    (privateEntry.userId !== activeUserScope ||
+      (privateEntry.role ?? null) !== activeRoleScope)
+  ) {
     return null;
   }
-  return entry as SmartCacheEntry<T>;
+  return privateEntry as SmartCacheEntry<T>;
+}
+
+export function getSmartCache<T>(key: string): T | undefined {
+  return getSmartCacheEntry<T>(key)?.data;
 }
 
 export function hasSmartCacheLoaded(key: string): boolean {
@@ -407,9 +463,11 @@ export function setSmartCache<T>(
     stale: false,
     scope,
     userId: scope === 'user' ? activeUserScope : null,
+    role: scope === 'user' ? activeRoleScope : null,
     realtimeTables: options?.realtimeTables ?? [],
   };
-  cacheMap.set(key, entry);
+  const storageKey = buildStorageKey(key, scope);
+  cacheMap.set(storageKey, entry);
   notifyKey(key, 'updated');
   return entry;
 }
@@ -418,18 +476,20 @@ export function getOrCreateSmartInFlight<T>(
   key: string,
   factory: () => Promise<T>,
 ): Promise<T> {
-  const existing = inFlightMap.get(key);
+  const scope: SmartCacheScope = key.startsWith('public:') ? 'public' : 'user';
+  const storageKey = buildStorageKey(key, scope);
+  const existing = inFlightMap.get(storageKey);
   if (existing) {
     return existing as Promise<T>;
   }
   const promise = Promise.resolve()
     .then(factory)
     .finally(() => {
-      if (inFlightMap.get(key) === promise) {
-        inFlightMap.delete(key);
+      if (inFlightMap.get(storageKey) === promise) {
+        inFlightMap.delete(storageKey);
       }
     });
-  inFlightMap.set(key, promise);
+  inFlightMap.set(storageKey, promise);
   return promise;
 }
 
@@ -487,10 +547,14 @@ export function invalidateSmartCache(
   const backgroundRefresh = options?.backgroundRefresh !== false;
   const affectedKeys = new Set<string>();
 
-  for (const [key, entry] of cacheMap.entries()) {
-    if (normalizedPatterns.some((pattern) => matchesPrefixOrKey(key, pattern))) {
-      cacheMap.set(key, { ...entry, stale: true });
-      affectedKeys.add(key);
+  for (const [storageKey, entry] of cacheMap.entries()) {
+    if (
+      normalizedPatterns.some((pattern) =>
+        matchesPrefixOrKey(entry.key, pattern),
+      )
+    ) {
+      cacheMap.set(storageKey, { ...entry, stale: true });
+      affectedKeys.add(entry.key);
     }
   }
 
@@ -523,13 +587,13 @@ export function invalidateSmartCacheByTable(tableName: string): string[] {
     REALTIME_TABLE_TO_CACHE_PREFIXES[normalizedTable] ?? [],
   );
 
-  for (const [key, entry] of cacheMap.entries()) {
+  for (const entry of cacheMap.values()) {
     if (
       entry.realtimeTables.some(
         (tbl) => tbl.trim().toLowerCase() === normalizedTable,
       )
     ) {
-      prefixes.add(key);
+      prefixes.add(entry.key);
     }
   }
 
@@ -587,13 +651,19 @@ export function clearSmartDataCache(options?: {
   readonly includePublic?: boolean;
 }): void {
   const includePublic = options?.includePublic === true;
-  const clearedKeys: string[] = [];
+  const clearedLogicalKeys = new Set<string>();
 
-  for (const [key, entry] of cacheMap.entries()) {
+  for (const [storageKey, entry] of cacheMap.entries()) {
     if (includePublic || entry.scope !== 'public') {
-      cacheMap.delete(key);
-      inFlightMap.delete(key);
-      clearedKeys.push(key);
+      cacheMap.delete(storageKey);
+      inFlightMap.delete(storageKey);
+      clearedLogicalKeys.add(entry.key);
+    }
+  }
+
+  for (const storageKey of Array.from(inFlightMap.keys())) {
+    if (includePublic || !storageKey.startsWith('public::')) {
+      inFlightMap.delete(storageKey);
     }
   }
 
@@ -602,9 +672,10 @@ export function clearSmartDataCache(options?: {
 
   if (includePublic) {
     activeUserScope = null;
+    activeRoleScope = null;
   }
 
-  for (const key of clearedKeys) {
+  for (const key of clearedLogicalKeys) {
     notifyKey(key, 'cleared');
   }
 }
@@ -667,7 +738,7 @@ const LEGACY_PREFIX_TO_SMART_DOMAINS: Readonly<
 export const SMART_CACHE_SCHEMA_VERSION_STORAGE_KEY =
   'mq_smart_cache_schema_version';
 export const SMART_CACHE_ARCHIVE_RULE_VERSION =
-  '20261222_pendencies_time_window_v3';
+  '20261222_pendencies_time_window_v4_session_isolation';
 
 /**
  * Garante que dispositivos com sessão aberta ou cache local anterior às

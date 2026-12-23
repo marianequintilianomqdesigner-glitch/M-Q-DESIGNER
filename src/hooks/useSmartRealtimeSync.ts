@@ -5,30 +5,9 @@ import {
   invalidateSmartCache,
   invalidateSmartCacheByTable,
   mapVersionDomainsToCachePrefixes,
-  setSmartCacheUserScope,
+  setSmartCacheSessionScope,
 } from '../store/smartDataCache';
-
-const REALTIME_MONITORED_TABLES = [
-  'appointments',
-  'payments',
-  'cash_transactions',
-  'admin_pendencies',
-  'appointment_renewal_requests',
-  'services',
-  'profiles',
-  'pre_registered_clients',
-  'direct_messages',
-  'direct_conversations',
-  'notification_events',
-  'waitlist_entries',
-  'bot_health_state',
-  'gmail_push_bot_queue',
-  'client_experience_config',
-  'loyalty_transactions',
-  'reviews',
-  'inventory_items',
-  'business_goals',
-] as const;
+import { resolveRealtimeSubscriptionsForRole } from '../utils/sessionIsolation';
 
 const VISIBILITY_REVALIDATE_THRESHOLD_MS = 60_000;
 const REALTIME_DEBOUNCE_MS = 350;
@@ -39,19 +18,23 @@ let smartSyncChannelSeq = 0;
 
 export interface UseSmartRealtimeSyncOptions {
   readonly userId: string | null;
+  readonly role?: string | null;
   readonly enabled?: boolean;
 }
 
 /**
  * Gerenciador global de sincronização inteligente do Cache:
- * 1. Mantém o escopo do cache isolado pelo `userId` atual (limpando automaticamente ao trocar de conta).
- * 2. Assina 1 canal unificado Supabase Realtime nas 14 tabelas habilitadas pela migration 20261217000000
- *    e invalida silenciosamente apenas os domínios impactados (sem limpar telas nem exibir skeleton).
+ * 1. Mantém o escopo do cache isolado por `${role}:${userId}:` (limpando automaticamente ao trocar de conta ou papel).
+ * 2. Assina 1 canal unificado Supabase Realtime estritamente filtrado pelo papel atual:
+ *    - `owner` / `admin`: tabelas operacionais do estúdio.
+ *    - `client`: SOMENTE registros do próprio `userId` + catálogo público (ZERO tabelas administrativas).
+ *    - Sem `role` ou `userId`: ZERO canais abertos.
  * 3. Ao voltar para o app após mais de 60s em segundo plano, chama `get_app_data_versions()` uma única
  *    vez e revalida silenciosamente somente os domínios cuja assinatura mudou no banco.
  */
 export function useSmartRealtimeSync({
   userId,
+  role = null,
   enabled = true,
 }: UseSmartRealtimeSyncOptions): void {
   const lastVersionsRef = useRef<Record<string, unknown> | null>(null);
@@ -60,15 +43,22 @@ export function useSmartRealtimeSync({
   const debounceTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setSmartCacheUserScope(enabled ? userId : null);
-  }, [enabled, userId]);
+    setSmartCacheSessionScope(
+      enabled ? userId : null,
+      enabled ? (role ?? null) : null,
+    );
+  }, [enabled, userId, role]);
 
   useEffect(() => {
-    if (!enabled || !userId) return;
+    if (!enabled || !userId || !role) return;
+    const subscriptions = resolveRealtimeSubscriptionsForRole(role, userId);
+    if (subscriptions.length === 0) return;
+
     const client = getSupabaseClient();
     if (!client) return;
 
     let active = true;
+    lastVersionsRef.current = null;
 
     const flushPendingTables = () => {
       debounceTimerRef.current = null;
@@ -144,20 +134,29 @@ export function useSmartRealtimeSync({
       }
     }, 1200);
 
-    // Canal único Realtime para todas as tabelas ativas (tópico monotônico evita colisão)
+    // Canal único Realtime estritamente segregado por papel e userId
     smartSyncChannelSeq += 1;
-    const channelTopic = `mq-smart-sync-${userId.slice(0, 12)}-${smartSyncChannelSeq}`;
+    const normalizedRole = role.trim().toLowerCase();
+    const channelTopic = `mq-smart-sync-${normalizedRole}-${userId.slice(0, 12)}-${smartSyncChannelSeq}`;
     let channel: ReturnType<typeof client.channel> | null = null;
     try {
       let ch = client.channel(channelTopic);
-      for (const table of REALTIME_MONITORED_TABLES) {
-        ch = ch.on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table },
-          () => {
-            scheduleTableInvalidation(table);
-          },
-        );
+      for (const spec of subscriptions) {
+        const pgConfig = spec.filter
+          ? {
+              event: '*' as const,
+              schema: 'public',
+              table: spec.table,
+              filter: spec.filter,
+            }
+          : {
+              event: '*' as const,
+              schema: 'public',
+              table: spec.table,
+            };
+        ch = ch.on('postgres_changes', pgConfig, () => {
+          scheduleTableInvalidation(spec.table);
+        });
       }
       ch.subscribe();
       channel = ch;
@@ -205,5 +204,5 @@ export function useSmartRealtimeSync({
         }
       }
     };
-  }, [enabled, userId]);
+  }, [enabled, userId, role]);
 }

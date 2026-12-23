@@ -45,9 +45,13 @@ import { useAdminPendencies } from './hooks/useAdminPendencies';
 import { useClientPendenciesModal } from './hooks/useClientPendenciesModal';
 import { useSmartRealtimeSync } from './hooks/useSmartRealtimeSync';
 import {
-  clearSmartDataCache,
   setSmartCache,
+  setSmartCacheSessionScope,
 } from './store/smartDataCache';
+import {
+  clearAllPrivateSessionData,
+  shouldRedirectClientFromAdminPath,
+} from './utils/sessionIsolation';
 import { CLIENT_EXPERIENCE_CACHE_KEY } from './hooks/useClientExperienceConfig';
 import { seedServerClockFromBoot } from './hooks/useServerClock';
 import { STUDIO_CONTACT_LINKS_CACHE_KEY } from './services/clientExperienceService';
@@ -512,6 +516,13 @@ export default function App() {
   const [userSummary, setUserSummary] =
     useState<AuthenticatedUserSummary | null>(() => initialPreviewUser);
   const isAuthenticatedRef = useRef<boolean>(Boolean(initialPreviewUser));
+  const previousSessionIdentityRef = useRef<{
+    userId: string | null;
+    role: string | null;
+  }>({
+    userId: initialPreviewUser?.id ?? null,
+    role: initialPreviewUser?.role ?? null,
+  });
   const lastHydratedSessionKeyRef = useRef<string | null>(null);
   const inFlightSessionKeyRef = useRef<string | null>(null);
   const initialSessionResolvedRef = useRef<boolean>(Boolean(initialPreviewUser));
@@ -776,14 +787,31 @@ export default function App() {
 
   useSmartRealtimeSync({
     userId: userSummary?.id ?? null,
+    role: userSummary?.role ?? null,
     enabled: Boolean(userSummary) && portalStatus.state === 'public',
   });
+
+  // Guarda estrita de fronteira de rota: Cliente autenticada nunca permanece em /admin/* ou /gestao-mq-privado/*
+  useEffect(() => {
+    if (typeof window === 'undefined' || !userSummary) return;
+    if (
+      shouldRedirectClientFromAdminPath(
+        userSummary.role,
+        window.location.pathname,
+      )
+    ) {
+      window.history.replaceState(null, '', '/');
+      setPortalStatus({ state: 'public' });
+      setActiveSlotId(getDefaultSlotForRole('client'));
+    }
+  }, [userSummary]);
 
   useEffect(() => {
     if (!isStaffSessionActive) return;
     const handleExpired = () => {
       if (initialPreviewUser) return;
-      clearSmartDataCache({ includePublic: false });
+      previousSessionIdentityRef.current = { userId: null, role: null };
+      clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
       clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
@@ -852,7 +880,8 @@ export default function App() {
                 : null) ?? parsed;
             lastHydratedSessionKeyRef.current = null;
             inFlightSessionKeyRef.current = null;
-            clearSmartDataCache({ includePublic: false });
+            previousSessionIdentityRef.current = { userId: null, role: null };
+            clearAllPrivateSessionData({ supabaseClient: client });
             clearPrivateBrowserSessionState();
             clearCachedBearerToken();
             await client.auth.signOut().catch(() => undefined);
@@ -875,7 +904,11 @@ export default function App() {
       isAdminInviteRoute ||
       isPreRegistrationRoute ||
       authCallback ||
-      !isNonRootPathname()
+      !isNonRootPathname() ||
+      shouldRedirectClientFromAdminPath(
+        userSummary?.role,
+        typeof window !== 'undefined' ? window.location.pathname : '/',
+      )
     ) {
       setPortalStatus({ state: 'public' });
       return;
@@ -1030,7 +1063,8 @@ export default function App() {
     if (!client) {
       initialSessionResolvedRef.current = true;
       isAuthenticatedRef.current = false;
-      clearSmartDataCache({ includePublic: false });
+      previousSessionIdentityRef.current = { userId: null, role: null };
+      clearAllPrivateSessionData();
       setUserSummary(null);
       setAuthBootStatus('unauthenticated');
       return;
@@ -1042,7 +1076,8 @@ export default function App() {
       lastHydratedSessionKeyRef.current = null;
       inFlightSessionKeyRef.current = null;
       isAuthenticatedRef.current = false;
-      clearSmartDataCache({ includePublic: false });
+      previousSessionIdentityRef.current = { userId: null, role: null };
+      clearAllPrivateSessionData({ supabaseClient: client });
       clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
@@ -1178,6 +1213,8 @@ export default function App() {
         };
 
         let profile: ProfileBootRow | null = null;
+        let bootUnreadNotificationsCount: number | null = null;
+        let bootOpenPendenciesCount: number | null = null;
 
         // Boot ultrarrápido via RPC única `get_fast_boot_context()` (< 30ms) com pré-aquecimento de cache
         try {
@@ -1227,24 +1264,13 @@ export default function App() {
               seedServerClockFromBoot(ctx.server_clock);
             }
             if (typeof ctx.unread_notifications_count === 'number') {
-              setSmartCache(
-                BOOT_UNREAD_NOTIFICATIONS_COUNT_KEY,
-                Math.max(0, ctx.unread_notifications_count),
-                { realtimeTables: ['notification_events'] },
+              bootUnreadNotificationsCount = Math.max(
+                0,
+                ctx.unread_notifications_count,
               );
             }
             if (typeof ctx.open_pendencies_count === 'number') {
-              setSmartCache(
-                BOOT_OPEN_PENDENCIES_COUNT_KEY,
-                Math.max(0, ctx.open_pendencies_count),
-                {
-                  realtimeTables: [
-                    'appointments',
-                    'admin_pendencies',
-                    'appointment_renewal_requests',
-                  ],
-                },
-              );
+              bootOpenPendenciesCount = Math.max(0, ctx.open_pendencies_count);
             }
           }
         } catch {
@@ -1383,6 +1409,47 @@ export default function App() {
             }
           : fallback;
 
+        const prevIdentity = previousSessionIdentityRef.current;
+        if (
+          (prevIdentity.userId !== null && prevIdentity.userId !== hydrated.id) ||
+          (prevIdentity.role !== null && prevIdentity.role !== hydrated.role)
+        ) {
+          // Troca de conta ou de papel detectada na mesma aba/dispositivo:
+          // limpa imediatamente todo o estado privado e canais Realtime anteriores
+          clearAllPrivateSessionData({
+            preserveSupabaseAuthToken: true,
+            supabaseClient: client,
+          });
+        }
+        previousSessionIdentityRef.current = {
+          userId: hydrated.id,
+          role: hydrated.role,
+        };
+        setSmartCacheSessionScope(hydrated.id, hydrated.role);
+
+        if (bootUnreadNotificationsCount !== null) {
+          setSmartCache(
+            BOOT_UNREAD_NOTIFICATIONS_COUNT_KEY,
+            bootUnreadNotificationsCount,
+            { realtimeTables: ['notification_events'] },
+          );
+        }
+        if (bootOpenPendenciesCount !== null) {
+          setSmartCache(
+            BOOT_OPEN_PENDENCIES_COUNT_KEY,
+            bootOpenPendenciesCount,
+            {
+              realtimeTables: isStaffRole(hydrated.role)
+                ? [
+                    'appointments',
+                    'admin_pendencies',
+                    'appointment_renewal_requests',
+                  ]
+                : ['appointments', 'appointment_renewal_requests'],
+            },
+          );
+        }
+
         setSessionRestriction(null);
         setUserSummary(hydrated);
         setGuestAuthView(null);
@@ -1404,6 +1471,16 @@ export default function App() {
 
         // Direciona automaticamente conforme a rota atual ou o perfil real identificado no banco
         if (
+          typeof window !== 'undefined' &&
+          shouldRedirectClientFromAdminPath(
+            hydrated.role,
+            window.location.pathname,
+          )
+        ) {
+          window.history.replaceState(null, '', '/');
+          setPortalStatus({ state: 'public' });
+          setActiveSlotId(getDefaultSlotForRole('client'));
+        } else if (
           typeof window !== 'undefined' &&
           isNotificationsPathname(window.location.pathname)
         ) {
@@ -1866,15 +1943,16 @@ export default function App() {
 
   const handleSignOut = () => {
     void (async () => {
+      const client = getSupabaseClient();
       lastHydratedSessionKeyRef.current = null;
       inFlightSessionKeyRef.current = null;
       isAuthenticatedRef.current = false;
-      clearSmartDataCache({ includePublic: false });
+      previousSessionIdentityRef.current = { userId: null, role: null };
+      clearAllPrivateSessionData({ supabaseClient: client });
       clearAuthSessionHint();
       clearPrivateBrowserSessionState();
       clearCachedBearerToken();
       await unlinkCurrentDevicePushSubscription();
-      const client = getSupabaseClient();
       if (client) {
         await client.auth.signOut().catch(() => undefined);
       }

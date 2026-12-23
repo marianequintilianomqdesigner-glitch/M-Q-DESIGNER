@@ -449,6 +449,20 @@ export function usePushNotifications({
         return;
       }
 
+      const currentUserAgent =
+        typeof navigator !== 'undefined' ? navigator.userAgent : null;
+
+      // Isola o endpoint deste aparelho exclusivamente para a conta autenticada atual
+      const { error: isolatedBindError } = await client.rpc(
+        'bind_push_subscription_isolated',
+        {
+          p_endpoint: endpoint,
+          p_p256dh: p256dh,
+          p_auth: auth,
+          p_user_agent: currentUserAgent,
+        },
+      );
+
       const { error: rpcError } = await client.rpc('upsert_push_subscription', {
         p_device_fingerprint: deviceFingerprint,
         p_device_type: deviceType,
@@ -458,11 +472,10 @@ export function usePushNotifications({
         p_auth: auth,
         p_preferences: { ...preferences },
         p_sound_enabled: soundEnabled,
-        p_user_agent:
-          typeof navigator !== 'undefined' ? navigator.userAgent : null,
+        p_user_agent: currentUserAgent,
       });
 
-      if (rpcError) {
+      if (rpcError && isolatedBindError) {
         setError('Não foi possível salvar a inscrição deste dispositivo.');
         return;
       }

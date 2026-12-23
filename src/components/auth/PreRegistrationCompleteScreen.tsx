@@ -18,6 +18,7 @@ import { apiFetch } from '../../lib/apiFetch';
 import { getSupabaseClient } from '../../lib/supabase';
 import { triggerBotWorker } from '../../services/gmailPushBotService';
 import { invalidateSmartCache } from '../../store/smartDataCache';
+import { clearAllPrivateSessionData } from '../../utils/sessionIsolation';
 import { extractApiErrorMessage, readApiJsonSafe } from '../../utils/apiError';
 import { formatPriceBRL } from '../../utils/catalog';
 import {
@@ -344,6 +345,9 @@ export function PreRegistrationCompleteScreen({
         setIdentityRestriction(accessCheck);
         return;
       }
+
+      // Limpeza atômica antes de finalizar pré-cadastro no mesmo aparelho
+      clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
 
       const response = await apiFetch('/api/pre-registration/complete', {
         method: 'POST',
