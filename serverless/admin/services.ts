@@ -3221,13 +3221,50 @@ async function handleAdminServices(
           p_notification_id: notificationId,
         });
       const fastReadPayload = toEnginePayload(fastReadData);
+
+      // Sincroniza também o estado por usuária da administradora autenticada
+      try {
+        await supabaseAdmin.rpc('staff_mark_notification_read', {
+          p_actor: auth.context.profile.id,
+          p_notification_id: notificationId,
+          p_mark_all: false,
+        });
+      } catch {
+        // Ignora erro não bloqueante de sincronização secundária
+      }
+
       if (
         !fastReadErr &&
         (fastReadPayload.success === true ||
           typeof fastReadPayload.updated === 'number' ||
+          typeof fastReadPayload.marked_count === 'number' ||
           fastReadData === true)
       ) {
-        res.status(200).json({ ok: true });
+        const unreadCount =
+          typeof fastReadPayload.unread_count === 'number'
+            ? fastReadPayload.unread_count
+            : typeof fastReadPayload.unread_total === 'number'
+              ? fastReadPayload.unread_total
+              : undefined;
+        const markedCount =
+          typeof fastReadPayload.marked_count === 'number'
+            ? fastReadPayload.marked_count
+            : typeof fastReadPayload.updated === 'number'
+              ? fastReadPayload.updated
+              : 1;
+        res.status(200).json({
+          ok: true,
+          success: true,
+          marked_count: markedCount,
+          notification_id: notificationId,
+          read_at:
+            typeof fastReadPayload.read_at === 'string'
+              ? fastReadPayload.read_at
+              : new Date().toISOString(),
+          ...(typeof unreadCount === 'number'
+            ? { unread_count: unreadCount, unread_total: unreadCount }
+            : {}),
+        });
         return;
       }
 
@@ -3245,7 +3282,13 @@ async function handleAdminServices(
         return;
       }
 
-      res.status(200).json({ ok: true });
+      res.status(200).json({
+        ok: true,
+        success: true,
+        marked_count: 1,
+        notification_id: notificationId,
+        read_at: new Date().toISOString(),
+      });
       return;
     }
 
@@ -3255,13 +3298,48 @@ async function handleAdminServices(
           p_notification_id: null,
         });
       const fastReadAllPayload = toEnginePayload(fastReadAllData);
+
+      try {
+        await supabaseAdmin.rpc('staff_mark_notification_read', {
+          p_actor: auth.context.profile.id,
+          p_notification_id: null,
+          p_mark_all: true,
+        });
+      } catch {
+        // Ignora erro não bloqueante de sincronização secundária
+      }
+
       if (
         !fastReadAllErr &&
         (fastReadAllPayload.success === true ||
           typeof fastReadAllPayload.updated === 'number' ||
+          typeof fastReadAllPayload.marked_count === 'number' ||
           fastReadAllData === true)
       ) {
-        res.status(200).json({ ok: true });
+        const markedCount =
+          typeof fastReadAllPayload.marked_count === 'number'
+            ? fastReadAllPayload.marked_count
+            : typeof fastReadAllPayload.updated === 'number'
+              ? fastReadAllPayload.updated
+              : 0;
+        const unreadCount =
+          typeof fastReadAllPayload.unread_count === 'number'
+            ? fastReadAllPayload.unread_count
+            : typeof fastReadAllPayload.unread_total === 'number'
+              ? fastReadAllPayload.unread_total
+              : 0;
+        res.status(200).json({
+          ok: true,
+          success: true,
+          marked_count: markedCount,
+          notification_id: null,
+          read_at:
+            typeof fastReadAllPayload.read_at === 'string'
+              ? fastReadAllPayload.read_at
+              : new Date().toISOString(),
+          unread_count: unreadCount,
+          unread_total: unreadCount,
+        });
         return;
       }
 
@@ -3279,7 +3357,15 @@ async function handleAdminServices(
         return;
       }
 
-      res.status(200).json({ ok: true });
+      res.status(200).json({
+        ok: true,
+        success: true,
+        marked_count: 0,
+        notification_id: null,
+        read_at: new Date().toISOString(),
+        unread_count: 0,
+        unread_total: 0,
+      });
       return;
     }
 

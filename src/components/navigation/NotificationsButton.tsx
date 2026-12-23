@@ -6,6 +6,7 @@ import {
   BellRing,
   CalendarCheck,
   CalendarClock,
+  Check,
   CheckCircle2,
   Eraser,
   ExternalLink,
@@ -14,6 +15,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { useOptionalNotifications } from '../../contexts/NotificationsContext';
 import type { AuthenticatedUserSummary } from '../../layouts/MobileShell';
 import { bootstrapSupabaseClient, getSupabaseClient } from '../../lib/supabase';
 import {
@@ -135,15 +137,17 @@ export function NotificationsButton({
   onOpenNotificationsFull,
   onOpenNotificationDetail,
 }: NotificationsButtonProps) {
+  const notificationsCtx = useOptionalNotifications();
+  const hasContext = Boolean(notificationsCtx);
   const staff = isStaffRole(user?.role);
   const isAuthenticated = Boolean(user?.id && user?.role);
   const [open, setOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationEventRecord[]>(
-    [],
-  );
-  const [totalUnread, setTotalUnread] = useState<number>(0);
-  const [loading, setLoading] = useState(false);
+  const [fallbackNotifications, setFallbackNotifications] = useState<
+    NotificationEventRecord[]
+  >([]);
+  const [fallbackTotalUnread, setFallbackTotalUnread] = useState<number>(0);
+  const [fallbackLoading, setFallbackLoading] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [panelClearedNotice, setPanelClearedNotice] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(readSoundPreference);
@@ -156,8 +160,8 @@ export function NotificationsButton({
 
   useEffect(() => {
     return subscribePrivateSessionCleared(() => {
-      setNotifications([]);
-      setTotalUnread(0);
+      setFallbackNotifications([]);
+      setFallbackTotalUnread(0);
       setOpen(false);
       setPanelClearedNotice(false);
     });
@@ -176,7 +180,11 @@ export function NotificationsButton({
   // mas permanece 100% visível na tela Notificações (scope=full).
   const loadPopoverNotifications = useCallback(async () => {
     if (!isAuthenticated || !user?.id) return;
-    setLoading(true);
+    if (notificationsCtx) {
+      await notificationsCtx.refreshNotifications({ silent: true });
+      return;
+    }
+    setFallbackLoading(true);
     try {
       const result = await fetchNotifications(actor, {
         scope: 'popover',
@@ -187,8 +195,8 @@ export function NotificationsButton({
         : result.items.filter((item) =>
             isClientAllowedNotification(item, user.id),
           );
-      setNotifications(safeItems.map(toEventRecord));
-      setTotalUnread(
+      setFallbackNotifications(safeItems.map(toEventRecord));
+      setFallbackTotalUnread(
         staff
           ? result.unreadPopoverCount
           : safeItems.filter((item) => !item.isRead && !item.clearedFromPopover)
@@ -200,17 +208,21 @@ export function NotificationsButton({
     } catch {
       // Mantém a lista atual se a rede falhar
     } finally {
-      setLoading(false);
+      setFallbackLoading(false);
     }
-  }, [isAuthenticated, actor, staff, user?.id]);
+  }, [isAuthenticated, actor, notificationsCtx, staff, user?.id]);
 
   const handleClearPanel = async () => {
     if (clearing) return;
     setClearing(true);
     try {
-      await clearNotificationsPanel(actor);
-      setNotifications([]);
-      setTotalUnread(0);
+      if (notificationsCtx) {
+        await notificationsCtx.clearQuickPanel();
+      } else {
+        await clearNotificationsPanel(actor);
+        setFallbackNotifications([]);
+        setFallbackTotalUnread(0);
+      }
       setPanelClearedNotice(true);
     } catch {
       // Mantém estado atual em caso de erro de rede
@@ -222,13 +234,15 @@ export function NotificationsButton({
   // Carga inicial + sincronização local + inscrição em tempo real (Supabase Realtime)
   useEffect(() => {
     if (!isAuthenticated) {
-      setNotifications([]);
-      setTotalUnread(0);
+      setFallbackNotifications([]);
+      setFallbackTotalUnread(0);
       return;
     }
 
     let active = true;
-    void loadPopoverNotifications();
+    if (!hasContext) {
+      void loadPopoverNotifications();
+    }
 
     const unsubscribeSync = subscribeNotificationsSync(() => {
       if (active) {
@@ -284,13 +298,15 @@ export function NotificationsButton({
               const incoming = mapRawNotificationEvent(raw);
 
               setPanelClearedNotice(false);
-              setNotifications((prev) => {
-                if (prev.some((item) => item.id === incoming.id)) {
-                  return prev;
-                }
-                return [incoming, ...prev].slice(0, 20);
-              });
-              setTotalUnread((prev) => prev + (incoming.isRead ? 0 : 1));
+              if (!hasContext) {
+                setFallbackNotifications((prev) => {
+                  if (prev.some((item) => item.id === incoming.id)) {
+                    return prev;
+                  }
+                  return [incoming, ...prev].slice(0, 20);
+                });
+                setFallbackTotalUnread((prev) => prev + (incoming.isRead ? 0 : 1));
+              }
               emitNotificationsSync();
 
               if (soundEnabledRef.current) {
@@ -303,7 +319,9 @@ export function NotificationsButton({
             updateSubFilter,
             () => {
               if (active) {
-                void loadPopoverNotifications();
+                if (!hasContext) {
+                  void loadPopoverNotifications();
+                }
                 emitNotificationsSync();
               }
             },
@@ -337,7 +355,7 @@ export function NotificationsButton({
       unsubscribeSync();
       cleanupChannel?.();
     };
-  }, [isAuthenticated, staff, user?.id, loadPopoverNotifications]);
+  }, [hasContext, isAuthenticated, staff, user?.id, loadPopoverNotifications]);
 
   useEffect(() => {
     if (!open) return;
@@ -365,10 +383,25 @@ export function NotificationsButton({
     };
   }, [open]);
 
+  const notifications = useMemo<NotificationEventRecord[]>(() => {
+    if (!notificationsCtx) return fallbackNotifications;
+    const safeItems = staff
+      ? notificationsCtx.popoverNotifications
+      : notificationsCtx.popoverNotifications.filter((item) =>
+          isClientAllowedNotification(item, user?.id ?? null),
+        );
+    return safeItems.slice(0, 15).map(toEventRecord);
+  }, [fallbackNotifications, notificationsCtx, staff, user?.id]);
+
+  const loading = notificationsCtx ? notificationsCtx.loading : fallbackLoading;
+
   const badgeCount = useMemo(() => {
-    const localUnread = notifications.filter((item) => !item.isRead).length;
-    return Math.max(localUnread, totalUnread);
-  }, [notifications, totalUnread]);
+    if (notificationsCtx) {
+      return notificationsCtx.unreadCount;
+    }
+    const localUnread = fallbackNotifications.filter((item) => !item.isRead).length;
+    return Math.max(localUnread, fallbackTotalUnread);
+  }, [fallbackNotifications, fallbackTotalUnread, notificationsCtx]);
 
   const handleToggleSound = () => {
     setSoundEnabled((prev) => {
@@ -384,20 +417,29 @@ export function NotificationsButton({
 
   const handleSelectItem = (item: NotificationEventRecord) => {
     setOpen(false);
+
+    if (notificationsCtx) {
+      const targetNavigate = onOpenNotificationDetail
+        ? (id: string) => onOpenNotificationDetail(id)
+        : () => {
+            onOpenAgenda?.();
+          };
+      notificationsCtx.openNotification(item.id, targetNavigate);
+      return;
+    }
+
     if (!item.isRead) {
-      setNotifications((prev) =>
+      setFallbackNotifications((prev) =>
         prev.map((row) =>
           row.id === item.id ? { ...row, isRead: true } : row,
         ),
       );
-      setTotalUnread((prev) => Math.max(0, prev - 1));
+      setFallbackTotalUnread((prev) => Math.max(0, prev - 1));
+      void markNotificationRead(actor, { id: item.id }).catch(() => undefined);
     }
     if (onOpenNotificationDetail) {
       onOpenNotificationDetail(item.id);
       return;
-    }
-    if (!item.isRead) {
-      void markNotificationRead(actor, { id: item.id }).catch(() => undefined);
     }
     onOpenAgenda?.();
   };
@@ -615,12 +657,14 @@ export function NotificationsButton({
                       <button
                         type="button"
                         data-testid="popover-notification-item"
+                        data-notification-id={item.id}
+                        data-notification-read={item.isRead ? 'true' : 'false'}
                         onClick={() => handleSelectItem(item)}
                         className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
                           isHighlightedLink && !item.isRead
                             ? 'border-mq-gold bg-mq-gold/10 hover:bg-mq-gold/15'
                             : item.isRead
-                              ? 'border-mq-border bg-mq-black/55 opacity-80 hover:border-mq-gold/50 hover:opacity-100'
+                              ? 'border-mq-border/80 bg-mq-black/50 opacity-80 hover:border-mq-gold/50 hover:opacity-100'
                               : 'border-mq-gold/50 bg-mq-black hover:border-mq-gold'
                         }`}
                       >
@@ -634,7 +678,13 @@ export function NotificationsButton({
                             </span>
                           )}
                           <div className="flex items-center justify-between gap-2">
-                            <p className="truncate text-xs font-semibold text-mq-white">
+                            <p
+                              className={`truncate text-xs ${
+                                item.isRead
+                                  ? 'font-medium text-mq-white/75'
+                                  : 'font-semibold text-mq-white'
+                              }`}
+                            >
                               {signupBadge ? signupBadge.displayTitle : item.title}
                             </p>
                             <span className="shrink-0 font-mono text-[10px] text-mq-muted tabular-nums">
@@ -644,9 +694,19 @@ export function NotificationsButton({
                           <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-mq-muted">
                             {signupBadge ? signupBadge.displayMessage : item.message}
                           </p>
+                          {item.isRead && (
+                            <span
+                              data-testid={`popover-read-badge-${item.id}`}
+                              className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-mq-muted/85"
+                            >
+                              <Check size={10} className="shrink-0 text-emerald-400/80" aria-hidden="true" />
+                              Visualizada
+                            </span>
+                          )}
                         </div>
                         {!item.isRead && (
                           <span
+                            data-testid={`popover-unread-dot-${item.id}`}
                             aria-hidden="true"
                             className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-mq-gold"
                           />

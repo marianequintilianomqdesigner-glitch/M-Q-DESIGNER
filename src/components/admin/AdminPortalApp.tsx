@@ -42,9 +42,9 @@ import {
 } from '../../utils/genderLabels';
 import { isValidEmail, stripDigits } from '../../utils/validators';
 import {
-  markNotificationRead,
   subscribeNotificationsRealtime,
 } from '../../services/notificationsService';
+import { NotificationsProvider } from '../../contexts/NotificationsContext';
 import {
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
@@ -887,11 +887,8 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     };
 
     const handleOpenAdminNotificationDetail = (notificationId: string) => {
-      // Clique em qualquer superfície persiste a leitura na hora (idempotente).
-      void markNotificationRead(
-        { isStaff: true, sessionToken },
-        { id: notificationId },
-      ).catch(() => undefined);
+      // A persistência e o estado otimista 0ms são coordenados pelo NotificationsContext
+      // (disparado no clique de origem e reforçado pela rede de segurança em NotificationDetailPage).
       const currentMeta = adminSlots.find((slot) => slot.id === activeSlotId);
       setReturnAfterNotification({
         slotId: activeSlotId,
@@ -1005,7 +1002,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
     if (deviceShell.shellMode === 'mobile') {
       return (
-        <>
+        <NotificationsProvider user={adminSummary} adminSessionToken={sessionToken}>
           <MobileShell
             slots={adminSlots}
             activeSlotId={activeSlotId}
@@ -1021,12 +1018,12 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             {workspace}
           </MobileShell>
           {pendenciesOverlay}
-        </>
+        </NotificationsProvider>
       );
     }
 
     return (
-      <>
+      <NotificationsProvider user={adminSummary} adminSessionToken={sessionToken}>
         <DesktopShell
           slots={adminSlots}
           activeSlotId={activeSlotId}
@@ -1042,7 +1039,7 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           {workspace}
         </DesktopShell>
         {pendenciesOverlay}
-      </>
+      </NotificationsProvider>
     );
   }
 

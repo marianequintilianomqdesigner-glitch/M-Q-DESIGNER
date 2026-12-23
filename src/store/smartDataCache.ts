@@ -517,6 +517,46 @@ export function patchSmartCache<T>(
   });
 }
 
+/**
+ * Atualiza sincronamente todas as entradas do escopo da sessão atual que correspondem
+ * a um prefixo (ex.: todas as páginas filtradas de `notifications:admin:` ou `notifications:client:`),
+ * sem tocar dados de outras sessões ou papéis.
+ */
+export function patchSmartCacheByPrefix<T>(
+  prefix: string,
+  updater: (prev: T, key: string) => T | undefined,
+): string[] {
+  const cleanPrefix = prefix.trim();
+  if (!cleanPrefix) return [];
+
+  const updatedKeys: string[] = [];
+  for (const [storageKey, entry] of cacheMap.entries()) {
+    if (entry.scope === 'user') {
+      if (
+        entry.userId !== activeUserScope ||
+        (entry.role ?? null) !== activeRoleScope
+      ) {
+        continue;
+      }
+    }
+    if (!matchesPrefixOrKey(entry.key, cleanPrefix)) continue;
+    const nextData = updater(entry.data as T, entry.key);
+    if (nextData === undefined || nextData === entry.data) continue;
+    cacheMap.set(storageKey, {
+      ...entry,
+      data: nextData,
+      loadedAt: Date.now(),
+    });
+    updatedKeys.push(entry.key);
+  }
+
+  for (const key of updatedKeys) {
+    notifyKey(key, 'updated');
+  }
+
+  return updatedKeys;
+}
+
 function expandDomainAliases(patterns: readonly string[]): string[] {
   const expanded = new Set<string>();
   for (const raw of patterns) {

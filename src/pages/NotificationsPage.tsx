@@ -14,6 +14,7 @@ import {
   Bell,
   CalendarCheck,
   CalendarClock,
+  Check,
   CheckCheck,
   ChevronRight,
   ClockAlert,
@@ -26,6 +27,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { useOptionalNotifications } from '../contexts/NotificationsContext';
 import {
   EMPTY_NOTIFICATION_LIST,
   isClientAllowedNotification,
@@ -112,6 +114,7 @@ export function NotificationsPage({
   onOpenPendencies,
   onOpenDetail,
 }: NotificationsPageProps) {
+  const notificationsCtx = useOptionalNotifications();
   const [internalFilters, setInternalFilters] =
     useState<NotificationsPageFilters>(DEFAULT_NOTIFICATIONS_PAGE_FILTERS);
 
@@ -254,15 +257,41 @@ export function NotificationsPage({
     };
   }, [fetchFullList]);
 
+  // Projeta imediatamente qualquer marcação de leitura feita no Sino, Tela Inicial ou Detalhes
+  const displayedItems = useMemo(() => {
+    const projected = notificationsCtx
+      ? notificationsCtx.applyReadStateToItems(result.items)
+      : result.items;
+    if (activeFilters.filter === 'unread') {
+      return projected.filter(
+        (item) => !item.isRead && !isNotificationAutoResolved(item),
+      );
+    }
+    return projected;
+  }, [activeFilters.filter, notificationsCtx, result.items]);
+
+  const displayedTotalUnreadCount =
+    notificationsCtx && notificationsCtx.initialized
+      ? notificationsCtx.unreadCount
+      : result.totalUnreadCount;
+
   const handleMarkAllRead = async () => {
-    if (markingAll || result.totalUnreadCount <= 0) return;
+    if (markingAll || displayedTotalUnreadCount <= 0) return;
     const previousResult = result;
+    const nowIso = new Date().toISOString();
     const optimisticResult: NotificationListResult = {
       ...result,
       unreadCount: 0,
       unreadPopoverCount: 0,
       totalUnreadCount: 0,
-      items: result.items.map((item) => ({ ...item, isRead: true })),
+      items:
+        activeFilters.filter === 'unread'
+          ? []
+          : result.items.map((item) => ({
+              ...item,
+              isRead: true,
+              readAt: item.readAt ?? nowIso,
+            })),
     };
     setResult(optimisticResult);
     setSmartCache(notifCacheKey, optimisticResult, {
@@ -273,7 +302,15 @@ export function NotificationsPage({
     setMarkingAll(true);
     setError(null);
     try {
-      await markNotificationRead({ isStaff, sessionToken }, { markAll: true });
+      if (notificationsCtx) {
+        const ok = await notificationsCtx.markAllNotificationsAsRead();
+        if (!ok) {
+          setResult(previousResult);
+          return;
+        }
+      } else {
+        await markNotificationRead({ isStaff, sessionToken }, { markAll: true });
+      }
       void fetchFullList(true);
     } catch (err) {
       setResult(previousResult);
@@ -288,21 +325,46 @@ export function NotificationsPage({
   };
 
   const handleOpenNotificationItem = (item: NotificationItem) => {
-    if (!item.isRead) {
-      const nextUnread = Math.max(0, result.totalUnreadCount - 1);
+    const effectivelyRead = notificationsCtx
+      ? notificationsCtx.isNotificationRead(item.id, item.isRead, item.createdAt)
+      : item.isRead;
+    const nowIso = new Date().toISOString();
+
+    if (!effectivelyRead) {
+      const nextUnread = Math.max(0, displayedTotalUnreadCount - 1);
+      const nextItems =
+        activeFilters.filter === 'unread'
+          ? result.items.filter((row) => row.id !== item.id)
+          : result.items.map((row) =>
+              row.id === item.id
+                ? { ...row, isRead: true, readAt: row.readAt ?? nowIso }
+                : row,
+            );
       const patched: NotificationListResult = {
         ...result,
         unreadCount: Math.max(0, result.unreadCount - 1),
         unreadPopoverCount: Math.max(0, result.unreadPopoverCount - 1),
         totalUnreadCount: nextUnread,
-        items: result.items.map((row) =>
-          row.id === item.id ? { ...row, isRead: true } : row,
-        ),
+        items: nextItems,
       };
       setResult(patched);
       setSmartCache(notifCacheKey, patched, {
-        realtimeTables: ['notification_events', 'admin_pendencies'],
+        realtimeTables: isStaff
+          ? ['notification_events', 'admin_pendencies']
+          : ['notification_events'],
       });
+    }
+
+    if (notificationsCtx) {
+      notificationsCtx.openNotification(item, onOpenDetail);
+      return;
+    }
+
+    if (!effectivelyRead) {
+      void markNotificationRead(
+        { isStaff, sessionToken },
+        { id: item.id },
+      ).catch(() => undefined);
     }
     onOpenDetail(item.id);
   };
@@ -340,13 +402,13 @@ export function NotificationsPage({
                   <h1 className="truncate font-display text-lg font-semibold leading-tight text-mq-white sm:text-xl">
                     Notificações
                   </h1>
-                  {result.totalUnreadCount > 0 && (
+                  {displayedTotalUnreadCount > 0 && (
                     <span
                       data-testid="notifications-page-unread-count"
                       className="inline-flex h-5 shrink-0 items-center rounded-md bg-mq-gold px-1.5 font-mono text-[11px] font-bold text-mq-black tabular-nums"
                     >
-                      {result.totalUnreadCount} não{' '}
-                      {result.totalUnreadCount === 1 ? 'lida' : 'lidas'}
+                      {displayedTotalUnreadCount} não{' '}
+                      {displayedTotalUnreadCount === 1 ? 'lida' : 'lidas'}
                     </span>
                   )}
                 </div>
@@ -373,7 +435,7 @@ export function NotificationsPage({
                 type="button"
                 data-testid="notifications-mark-all-read"
                 onClick={() => void handleMarkAllRead()}
-                disabled={markingAll || result.totalUnreadCount === 0}
+                disabled={markingAll || displayedTotalUnreadCount === 0}
                 className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap md:flex-none"
               >
                 <CheckCheck size={14} className="shrink-0" aria-hidden="true" />
@@ -495,7 +557,7 @@ export function NotificationsPage({
                 />
               ))}
             </div>
-          ) : result.items.length === 0 ? (
+          ) : displayedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal/50 px-6 py-12 text-center">
               <Bell size={28} className="text-mq-gold/70" aria-hidden="true" />
               <p className="mt-3 text-sm font-semibold text-mq-white">
@@ -510,7 +572,7 @@ export function NotificationsPage({
               </p>
             </div>
           ) : (
-            result.items.map((item) => {
+            displayedItems.map((item) => {
               const severityMeta = getNotificationSeverityMeta(item.severity);
               const categoryLabel = getNotificationCategoryLabel(
                 item.category,
@@ -532,6 +594,8 @@ export function NotificationsPage({
                   key={item.id}
                   type="button"
                   data-testid="notification-list-item"
+                  data-notification-id={item.id}
+                  data-notification-read={effectivelyRead ? 'true' : 'false'}
                   data-auto-resolved={isAutoResolved ? 'true' : 'false'}
                   onClick={() => handleOpenNotificationItem(item)}
                   className={`group relative flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors sm:px-4 ${
@@ -540,7 +604,7 @@ export function NotificationsPage({
                       : isHighlightedLink && !effectivelyRead
                         ? 'border-mq-gold bg-mq-gold/10 hover:bg-mq-gold/15'
                         : effectivelyRead
-                          ? 'border-mq-border bg-mq-charcoal/75 hover:border-mq-gold/50 hover:bg-mq-charcoal'
+                          ? 'border-mq-border/80 bg-mq-charcoal/55 hover:border-mq-gold/50 hover:bg-mq-charcoal/85'
                           : 'border-mq-gold/55 bg-mq-charcoal hover:border-mq-gold'
                   }`}
                 >
@@ -599,11 +663,22 @@ export function NotificationsPage({
                             Resolvida automaticamente
                           </span>
                         ) : !effectivelyRead ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-mq-gold">
+                          <span
+                            data-testid={`notif-unread-badge-${item.id}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-mq-gold"
+                          >
                             <span className="h-1.5 w-1.5 rounded-full bg-mq-gold" />
                             Não lida
                           </span>
-                        ) : null}
+                        ) : (
+                          <span
+                            data-testid={`notif-read-badge-${item.id}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-mq-muted/85"
+                          >
+                            <Check size={11} className="shrink-0 text-emerald-400/80" aria-hidden="true" />
+                            Visualizada
+                          </span>
+                        )}
                       </div>
 
                       <span
@@ -617,7 +692,7 @@ export function NotificationsPage({
                     <p
                       className={`mt-1.5 text-sm leading-snug ${
                         effectivelyRead
-                          ? 'font-medium text-mq-white/85 group-hover:text-mq-gold'
+                          ? 'font-medium text-mq-white/75 group-hover:text-mq-gold'
                           : 'font-semibold text-mq-white group-hover:text-mq-gold'
                       }`}
                     >

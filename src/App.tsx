@@ -125,9 +125,9 @@ import {
   parseNotificationIdFromPath,
 } from './utils/archivesNotifications';
 import {
-  markNotificationRead,
   subscribeNotificationsRealtime,
 } from './services/notificationsService';
+import { NotificationsProvider } from './contexts/NotificationsContext';
 import {
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
@@ -1930,10 +1930,8 @@ export default function App() {
   };
 
   const handleOpenNotificationDetail = (notificationId: string) => {
-    // Clique em qualquer superfície persiste a leitura na hora (idempotente).
-    void markNotificationRead({ isStaff: false }, { id: notificationId }).catch(
-      () => undefined,
-    );
+    // A persistência e o estado otimista 0ms são coordenados pelo NotificationsContext
+    // (chamado na origem do clique e protegido pela rede de segurança em NotificationDetailPage).
     const currentSlotMeta = roleSlots.find((slot) => slot.id === activeSlotId);
     const backLabel = currentSlotMeta
       ? `Voltar para ${currentSlotMeta.label}`
@@ -2213,31 +2211,33 @@ export default function App() {
       );
 
     content = (
-      <ClientFirstLoginGuard
-        userId={userSummary.id}
-        userRole={userSummary.role}
-        userName={userSummary.fullName}
-        userEmail={userSummary.email}
-        initialAccessCodeVerified={userSummary.accessCodeVerified}
-        onAccessCodeVerified={() =>
-          setUserSummary((prev) =>
-            prev ? { ...prev, accessCodeVerified: true } : prev,
-          )
-        }
-        onPhoneUpdated={(newPhone) =>
-          setUserSummary((prev) =>
-            prev ? { ...prev, phone: newPhone } : prev,
-          )
-        }
-        onAccountModerated={(notice) => {
-          setSessionModerationNotice(notice);
-          setGuestAuthView('login');
-          handleSignOut();
-        }}
-        onSignOut={handleSignOut}
-      >
-        {authenticatedShell}
-      </ClientFirstLoginGuard>
+      <NotificationsProvider user={userSummary}>
+        <ClientFirstLoginGuard
+          userId={userSummary.id}
+          userRole={userSummary.role}
+          userName={userSummary.fullName}
+          userEmail={userSummary.email}
+          initialAccessCodeVerified={userSummary.accessCodeVerified}
+          onAccessCodeVerified={() =>
+            setUserSummary((prev) =>
+              prev ? { ...prev, accessCodeVerified: true } : prev,
+            )
+          }
+          onPhoneUpdated={(newPhone) =>
+            setUserSummary((prev) =>
+              prev ? { ...prev, phone: newPhone } : prev,
+            )
+          }
+          onAccountModerated={(notice) => {
+            setSessionModerationNotice(notice);
+            setGuestAuthView('login');
+            handleSignOut();
+          }}
+          onSignOut={handleSignOut}
+        >
+          {authenticatedShell}
+        </ClientFirstLoginGuard>
+      </NotificationsProvider>
     );
   }
 

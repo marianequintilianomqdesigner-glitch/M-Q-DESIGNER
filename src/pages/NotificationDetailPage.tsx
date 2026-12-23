@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -22,8 +22,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { PaymentReceiptModal } from '../components/common/PaymentReceiptModal';
+import { useOptionalNotifications } from '../contexts/NotificationsContext';
 import {
   loadNotificationDetail,
+  markNotificationRead,
   type NotificationDetailResult,
   type NotificationItem,
 } from '../services/notificationsService';
@@ -221,6 +223,9 @@ export function NotificationDetailPage({
   onOpenArchiveRecord,
   onOpenConversation,
 }: NotificationDetailPageProps) {
+  const notificationsCtx = useOptionalNotifications();
+  const safetyMarkedIdsRef = useRef<Set<string>>(new Set());
+
   const initialDetail = useMemo<NotificationDetailResult | null>(() => {
     if (!initialNotification) return null;
     return {
@@ -285,6 +290,48 @@ export function NotificationDetailPage({
   }, [fetchDetail]);
 
   const notification = detail?.notification ?? null;
+
+  // Rede de segurança: toda vez que uma notificação é aberta com !isRead
+  // (inclusive por deep-link, push, URL direta ou modal), garante a marcação como visualizada.
+  useEffect(() => {
+    if (!notification || !notification.id) return;
+    const alreadyReadInContext = notificationsCtx
+      ? notificationsCtx.isNotificationRead(
+          notification.id,
+          notification.isRead,
+          notification.createdAt,
+        )
+      : notification.isRead;
+    if (alreadyReadInContext) return;
+    if (safetyMarkedIdsRef.current.has(notification.id)) return;
+
+    safetyMarkedIdsRef.current.add(notification.id);
+    const nowIso = new Date().toISOString();
+
+    setDetail((prev) =>
+      prev?.notification && prev.notification.id === notification.id
+        ? {
+            ...prev,
+            notification: {
+              ...prev.notification,
+              isRead: true,
+              readAt: prev.notification.readAt ?? nowIso,
+            },
+          }
+        : prev,
+    );
+
+    if (notificationsCtx) {
+      void notificationsCtx.markNotificationAsRead(notification.id);
+    } else {
+      void markNotificationRead(
+        { isStaff, sessionToken },
+        { id: notification.id },
+      ).catch(() => {
+        safetyMarkedIdsRef.current.delete(notification.id);
+      });
+    }
+  }, [isStaff, notification, notificationsCtx, sessionToken]);
   const related = useMemo(() => asObj(detail?.relatedData), [detail?.relatedData]);
   const meta = useMemo(() => asObj(notification?.metadata), [notification?.metadata]);
   const appointment = useMemo(() => asObj(related.appointment), [related]);

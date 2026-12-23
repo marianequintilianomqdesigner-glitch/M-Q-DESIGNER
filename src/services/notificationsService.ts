@@ -1033,18 +1033,112 @@ export async function clearNotificationsPanel(
   return typeof data === 'number' ? data : 0;
 }
 
-/** Marca uma notificação como lida (ou todas, com `markAll`). */
-export async function markNotificationRead(
+export interface MarkNotificationReadResult {
+  readonly success: boolean;
+  readonly markedCount: number;
+  readonly notificationId: string | null;
+  readonly readAt: string;
+  readonly unreadCount: number | null;
+}
+
+export class NotificationReadError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = 'UNKNOWN_ERROR') {
+    super(message);
+    this.name = 'NotificationReadError';
+    this.code = code;
+  }
+}
+
+function parseMarkReadPayload(
+  raw: unknown,
+  fallbackNotificationId: string | null,
+): MarkNotificationReadResult | null {
+  const nowIso = new Date().toISOString();
+  if (raw === true) {
+    return {
+      success: true,
+      markedCount: 1,
+      notificationId: fallbackNotificationId,
+      readAt: nowIso,
+      unreadCount: null,
+    };
+  }
+  const payload = asRecord(raw);
+  const ok =
+    payload.success === true ||
+    payload.ok === true ||
+    typeof payload.marked_count === 'number' ||
+    typeof payload.updated === 'number';
+  if (!ok) return null;
+
+  const markedCount =
+    typeof payload.marked_count === 'number'
+      ? payload.marked_count
+      : typeof payload.updated === 'number'
+        ? payload.updated
+        : 0;
+  const unreadCount =
+    typeof payload.unread_count === 'number'
+      ? Math.max(0, payload.unread_count)
+      : typeof payload.unread_total === 'number'
+        ? Math.max(0, payload.unread_total)
+        : null;
+  const readAt =
+    typeof payload.read_at === 'string' && payload.read_at.trim()
+      ? payload.read_at.trim()
+      : nowIso;
+  const notificationId =
+    typeof payload.notification_id === 'string' && payload.notification_id.trim()
+      ? payload.notification_id.trim()
+      : fallbackNotificationId;
+
+  return {
+    success: true,
+    markedCount,
+    notificationId,
+    readAt,
+    unreadCount,
+  };
+}
+
+/**
+ * Marca uma notificação como visualizada/lida (ou todas, com `markAll: true`),
+ * retornando o contrato canônico `{ success, markedCount, notificationId, readAt, unreadCount }`.
+ * - Admin/Proprietária: `admin_mark_notifications_read({ p_notification_id })` (ou PATCH `/api/admin/services` quando via cookie 2FA).
+ * - Cliente: estritamente `client_mark_notifications_read({ p_notification_id })` (NUNCA chama RPC admin).
+ * - Passa sempre `null` ou UUID válido em `p_notification_id` (nunca `undefined`).
+ * - Em falha real de rede/banco, loga `code` + `message` e lança `NotificationReadError` (nunca finge sucesso).
+ */
+export async function markNotificationReadDetailed(
   actor: NotificationActor,
   options: { readonly id?: string | null; readonly markAll?: boolean } = {},
-): Promise<boolean> {
+): Promise<MarkNotificationReadResult> {
   const markAll = options.markAll === true;
+  const trimmedId =
+    typeof options.id === 'string' && options.id.trim().length > 0
+      ? options.id.trim()
+      : null;
+
+  if (!markAll && !trimmedId) {
+    throw new NotificationReadError(
+      'Identificador da notificação ausente para marcar como visualizada.',
+      'INVALID_NOTIFICATION_ID',
+    );
+  }
+
+  const targetNotificationId: string | null = markAll ? null : trimmedId;
+  const nowIso = new Date().toISOString();
 
   if (!getSupabaseClient() && import.meta.env.DEV) {
     const pool = getPreviewPool(actor.isStaff);
-    const nowIso = new Date().toISOString();
+    let markedCount = 0;
     for (const entry of pool) {
-      if (markAll || entry.item.id === options.id) {
+      if (markAll || entry.item.id === targetNotificationId) {
+        if (!entry.item.isRead) {
+          markedCount += 1;
+        }
         entry.item = {
           ...entry.item,
           isRead: true,
@@ -1052,36 +1146,66 @@ export async function markNotificationRead(
         };
       }
     }
+    const unreadCount = pool.filter((entry) =>
+      isNotificationEffectivelyUnread(entry.item),
+    ).length;
     emitNotificationsSync();
-    return true;
+    return {
+      success: true,
+      markedCount,
+      notificationId: targetNotificationId,
+      readAt: nowIso,
+      unreadCount,
+    };
   }
 
   if (actor.isStaff) {
-    if (!actor.sessionToken) {
+    // 1) Tenta primeiro a RPC canônica direta se existir sessão Supabase ativa no navegador
+    const directClient = getSupabaseClient() ?? (await bootstrapSupabaseClient());
+    let hasBrowserSupabaseSession = false;
+    if (directClient) {
       try {
-        const directClient = getSupabaseClient();
-        if (directClient) {
-          const { data: fastReadData, error: fastReadErr } =
-            await directClient.rpc('admin_mark_notifications_read', {
-              p_notification_id: markAll ? null : (options.id ?? null),
-            });
-          const payload = asRecord(fastReadData);
-          if (
-            !fastReadErr &&
-            (payload.success === true ||
-              payload.ok === true ||
-              typeof payload.updated === 'number' ||
-              fastReadData === true)
-          ) {
-            emitNotificationsSync();
-            return true;
-          }
-        }
+        const { data: sessionData } = await directClient.auth.getSession();
+        hasBrowserSupabaseSession = Boolean(sessionData.session?.access_token);
       } catch {
-        // Fallback transparente para /api/admin/services
+        hasBrowserSupabaseSession = false;
       }
     }
 
+    if (directClient && hasBrowserSupabaseSession) {
+      const { data: fastReadData, error: fastReadErr } =
+        await directClient.rpc('admin_mark_notifications_read', {
+          p_notification_id: targetNotificationId,
+        });
+
+      const parsed = !fastReadErr
+        ? parseMarkReadPayload(fastReadData, targetNotificationId)
+        : null;
+      if (parsed) {
+        emitNotificationsSync();
+        return parsed;
+      }
+
+      if (fastReadErr) {
+        console.error(
+          '[notificationsService] Falha na RPC admin_mark_notifications_read:',
+          {
+            code: fastReadErr.code ?? 'RPC_ERROR',
+            message: fastReadErr.message,
+            notificationId: targetNotificationId,
+          },
+        );
+        // Se não há token/cookie 2FA alternativo, propaga o erro real sem mascarar
+        if (!actor.sessionToken) {
+          throw new NotificationReadError(
+            fastReadErr.message || 'Não foi possível marcar a notificação como visualizada.',
+            fastReadErr.code ?? 'RPC_ERROR',
+          );
+        }
+      }
+    }
+
+    // 2) Caminho administrativo autenticado via cookie HttpOnly / Bearer token (Portal 2FA)
     const response = await fetch('/api/admin/services', {
       method: 'PATCH',
       credentials: 'same-origin',
@@ -1089,52 +1213,110 @@ export async function markNotificationRead(
       body: JSON.stringify(
         markAll
           ? { action: 'mark-all-notifications-read' }
-          : { action: 'mark-notification-read', id: options.id },
+          : { action: 'mark-notification-read', id: targetNotificationId },
       ),
     });
-    const data = await readApiJsonSafe<{ ok?: boolean; error?: unknown }>(
-      response,
-    );
-    if (!response.ok || !data?.ok) {
-      throw new Error(
-        extractApiErrorMessage(data, 'Não foi possível marcar como lida.'),
+    const data = await readApiJsonSafe<Record<string, unknown>>(response);
+    const parsedApi = response.ok
+      ? parseMarkReadPayload(data, targetNotificationId)
+      : null;
+    if (!response.ok || !parsedApi) {
+      const errorMsg = extractApiErrorMessage(
+        data,
+        'Não foi possível marcar a notificação como visualizada.',
       );
+      const errorCode = `HTTP_${response.status}`;
+      console.error(
+        '[notificationsService] Falha ao marcar notificação admin via /api/admin/services:',
+        {
+          code: errorCode,
+          message: errorMsg,
+          notificationId: targetNotificationId,
+        },
+      );
+      throw new NotificationReadError(errorMsg, errorCode);
     }
     emitNotificationsSync();
-    return true;
+    return parsedApi;
   }
 
+  // FLUXO EXCLUSIVO DA CLIENTE — NUNCA chama admin_mark_notifications_read
   const client = await bootstrapSupabaseClient();
-  if (!client) return false;
-
-  // Preferência pela RPC rápida client_mark_notifications_read
-  try {
-    const { data: fastReadData, error: fastReadErr } = await client.rpc(
-      'client_mark_notifications_read',
-      { p_notification_id: markAll ? null : (options.id ?? null) },
+  if (!client) {
+    throw new NotificationReadError(
+      'Conexão com o banco indisponível no momento.',
+      'NO_SUPABASE_CLIENT',
     );
-    const payload = asRecord(fastReadData);
-    if (
-      !fastReadErr &&
-      (payload.success === true || payload.ok === true || fastReadData === true)
-    ) {
+  }
+
+  const { data: fastReadData, error: fastReadErr } = await client.rpc(
+    'client_mark_notifications_read',
+    { p_notification_id: targetNotificationId },
+  );
+
+  const parsedClient = !fastReadErr
+    ? parseMarkReadPayload(fastReadData, targetNotificationId)
+    : null;
+  if (parsedClient) {
+    emitNotificationsSync();
+    return parsedClient;
+  }
+
+  // Fallback legado apenas se a função não existir no schema remoto (PGRST202 / 42883)
+  const missingRpc =
+    fastReadErr?.code === 'PGRST202' || fastReadErr?.code === '42883';
+  if (missingRpc) {
+    const { data: legacyData, error: legacyErr } = await client.rpc(
+      'mark_notification_read',
+      {
+        p_notification_id: targetNotificationId,
+        p_mark_all: markAll,
+      },
+    );
+    if (!legacyErr && legacyData === true) {
       emitNotificationsSync();
-      return true;
+      return {
+        success: true,
+        markedCount: 1,
+        notificationId: targetNotificationId,
+        readAt: nowIso,
+        unreadCount: null,
+      };
     }
-  } catch {
-    // Fallback transparente para mark_notification_read
+    const errCode = legacyErr?.code ?? 'LEGACY_RPC_ERROR';
+    const errMsg =
+      legacyErr?.message ||
+      'Não foi possível marcar a notificação como visualizada.';
+    console.error('[notificationsService] Falha na RPC mark_notification_read:', {
+      code: errCode,
+      message: errMsg,
+      notificationId: targetNotificationId,
+    });
+    throw new NotificationReadError(errMsg, errCode);
   }
 
-  const { data, error } = await client.rpc('mark_notification_read', {
-    p_notification_id: markAll ? null : (options.id ?? null),
-    p_mark_all: markAll,
-  });
+  const errCode = fastReadErr?.code ?? 'CLIENT_RPC_ERROR';
+  const errMsg =
+    fastReadErr?.message ||
+    'Não foi possível marcar a notificação como visualizada.';
+  console.error(
+    '[notificationsService] Falha na RPC client_mark_notifications_read:',
+    {
+      code: errCode,
+      message: errMsg,
+      notificationId: targetNotificationId,
+    },
+  );
+  throw new NotificationReadError(errMsg, errCode);
+}
 
-  if (error) {
-    throw new Error(error.message || 'Não foi possível marcar como lida.');
-  }
-  emitNotificationsSync();
-  return data === true;
+/** Marca uma notificação como lida (ou todas, com `markAll`). */
+export async function markNotificationRead(
+  actor: NotificationActor,
+  options: { readonly id?: string | null; readonly markAll?: boolean } = {},
+): Promise<boolean> {
+  const result = await markNotificationReadDetailed(actor, options);
+  return result.success;
 }
 
 /** Detalhe rico: agendamento, serviço, cliente, histórico, arquivo e ações. */

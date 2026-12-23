@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CalendarClock,
+  Check,
   CheckCheck,
   ChevronRight,
   Clock,
@@ -11,6 +12,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
+import { useOptionalNotifications } from '../../contexts/NotificationsContext';
 import { useAdaptiveDeviceShell } from '../../hooks/useAdaptiveDeviceShell';
 import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useFinancialSync } from '../../hooks/useFinancialSync';
@@ -164,6 +166,7 @@ export function AdminDashboardView({
   const dashboardGreeting = adminGreetingName
     ? `${serverClock.greeting}, ${adminGreetingName}`
     : serverClock.greeting;
+  const notificationsCtx = useOptionalNotifications();
   const cached = peekCachedAdminDashboard();
 
   const [payload, setPayload] = useState<AdminDashboardPayload | null>(
@@ -288,14 +291,36 @@ export function AdminDashboardView({
     () => filterActiveTodayQueue(payload?.todayQueue ?? [], activeTodayIso),
     [payload?.todayQueue, activeTodayIso],
   );
-  const recentNotifications = payload?.recentNotifications ?? [];
+  // Projeta imediatamente qualquer leitura realizada via Barra Lateral, Sino ou Detalhes
+  const recentNotifications = useMemo(() => {
+    const raw = payload?.recentNotifications ?? [];
+    if (!notificationsCtx) return raw;
+    return raw.map((notif) => {
+      const projectedRead = notificationsCtx.isNotificationRead(
+        notif.id,
+        notif.isRead,
+        notif.createdAt,
+      );
+      return projectedRead === notif.isRead
+        ? notif
+        : { ...notif, isRead: projectedRead };
+    });
+  }, [notificationsCtx, payload?.recentNotifications]);
 
   const handleOpenRecentNotification = useCallback(
     (notif: NotificationEventRecord) => {
       const nowIso = new Date().toISOString();
+      const alreadyRead = notificationsCtx
+        ? notificationsCtx.isNotificationRead(
+            notif.id,
+            notif.isRead,
+            notif.createdAt,
+          )
+        : notif.isRead;
+
       setSelectedRecentNotification(buildNotificationSeedItem(notif, nowIso));
 
-      if (!notif.isRead) {
+      if (!alreadyRead) {
         setPayload((prev) => {
           if (!prev) return prev;
           return {
@@ -317,23 +342,27 @@ export function AdminDashboardView({
           };
         });
 
-        void markNotificationRead(
-          { isStaff: true, sessionToken },
-          { id: notif.id },
-        )
-          .then(() => {
-            invalidateSmartCache(
-              ['notifications', 'admin_notifications', 'finance:dashboard'],
-              { backgroundRefresh: true },
-            );
-            invalidateQueryCache('finance:dashboard');
-          })
-          .catch(() => {
-            // Mantém abertura fluida do modal; sincronização regular corrige qualquer divergência
-          });
+        if (notificationsCtx) {
+          void notificationsCtx.markNotificationAsRead(notif.id);
+        } else {
+          void markNotificationRead(
+            { isStaff: true, sessionToken },
+            { id: notif.id },
+          )
+            .then(() => {
+              invalidateSmartCache(
+                ['notifications', 'admin_notifications', 'finance:dashboard'],
+                { backgroundRefresh: true },
+              );
+              invalidateQueryCache('finance:dashboard');
+            })
+            .catch(() => {
+              // Mantém abertura fluida do modal; sincronização regular corrige qualquer divergência
+            });
+        }
       }
     },
-    [sessionToken],
+    [notificationsCtx, sessionToken],
   );
 
   const handleMarkAllRead = async () => {
@@ -352,7 +381,15 @@ export function AdminDashboardView({
       });
     }
     try {
-      await markAllAdminNotificationsRead(sessionToken);
+      if (notificationsCtx) {
+        const ok = await notificationsCtx.markAllNotificationsAsRead();
+        if (!ok && previousPayload) {
+          setPayload(previousPayload);
+          return;
+        }
+      } else {
+        await markAllAdminNotificationsRead(sessionToken);
+      }
       invalidateSmartCache(
         ['notifications', 'admin_notifications', 'finance:dashboard'],
         { backgroundRefresh: true },
@@ -807,7 +844,9 @@ export function AdminDashboardView({
                   Notificações Recentes
                 </h2>
               </div>
-              {(metrics?.unreadNotificationsCount ?? 0) > 0 && (
+              {(notificationsCtx?.initialized
+                ? notificationsCtx.unreadCount
+                : (metrics?.unreadNotificationsCount ?? 0)) > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -849,23 +888,38 @@ export function AdminDashboardView({
                       key={notif.id}
                       type="button"
                       data-testid={`dashboard-recent-notif-${notif.id}`}
+                      data-notification-read={notif.isRead ? 'true' : 'false'}
                       onClick={() => handleOpenRecentNotification(notif)}
                       className={`group w-full shrink-0 cursor-pointer rounded-lg border px-3 py-2 text-left transition-all hover:border-mq-gold/75 hover:bg-mq-charcoal/80 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold/60 ${
                         notif.isRead
-                          ? 'border-mq-border bg-mq-black/65'
+                          ? 'border-mq-border/80 bg-mq-black/55 opacity-85 hover:opacity-100'
                           : 'border-mq-gold/45 bg-mq-black'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-xs font-semibold text-mq-white group-hover:text-mq-gold">
+                        <p
+                          className={`truncate text-xs group-hover:text-mq-gold ${
+                            notif.isRead
+                              ? 'font-medium text-mq-white/75'
+                              : 'font-semibold text-mq-white'
+                          }`}
+                        >
                           {notif.title}
                         </p>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          {!notif.isRead && (
+                          {!notif.isRead ? (
                             <span
                               data-testid={`dashboard-recent-notif-unread-${notif.id}`}
                               className="h-2 w-2 shrink-0 rounded-full bg-mq-gold"
                             />
+                          ) : (
+                            <span
+                              data-testid={`dashboard-recent-notif-read-${notif.id}`}
+                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-mq-muted/85"
+                            >
+                              <Check size={10} className="shrink-0 text-emerald-400/80" aria-hidden="true" />
+                              Visualizada
+                            </span>
                           )}
                           <ChevronRight
                             size={13}
