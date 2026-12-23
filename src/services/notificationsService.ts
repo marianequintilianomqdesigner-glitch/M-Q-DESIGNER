@@ -1229,7 +1229,7 @@ export function subscribeNotificationsRealtime(params: {
         },
         (payload) => {
           const row = (payload.new ?? {}) as Record<string, unknown>;
-          const targetRole = String(row.target_role ?? '').toLowerCase();
+          const targetRole = String(row.recipient_role ?? '').toLowerCase();
           const recipientUserId = row.recipient_user_id
             ? String(row.recipient_user_id)
             : null;
@@ -1247,8 +1247,8 @@ export function subscribeNotificationsRealtime(params: {
               ? row.title.trim()
               : 'Nova notificação';
           const body =
-            typeof row.body === 'string' && row.body.trim()
-              ? row.body.trim()
+            typeof row.message === 'string' && row.message.trim()
+              ? row.message.trim()
               : '';
           params.onIncomingToast?.({ title, body });
         },
