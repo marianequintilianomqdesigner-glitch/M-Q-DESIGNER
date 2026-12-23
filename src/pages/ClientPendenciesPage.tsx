@@ -40,6 +40,7 @@ import {
   buildUpcomingDates,
   formatDateBR,
   formatTimeShort,
+  getSafeTimeRangeLabel,
   getLocalIsoDate,
   getManausMinutesNow,
   timeToMinutes,
@@ -73,12 +74,9 @@ function formatRemainingDeadline(remainingSeconds: number): string {
 function formatTimeRange(
   startTime: string | null,
   endTime: string | null,
+  durationMinutes?: number | null,
 ): string {
-  const start = startTime ? formatTimeShort(startTime) : null;
-  const end = endTime ? formatTimeShort(endTime) : null;
-  if (start && end) return `${start} às ${end}`;
-  if (start) return start;
-  return 'Horário a confirmar';
+  return getSafeTimeRangeLabel(startTime, endTime, durationMinutes);
 }
 
 export function ClientPendenciesPage({
@@ -536,7 +534,7 @@ export function ClientPendenciesPage({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono font-medium text-mq-white tabular-nums">
-                            {formatTimeRange(item.startTime, item.endTime)}
+                            {formatTimeRange(item.startTime, item.endTime, item.durationMinutes)}
                           </span>
                         </p>
                       </div>

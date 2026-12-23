@@ -30,6 +30,7 @@ import {
   buildUpcomingDates,
   formatDateBR,
   formatTimeShort,
+  getSafeTimeRangeLabel,
   getLocalIsoDate,
   getManausMinutesNow,
   timeToMinutes,
@@ -58,12 +59,9 @@ type InlinePanelState =
 function formatTimeRange(
   startTime: string | null,
   endTime: string | null,
+  durationMinutes?: number | null,
 ): string {
-  const start = startTime ? formatTimeShort(startTime) : null;
-  const end = endTime ? formatTimeShort(endTime) : null;
-  if (start && end) return `${start} às ${end}`;
-  if (start) return start;
-  return 'Horário a confirmar';
+  return getSafeTimeRangeLabel(startTime, endTime, durationMinutes);
 }
 
 function formatDeadlinePtBr(deadlineAt: string | null): string | null {
@@ -82,9 +80,7 @@ function formatDeadlinePtBr(deadlineAt: string | null): string | null {
     }).format(dateObj);
     return formatted.replace(', ', ' às ');
   } catch {
-    const datePart = deadlineAt.slice(0, 10);
-    const timePart = deadlineAt.slice(11, 16);
-    return `${formatDateBR(datePart)} às ${timePart}`;
+    return null;
   }
 }
 
@@ -512,7 +508,7 @@ export function ClientPendencyModal({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono font-medium text-mq-white tabular-nums">
-                    {formatTimeRange(item.startTime, item.endTime)}
+                    {formatTimeRange(item.startTime, item.endTime, item.durationMinutes)}
                   </span>
                 </p>
 

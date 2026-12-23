@@ -140,8 +140,8 @@ function toAppointmentStub(item: AdminPendencyRecord): AppointmentRecord {
     price: item.totalPrice,
     durationMinutes: 60,
     scheduledDate: item.scheduledDate,
-    startTime: item.startTime,
-    endTime: item.endTime,
+    startTime: item.startTime ?? '',
+    endTime: item.endTime ?? '',
     status: 'confirmed',
     notes: item.notes,
     cancellationReason: '',
@@ -943,7 +943,9 @@ export function AdminPendenciesModal({
                                 : formatDateBR(item.scheduledDate)}
                               {item.previousStartTime
                                 ? ` às ${item.previousStartTime}`
-                                : ` às ${item.startTime}`}
+                                : item.startTime
+                                  ? ` às ${item.startTime}`
+                                  : ''}
                             </strong>
                           </span>
                           <ArrowRight size={13} className="shrink-0 text-mq-gold" aria-hidden="true" />

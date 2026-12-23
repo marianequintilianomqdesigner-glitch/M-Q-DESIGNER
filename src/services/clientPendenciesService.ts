@@ -40,6 +40,7 @@ export interface ClientPendencyFastItem {
   readonly appointmentDate: string | null;
   readonly startTime: string | null;
   readonly endTime: string | null;
+  readonly durationMinutes: number | null;
   readonly period: string | null;
   readonly status: string;
   readonly suspendedAt: string | null;
@@ -121,6 +122,7 @@ function buildDevPreviewPendencies(): ClientPendencyFastItem[] {
       appointmentDate: todayIso,
       startTime: '14:30',
       endTime: '16:30',
+      durationMinutes: 120,
       period: 'afternoon',
       status: 'suspended',
       suspendedAt: suspendedRecent,
@@ -147,6 +149,7 @@ function buildDevPreviewPendencies(): ClientPendencyFastItem[] {
       appointmentDate: yesterdayIso,
       startTime: '09:00',
       endTime: '10:30',
+      durationMinutes: 60,
       period: 'morning',
       status: 'suspended',
       suspendedAt: suspendedOld,
@@ -241,6 +244,12 @@ function parseItem(
     appointmentDate: asString(row.appointment_date ?? row.appointmentDate),
     startTime: asString(row.start_time ?? row.startTime),
     endTime: asString(row.end_time ?? row.endTime),
+    durationMinutes:
+      typeof row.duration_minutes === 'number'
+        ? row.duration_minutes
+        : typeof row.durationMinutes === 'number'
+          ? row.durationMinutes
+          : null,
     period: asString(row.period),
     status: asString(row.status) ?? 'suspended',
     suspendedAt: asString(row.suspended_at ?? row.suspendedAt),
