@@ -667,12 +667,12 @@ const LEGACY_PREFIX_TO_SMART_DOMAINS: Readonly<
 export const SMART_CACHE_SCHEMA_VERSION_STORAGE_KEY =
   'mq_smart_cache_schema_version';
 export const SMART_CACHE_ARCHIVE_RULE_VERSION =
-  '20261222_archive_only_finalized_v2';
+  '20261222_pendencies_time_window_v3';
 
 /**
- * Garante que dispositivos com sessão aberta ou cache local anterior à
- * restauração dos agendamentos (2026-12-22) invalidem imediatamente o cache
- * antigo de agenda e arquivos na primeira carga após a atualização.
+ * Garante que dispositivos com sessão aberta ou cache local anterior às
+ * atualizações de arquivamento e janela canônica de horários de pendências
+ * (2026-12-22) invalidem imediatamente chaves antigas na primeira carga.
  */
 export function ensureSmartCacheSchemaVersion(): boolean {
   if (typeof window === 'undefined') return false;
@@ -691,7 +691,10 @@ export function ensureSmartCacheSchemaVersion(): boolean {
       if (
         storageKey.includes('appointments') ||
         storageKey.includes('agenda_grid') ||
-        storageKey.includes('archives')
+        storageKey.includes('archives') ||
+        storageKey.includes('pendencies') ||
+        storageKey.includes('admin_pendencies') ||
+        storageKey.includes('client_pendencies')
       ) {
         keysToRemove.push(storageKey);
       }
@@ -706,6 +709,7 @@ export function ensureSmartCacheSchemaVersion(): boolean {
     );
 
     invalidateQueryCache('appointments:', { silent: true });
+    invalidateQueryCache('pendencies:', { silent: true });
     invalidateSmartCache(
       [
         'appointments',
@@ -713,6 +717,11 @@ export function ensureSmartCacheSchemaVersion(): boolean {
         'agenda_grid',
         'archived_appointments',
         'archives',
+        'pendencies',
+        'admin:pendencies',
+        'admin_pendencies',
+        'client_pendencies',
+        'boot:open_pendencies_count',
       ],
       { backgroundRefresh: true },
     );

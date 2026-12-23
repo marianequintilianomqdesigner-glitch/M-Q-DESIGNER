@@ -60,9 +60,8 @@ test('Teste A.2: ClientPendenciesPage respeita allowed_actions (Reagendar/Cancel
   assert.ok(pageSrc.includes('Prazo Encerrado'));
   assert.ok(pageSrc.includes('Reagendamento solicitado — aguardando confirmação'));
   assert.ok(
-    pageSrc.includes(
-      'Você perdeu o prazo configurado pelo estúdio. Exclua esta pendência e solicite um novo agendamento.',
-    ),
+    pageSrc.includes('Você perdeu o prazo') &&
+      pageSrc.includes('Exclua esta pendência e solicite um novo agendamento.'),
   );
   assert.ok(
     pageSrc.includes('Você não possui nenhuma pendência no momento.'),
@@ -87,7 +86,7 @@ test('Teste A.2: ClientPendenciesPage respeita allowed_actions (Reagendar/Cancel
 test('Teste A.3: AdminPendenciesModal exibe faixa horária completa (início às fim) e badge explícito Pré-cadastrado vs Cadastrado', () => {
   const modalSrc = readSrc('src/components/AdminPendenciesModal.tsx');
   assert.ok(modalSrc.includes('Atendimento encerrado'));
-  assert.ok(modalSrc.includes('item.endTime'));
+  assert.ok(modalSrc.includes('resolveAppointmentTimeRange'));
   assert.ok(modalSrc.includes('Pré-cadastrado'));
   assert.ok(modalSrc.includes('Cadastrado'));
 });

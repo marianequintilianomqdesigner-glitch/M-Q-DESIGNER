@@ -64,6 +64,10 @@ import {
   isRescheduledReviewPendency,
   type AdminPendencyRecord,
 } from '../../utils/adminPendencies';
+import {
+  resolveAppointmentTimeRange,
+  sanitizePendencyMessageTimeRange,
+} from '../../utils/appointmentTimeRange';
 import { formatPriceBRL } from '../../utils/catalog';
 import { resolveArchivedClientName } from '../../utils/clientModeration';
 import {
@@ -1944,32 +1948,39 @@ export function AdminCashFlowView({
                             </span>
                           </p>
 
-                          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
-                            <span>
-                              Atendimento: {formatDateBR(item.scheduledDate)} ·{' '}
-                              {formatTimeShort(item.startTime)}
-                              {item.endTime
-                                ? ` às ${formatTimeShort(item.endTime)}`
-                                : ''}
-                            </span>
-                            {item.dueDate && isPayment && (
-                              <span
-                                className={
-                                  isOverdue
-                                    ? 'font-semibold text-amber-300'
-                                    : 'text-sky-200'
-                                }
-                              >
-                                · Combinado: {formatDateBR(item.dueDate)}
-                              </span>
-                            )}
-                          </p>
+                          {(() => {
+                            const resolvedRange = resolveAppointmentTimeRange(item);
+                            return (
+                              <>
+                                <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
+                                  <span data-testid={`cash-pendency-time-range-${item.id}`}>
+                                    Atendimento: {formatDateBR(item.scheduledDate)} ·{' '}
+                                    {resolvedRange.label}
+                                  </span>
+                                  {item.dueDate && isPayment && (
+                                    <span
+                                      className={
+                                        isOverdue
+                                          ? 'font-semibold text-amber-300'
+                                          : 'text-sky-200'
+                                      }
+                                    >
+                                      · Combinado: {formatDateBR(item.dueDate)}
+                                    </span>
+                                  )}
+                                </p>
 
-                          {item.notes && (
-                            <p className="truncate text-[11px] text-mq-muted">
-                              {item.notes}
-                            </p>
-                          )}
+                                {item.notes && (
+                                  <p className="truncate text-[11px] text-mq-muted">
+                                    {sanitizePendencyMessageTimeRange(
+                                      item.notes,
+                                      resolvedRange,
+                                    )}
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-mq-border/50 pt-2 sm:border-t-0 sm:pt-0">

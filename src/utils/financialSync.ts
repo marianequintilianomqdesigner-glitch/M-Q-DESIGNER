@@ -5,6 +5,7 @@ import {
   type CashTransactionRecord,
   type PaymentRecord,
 } from './crmFinance.ts';
+import { resolveAppointmentTimeRange } from './appointmentTimeRange.ts';
 import { toStudioIsoDate, type AppointmentRecord } from './scheduling.ts';
 
 export type CashOverviewEntryType = 'payment' | 'cash_transaction';
@@ -264,13 +265,20 @@ export function normalizeCashForecastAppointment(
           ? obj.date
           : '';
 
+  const resolvedTime = resolveAppointmentTimeRange({
+    start_time: typeof obj.start_time === 'string' ? obj.start_time : null,
+    end_time: typeof obj.end_time === 'string' ? obj.end_time : null,
+    service_end_at:
+      typeof obj.service_end_at === 'string' ? obj.service_end_at : null,
+    duration_minutes:
+      typeof obj.duration_minutes === 'number' ? obj.duration_minutes : null,
+  });
+
   return {
     id,
     scheduled_date: rawDate.slice(0, 10),
-    start_time:
-      typeof obj.start_time === 'string' ? obj.start_time.slice(0, 5) : '09:00',
-    end_time:
-      typeof obj.end_time === 'string' ? obj.end_time.slice(0, 5) : '10:00',
+    start_time: resolvedTime.startTime,
+    end_time: resolvedTime.endTime,
     status:
       typeof obj.status === 'string' && obj.status.trim()
         ? obj.status.trim()
