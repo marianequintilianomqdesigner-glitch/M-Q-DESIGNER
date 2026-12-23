@@ -3,13 +3,18 @@ import {
   getSupabaseClient,
 } from '../lib/supabase';
 import { processGmailPushBotQueueNow } from './gmailPushBotService';
-import type {
-  AgendaAvailabilityPeriod,
-  AgendaBlockedItem,
-  AttendanceStatus,
-  MonthlyClosingReport,
-  WaitlistPeriod,
-  WaitlistStatus,
+import {
+  getSmartCacheEntry,
+  setSmartCache,
+} from '../store/smartDataCache';
+import {
+  computeDynamicClosingYears,
+  type AgendaAvailabilityPeriod,
+  type AgendaBlockedItem,
+  type AttendanceStatus,
+  type MonthlyClosingReport,
+  type WaitlistPeriod,
+  type WaitlistStatus,
 } from '../utils/retentionAndClosing';
 import {
   getLocalIsoDate,
@@ -1126,28 +1131,38 @@ export interface AvailableClosingYears {
   readonly maxYear: number;
 }
 
+const CLOSING_YEARS_CACHE_KEY = 'admin:closing-years';
+
 /**
- * Anos disponiveis do fechamento mensal calculados no servidor com regra
- * inteligente: de setembro em diante o ano seguinte ja e liberado.
- * Fallback local identico quando nao ha Supabase (preview).
+ * Anos disponíveis do fechamento mensal calculados no servidor com regra
+ * inteligente: de setembro em diante o ano seguinte já é liberado.
+ * Usa cache SWR + fallback local dinâmico idêntico (2028+ automático).
  */
-export async function fetchAdminAvailableClosingYears(): Promise<AvailableClosingYears> {
+export async function fetchAdminAvailableClosingYears(
+  options?: { readonly force?: boolean },
+): Promise<AvailableClosingYears> {
   const now = new Date();
   const currentYear = now.getFullYear();
-  const smartMax =
-    now.getMonth() + 1 >= 9 ? currentYear + 1 : currentYear;
+  const fallbackYears = computeDynamicClosingYears(undefined, 2025, now);
   const localFallback: AvailableClosingYears = {
-    years: Array.from(
-      { length: smartMax - (currentYear - 2) + 1 },
-      (_, i) => smartMax - i,
-    ),
+    years: fallbackYears,
     currentYear,
-    minYear: currentYear - 2,
-    maxYear: smartMax,
+    minYear: fallbackYears[fallbackYears.length - 1] ?? 2025,
+    maxYear: fallbackYears[0] ?? currentYear,
   };
+
+  if (!options?.force) {
+    const cached = getSmartCacheEntry<AvailableClosingYears>(
+      CLOSING_YEARS_CACHE_KEY,
+    );
+    if (cached && !cached.stale && cached.data.years.length > 0) {
+      return cached.data;
+    }
+  }
 
   const client = await resolveClient();
   if (!client) {
+    setSmartCache(CLOSING_YEARS_CACHE_KEY, localFallback, { scope: 'user' });
     return localFallback;
   }
 
@@ -1159,22 +1174,27 @@ export async function fetchAdminAvailableClosingYears(): Promise<AvailableClosin
   }
 
   const raw = data as Record<string, unknown>;
-  const years = Array.isArray(raw.years)
+  const serverYears = Array.isArray(raw.years)
     ? raw.years
         .map((y) => (typeof y === 'number' ? y : Number(y)))
         .filter((y) => Number.isFinite(y))
     : [];
-  if (years.length === 0) {
-    return localFallback;
-  }
+  const serverMinYear =
+    typeof raw.min_year === 'number' ? raw.min_year : undefined;
+  const mergedYears = computeDynamicClosingYears(
+    serverYears,
+    serverMinYear,
+    now,
+  );
 
-  return {
-    years,
+  const resolved: AvailableClosingYears = {
+    years: mergedYears,
     currentYear:
       typeof raw.current_year === 'number' ? raw.current_year : currentYear,
-    minYear:
-      typeof raw.min_year === 'number' ? raw.min_year : years[years.length - 1],
-    maxYear:
-      typeof raw.max_year === 'number' ? raw.max_year : years[0],
+    minYear: mergedYears[mergedYears.length - 1] ?? localFallback.minYear,
+    maxYear: mergedYears[0] ?? localFallback.maxYear,
   };
+
+  setSmartCache(CLOSING_YEARS_CACHE_KEY, resolved, { scope: 'user' });
+  return resolved;
 }

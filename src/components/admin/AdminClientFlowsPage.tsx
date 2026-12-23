@@ -13,6 +13,7 @@ import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig
 import { useSmartQuery } from '../../hooks/useSmartQuery';
 import { fetchPublicCatalog } from '../../services/catalogService';
 import { updateAdminClientExperienceConfig } from '../../services/clientExperienceService';
+import { fetchAdminClientsWithVisitsFast } from '../../services/financeService';
 import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   DEFAULT_RETENTION_BOOKING_CONFIG,
@@ -20,6 +21,7 @@ import {
   type RetentionAndBookingConfig,
   type ShowcaseAndDashboardConfig,
 } from '../../utils/clientExperienceConfig';
+import { resolvePortalVisitPresentation } from '../../utils/clientVisits';
 import { toast } from '../../utils/toastBus';
 import { CardsGridSkeleton, SmartScreenGate } from '../ui/ScreenSkeleton';
 
@@ -101,6 +103,36 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
   useEffect(() => {
     setShowcaseDraft(config.showcase_and_dashboard_config);
   }, [config.showcase_and_dashboard_config]);
+
+  const { data: visitClients } = useSmartQuery(
+    'admin:client-visits-fast',
+    () => fetchAdminClientsWithVisitsFast(),
+    {
+      scope: 'user',
+      realtimeTables: ['profiles'],
+    },
+  );
+
+  const visitBreakdown = useMemo(() => {
+    const rows = visitClients ?? [];
+    let active = 0;
+    let attention = 0;
+    let inactive = 0;
+    let neverAccessed = 0;
+    for (const row of rows) {
+      const pres = resolvePortalVisitPresentation({
+        lastPortalVisitAt: row.lastPortalVisitAt,
+        portalVisitsCount: row.portalVisitsCount,
+        daysSinceLastVisit: row.daysSinceLastVisit,
+        inactivityStatus: row.inactivityStatus,
+      });
+      if (pres.status === 'active') active += 1;
+      else if (pres.status === 'attention') attention += 1;
+      else if (pres.status === 'inactive') inactive += 1;
+      else neverAccessed += 1;
+    }
+    return { total: rows.length, active, attention, inactive, neverAccessed };
+  }, [visitClients]);
 
   const featuredServices = useMemo(
     () => (publicCatalog?.services ?? []).filter((s) => s.isPublished && s.isFeatured),
@@ -481,6 +513,44 @@ export function AdminClientFlowsPage({ onBack }: AdminClientFlowsPageProps) {
                   <h2 className="font-display text-base font-semibold text-[#F7F7F5]">
                     Reativação de Clientes Inativas
                   </h2>
+                </div>
+              </div>
+
+              <div
+                data-testid="flows-portal-visits-summary"
+                className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-[#1C1C1C] p-3 sm:grid-cols-4"
+              >
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-2">
+                  <p className="text-[10px] font-medium text-emerald-200/80">
+                    Ativos no portal
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-emerald-300 tabular-nums">
+                    {visitBreakdown.active}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-500/30 bg-amber-950/30 px-2.5 py-2">
+                  <p className="text-[10px] font-medium text-amber-200/80">
+                    Ausentes (16–30d)
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-amber-300 tabular-nums">
+                    {visitBreakdown.attention}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-red-400/30 bg-red-950/30 px-2.5 py-2">
+                  <p className="text-[10px] font-medium text-red-200/80">
+                    Inativos (&gt;30d)
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-red-300 tabular-nums">
+                    {visitBreakdown.inactive}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-2">
+                  <p className="text-[10px] font-medium text-[#B8B8B2]">
+                    Nunca acessaram
+                  </p>
+                  <p className="mt-0.5 font-mono text-base font-bold text-[#F7F7F5] tabular-nums">
+                    {visitBreakdown.neverAccessed}
+                  </p>
                 </div>
               </div>
 

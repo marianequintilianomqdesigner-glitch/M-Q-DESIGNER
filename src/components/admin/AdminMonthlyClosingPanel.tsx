@@ -24,6 +24,7 @@ import { downloadStudioPdf } from '../../utils/pdfStudioEngine';
 import {
   buildMonthlyClosingCsv,
   buildMonthlyClosingCsvFilename,
+  computeDynamicClosingYears,
   type MonthlyClosingReport,
 } from '../../utils/retentionAndClosing';
 import { formatDateBR, formatStudioTimestampBR } from '../../utils/scheduling';
@@ -189,22 +190,18 @@ export function AdminMonthlyClosingPanel({
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [yearOptions, setYearOptions] = useState<number[]>(() => {
-    const now = new Date();
-    const baseYear = now.getFullYear();
-    const smartMax = now.getMonth() + 1 >= 9 ? baseYear + 1 : baseYear;
-    return Array.from(
-      { length: smartMax - (baseYear - 2) + 1 },
-      (_, i) => smartMax - i,
-    );
-  });
+  const [yearOptions, setYearOptions] = useState<number[]>(() =>
+    computeDynamicClosingYears(),
+  );
 
   useEffect(() => {
     let cancelled = false;
     void fetchAdminAvailableClosingYears()
       .then((available) => {
         if (cancelled || available.years.length === 0) return;
-        setYearOptions(available.years);
+        setYearOptions(
+          computeDynamicClosingYears(available.years, available.minYear),
+        );
       })
       .catch(() => undefined);
     return () => {

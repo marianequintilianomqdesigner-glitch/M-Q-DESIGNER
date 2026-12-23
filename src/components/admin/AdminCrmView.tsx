@@ -121,6 +121,11 @@ import {
   isClientBlockedStatus,
   partitionCrmClientsByModeration,
 } from '../../utils/clientModeration';
+import {
+  matchesPortalAccessFilter,
+  resolvePortalVisitPresentation,
+  type PortalAccessFilter,
+} from '../../utils/clientVisits';
 import { PaymentReceiptModal } from '../common/PaymentReceiptModal';
 import {
   AdminPreRegistrationModal,
@@ -214,6 +219,8 @@ export function AdminCrmView({
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'inactive' | 'blocked' | 'banned' | 'prereg'
   >('all');
+  const [portalAccessFilter, setPortalAccessFilter] =
+    useState<PortalAccessFilter>('all');
   const [preRegisteredClients, setPreRegisteredClients] = useState<
     PreRegisteredClientRecord[]
   >(() => cachedPreRegEntry?.data ?? cached?.preRegisteredClients ?? []);
@@ -564,14 +571,51 @@ export function AdminCrmView({
         ? partitionedClients.banned
         : partitionedClients.nonBanned;
     const byQuery = filterClientsPredictive(sourceList, searchQuery);
-    if (statusFilter === 'all' || statusFilter === 'prereg' || statusFilter === 'banned') {
-      return byQuery;
+    const byStatus =
+      statusFilter === 'all' || statusFilter === 'prereg' || statusFilter === 'banned'
+        ? byQuery
+        : statusFilter === 'blocked'
+          ? byQuery.filter((c) => isClientBlockedStatus(c.accountStatus))
+          : byQuery.filter((c) => c.activityStatus === statusFilter);
+    if (portalAccessFilter === 'all' || statusFilter === 'prereg') {
+      return byStatus;
     }
-    if (statusFilter === 'blocked') {
-      return byQuery.filter((c) => isClientBlockedStatus(c.accountStatus));
+    return byStatus.filter((c) =>
+      matchesPortalAccessFilter(
+        {
+          lastPortalVisitAt: c.lastPortalVisitAt,
+          daysSinceLastVisit: c.daysSinceLastVisit,
+          inactivityStatus: c.inactivityStatus,
+        },
+        portalAccessFilter,
+      ),
+    );
+  }, [partitionedClients, searchQuery, statusFilter, portalAccessFilter]);
+
+  const portalAccessCounts = useMemo(() => {
+    const base =
+      statusFilter === 'banned'
+        ? partitionedClients.banned
+        : partitionedClients.nonBanned;
+    let active = 0;
+    let inactive = 0;
+    let neverAccessed = 0;
+    for (const c of base) {
+      const pres = resolvePortalVisitPresentation({
+        lastPortalVisitAt: c.lastPortalVisitAt,
+        portalVisitsCount: c.portalVisitsCount,
+        daysSinceLastVisit: c.daysSinceLastVisit,
+        inactivityStatus: c.inactivityStatus,
+      });
+      if (pres.status === 'active') active += 1;
+      else if (pres.status === 'inactive' || pres.status === 'attention') {
+        inactive += 1;
+      } else {
+        neverAccessed += 1;
+      }
     }
-    return byQuery.filter((c) => c.activityStatus === statusFilter);
-  }, [partitionedClients, searchQuery, statusFilter]);
+    return { total: base.length, active, inactive, neverAccessed };
+  }, [partitionedClients, statusFilter]);
 
   const pendingPreRegistered = useMemo(
     () =>
@@ -1129,6 +1173,55 @@ export function AdminCrmView({
             </button>
           </div>
         </div>
+
+        {/* Filtro rápido por status de acesso ao portal */}
+        {statusFilter !== 'prereg' && (
+          <div
+            data-testid="crm-portal-access-filter"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <span className="text-[11px] font-medium text-mq-muted">
+              Acesso ao portal:
+            </span>
+            {(
+              [
+                {
+                  id: 'all' as const,
+                  label: `Todos (${portalAccessCounts.total})`,
+                },
+                {
+                  id: 'active' as const,
+                  label: `Ativos (${portalAccessCounts.active})`,
+                },
+                {
+                  id: 'inactive' as const,
+                  label: `Inativos (${portalAccessCounts.inactive})`,
+                },
+                {
+                  id: 'never_accessed' as const,
+                  label: `Nunca acessaram (${portalAccessCounts.neverAccessed})`,
+                },
+              ]
+            ).map((opt) => {
+              const selected = portalAccessFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`crm-portal-filter-${opt.id}`}
+                  onClick={() => setPortalAccessFilter(opt.id)}
+                  className={`min-h-[30px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    selected
+                      ? 'border-mq-gold bg-mq-gold/20 text-mq-gold'
+                      : 'border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/40 hover:text-mq-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       {errorMsg && (
@@ -1293,18 +1386,51 @@ export function AdminCrmView({
                             : 'Sem visitas'}
                         </strong>
                       </span>
-                      <span>
-                        Acesso ao portal:{' '}
-                        <strong className="font-medium text-mq-white/90">
-                          {client.lastPortalVisitAt
-                            ? `${formatDateBR(client.lastPortalVisitAt)} · ${client.portalVisitsCount ?? 0} ${client.portalVisitsCount === 1 ? 'visita' : 'visitas'}`
-                            : 'Nunca acessou'}
-                        </strong>
-                      </span>
                       <span className="font-mono text-mq-gold tabular-nums">
                         Gasto: {formatPriceBRL(client.totalSpent)}
                       </span>
                     </div>
+
+                    {(() => {
+                      const portalVisit = resolvePortalVisitPresentation({
+                        lastPortalVisitAt: client.lastPortalVisitAt,
+                        portalVisitsCount: client.portalVisitsCount,
+                        daysSinceLastVisit: client.daysSinceLastVisit,
+                        inactivityStatus: client.inactivityStatus,
+                      });
+                      const badgeToneClasses =
+                        portalVisit.tone === 'emerald'
+                          ? 'border-emerald-500/45 bg-emerald-950/45 text-emerald-300'
+                          : portalVisit.tone === 'amber'
+                            ? 'border-amber-500/45 bg-amber-950/40 text-amber-200'
+                            : portalVisit.tone === 'red'
+                              ? 'border-red-400/45 bg-red-950/45 text-red-200'
+                              : 'border-white/15 bg-white/5 text-mq-muted';
+                      return (
+                        <div
+                          data-testid={`crm-portal-visit-${client.id}`}
+                          className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-mq-muted"
+                        >
+                          <span
+                            data-testid={`crm-portal-badge-${client.id}`}
+                            className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeToneClasses}`}
+                          >
+                            {portalVisit.badgeLabel}
+                          </span>
+                          <span className="tabular-nums">
+                            Portal:{' '}
+                            <strong className="font-medium text-mq-white/90">
+                              {portalVisit.status === 'never_accessed'
+                                ? 'Nunca acessou o portal'
+                                : `${portalVisit.formattedDateTime} (${portalVisit.relativeLabel})`}
+                            </strong>
+                          </span>
+                          <span className="font-mono text-[10px] text-mq-muted tabular-nums">
+                            {portalVisit.visitsCountLabel}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <button
@@ -1543,6 +1669,58 @@ export function AdminCrmView({
                       </span>
                     </div>
                   </div>
+
+                  {/* Telemetria de Visitas e Último Acesso ao Portal */}
+                  {(() => {
+                    const drawerVisit = resolvePortalVisitPresentation({
+                      lastPortalVisitAt: selectedClient.lastPortalVisitAt,
+                      portalVisitsCount: selectedClient.portalVisitsCount,
+                      daysSinceLastVisit: selectedClient.daysSinceLastVisit,
+                      inactivityStatus: selectedClient.inactivityStatus,
+                    });
+                    const toneClasses =
+                      drawerVisit.tone === 'emerald'
+                        ? 'border-emerald-500/45 bg-emerald-950/45 text-emerald-300'
+                        : drawerVisit.tone === 'amber'
+                          ? 'border-amber-500/45 bg-amber-950/40 text-amber-200'
+                          : drawerVisit.tone === 'red'
+                            ? 'border-red-400/45 bg-red-950/45 text-red-200'
+                            : 'border-white/15 bg-white/5 text-mq-muted';
+                    return (
+                      <div
+                        data-testid="crm-drawer-portal-visits"
+                        className="space-y-2 rounded-lg border border-mq-border bg-mq-black p-3.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 border-b border-mq-border/60 pb-2">
+                          <span className="font-semibold text-mq-white">
+                            Visitas ao Portal do Cliente
+                          </span>
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded border px-2 py-0.5 text-[10px] font-semibold ${toneClasses}`}
+                          >
+                            {drawerVisit.badgeLabel}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-mq-border/60 pb-2">
+                          <span className="text-mq-muted">Último acesso</span>
+                          <span className="text-right font-medium text-mq-white tabular-nums">
+                            {drawerVisit.status === 'never_accessed'
+                              ? 'Nunca acessou o portal'
+                              : `${drawerVisit.formattedDateTime} · ${drawerVisit.relativeLabel}`}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-mq-muted">Total de acessos</span>
+                          <span className="font-mono text-mq-white tabular-nums">
+                            {drawerVisit.visitsCountLabel}
+                            {selectedClient.lastVisitDevice
+                              ? ` · ${selectedClient.lastVisitDevice === 'mobile' ? 'Celular' : 'Computador'}`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Ações de Fidelidade e Reativação via Robô Gmail e Push */}
                   <div className="space-y-3 rounded-xl border border-mq-gold/40 bg-mq-black p-3.5">

@@ -808,7 +808,45 @@ function buildPreviewCrm(): AdminCrmPayload {
     'no_show',
   ]);
 
-  const clients: CrmClientSummary[] = st.clients.map((c) => {
+  const nowMs = Date.now();
+  const previewVisitFixtures: Array<{
+    readonly lastPortalVisitAt: string | null;
+    readonly portalVisitsCount: number;
+    readonly lastVisitDevice: string | null;
+    readonly daysSinceLastVisit: number | null;
+    readonly inactivityStatus: 'active' | 'attention' | 'inactive' | 'never_accessed';
+  }> = [
+    {
+      lastPortalVisitAt: new Date(nowMs - 2 * 60 * 60 * 1000).toISOString(),
+      portalVisitsCount: 14,
+      lastVisitDevice: 'mobile',
+      daysSinceLastVisit: 0,
+      inactivityStatus: 'active',
+    },
+    {
+      lastPortalVisitAt: new Date(nowMs - 21 * 24 * 60 * 60 * 1000).toISOString(),
+      portalVisitsCount: 5,
+      lastVisitDevice: 'desktop',
+      daysSinceLastVisit: 21,
+      inactivityStatus: 'attention',
+    },
+    {
+      lastPortalVisitAt: new Date(nowMs - 42 * 24 * 60 * 60 * 1000).toISOString(),
+      portalVisitsCount: 2,
+      lastVisitDevice: 'mobile',
+      daysSinceLastVisit: 42,
+      inactivityStatus: 'inactive',
+    },
+    {
+      lastPortalVisitAt: null,
+      portalVisitsCount: 0,
+      lastVisitDevice: null,
+      daysSinceLastVisit: null,
+      inactivityStatus: 'never_accessed',
+    },
+  ];
+
+  const clients: CrmClientSummary[] = st.clients.map((c, index) => {
     const apts = st.appointments.filter((a) => a.clientId === c.id);
     const pays = st.payments.filter((p) => p.clientId === c.id);
     const notesCount = st.notes.filter((n) => n.clientId === c.id).length;
@@ -827,6 +865,8 @@ function buildPreviewCrm(): AdminCrmPayload {
       .map((a) => a.scheduledDate)
       .sort()
       .reverse();
+    const visitFixture =
+      previewVisitFixtures[index % previewVisitFixtures.length];
 
     return {
       ...c,
@@ -840,6 +880,11 @@ function buildPreviewCrm(): AdminCrmPayload {
         ? 'active'
         : 'inactive',
       notesCount,
+      lastPortalVisitAt: visitFixture.lastPortalVisitAt,
+      portalVisitsCount: visitFixture.portalVisitsCount,
+      lastVisitDevice: visitFixture.lastVisitDevice,
+      daysSinceLastVisit: visitFixture.daysSinceLastVisit,
+      inactivityStatus: visitFixture.inactivityStatus,
     };
   });
 
@@ -1040,6 +1085,92 @@ export async function fetchAdminDashboard(
   );
 }
 
+export interface AdminClientVisitTelemetryRow {
+  readonly id: string;
+  readonly fullName: string;
+  readonly lastPortalVisitAt: string | null;
+  readonly portalVisitsCount: number;
+  readonly lastVisitDevice: string | null;
+  readonly daysSinceLastVisit: number | null;
+  readonly inactivityStatus:
+    | 'active'
+    | 'attention'
+    | 'inactive'
+    | 'never_accessed';
+}
+
+function normalizeVisitInactivityStatus(
+  raw: unknown,
+): 'active' | 'attention' | 'inactive' | 'never_accessed' {
+  if (
+    raw === 'active' ||
+    raw === 'attention' ||
+    raw === 'inactive' ||
+    raw === 'never_accessed'
+  ) {
+    return raw;
+  }
+  return 'never_accessed';
+}
+
+export async function fetchAdminClientsWithVisitsFast(): Promise<
+  AdminClientVisitTelemetryRow[]
+> {
+  const client =
+    getSupabaseClient() ?? (await bootstrapSupabaseClient().catch(() => null));
+  if (!client) {
+    return buildPreviewCrm().clients.map((c) => ({
+      id: c.id,
+      fullName: c.fullName,
+      lastPortalVisitAt: c.lastPortalVisitAt ?? null,
+      portalVisitsCount: c.portalVisitsCount ?? 0,
+      lastVisitDevice: c.lastVisitDevice ?? null,
+      daysSinceLastVisit: c.daysSinceLastVisit ?? null,
+      inactivityStatus: normalizeVisitInactivityStatus(c.inactivityStatus),
+    }));
+  }
+
+  try {
+    const { data, error } = await client.rpc(
+      'admin_list_clients_with_visits_fast',
+    );
+    if (error || !data || typeof data !== 'object') {
+      return [];
+    }
+    const raw = data as { items?: unknown };
+    if (!Array.isArray(raw.items)) return [];
+    return raw.items
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((row) => ({
+        id: String(row.id ?? ''),
+        fullName: String(row.full_name ?? ''),
+        lastPortalVisitAt:
+          typeof row.last_portal_visit_at === 'string'
+            ? row.last_portal_visit_at
+            : null,
+        portalVisitsCount:
+          typeof row.portal_visits_count === 'number'
+            ? row.portal_visits_count
+            : Number(row.portal_visits_count ?? 0) || 0,
+        lastVisitDevice:
+          typeof row.last_visit_device === 'string'
+            ? row.last_visit_device
+            : null,
+        daysSinceLastVisit:
+          typeof row.days_since_last_visit === 'number'
+            ? row.days_since_last_visit
+            : row.days_since_last_visit != null &&
+                Number.isFinite(Number(row.days_since_last_visit))
+              ? Number(row.days_since_last_visit)
+              : null,
+        inactivityStatus: normalizeVisitInactivityStatus(row.inactivity_status),
+      }))
+      .filter((row) => row.id.length > 0);
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchAdminCrm(
   sessionToken?: string | null,
   options?: { readonly force?: boolean },
@@ -1052,11 +1183,14 @@ export async function fetchAdminCrm(
     CACHE_CRM,
     async () => {
       const headers = await buildAdminHeaders(sessionToken);
-      const response = await apiFetch('/api/admin/finance?resource=crm', {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers,
-      });
+      const [response, visitRows] = await Promise.all([
+        apiFetch('/api/admin/finance?resource=crm', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers,
+        }),
+        fetchAdminClientsWithVisitsFast(),
+      ]);
       if (response.status === 401) {
         notifyAdminSessionExpired(
           'Sessão administrativa expirada. Faça login novamente.',
@@ -1083,8 +1217,28 @@ export async function fetchAdminCrm(
           extractApiErrorMessage(data, 'Falha ao carregar clientes do CRM.'),
         );
       }
+      const visitsById = new Map(visitRows.map((row) => [row.id, row]));
+      const mergedClients: CrmClientSummary[] = (data.clients ?? []).map(
+        (clientItem) => {
+          const visit = visitsById.get(clientItem.id);
+          if (!visit) return clientItem;
+          return {
+            ...clientItem,
+            lastPortalVisitAt:
+              visit.lastPortalVisitAt ?? clientItem.lastPortalVisitAt ?? null,
+            portalVisitsCount:
+              visit.portalVisitsCount ?? clientItem.portalVisitsCount ?? 0,
+            lastVisitDevice:
+              visit.lastVisitDevice ?? clientItem.lastVisitDevice ?? null,
+            daysSinceLastVisit:
+              visit.daysSinceLastVisit ?? clientItem.daysSinceLastVisit ?? null,
+            inactivityStatus:
+              visit.inactivityStatus ?? clientItem.inactivityStatus,
+          };
+        },
+      );
       return {
-        clients: data.clients ?? [],
+        clients: mergedClients,
         preRegisteredClients: (data.preRegisteredClients ?? []).map((p) => ({
           id: p.id,
           firstName: p.first_name,

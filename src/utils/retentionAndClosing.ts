@@ -268,6 +268,52 @@ export function buildMonthlyClosingCsvFilename(
 }
 
 /**
+ * Calcula dinamicamente os anos disponíveis para o Fechamento Mensal:
+ * - De janeiro a agosto (mês 1..8): libera até o ano corrente.
+ * - De setembro em diante (mês 9..12): já antecipa e libera o ano seguinte (currentYear + 1).
+ * - Preserva qualquer ano histórico retornado pelo servidor ou `minRecordedYear` (padrão 2025).
+ * - Retorna em ordem decrescente (mais recente primeiro), sem limite fixo em 2027.
+ */
+export function computeDynamicClosingYears(
+  serverYears?: readonly number[],
+  minRecordedYear?: number,
+  referenceDate: Date = new Date(),
+): number[] {
+  const currentYear = referenceDate.getFullYear();
+  const currentMonth = referenceDate.getMonth() + 1;
+  const smartMaxYear = currentMonth >= 9 ? currentYear + 1 : currentYear;
+
+  const validServerYears = Array.isArray(serverYears)
+    ? serverYears
+        .map((y) => Math.floor(Number(y)))
+        .filter((y) => Number.isFinite(y) && y >= 2020 && y <= 2150)
+    : [];
+
+  const baselineMin =
+    typeof minRecordedYear === 'number' &&
+    Number.isFinite(minRecordedYear) &&
+    minRecordedYear >= 2020
+      ? Math.floor(minRecordedYear)
+      : 2025;
+
+  const minYear = Math.min(
+    currentYear,
+    baselineMin,
+    ...(validServerYears.length > 0 ? validServerYears : [currentYear]),
+  );
+  const maxYear = Math.max(
+    smartMaxYear,
+    ...(validServerYears.length > 0 ? validServerYears : [smartMaxYear]),
+  );
+
+  const years: number[] = [];
+  for (let y = maxYear; y >= minYear; y -= 1) {
+    years.push(y);
+  }
+  return years;
+}
+
+/**
  * Gera CSV contábil compatível com Excel Brasil (UTF-8 com BOM, separador `;`,
  * valores formatados em padrão brasileiro e proteção contra injeção de fórmula).
  */

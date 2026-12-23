@@ -23,8 +23,8 @@ import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { HelpCenterView } from '../help/HelpCenterView';
 import { AdminBackupCenter } from './AdminBackupCenter';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
-import { AdminCommemorativeCampaignsPanel } from './AdminCommemorativeCampaignsPanel';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
+import { CommemorativeDatesCenter } from './CommemorativeDatesCenter';
 
 export type AdminSettingsTabId =
   | 'conta'
@@ -121,12 +121,15 @@ export function AdminSettingsHub({
   });
 
   useEffect(() => {
-    if (initialTab === 'backup' && !canAccessBackup) {
+    if (
+      (initialTab === 'backup' && !canAccessBackup) ||
+      (initialTab === 'comemorativas' && !canAccessCommemoratives)
+    ) {
       setActiveTab('conta');
     } else {
       setActiveTab(initialTab);
     }
-  }, [initialTab, canAccessBackup]);
+  }, [initialTab, canAccessBackup, canAccessCommemoratives]);
 
   return (
     <div
@@ -199,7 +202,9 @@ export function AdminSettingsHub({
         {activeTab === 'dashboard' && <AdminClientDashboardConfigPage />}
 
         {activeTab === 'comemorativas' && canAccessCommemoratives && (
-          <AdminCommemorativeCampaignsPanel />
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
+            <CommemorativeDatesCenter />
+          </div>
         )}
 
         {activeTab === 'robo' && (

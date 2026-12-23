@@ -11,6 +11,7 @@ import type { Session } from '@supabase/supabase-js';
 import { Clock, FileText, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import { ClientPendencyModal } from './components/client/ClientPendencyModal';
+import { CommemorativePresentationModal } from './components/client/CommemorativePresentationModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
@@ -61,6 +62,10 @@ import {
   fetchClientPendenciesFast,
 } from './services/clientPendenciesService';
 import { normalizeClientExperienceConfig } from './utils/clientExperienceConfig';
+import {
+  resolvePortalVisitDeviceHint,
+  shouldRecordPortalVisitOnReturn,
+} from './utils/clientVisits';
 import { normalizeStudioContactLinks } from './utils/studioChannelsAndSchedule';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
@@ -121,7 +126,6 @@ import {
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
 import {
-  resolvePushSubscriptionDeviceType,
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
 } from './services/pushService';
@@ -740,6 +744,55 @@ export default function App() {
     userId: userSummary?.id ?? null,
   });
 
+  // Registro silencioso e não-bloqueante de visitas do cliente ao portal (entrada + retorno após > 30 min)
+  const lastPortalVisitRecordedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isAuthenticatedClientPortal || userSummary?.role !== 'client') {
+      lastPortalVisitRecordedAtRef.current = null;
+      return;
+    }
+
+    const recordVisitSilent = () => {
+      const nowMs = Date.now();
+      if (
+        !shouldRecordPortalVisitOnReturn(
+          lastPortalVisitRecordedAtRef.current,
+          nowMs,
+        )
+      ) {
+        return;
+      }
+      const client = getSupabaseClient();
+      if (!client) return;
+      lastPortalVisitRecordedAtRef.current = nowMs;
+      const deviceHint = resolvePortalVisitDeviceHint(
+        typeof navigator !== 'undefined' ? navigator.userAgent : '',
+        typeof window !== 'undefined' ? window.innerWidth : undefined,
+      );
+      void client
+        .rpc('client_record_portal_visit', {
+          p_device_hint: deviceHint,
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    };
+
+    recordVisitSilent();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        recordVisitSilent();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isAuthenticatedClientPortal, userSummary?.id, userSummary?.role]);
+
   // Se o app abriu diretamente em /admin/pendencias via clique em Push PWA, abre o modal automaticamente
   useEffect(() => {
     if (!canUseStaffPendencies || !deferredStaffBootReady) return;
@@ -1239,13 +1292,14 @@ export default function App() {
               if (p.id === currentSession.user.id) {
                 profile = p;
                 if ((p as { role?: unknown }).role === 'client') {
+                  lastPortalVisitRecordedAtRef.current = Date.now();
+                  const deviceHint = resolvePortalVisitDeviceHint(
+                    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+                    typeof window !== 'undefined' ? window.innerWidth : undefined,
+                  );
                   void client
                     .rpc('client_record_portal_visit', {
-                      p_device_hint: resolvePushSubscriptionDeviceType(
-                        navigator.userAgent,
-                        window.matchMedia('(display-mode: standalone)')
-                          .matches,
-                      ),
+                      p_device_hint: deviceHint,
                     })
                     .then(
                       () => undefined,
@@ -2216,15 +2270,22 @@ export default function App() {
         </>
       )}
       {isAuthenticatedClientPortal && (
-        <ClientPendencyModal
-          open={clientPendenciesModal.modalOpen}
-          items={clientPendenciesModal.modalItems}
-          onClose={clientPendenciesModal.closeModal}
-          onNavigateSlot={handleSelectSlot}
-          onUpdated={() => {
-            void clientPendenciesModal.refresh({ silent: true });
-          }}
-        />
+        <>
+          <ClientPendencyModal
+            open={clientPendenciesModal.modalOpen}
+            items={clientPendenciesModal.modalItems}
+            onClose={clientPendenciesModal.closeModal}
+            onNavigateSlot={handleSelectSlot}
+            onUpdated={() => {
+              void clientPendenciesModal.refresh({ silent: true });
+            }}
+          />
+          <CommemorativePresentationModal
+            isClient={isAuthenticatedClientPortal}
+            isBooting={portalStatus.state !== 'public'}
+            blockedByPendencyModal={clientPendenciesModal.modalOpen}
+          />
+        </>
       )}
       {entryOverlay}
     </>
