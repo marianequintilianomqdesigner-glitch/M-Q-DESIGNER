@@ -470,12 +470,22 @@ export async function unlinkCurrentDevicePushSubscription(): Promise<void> {
 
     const client = getSupabaseClient();
     if (client) {
-      await Promise.race([
-        client.rpc('remove_push_subscription', {
+      const unbindAttempt = await Promise.race([
+        client.rpc('unbind_push_subscription_on_logout', {
           p_endpoint: existingSub.endpoint,
         }),
-        new Promise((resolve) => window.setTimeout(resolve, 1200)),
+        new Promise<null>((resolve) =>
+          window.setTimeout(() => resolve(null), 1200),
+        ),
       ]);
+      if (!unbindAttempt || unbindAttempt.error) {
+        await Promise.race([
+          client.rpc('remove_push_subscription', {
+            p_endpoint: existingSub.endpoint,
+          }),
+          new Promise((resolve) => window.setTimeout(resolve, 1200)),
+        ]).catch(() => undefined);
+      }
     }
 
     await existingSub.unsubscribe().catch(() => undefined);

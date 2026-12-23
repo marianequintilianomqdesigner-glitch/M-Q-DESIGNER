@@ -2550,6 +2550,27 @@ export interface Database {
         };
         Returns: boolean;
       };
+      bind_push_subscription_isolated: {
+        Args: {
+          p_endpoint: string;
+          p_p256dh: string;
+          p_auth: string;
+          p_user_agent?: string | null;
+        };
+        Returns: Json;
+      };
+      unbind_push_subscription_on_logout: {
+        Args: {
+          p_endpoint: string;
+        };
+        Returns: Json;
+      };
+      is_client_allowed_notification_event: {
+        Args: {
+          p_event_type: string;
+        };
+        Returns: boolean;
+      };
       get_my_access_verification_status: {
         Args: {
           p_device_fingerprint?: string | null;
