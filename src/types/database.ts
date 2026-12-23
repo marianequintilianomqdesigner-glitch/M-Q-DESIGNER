@@ -3048,6 +3048,58 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_get_available_closing_years: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      client_record_portal_visit: {
+        Args: {
+          p_device_hint?: string | null;
+        };
+        Returns: Json;
+      };
+      admin_list_clients_with_visits_fast: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      admin_list_commemorative_campaigns: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      admin_upsert_commemorative_campaign: {
+        Args: {
+          p_id?: string | null;
+          p_title?: string | null;
+          p_message?: string | null;
+          p_holiday_key?: string | null;
+          p_video_preset_id?: string | null;
+          p_custom_video_url?: string | null;
+          p_custom_video_storage_path?: string | null;
+          p_starts_at?: string | null;
+          p_ends_at?: string | null;
+          p_is_active?: boolean | null;
+          p_priority?: number | null;
+          p_repeat_yearly?: boolean | null;
+          p_reset_dismissals?: boolean | null;
+        };
+        Returns: Json;
+      };
+      admin_delete_commemorative_campaign: {
+        Args: {
+          p_campaign_id: string;
+        };
+        Returns: Json;
+      };
+      client_get_active_commemorative_campaign: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      client_dismiss_commemorative_campaign: {
+        Args: {
+          p_campaign_id: string;
+        };
+        Returns: Json;
+      };
       admin_complete_appointment_strict: {
         Args: {
           p_appointment_id: string;

@@ -1293,6 +1293,14 @@ export function AdminCrmView({
                             : 'Sem visitas'}
                         </strong>
                       </span>
+                      <span>
+                        Acesso ao portal:{' '}
+                        <strong className="font-medium text-mq-white/90">
+                          {client.lastPortalVisitAt
+                            ? `${formatDateBR(client.lastPortalVisitAt)} · ${client.portalVisitsCount ?? 0} ${client.portalVisitsCount === 1 ? 'visita' : 'visitas'}`
+                            : 'Nunca acessou'}
+                        </strong>
+                      </span>
                       <span className="font-mono text-mq-gold tabular-nums">
                         Gasto: {formatPriceBRL(client.totalSpent)}
                       </span>

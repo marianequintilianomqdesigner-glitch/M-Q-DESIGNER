@@ -121,6 +121,7 @@ import {
 } from './utils/archivesNotifications';
 import { subscribeNotificationsRealtime } from './services/notificationsService';
 import {
+  resolvePushSubscriptionDeviceType,
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
 } from './services/pushService';
@@ -1237,6 +1238,20 @@ export default function App() {
               const p = ctx.profile as ProfileBootRow;
               if (p.id === currentSession.user.id) {
                 profile = p;
+                if ((p as { role?: unknown }).role === 'client') {
+                  void client
+                    .rpc('client_record_portal_visit', {
+                      p_device_hint: resolvePushSubscriptionDeviceType(
+                        navigator.userAgent,
+                        window.matchMedia('(display-mode: standalone)')
+                          .matches,
+                      ),
+                    })
+                    .then(
+                      () => undefined,
+                      () => undefined,
+                    );
+                }
               }
             }
             if (ctx.experience_config && typeof ctx.experience_config === 'object') {

@@ -1118,3 +1118,63 @@ export async function fetchAdminMonthlyClosing(
 
   return normalizeMonthlyClosingReport(rawPayload, year, month);
 }
+
+export interface AvailableClosingYears {
+  readonly years: number[];
+  readonly currentYear: number;
+  readonly minYear: number;
+  readonly maxYear: number;
+}
+
+/**
+ * Anos disponiveis do fechamento mensal calculados no servidor com regra
+ * inteligente: de setembro em diante o ano seguinte ja e liberado.
+ * Fallback local identico quando nao ha Supabase (preview).
+ */
+export async function fetchAdminAvailableClosingYears(): Promise<AvailableClosingYears> {
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const smartMax =
+    now.getMonth() + 1 >= 9 ? currentYear + 1 : currentYear;
+  const localFallback: AvailableClosingYears = {
+    years: Array.from(
+      { length: smartMax - (currentYear - 2) + 1 },
+      (_, i) => smartMax - i,
+    ),
+    currentYear,
+    minYear: currentYear - 2,
+    maxYear: smartMax,
+  };
+
+  const client = await resolveClient();
+  if (!client) {
+    return localFallback;
+  }
+
+  const { data, error } = await client.rpc(
+    'admin_get_available_closing_years',
+  );
+  if (error || !data || typeof data !== 'object') {
+    return localFallback;
+  }
+
+  const raw = data as Record<string, unknown>;
+  const years = Array.isArray(raw.years)
+    ? raw.years
+        .map((y) => (typeof y === 'number' ? y : Number(y)))
+        .filter((y) => Number.isFinite(y))
+    : [];
+  if (years.length === 0) {
+    return localFallback;
+  }
+
+  return {
+    years,
+    currentYear:
+      typeof raw.current_year === 'number' ? raw.current_year : currentYear,
+    minYear:
+      typeof raw.min_year === 'number' ? raw.min_year : years[years.length - 1],
+    maxYear:
+      typeof raw.max_year === 'number' ? raw.max_year : years[0],
+  };
+}
