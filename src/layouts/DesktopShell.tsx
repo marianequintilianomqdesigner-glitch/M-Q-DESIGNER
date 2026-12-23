@@ -90,11 +90,11 @@ export function DesktopShell({
           </a>
         </div>
 
-        {/* Lista de navegação adaptativa com fallback suave em telas muito baixas */}
+        {/* Lista de navegação alinhada ao topo com espaçamento executivo uniforme */}
         <nav
           data-testid="desktop-sidebar-nav"
-          className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-1.5 [scrollbar-width:thin] ${
-            slots.length > 8 ? 'justify-between' : 'justify-start gap-1'
+          className={`flex min-h-0 flex-1 flex-col justify-start overflow-y-auto px-2.5 py-2.5 [scrollbar-width:thin] ${
+            staff ? 'gap-1' : 'gap-1.5'
           }`}
           aria-label="Menu principal"
         >
@@ -119,10 +119,8 @@ export function DesktopShell({
                 data-testid={`sidebar-nav-${slot.id}`}
                 onClick={() => onSelectSlot(slot.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center justify-between gap-2.5 rounded-lg border px-2.5 text-left text-[12.5px] font-medium transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:text-[13px] ${
-                  slots.length > 8
-                    ? 'min-h-[26px] max-h-[36px] flex-1'
-                    : 'h-9 shrink-0'
+                className={`flex w-full shrink-0 items-center justify-between gap-2.5 rounded-lg border px-2.5 text-left text-[12.5px] font-medium transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF55] whitespace-nowrap xl:text-[13px] ${
+                  staff ? 'h-[34px]' : 'h-9'
                 } ${
                   isActive
                     ? 'border-[#D4AF55]/75 bg-[#2A2A2A] text-[#D4AF55]'
