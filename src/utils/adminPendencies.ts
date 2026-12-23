@@ -65,6 +65,8 @@ export interface AdminPendencyRecord {
   readonly dueDate: string | null; // YYYY-MM-DD
   readonly snoozedUntil: string | null; // ISO timestamp
   readonly snoozeCount?: number;
+  readonly isSnoozed?: boolean;
+  readonly shouldShowModal?: boolean;
   readonly notes: string;
   readonly metadata?: Record<string, unknown> | null;
   readonly createdAt: string;
@@ -169,12 +171,16 @@ export function isPendencyClosed(
 }
 
 export function isPendencySnoozedNow(
-  pendency: Pick<AdminPendencyRecord, 'snoozedUntil'>,
+  pendency: Pick<AdminPendencyRecord, 'snoozedUntil'> & {
+    readonly isSnoozed?: boolean;
+  },
   nowMs = Date.now(),
 ): boolean {
-  if (!pendency.snoozedUntil) return false;
-  const untilMs = Date.parse(pendency.snoozedUntil);
-  return Number.isFinite(untilMs) && untilMs > nowMs;
+  if (pendency.snoozedUntil) {
+    const untilMs = Date.parse(pendency.snoozedUntil);
+    return Number.isFinite(untilMs) && untilMs > nowMs;
+  }
+  return pendency.isSnoozed === true;
 }
 
 export function isDeferredPaymentOverdue(
@@ -222,8 +228,11 @@ export function summarizeAdminPendencies(
   options: {
     readonly nowMs?: number;
     readonly todayIso?: string;
+    readonly modalItemsOverride?: readonly AdminPendencyRecord[];
     readonly totalOpenOverride?: number;
+    readonly openCountOverride?: number;
     readonly visibleNowCountOverride?: number;
+    readonly modalCountOverride?: number;
     readonly hasSnoozedOverride?: boolean;
     readonly shouldOpenModalOverride?: boolean;
     readonly hasQueuedBotEvents?: boolean;
@@ -235,9 +244,18 @@ export function summarizeAdminPendencies(
 
   const openItems = list.filter((item) => !isPendencyClosed(item));
 
-  const dueAlerts = openItems.filter((item) =>
-    isPendencyAlertDueNow(item, { nowMs, todayIso }),
-  );
+  const dueAlerts = openItems.filter((item) => {
+    if (typeof item.shouldShowModal === 'boolean') {
+      return !isPendencyClosed(item) && item.shouldShowModal && !isPendencySnoozedNow(item, nowMs);
+    }
+    return isPendencyAlertDueNow(item, { nowMs, todayIso });
+  });
+
+  const modalItems = options.modalItemsOverride
+    ? options.modalItemsOverride.filter(
+        (item) => !isPendencyClosed(item) && !isPendencySnoozedNow(item, nowMs),
+      )
+    : dueAlerts;
 
   const totalPendingAmount = Number(
     openItems
@@ -307,17 +325,22 @@ export function summarizeAdminPendencies(
       computedCounts.rescheduled_appointment_review,
   };
 
-  const totalOpen = options.totalOpenOverride ?? openItems.length;
-  const visibleNowCount = options.visibleNowCountOverride ?? dueAlerts.length;
+  const totalOpen =
+    options.totalOpenOverride ?? options.openCountOverride ?? openItems.length;
+  const visibleNowCount =
+    options.visibleNowCountOverride ??
+    options.modalCountOverride ??
+    modalItems.length;
   const hasSnoozed =
     options.hasSnoozedOverride ??
     openItems.some((item) => isPendencySnoozedNow(item, nowMs));
   const shouldOpenModal =
-    options.shouldOpenModalOverride ?? visibleNowCount > 0;
+    options.shouldOpenModalOverride ??
+    (modalItems.length > 0 || visibleNowCount > 0);
 
   return {
-    dueAlerts,
-    modalItems: dueAlerts,
+    dueAlerts: modalItems,
+    modalItems,
     allPendencies: openItems,
     totalPendingAmount,
     overdueCount,
@@ -659,6 +682,14 @@ export function normalizePendencyRow(
     dueDate,
     snoozedUntil,
     snoozeCount: Number(raw.snooze_count ?? raw.snoozeCount ?? 0) || 0,
+    isSnoozed:
+      typeof (raw.is_snoozed ?? raw.isSnoozed) === 'boolean'
+        ? Boolean(raw.is_snoozed ?? raw.isSnoozed)
+        : Boolean(snoozedUntil && Date.parse(snoozedUntil) > Date.now()),
+    shouldShowModal:
+      typeof (raw.should_show_modal ?? raw.shouldShowModal) === 'boolean'
+        ? Boolean(raw.should_show_modal ?? raw.shouldShowModal)
+        : undefined,
     notes: String(raw.notes ?? raw.description ?? ''),
     metadata,
     createdAt: String(raw.created_at ?? raw.createdAt ?? new Date().toISOString()),

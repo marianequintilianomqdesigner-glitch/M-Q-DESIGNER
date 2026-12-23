@@ -278,11 +278,12 @@ export function AdminPendenciesModal({
 
   const visibleItems = useMemo(() => {
     if (!summary) return [];
+    const dueList = summary.modalItems ?? summary.dueAlerts;
     const baseRaw =
       showSnoozed || Boolean(focusedPendencyId)
         ? summary.allPendencies
-        : summary.dueAlerts.length > 0
-          ? summary.dueAlerts
+        : dueList.length > 0
+          ? dueList
           : summary.allPendencies;
     const base = baseRaw.filter((item) => !optimisticallyResolvedIds.has(item.id));
 
@@ -351,7 +352,8 @@ export function AdminPendenciesModal({
     try {
       const ids = visibleItems.map((item) => item.id);
       await snoozeAdminPendencies24h(ids.length > 0 ? ids : null, sessionToken);
-      const msg = 'Pendências adiadas por 24 horas. Elas continuam disponíveis pelo selo do painel.';
+      const msg =
+        'Pendências adiadas. Este aviso voltará em 24 horas caso não sejam resolvidas.';
       onSnoozed?.(msg);
       toast.info(msg);
       onResolved();
@@ -887,9 +889,12 @@ export function AdminPendenciesModal({
                               </span>
                             )}
                             {snoozed && (
-                              <span className="inline-flex items-center gap-1 rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted">
+                              <span
+                                data-testid={`pendency-snoozed-badge-${item.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted"
+                              >
                                 <Clock size={10} aria-hidden="true" />
-                                Adiada 24h
+                                Adiada na tela por 24h
                               </span>
                             )}
                           </div>

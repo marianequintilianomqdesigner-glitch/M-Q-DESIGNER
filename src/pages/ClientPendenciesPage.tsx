@@ -26,6 +26,7 @@ import {
   CLIENT_PENDENCIES_CACHE_KEY,
   deleteExpiredClientPendency,
   fetchClientPendenciesFast,
+  isClientPendencySnoozedNow,
   snoozeClientPendency,
   markClientPendencyRescheduleRequestedOptimistically,
   removeClientPendencyOptimistically,
@@ -240,6 +241,7 @@ export function ClientPendenciesPage({
           'client_pendencies',
           'appointments',
           'client:appointments',
+          'history',
           'client:dashboard',
           'notifications',
           'client_notifications',
@@ -284,6 +286,7 @@ export function ClientPendenciesPage({
           'client_pendencies',
           'appointments',
           'client:appointments',
+          'history',
           'client:dashboard',
           'notifications',
           'client_notifications',
@@ -344,7 +347,7 @@ export function ClientPendenciesPage({
     try {
       await snoozeClientPendency(item.appointmentId);
       toast.info(
-        'Aviso adiado por 24 horas. A pendência continua na sua lista.',
+        'Você pode resolver a qualquer momento na aba Pendências. Este lembrete voltará em 24 horas.',
       );
       void refetch({ force: true });
     } catch (err) {
@@ -419,11 +422,12 @@ export function ClientPendenciesPage({
             </div>
             <button
               type="button"
+              data-testid="client-pendency-deleted-book-btn"
               onClick={() => onNavigateSlot('agendar')}
               className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black hover:opacity-90"
             >
               <CalendarPlus size={13} aria-hidden="true" />
-              <span>Agendar agora</span>
+              <span>Fazer novo agendamento</span>
             </button>
           </div>
         )}
@@ -551,21 +555,15 @@ export function ClientPendenciesPage({
                       )}
 
                       {/* Aviso adiado pela cliente (Resolver depois, 24h) */}
-                      {!expired &&
-                        item.clientSnoozedUntil &&
-                        Date.parse(item.clientSnoozedUntil) > Date.now() && (
-                          <p
-                            data-testid={`client-pendency-snoozed-${item.appointmentId}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 py-1 text-[11px] text-mq-muted"
-                          >
-                            <Clock size={12} aria-hidden="true" />
-                            <span>
-                              Aviso adiado até{' '}
-                              {formatDateBR(item.clientSnoozedUntil.slice(0, 10))}{' '}
-                              às {item.clientSnoozedUntil.slice(11, 16)}
-                            </span>
-                          </p>
-                        )}
+                      {isClientPendencySnoozedNow(item, nowTick) && (
+                        <p
+                          data-testid={`client-pendency-snoozed-${item.appointmentId}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 py-1 text-[11px] text-mq-muted"
+                        >
+                          <Clock size={12} aria-hidden="true" />
+                          <span>Lembrete adiado por 24h</span>
+                        </p>
+                      )}
 
                       {/* Mensagem dinâmica sobre o prazo */}
                       <div

@@ -85,7 +85,7 @@ export function useAdminPendencies({
       inFlightRef.current = true;
       if (!options.silent) setLoading(true);
       const includeSnoozed =
-        options.includeSnoozed ?? showSnoozedRef.current ?? false;
+        options.includeSnoozed ?? true;
 
       try {
         const next = await syncAndGetAdminPendencies(sessionToken, {
@@ -98,13 +98,15 @@ export function useAdminPendencies({
           triggerBotWorker(sessionToken ?? null, 15);
         }
 
-        const visibleCount = next.visibleNowCount ?? next.dueAlerts.length;
-        const shouldOpen = next.shouldOpenModal ?? visibleCount > 0;
-        if (visibleCount === 0) {
+        const modalList = next.modalItems ?? next.dueAlerts;
+        const visibleCount = next.visibleNowCount ?? modalList.length;
+        const shouldOpen =
+          next.shouldOpenModal ?? (modalList.length > 0 || visibleCount > 0);
+        if (modalList.length === 0 || visibleCount === 0) {
           dismissedAlertSignatureRef.current = null;
         }
-        if (autoOpenModal && shouldOpen && visibleCount > 0) {
-          const signature = (next.modalItems ?? next.dueAlerts)
+        if (autoOpenModal && shouldOpen && modalList.length > 0) {
+          const signature = modalList
             .map((item) => item.id)
             .sort()
             .join(',');
@@ -147,7 +149,21 @@ export function useAdminPendencies({
       dismissedAlertSignatureRef.current = null;
       return;
     }
-    void refresh({ includeSnoozed: false });
+    void refresh({ includeSnoozed: true });
+  }, [enabled, refresh]);
+
+  // Verificação periódica leve (60s) enquanto a aba estiver visível para abrir o modal
+  // automaticamente assim que o horário final de um atendimento passar.
+  useEffect(() => {
+    if (!enabled) return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refresh({ silent: true, includeSnoozed: true });
+      }
+    }, 60_000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
   }, [enabled, refresh]);
 
   // Realtime em admin_pendencies, appointments, appointment_renewal_requests e payments

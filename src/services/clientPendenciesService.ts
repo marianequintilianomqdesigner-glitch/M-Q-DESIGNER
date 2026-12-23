@@ -16,6 +16,9 @@ import { triggerBotWorker } from './botService';
  * Espelha exatamente o contrato do banco:
  * - `client_list_pendencies_fast()` devolve somente dados do agendamento,
  *   sem nenhum campo financeiro (preço, pagamento, caixa ou valor).
+ * - `items`: todas as pendências em aberto (incluindo adiadas por 24h).
+ * - `modal_items`: apenas pendências elegíveis para o modal automático
+ *   (`client_snoozed_until IS NULL OR client_snoozed_until <= now()`).
  * - Dentro do prazo dinâmico do estúdio: `allowed_actions` traz
  *   `reschedule` e `cancel`.
  * - Após o prazo: `allowed_actions` traz apenas `delete`, que chama
@@ -31,6 +34,7 @@ export type ClientPendencyAllowedAction = 'reschedule' | 'cancel' | 'delete';
 
 export interface ClientPendencyFastItem {
   readonly appointmentId: string;
+  readonly pendencyId?: string | null;
   readonly serviceId: string | null;
   readonly serviceName: string;
   readonly appointmentDate: string | null;
@@ -39,20 +43,26 @@ export interface ClientPendencyFastItem {
   readonly period: string | null;
   readonly status: string;
   readonly suspendedAt: string | null;
+  readonly serviceEndAt?: string | null;
   readonly deadlineHours: number;
   readonly deadlineAt: string | null;
   readonly isDeadlineExpired: boolean;
   readonly remainingSeconds: number;
   readonly allowedActions: readonly ClientPendencyAllowedAction[];
+  readonly statusTitle?: string;
   readonly statusMessage: string;
   readonly hasPendingRescheduleRequest: boolean;
   readonly clientSnoozedUntil?: string | null;
   readonly clientSnoozeCount?: number;
+  readonly isSnoozed?: boolean;
+  readonly shouldShowModal?: boolean;
 }
 
 export interface ClientPendenciesFastResult {
   readonly items: readonly ClientPendencyFastItem[];
+  readonly modalItems: readonly ClientPendencyFastItem[];
   readonly openCount: number;
+  readonly modalCount: number;
   readonly deadlineHours: number;
   readonly serverTime: string | null;
 }
@@ -65,23 +75,47 @@ export interface DeleteExpiredClientPendencyResult {
   readonly deadlineAt?: string | null;
 }
 
+export interface SnoozeClientPendenciesResult {
+  readonly ok: boolean;
+  readonly snoozedCount: number;
+  readonly clientSnoozedUntil: string | null;
+}
+
 const EMPTY_RESULT: ClientPendenciesFastResult = {
   items: [],
+  modalItems: [],
   openCount: 0,
+  modalCount: 0,
   deadlineHours: 24,
   serverTime: null,
 };
 
+export function isClientPendencySnoozedNow(
+  item: Pick<ClientPendencyFastItem, 'clientSnoozedUntil' | 'isSnoozed'>,
+  nowMs = Date.now(),
+): boolean {
+  if (item.clientSnoozedUntil) {
+    const untilMs = Date.parse(item.clientSnoozedUntil);
+    return Number.isFinite(untilMs) && untilMs > nowMs;
+  }
+  return item.isSnoozed === true;
+}
+
 function buildDevPreviewPendencies(): ClientPendencyFastItem[] {
   const now = Date.now();
   const todayIso = new Date(now).toISOString().slice(0, 10);
-  const yesterdayIso = new Date(now - 30 * 3600 * 1000).toISOString().slice(0, 10);
+  const yesterdayIso = new Date(now - 30 * 3600 * 1000)
+    .toISOString()
+    .slice(0, 10);
   const deadlineFuture = new Date(now + 18 * 3600 * 1000).toISOString();
   const deadlinePast = new Date(now - 6 * 3600 * 1000).toISOString();
+  const suspendedRecent = new Date(now - 6 * 3600 * 1000).toISOString();
+  const suspendedOld = new Date(now - 30 * 3600 * 1000).toISOString();
 
   return [
     {
       appointmentId: 'preview-pendency-active-001',
+      pendencyId: 'preview-admin-pend-001',
       serviceId: 'svc-fibra-vidro',
       serviceName: 'Aplicação de Fibra de Vidro Mãos',
       appointmentDate: todayIso,
@@ -89,18 +123,25 @@ function buildDevPreviewPendencies(): ClientPendencyFastItem[] {
       endTime: '16:30',
       period: 'afternoon',
       status: 'suspended',
-      suspendedAt: new Date(now - 6 * 3600 * 1000).toISOString(),
+      suspendedAt: suspendedRecent,
+      serviceEndAt: suspendedRecent,
       deadlineHours: 24,
       deadlineAt: deadlineFuture,
       isDeadlineExpired: false,
       remainingSeconds: 18 * 3600,
       allowedActions: ['reschedule', 'cancel'],
+      statusTitle: 'Agendamento Suspenso',
       statusMessage:
         'Seu atendimento passou do horário final. Você ainda está dentro do prazo de 24h configurado pelo estúdio para reagendar ou cancelar.',
       hasPendingRescheduleRequest: false,
+      clientSnoozedUntil: null,
+      clientSnoozeCount: 0,
+      isSnoozed: false,
+      shouldShowModal: true,
     },
     {
       appointmentId: 'preview-pendency-expired-002',
+      pendencyId: 'preview-admin-pend-002',
       serviceId: 'svc-manutencao-gel',
       serviceName: 'Manutenção em Gel',
       appointmentDate: yesterdayIso,
@@ -108,15 +149,21 @@ function buildDevPreviewPendencies(): ClientPendencyFastItem[] {
       endTime: '10:30',
       period: 'morning',
       status: 'suspended',
-      suspendedAt: new Date(now - 30 * 3600 * 1000).toISOString(),
+      suspendedAt: suspendedOld,
+      serviceEndAt: suspendedOld,
       deadlineHours: 24,
       deadlineAt: deadlinePast,
       isDeadlineExpired: true,
       remainingSeconds: 0,
       allowedActions: ['delete'],
+      statusTitle: 'Prazo Encerrado',
       statusMessage:
         'Você perdeu o prazo configurado pelo estúdio. Exclua esta pendência e solicite um novo agendamento.',
       hasPendingRescheduleRequest: false,
+      clientSnoozedUntil: null,
+      clientSnoozeCount: 0,
+      isSnoozed: false,
+      shouldShowModal: true,
     },
   ];
 }
@@ -161,33 +208,127 @@ function parseAllowedActions(value: unknown): ClientPendencyAllowedAction[] {
   return allowed;
 }
 
-function parseItem(row: Record<string, unknown>): ClientPendencyFastItem | null {
-  const appointmentId = asString(row.appointment_id);
+function parseItem(
+  row: Record<string, unknown>,
+  nowMs: number,
+): ClientPendencyFastItem | null {
+  const appointmentId = asString(row.appointment_id ?? row.appointmentId);
   if (!appointmentId) return null;
+
+  const clientSnoozedUntil = asString(
+    row.client_snoozed_until ?? row.clientSnoozedUntil,
+  );
+  const snoozedByDate = Boolean(
+    clientSnoozedUntil && Date.parse(clientSnoozedUntil) > nowMs,
+  );
+  const isSnoozed =
+    typeof (row.is_snoozed ?? row.isSnoozed) === 'boolean'
+      ? Boolean(row.is_snoozed ?? row.isSnoozed) &&
+        (!clientSnoozedUntil || snoozedByDate)
+      : snoozedByDate;
+  const shouldShowModal =
+    typeof (row.should_show_modal ?? row.shouldShowModal) === 'boolean'
+      ? Boolean(row.should_show_modal ?? row.shouldShowModal) && !snoozedByDate
+      : !isSnoozed;
+  const isDeadlineExpired =
+    row.is_deadline_expired === true || row.isDeadlineExpired === true;
+
   return {
     appointmentId,
-    serviceId: asString(row.service_id),
-    serviceName: asString(row.service_name) ?? 'Atendimento',
-    appointmentDate: asString(row.appointment_date),
-    startTime: asString(row.start_time),
-    endTime: asString(row.end_time),
+    pendencyId: asString(row.pendency_id ?? row.pendencyId),
+    serviceId: asString(row.service_id ?? row.serviceId),
+    serviceName: asString(row.service_name ?? row.serviceName) ?? 'Atendimento',
+    appointmentDate: asString(row.appointment_date ?? row.appointmentDate),
+    startTime: asString(row.start_time ?? row.startTime),
+    endTime: asString(row.end_time ?? row.endTime),
     period: asString(row.period),
     status: asString(row.status) ?? 'suspended',
-    suspendedAt: asString(row.suspended_at),
+    suspendedAt: asString(row.suspended_at ?? row.suspendedAt),
+    serviceEndAt: asString(row.service_end_at ?? row.serviceEndAt),
     deadlineHours:
-      typeof row.deadline_hours === 'number' ? row.deadline_hours : 24,
-    deadlineAt: asString(row.deadline_at),
-    isDeadlineExpired: row.is_deadline_expired === true,
+      typeof row.deadline_hours === 'number'
+        ? row.deadline_hours
+        : typeof row.deadlineHours === 'number'
+          ? row.deadlineHours
+          : 24,
+    deadlineAt: asString(row.deadline_at ?? row.deadlineAt),
+    isDeadlineExpired,
     remainingSeconds:
-      typeof row.remaining_seconds === 'number' ? row.remaining_seconds : 0,
-    allowedActions: parseAllowedActions(row.allowed_actions),
+      typeof row.remaining_seconds === 'number'
+        ? row.remaining_seconds
+        : typeof row.remainingSeconds === 'number'
+          ? row.remainingSeconds
+          : 0,
+    allowedActions: parseAllowedActions(
+      row.allowed_actions ?? row.allowedActions,
+    ),
+    statusTitle:
+      asString(row.status_title ?? row.statusTitle) ??
+      (isDeadlineExpired ? 'Prazo Encerrado' : 'Agendamento Suspenso'),
     statusMessage:
-      asString(row.status_message) ??
+      asString(row.status_message ?? row.statusMessage) ??
       'Agendamento suspenso após o horário marcado.',
-    hasPendingRescheduleRequest: row.has_pending_reschedule_request === true,
-    clientSnoozedUntil: asString(row.client_snoozed_until),
+    hasPendingRescheduleRequest:
+      row.has_pending_reschedule_request === true ||
+      row.hasPendingRescheduleRequest === true,
+    clientSnoozedUntil,
     clientSnoozeCount:
-      typeof row.client_snooze_count === 'number' ? row.client_snooze_count : 0,
+      typeof row.client_snooze_count === 'number'
+        ? row.client_snooze_count
+        : typeof row.clientSnoozeCount === 'number'
+          ? row.clientSnoozeCount
+          : 0,
+    isSnoozed,
+    shouldShowModal,
+  };
+}
+
+export function parseClientPendenciesFastPayload(
+  data: Record<string, unknown> | null | undefined,
+  nowMs = Date.now(),
+): ClientPendenciesFastResult {
+  if (!data || typeof data !== 'object') return EMPTY_RESULT;
+
+  const serverTime = asString(data.server_time ?? data.serverTime);
+  const parsedServerMs = serverTime ? Date.parse(serverTime) : NaN;
+  const referenceNowMs = Number.isFinite(parsedServerMs)
+    ? parsedServerMs
+    : nowMs;
+
+  const rawItems = Array.isArray(data.items)
+    ? (data.items as Record<string, unknown>[])
+    : [];
+  const items = rawItems
+    .map((row) => parseItem(row, referenceNowMs))
+    .filter((item): item is ClientPendencyFastItem => Boolean(item));
+
+  const rawModalItems = Array.isArray(data.modal_items)
+    ? (data.modal_items as Record<string, unknown>[])
+    : null;
+  const modalItems = rawModalItems
+    ? rawModalItems
+        .map((row) => parseItem(row, referenceNowMs))
+        .filter((item): item is ClientPendencyFastItem =>
+          item !== null && !isClientPendencySnoozedNow(item, referenceNowMs),
+        )
+    : items.filter(
+        (item) =>
+          item.shouldShowModal !== false &&
+          !isClientPendencySnoozedNow(item, referenceNowMs),
+      );
+
+  return {
+    items,
+    modalItems,
+    openCount:
+      typeof data.open_count === 'number' ? data.open_count : items.length,
+    modalCount:
+      typeof data.modal_count === 'number'
+        ? data.modal_count
+        : modalItems.length,
+    deadlineHours:
+      typeof data.deadline_hours === 'number' ? data.deadline_hours : 24,
+    serverTime,
   };
 }
 
@@ -202,16 +343,29 @@ export function syncClientPendenciesCache(
   result: ClientPendenciesFastResult,
 ): void {
   setSmartCache(CLIENT_PENDENCIES_CACHE_KEY, result, {
-    realtimeTables: ['appointments', 'admin_pendencies', 'appointment_renewal_requests'],
+    realtimeTables: [
+      'appointments',
+      'admin_pendencies',
+      'appointment_renewal_requests',
+    ],
   });
   setSmartCache(BOOT_OPEN_PENDENCIES_COUNT_KEY, result.openCount, {
-    realtimeTables: ['appointments', 'admin_pendencies', 'appointment_renewal_requests'],
+    realtimeTables: [
+      'appointments',
+      'admin_pendencies',
+      'appointment_renewal_requests',
+    ],
   });
 }
 
 export function removeClientPendencyOptimistically(
   appointmentId: string,
 ): void {
+  if (devPreviewPendenciesStore) {
+    devPreviewPendenciesStore = devPreviewPendenciesStore.filter(
+      (item) => item.appointmentId !== appointmentId,
+    );
+  }
   const cached = getSmartCacheEntry<ClientPendenciesFastResult>(
     CLIENT_PENDENCIES_CACHE_KEY,
   );
@@ -219,10 +373,15 @@ export function removeClientPendencyOptimistically(
     const nextItems = cached.data.items.filter(
       (item) => item.appointmentId !== appointmentId,
     );
+    const nextModalItems = cached.data.modalItems.filter(
+      (item) => item.appointmentId !== appointmentId,
+    );
     syncClientPendenciesCache({
       ...cached.data,
       items: nextItems,
+      modalItems: nextModalItems,
       openCount: nextItems.length,
+      modalCount: nextModalItems.length,
     });
   } else {
     const currentCount =
@@ -255,6 +414,53 @@ export function markClientPendencyRescheduleRequestedOptimistically(
           ? { ...item, hasPendingRescheduleRequest: true }
           : item,
       ),
+      modalItems: cached.data.modalItems.map((item) =>
+        item.appointmentId === appointmentId
+          ? { ...item, hasPendingRescheduleRequest: true }
+          : item,
+      ),
+    });
+  }
+}
+
+function applyOptimisticClientSnooze(
+  appointmentIds: readonly string[] | null,
+  snoozedUntilIso: string,
+): void {
+  const idSet =
+    appointmentIds && appointmentIds.length > 0
+      ? new Set(appointmentIds)
+      : null;
+
+  const patchItem = (item: ClientPendencyFastItem): ClientPendencyFastItem => {
+    if (idSet && !idSet.has(item.appointmentId)) return item;
+    return {
+      ...item,
+      clientSnoozedUntil: snoozedUntilIso,
+      clientSnoozeCount: (item.clientSnoozeCount ?? 0) + 1,
+      isSnoozed: true,
+      shouldShowModal: false,
+    };
+  };
+
+  if (devPreviewPendenciesStore) {
+    devPreviewPendenciesStore = devPreviewPendenciesStore.map(patchItem);
+  }
+
+  const cached = getSmartCacheEntry<ClientPendenciesFastResult>(
+    CLIENT_PENDENCIES_CACHE_KEY,
+  );
+  if (cached?.data) {
+    const nextItems = cached.data.items.map(patchItem);
+    const nextModalItems = nextItems.filter(
+      (item) => !isClientPendencySnoozedNow(item) && item.shouldShowModal !== false,
+    );
+    syncClientPendenciesCache({
+      ...cached.data,
+      items: nextItems,
+      modalItems: nextModalItems,
+      openCount: nextItems.length,
+      modalCount: nextModalItems.length,
     });
   }
 }
@@ -264,12 +470,20 @@ export async function fetchClientPendenciesFast(
 ): Promise<ClientPendenciesFastResult> {
   if (!sessionToken && !(await hasActiveSession())) {
     if (isDevPreviewMode()) {
+      const nowMs = Date.now();
       const items = getDevPreviewStore();
+      const modalItems = items.filter(
+        (item) =>
+          item.shouldShowModal !== false &&
+          !isClientPendencySnoozedNow(item, nowMs),
+      );
       const result: ClientPendenciesFastResult = {
         items,
+        modalItems,
         openCount: items.length,
+        modalCount: modalItems.length,
         deadlineHours: 24,
-        serverTime: new Date().toISOString(),
+        serverTime: new Date(nowMs).toISOString(),
       };
       syncClientPendenciesCache(result);
       return result;
@@ -283,23 +497,7 @@ export async function fetchClientPendenciesFast(
       {},
       { requireSession: true, emitSessionExpiredOnFail: false },
     );
-    if (!data || typeof data !== 'object') return EMPTY_RESULT;
-
-    const rawItems = Array.isArray(data.items)
-      ? (data.items as Record<string, unknown>[])
-      : [];
-    const items = rawItems
-      .map(parseItem)
-      .filter((item): item is ClientPendencyFastItem => Boolean(item));
-
-    const result: ClientPendenciesFastResult = {
-      items,
-      openCount:
-        typeof data.open_count === 'number' ? data.open_count : items.length,
-      deadlineHours:
-        typeof data.deadline_hours === 'number' ? data.deadline_hours : 24,
-      serverTime: asString(data.server_time),
-    };
+    const result = parseClientPendenciesFastPayload(data, Date.now());
     syncClientPendenciesCache(result);
     return result;
   } catch (err) {
@@ -310,20 +508,115 @@ export async function fetchClientPendenciesFast(
   }
 }
 
+export async function snoozeClientPendencies24h(
+  appointmentIds?: readonly string[] | null,
+): Promise<SnoozeClientPendenciesResult> {
+  const fallbackUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const normalizedIds =
+    appointmentIds && appointmentIds.length > 0
+      ? Array.from(new Set(appointmentIds.filter(Boolean)))
+      : null;
+
+  if (!(await hasActiveSession()) && isDevPreviewMode()) {
+    applyOptimisticClientSnooze(normalizedIds, fallbackUntil);
+    const count =
+      normalizedIds?.length ?? getDevPreviewStore().length;
+    return {
+      ok: true,
+      snoozedCount: count,
+      clientSnoozedUntil: fallbackUntil,
+    };
+  }
+
+  let resolvedUntil: string | null = null;
+  let snoozedCount = 0;
+
+  try {
+    const batchData = await safeSupabaseRpc<Record<string, unknown>>(
+      'client_snooze_pendencies_24h',
+      { p_appointment_ids: normalizedIds },
+      { requireSession: true, emitSessionExpiredOnFail: false },
+    );
+    if (batchData && typeof batchData === 'object') {
+      resolvedUntil =
+        asString(
+          batchData.client_snoozed_until ??
+            batchData.snoozed_until ??
+            batchData.client_pendency_snoozed_until,
+        ) ?? fallbackUntil;
+      snoozedCount =
+        typeof batchData.snoozed_count === 'number'
+          ? batchData.snoozed_count
+          : normalizedIds?.length ?? 1;
+    }
+  } catch (batchErr) {
+    if (batchErr instanceof SafeSupabaseCallError && batchErr.sessionExpired) {
+      throw batchErr;
+    }
+    // Fallback automático para a RPC singular `client_snooze_pendency(p_appointment_id)`
+    const targetIds =
+      normalizedIds && normalizedIds.length > 0
+        ? normalizedIds
+        : (
+            getSmartCacheEntry<ClientPendenciesFastResult>(
+              CLIENT_PENDENCIES_CACHE_KEY,
+            )?.data?.modalItems ?? []
+          ).map((item) => item.appointmentId);
+
+    if (targetIds.length === 0) {
+      return {
+        ok: true,
+        snoozedCount: 0,
+        clientSnoozedUntil: fallbackUntil,
+      };
+    }
+
+    const results = await Promise.allSettled(
+      targetIds.map((appointmentId) =>
+        safeSupabaseRpc<Record<string, unknown>>(
+          'client_snooze_pendency',
+          { p_appointment_id: appointmentId },
+          { requireSession: true, emitSessionExpiredOnFail: false },
+        ),
+      ),
+    );
+    let lastError: unknown = null;
+    for (const res of results) {
+      if (res.status === 'fulfilled') {
+        snoozedCount += 1;
+        const until = asString(res.value?.client_snoozed_until);
+        if (until) resolvedUntil = until;
+      } else {
+        lastError = res.reason;
+      }
+    }
+    if (snoozedCount === 0 && lastError) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Não foi possível adiar suas pendências agora.');
+    }
+  }
+
+  const finalUntil = resolvedUntil ?? fallbackUntil;
+  applyOptimisticClientSnooze(normalizedIds, finalUntil);
+  invalidateSmartCache(['client_pendencies', 'boot'], {
+    backgroundRefresh: true,
+  });
+  triggerBotWorker(null, 5);
+
+  return {
+    ok: true,
+    snoozedCount: Math.max(snoozedCount, normalizedIds?.length ?? 1),
+    clientSnoozedUntil: finalUntil,
+  };
+}
+
 export async function snoozeClientPendency(
   appointmentId: string,
 ): Promise<{ readonly clientSnoozedUntil: string | null }> {
-  const data = await safeSupabaseRpc<Record<string, unknown>>(
-    'client_snooze_pendency',
-    { p_appointment_id: appointmentId },
-    { requireSession: true, emitSessionExpiredOnFail: false },
-  );
-  triggerBotWorker(null, 5);
+  const res = await snoozeClientPendencies24h([appointmentId]);
   return {
-    clientSnoozedUntil:
-      typeof data?.client_snoozed_until === 'string'
-        ? data.client_snoozed_until
-        : null,
+    clientSnoozedUntil: res.clientSnoozedUntil,
   };
 }
 
@@ -348,6 +641,7 @@ export async function deleteExpiredClientPendency(
         'client_pendencies',
         'appointments',
         'client:appointments',
+        'history',
         'client:dashboard',
         'notifications',
         'client_notifications',
@@ -379,6 +673,7 @@ export async function deleteExpiredClientPendency(
         'client_pendencies',
         'appointments',
         'client:appointments',
+        'history',
         'client:dashboard',
         'notifications',
         'client_notifications',

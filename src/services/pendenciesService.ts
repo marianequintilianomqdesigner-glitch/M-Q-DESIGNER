@@ -582,10 +582,14 @@ function invalidateAllRelatedCaches(): void {
   );
 }
 
-function parseRpcPendenciesSummary(
-  raw: Record<string, unknown>,
+export function parseRpcPendenciesSummary(
+  rawInput: Record<string, unknown> | readonly Record<string, unknown>[],
   now: Date = new Date(),
 ): AdminPendenciesSummary {
+  const raw: Record<string, unknown> = Array.isArray(rawInput)
+    ? { items: rawInput }
+    : (rawInput as Record<string, unknown>);
+
   const rawItems = Array.isArray(raw.items)
     ? (raw.items as Record<string, unknown>[])
     : Array.isArray(raw.all_open_pendencies)
@@ -593,11 +597,18 @@ function parseRpcPendenciesSummary(
       : Array.isArray(raw.due_alerts)
         ? (raw.due_alerts as Record<string, unknown>[])
         : [];
+  const rawModalItems = Array.isArray(raw.modal_items)
+    ? (raw.modal_items as Record<string, unknown>[])
+    : null;
   const upcomingRaw = Array.isArray(raw.upcoming_deferred_payments)
     ? (raw.upcoming_deferred_payments as Record<string, unknown>[])
     : [];
 
   const normalizedOpen = rawItems.map((row) => normalizePendencyRow(row));
+  const normalizedModalOverride = rawModalItems
+    ? rawModalItems.map((row) => normalizePendencyRow(row))
+    : undefined;
+
   const seenPaymentIds = new Set(
     normalizedOpen.map((item) => item.paymentId).filter(Boolean),
   );
@@ -655,20 +666,38 @@ function parseRpcPendenciesSummary(
         }
       : undefined;
 
+  const openCountOverride =
+    typeof raw.open_count === 'number'
+      ? raw.open_count
+      : typeof raw.total_open === 'number'
+        ? raw.total_open
+        : undefined;
+  const modalCountOverride =
+    typeof raw.modal_count === 'number'
+      ? raw.modal_count
+      : typeof raw.visible_now_count === 'number'
+        ? raw.visible_now_count
+        : undefined;
+
+  const studioParts = getManausDateParts(now);
+  const studioTodayIso = `${studioParts.year}-${String(studioParts.month).padStart(2, '0')}-${String(studioParts.day).padStart(2, '0')}`;
+
   return summarizeAdminPendencies([...normalizedOpen, ...normalizedUpcoming], {
     nowMs: now.getTime(),
-    totalOpenOverride:
-      typeof raw.total_open === 'number' ? raw.total_open : undefined,
-    visibleNowCountOverride:
-      typeof raw.visible_now_count === 'number'
-        ? raw.visible_now_count
-        : undefined,
+    todayIso: studioTodayIso,
+    modalItemsOverride: normalizedModalOverride,
+    totalOpenOverride: openCountOverride,
+    openCountOverride,
+    visibleNowCountOverride: modalCountOverride,
+    modalCountOverride,
     hasSnoozedOverride:
       typeof raw.has_snoozed === 'boolean' ? raw.has_snoozed : undefined,
     shouldOpenModalOverride:
       typeof raw.should_open_modal === 'boolean'
         ? raw.should_open_modal
-        : undefined,
+        : normalizedModalOverride
+          ? normalizedModalOverride.length > 0
+          : undefined,
     hasQueuedBotEvents: Boolean(raw.has_queued_bot_events),
     countsByTypeOverride,
   });
@@ -678,7 +707,7 @@ export async function syncAndGetAdminPendencies(
   sessionToken?: string | null,
   options: { readonly includeSnoozed?: boolean } = {},
 ): Promise<AdminPendenciesSummary> {
-  const includeSnoozed = Boolean(options.includeSnoozed);
+  const includeSnoozed = options.includeSnoozed ?? true;
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (Boolean(import.meta.env.DEV) && !client && !sessionToken) {
     const previewList = ensurePreviewPendencies();
@@ -837,7 +866,8 @@ export async function syncAndGetAdminPendencies(
                   : undefined;
 
               const now = new Date();
-              const todayIso = getLocalIsoDate(now);
+              const studioParts = getManausDateParts(now);
+              const todayIso = `${studioParts.year}-${String(studioParts.month).padStart(2, '0')}-${String(studioParts.day).padStart(2, '0')}`;
               const nowTimeHHMM = minutesToTimeHHMM(getManausMinutesNow(now));
 
               const staleIds = computeStalePendencyIds({
@@ -882,8 +912,13 @@ export async function syncAndGetAdminPendencies(
                 const remaining = parsed.allPendencies.filter(
                   (item) => !staleSet.has(item.id),
                 );
+                const remainingModal = (parsed.modalItems ?? parsed.dueAlerts).filter(
+                  (item) => !staleSet.has(item.id),
+                );
                 parsed = summarizeAdminPendencies(remaining, {
                   nowMs: now.getTime(),
+                  todayIso,
+                  modalItemsOverride: remainingModal,
                   hasQueuedBotEvents: parsed.hasQueuedBotEvents,
                 });
               }

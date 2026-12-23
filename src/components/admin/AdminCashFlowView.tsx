@@ -54,8 +54,14 @@ import {
 } from '../../services/financeService';
 import type { CashTransactionType } from '../../types/database';
 import {
+  isClientReschedulePendency,
   isDeferredPaymentOverdue,
+  isLateCancellationPendency,
+  isOverduePaymentPendency,
+  isPastAppointmentPendency,
   isPendencySnoozedNow,
+  isRenewalDecisionPendency,
+  isRescheduledReviewPendency,
   type AdminPendencyRecord,
 } from '../../utils/adminPendencies';
 import { formatPriceBRL } from '../../utils/catalog';
@@ -488,13 +494,17 @@ export function AdminCashFlowView({
         )
       : list;
     return [...filtered].sort((a, b) => {
-      const aOverdue =
-        a.pendencyType === 'service_closure' ||
+      const aUrgent =
+        isPastAppointmentPendency(a.pendencyType) ||
+        isLateCancellationPendency(a.pendencyType) ||
+        isRenewalDecisionPendency(a.pendencyType) ||
         isDeferredPaymentOverdue(a, clock.todayIso);
-      const bOverdue =
-        b.pendencyType === 'service_closure' ||
+      const bUrgent =
+        isPastAppointmentPendency(b.pendencyType) ||
+        isLateCancellationPendency(b.pendencyType) ||
+        isRenewalDecisionPendency(b.pendencyType) ||
         isDeferredPaymentOverdue(b, clock.todayIso);
-      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+      if (aUrgent !== bUrgent) return aUrgent ? -1 : 1;
       return String(a.dueDate ?? a.scheduledDate ?? '').localeCompare(
         String(b.dueDate ?? b.scheduledDate ?? ''),
       );
@@ -1838,22 +1848,62 @@ export function AdminCashFlowView({
                   </div>
                 ) : (
                   filteredPendencies.map((item) => {
-                    const isServiceClosure =
-                      item.pendencyType === 'service_closure';
+                    const isPastService = isPastAppointmentPendency(
+                      item.pendencyType,
+                    );
+                    const isPayment = isOverduePaymentPendency(
+                      item.pendencyType,
+                    );
+                    const isRenewal = isRenewalDecisionPendency(
+                      item.pendencyType,
+                    );
+                    const isLateCancel = isLateCancellationPendency(
+                      item.pendencyType,
+                    );
+                    const isClientResched = isClientReschedulePendency(
+                      item.pendencyType,
+                    );
+                    const isReschedReview = isRescheduledReviewPendency(
+                      item.pendencyType,
+                    );
                     const isOverdue = isDeferredPaymentOverdue(
                       item,
                       clock.todayIso,
                     );
                     const isSnoozed = isPendencySnoozedNow(item);
 
+                    const badgeLabel = isPastService
+                      ? 'Atendimento encerrado'
+                      : isLateCancel
+                        ? 'Cancelamento fora do prazo'
+                        : isRenewal
+                          ? 'Reagendamento pendente'
+                          : isClientResched
+                            ? 'Pediu reagendamento'
+                            : isReschedReview
+                              ? 'Reagendamento para conferência'
+                              : isOverdue
+                                ? 'Vencido / Hoje'
+                                : 'A Receber Futuro';
+
+                    const badgeStyle = isPastService
+                      ? 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold'
+                      : isLateCancel
+                        ? 'border-red-400/50 bg-red-950/45 text-red-200'
+                        : isRenewal
+                          ? 'border-orange-400/50 bg-orange-950/40 text-orange-200'
+                          : isOverdue
+                            ? 'border-amber-400/60 bg-amber-950/50 text-amber-200'
+                            : 'border-sky-400/45 bg-sky-950/40 text-sky-200';
+
                     return (
                       <article
                         key={item.id}
                         data-testid={`cash-pendency-row-${item.id}`}
                         className={`flex flex-col gap-2 rounded-lg border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between ${
-                          isServiceClosure
+                          isPastService
                             ? 'border-mq-gold/50 bg-mq-black'
-                            : isOverdue
+                            : isOverdue || isLateCancel
                               ? 'border-amber-400/60 bg-amber-950/15'
                               : 'border-mq-border bg-mq-black'
                         }`}
@@ -1861,31 +1911,28 @@ export function AdminCashFlowView({
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
-                              className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                                isServiceClosure
-                                  ? 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold'
-                                  : isOverdue
-                                    ? 'border-amber-400/60 bg-amber-950/50 text-amber-200'
-                                    : 'border-sky-400/45 bg-sky-950/40 text-sky-200'
-                              }`}
+                              className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${badgeStyle}`}
                             >
-                              {isServiceClosure
-                                ? 'Encerrar Atendimento'
-                                : isOverdue
-                                  ? 'Vencido / Hoje'
-                                  : 'A Receber Futuro'}
+                              {badgeLabel}
                             </span>
 
-                            {item.isPreRegistered && (
+                            {item.isPreRegistered ? (
                               <ContactChannelBadge
                                 channel={item.contactChannel}
                               />
+                            ) : (
+                              <span className="inline-flex items-center rounded border border-emerald-400/35 bg-emerald-950/25 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+                                Cadastrado
+                              </span>
                             )}
 
                             {isSnoozed && (
-                              <span className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[10px] text-mq-muted">
+                              <span
+                                data-testid={`cash-pendency-snoozed-${item.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[10px] text-mq-muted"
+                              >
                                 <Clock size={10} aria-hidden="true" />
-                                <span>Adiado 24h</span>
+                                <span>Adiada na tela por 24h</span>
                               </span>
                             )}
                           </div>
@@ -1899,10 +1946,13 @@ export function AdminCashFlowView({
 
                           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-mq-muted tabular-nums">
                             <span>
-                              Atendimento: {formatDateBR(item.scheduledDate)} às{' '}
+                              Atendimento: {formatDateBR(item.scheduledDate)} ·{' '}
                               {formatTimeShort(item.startTime)}
+                              {item.endTime
+                                ? ` às ${formatTimeShort(item.endTime)}`
+                                : ''}
                             </span>
-                            {item.dueDate && !isServiceClosure && (
+                            {item.dueDate && isPayment && (
                               <span
                                 className={
                                   isOverdue
@@ -1923,16 +1973,18 @@ export function AdminCashFlowView({
                         </div>
 
                         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-mq-border/50 pt-2 sm:border-t-0 sm:pt-0">
-                          <div className="text-left sm:text-right">
-                            <p className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                              {formatPriceBRL(item.amountPending)}
-                            </p>
-                            {item.amountPaid > 0 && (
-                              <p className="font-mono text-[10px] text-emerald-400 tabular-nums">
-                                Já pago: {formatPriceBRL(item.amountPaid)}
+                          {isPayment && (
+                            <div className="text-left sm:text-right">
+                              <p className="font-mono text-sm font-bold text-amber-300 tabular-nums">
+                                {formatPriceBRL(item.amountPending)}
                               </p>
-                            )}
-                          </div>
+                              {item.amountPaid > 0 && (
+                                <p className="font-mono text-[10px] text-emerald-400 tabular-nums">
+                                  Já pago: {formatPriceBRL(item.amountPaid)}
+                                </p>
+                              )}
+                            </div>
+                          )}
 
                           <button
                             type="button"
@@ -1940,13 +1992,13 @@ export function AdminCashFlowView({
                             onClick={() => pendencies.openModal(item.id)}
                             className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
                           >
-                            {isServiceClosure ? (
-                              <AlertTriangle size={13} aria-hidden="true" />
-                            ) : (
+                            {isPayment ? (
                               <ReceiptText size={13} aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle size={13} aria-hidden="true" />
                             )}
                             <span>
-                              {isServiceClosure ? 'Resolver' : 'Receber Agora'}
+                              {isPayment ? 'Receber Agora' : 'Resolver'}
                             </span>
                           </button>
                         </div>

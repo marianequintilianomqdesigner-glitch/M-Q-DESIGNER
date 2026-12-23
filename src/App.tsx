@@ -10,6 +10,7 @@ import {
 import type { Session } from '@supabase/supabase-js';
 import { Clock, FileText, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { AdminPendenciesModal } from './components/AdminPendenciesModal';
+import { ClientPendencyModal } from './components/client/ClientPendencyModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
@@ -41,6 +42,7 @@ import {
 } from './utils/moderationNotice';
 import { useAdaptiveDeviceShell } from './hooks/useAdaptiveDeviceShell';
 import { useAdminPendencies } from './hooks/useAdminPendencies';
+import { useClientPendenciesModal } from './hooks/useClientPendenciesModal';
 import { useSmartRealtimeSync } from './hooks/useSmartRealtimeSync';
 import {
   clearSmartDataCache,
@@ -713,6 +715,17 @@ export default function App() {
     enabled: canUseStaffPendencies && deferredStaffBootReady,
     sessionToken: null,
     autoOpenModal: true,
+  });
+
+  const isAuthenticatedClientPortal = Boolean(
+    userSummary &&
+      !isStaffRole(userSummary.role) &&
+      portalStatus.state === 'public',
+  );
+
+  const clientPendenciesModal = useClientPendenciesModal({
+    enabled: isAuthenticatedClientPortal,
+    userId: userSummary?.id ?? null,
   });
 
   // Se o app abriu diretamente em /admin/pendencias via clique em Push PWA, abre o modal automaticamente
@@ -2108,6 +2121,17 @@ export default function App() {
             </div>
           )}
         </>
+      )}
+      {isAuthenticatedClientPortal && (
+        <ClientPendencyModal
+          open={clientPendenciesModal.modalOpen}
+          items={clientPendenciesModal.modalItems}
+          onClose={clientPendenciesModal.closeModal}
+          onNavigateSlot={handleSelectSlot}
+          onUpdated={() => {
+            void clientPendenciesModal.refresh({ silent: true });
+          }}
+        />
       )}
       {entryOverlay}
     </>
