@@ -59,6 +59,13 @@ import {
   type FastHistoryItemRecord,
 } from '../utils/historyFinancialSync';
 import {
+  EXPIRED_BLOCK_ERROR_MESSAGE,
+  filterActiveScheduleBlocks,
+  getStudioTodayYmd,
+  isScheduleBlockDraftInPast,
+  SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS,
+} from '../utils/scheduleBlockRules';
+import {
   extractUpdatedCashOverviewFromRpc,
   resolveArchivedClientName,
 } from '../utils/clientModeration';
@@ -107,7 +114,13 @@ export interface ClientAppointmentsPayload {
 export function peekCachedAdminAppointments(
   _sessionToken?: string | null,
 ): AdminAppointmentsPayload | undefined {
-  return peekCachedValue<AdminAppointmentsPayload>(CACHE_ADMIN_APPOINTMENTS);
+  const cached = peekCachedValue<AdminAppointmentsPayload>(CACHE_ADMIN_APPOINTMENTS);
+  if (!cached) return undefined;
+  const studioToday = getStudioTodayYmd();
+  return {
+    ...cached,
+    blocks: filterActiveScheduleBlocks(cached.blocks, studioToday),
+  };
 }
 
 export function peekCachedAdminBusinessSettings(
@@ -130,6 +143,7 @@ function invalidateSchedulingCaches(): void {
       'studio_policies',
       'settings',
       'boot',
+      ...SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS,
       ...APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS,
       'clients',
       'pre_registered_clients',
@@ -2265,7 +2279,7 @@ export async function fetchAdminAppointments(
         bufferMinutes: svc.bufferMinutes,
       })),
       settings: { ...previewSettingsStore },
-      blocks: [...previewBlocksStore],
+      blocks: filterActiveScheduleBlocks(previewBlocksStore, getStudioTodayYmd()),
     };
   }
 
@@ -2349,7 +2363,10 @@ export async function fetchAdminAppointments(
           bufferMinutes: s.buffer_minutes ?? 15,
         })),
         settings: mappedSettings,
-        blocks: (data.blocks ?? []).map(mapBlockedTime),
+        blocks: filterActiveScheduleBlocks(
+          (data.blocks ?? []).map(mapBlockedTime),
+          getStudioTodayYmd(),
+        ),
       };
     },
     { ttlMs: 15_000, forceRefresh: options.forceRefresh },
@@ -4456,22 +4473,177 @@ export async function adminCancelAppointment(
   return normalized;
 }
 
+export interface FastAdminScheduleBlocksResult {
+  readonly items: BlockedTimeRecord[];
+  readonly deletedExpiredCount: number;
+  readonly studioToday: string;
+  readonly serverTime: string;
+}
+
+/**
+ * Lista os bloqueios ativos de agenda via RPC oficial `public.admin_list_schedule_blocks_fast()`.
+ * A RPC executa limpeza automática de bloqueios com data encerrada no servidor antes de retornar.
+ * Quando `deleted_expired_count > 0`, invalida automaticamente os caches de agenda/slots.
+ */
+export async function fetchAdminScheduleBlocksFast(
+  sessionToken: string | null = null,
+): Promise<FastAdminScheduleBlocksResult> {
+  const client = await resolveActiveSupabase();
+  if (isLocalPreviewOnly(client, sessionToken)) {
+    const studioToday = getStudioTodayYmd();
+    const beforeCount = previewBlocksStore.length;
+    const active = filterActiveScheduleBlocks(previewBlocksStore, studioToday);
+    previewBlocksStore = active;
+    const deletedCount = Math.max(0, beforeCount - active.length);
+    setSmartCache('schedule_blocks', active, {
+      realtimeTables: ['blocked_times'],
+    });
+    if (deletedCount > 0) {
+      invalidateSmartCache([...SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS], {
+        backgroundRefresh: true,
+      });
+    }
+    return {
+      items: active,
+      deletedExpiredCount: deletedCount,
+      studioToday,
+      serverTime: new Date().toISOString(),
+    };
+  }
+
+  // Caminho principal: RPC rápida direta autenticada via Supabase Auth
+  if (client && !sessionToken) {
+    try {
+      const { data: rpcData, error: rpcError } = await client.rpc(
+        'admin_list_schedule_blocks_fast',
+      );
+      if (!rpcError && rpcData && typeof rpcData === 'object') {
+        const payload = rpcData as {
+          readonly studio_today?: string | null;
+          readonly server_time?: string | null;
+          readonly deleted_expired_count?: number | null;
+          readonly blocks?: readonly RawBlockedTimeRow[];
+          readonly blocked_times?: readonly RawBlockedTimeRow[];
+          readonly items?: readonly RawBlockedTimeRow[];
+        };
+        const studioToday = getStudioTodayYmd(payload.studio_today);
+        const rawList = Array.isArray(payload.blocks)
+          ? payload.blocks
+          : Array.isArray(payload.blocked_times)
+            ? payload.blocked_times
+            : Array.isArray(payload.items)
+              ? payload.items
+              : [];
+        const activeItems = filterActiveScheduleBlocks(
+          rawList.map(mapBlockedTime),
+          studioToday,
+        );
+        const deletedExpiredCount = Math.max(
+          0,
+          Number(payload.deleted_expired_count ?? 0) || 0,
+        );
+        setSmartCache('schedule_blocks', activeItems, {
+          realtimeTables: ['blocked_times'],
+        });
+        if (deletedExpiredCount > 0) {
+          invalidateSmartCache([...SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS], {
+            backgroundRefresh: true,
+          });
+          invalidateSchedulingCaches();
+        }
+        return {
+          items: activeItems,
+          deletedExpiredCount,
+          studioToday,
+          serverTime:
+            typeof payload.server_time === 'string' && payload.server_time
+              ? payload.server_time
+              : new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fallback transparente para a API administrativa
+    }
+  }
+
+  // Fallback para sessão 2FA por cookie / token administrativo
+  const headers = await buildAuthHeaders(sessionToken);
+  const response = await apiFetch('/api/admin/services?resource=blocks', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+  });
+
+  const data = await readApiJsonSafe<{
+    ok?: boolean;
+    blocks?: RawBlockedTimeRow[];
+    deleted_expired_count?: number;
+    studio_today?: string;
+    server_time?: string;
+    error?: unknown;
+  }>(response);
+
+  if (!response.ok || !data?.ok) {
+    throw new Error(
+      extractApiErrorMessage(data, 'Falha ao carregar bloqueios de agenda.'),
+    );
+  }
+
+  const studioToday = getStudioTodayYmd(data.studio_today);
+  const activeItems = filterActiveScheduleBlocks(
+    (data.blocks ?? []).map(mapBlockedTime),
+    studioToday,
+  );
+  const deletedExpiredCount = Math.max(
+    0,
+    Number(data.deleted_expired_count ?? 0) || 0,
+  );
+  setSmartCache('schedule_blocks', activeItems, {
+    realtimeTables: ['blocked_times'],
+  });
+  if (deletedExpiredCount > 0) {
+    invalidateSmartCache([...SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS], {
+      backgroundRefresh: true,
+    });
+    invalidateSchedulingCaches();
+  }
+
+  return {
+    items: activeItems,
+    deletedExpiredCount,
+    studioToday,
+    serverTime: data.server_time ?? new Date().toISOString(),
+  };
+}
+
 export async function createAdminBlock(
   sessionToken: string | null,
   draft: BlockedTimeDraft,
 ): Promise<BlockedTimeRecord> {
+  const studioToday = getStudioTodayYmd();
+  if (isScheduleBlockDraftInPast(draft.startDate, draft.endDate, studioToday)) {
+    throw new Error(EXPIRED_BLOCK_ERROR_MESSAGE);
+  }
+
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
     const created: BlockedTimeRecord = {
       id: `preview-blk-${Date.now()}`,
       ...draft,
     };
-    previewBlocksStore = [created, ...previewBlocksStore];
+    previewBlocksStore = filterActiveScheduleBlocks(
+      [created, ...previewBlocksStore],
+      studioToday,
+    );
+    setSmartCache('schedule_blocks', previewBlocksStore, {
+      realtimeTables: ['blocked_times'],
+    });
+    invalidateSchedulingCaches();
     return created;
   }
 
   const headers = await buildAuthHeaders(sessionToken, true);
-  const response = await fetch('/api/admin/services', {
+  const response = await apiFetch('/api/admin/services', {
     method: 'POST',
     credentials: 'same-origin',
     headers,
@@ -4507,11 +4679,15 @@ export async function deleteAdminBlock(
   const client = await resolveActiveSupabase();
   if (isLocalPreviewOnly(client, sessionToken)) {
     previewBlocksStore = previewBlocksStore.filter((item) => item.id !== blockId);
+    setSmartCache('schedule_blocks', previewBlocksStore, {
+      realtimeTables: ['blocked_times'],
+    });
+    invalidateSchedulingCaches();
     return;
   }
 
   const headers = await buildAuthHeaders(sessionToken);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/admin/services?blockId=${encodeURIComponent(blockId)}`,
     {
       method: 'DELETE',

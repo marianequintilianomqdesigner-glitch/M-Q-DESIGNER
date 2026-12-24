@@ -4,8 +4,12 @@ import {
   SmartScreenGate,
 } from '../ui/ScreenSkeleton';
 import { MQ_REALTIME_DOMAIN_EVENT } from '../../hooks/useSmartRealtimeSync';
-import { getSmartCacheEntry } from '../../store/smartDataCache';
+import {
+  getSmartCacheEntry,
+  invalidateSmartCache,
+} from '../../store/smartDataCache';
 import { isCachedValueFresh } from '../../utils/queryCache';
+import { resolveEffectiveClientAccountStatus } from '../../utils/scheduleBlockRules';
 import {
   AlertCircle,
   AlertTriangle,
@@ -543,22 +547,92 @@ export function AdminCrmView({
     },
   });
 
+  const expiredTempBlockRevalidatedRef = useRef<Set<string>>(new Set());
+
   const clientsWithDynamicActivity = useMemo(() => {
     const base = crmPayload?.clients ?? [];
+    const nowMs = Date.now();
     return base.map((client) => {
-      if (!client.lastVisitDate) return client;
+      const effectiveAccount = resolveEffectiveClientAccountStatus(
+        client.accountStatus,
+        client.blockedUntil,
+        nowMs,
+      );
+      const normalizedAccountFields = effectiveAccount.isExpiredTemporaryBlock
+        ? {
+            accountStatus: 'active' as const,
+            blockedUntil: null,
+          }
+        : {};
+      if (!client.lastVisitDate) {
+        return effectiveAccount.isExpiredTemporaryBlock
+          ? { ...client, ...normalizedAccountFields }
+          : client;
+      }
       const inactiveByRule = isClientInactiveByThreshold(
         client.lastVisitDate,
         inactivityThresholdDays,
       );
       return {
         ...client,
+        ...normalizedAccountFields,
         activityStatus: (inactiveByRule ? 'inactive' : 'active') as
           | 'active'
           | 'inactive',
       };
     });
   }, [crmPayload?.clients, inactivityThresholdDays]);
+
+  // Frente 3: se o cache exibir cliente com bloqueio temporário já vencido,
+  // revalida silenciosamente no banco em segundo plano sem travar a UI.
+  useEffect(() => {
+    const nowMs = Date.now();
+    const expiredIds: string[] = [];
+    for (const client of crmPayload?.clients ?? []) {
+      const effective = resolveEffectiveClientAccountStatus(
+        client.accountStatus,
+        client.blockedUntil,
+        nowMs,
+      );
+      if (effective.isExpiredTemporaryBlock) {
+        const key = `${client.id}:${client.blockedUntil ?? ''}`;
+        if (!expiredTempBlockRevalidatedRef.current.has(key)) {
+          expiredTempBlockRevalidatedRef.current.add(key);
+          expiredIds.push(client.id);
+        }
+      }
+    }
+
+    const detailClient = detail?.client;
+    let detailNeedsRefresh = false;
+    if (detailClient) {
+      const effectiveDetail = resolveEffectiveClientAccountStatus(
+        detailClient.accountStatus,
+        detailClient.blockedUntil,
+        nowMs,
+      );
+      if (effectiveDetail.isExpiredTemporaryBlock) {
+        const key = `detail:${detailClient.id}:${detailClient.blockedUntil ?? ''}`;
+        if (!expiredTempBlockRevalidatedRef.current.has(key)) {
+          expiredTempBlockRevalidatedRef.current.add(key);
+          detailNeedsRefresh = true;
+        }
+      }
+    }
+
+    if (expiredIds.length > 0 || detailNeedsRefresh) {
+      invalidateSmartCache(['admin:crm', 'finance:crm'], {
+        backgroundRefresh: true,
+      });
+      void loadCrm(true);
+      if (
+        detailNeedsRefresh ||
+        (selectedClient && expiredIds.includes(selectedClient.id))
+      ) {
+        void refreshSelectedDossier();
+      }
+    }
+  }, [crmPayload?.clients, detail?.client, selectedClient, loadCrm, refreshSelectedDossier]);
 
   const partitionedClients = useMemo(
     () => partitionCrmClientsByModeration(clientsWithDynamicActivity),
@@ -2589,22 +2663,32 @@ export function AdminCrmView({
                 >
                   {/* Status atual da conta */}
                   {(() => {
-                    const status =
+                    const rawStatus =
                       detail?.client.accountStatus ??
                       selectedClient.accountStatus ??
                       'active';
-                    const blockedUntil =
+                    const rawBlockedUntil =
                       detail?.client.blockedUntil ??
                       selectedClient.blockedUntil ??
                       null;
-                    const blockedClause =
-                      detail?.client.blockedClauseCode ??
-                      selectedClient.blockedClauseCode ??
-                      null;
-                    const blockedNote =
-                      detail?.client.blockedReasonNote ??
-                      selectedClient.blockedReasonNote ??
-                      null;
+                    const effectiveAccount = resolveEffectiveClientAccountStatus(
+                      rawStatus,
+                      rawBlockedUntil,
+                    );
+                    const status = effectiveAccount.status;
+                    const blockedUntil = effectiveAccount.isExpiredTemporaryBlock
+                      ? null
+                      : rawBlockedUntil;
+                    const blockedClause = effectiveAccount.isExpiredTemporaryBlock
+                      ? null
+                      : (detail?.client.blockedClauseCode ??
+                        selectedClient.blockedClauseCode ??
+                        null);
+                    const blockedNote = effectiveAccount.isExpiredTemporaryBlock
+                      ? null
+                      : (detail?.client.blockedReasonNote ??
+                        selectedClient.blockedReasonNote ??
+                        null);
                     const isBanned = isClientBannedStatus(status);
                     const isBlocked = isClientBlockedStatus(status);
                     const isRestricted = isBanned || isBlocked;

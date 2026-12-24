@@ -27,6 +27,7 @@ import {
   sortAppointmentsByScheduledDateTime,
 } from '../utils/appointmentArchiveRules';
 import { resolveArchivedClientName } from '../utils/clientModeration';
+import { getStudioTodayYmd } from '../utils/scheduleBlockRules';
 
 const ADMIN_RETENTION_SYNC_KEY = 'mq_admin_retention_sync_v1';
 
@@ -819,6 +820,8 @@ export async function fetchAdminAgendaGrid(
     throw new Error('Resposta inesperada ao consultar a grade da agenda.');
   }
 
+  const studioToday = getStudioTodayYmd();
+
   return {
     ...payload,
     days: payload.days.map((day) => {
@@ -831,6 +834,12 @@ export async function fetchAdminAgendaGrid(
         );
       return {
         ...day,
+        blocked_times:
+          day.date < studioToday
+            ? []
+            : Array.isArray(day.blocked_times)
+              ? day.blocked_times
+              : [],
         appointments: filteredApts,
         appointments_count: filteredApts.length,
       };

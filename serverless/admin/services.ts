@@ -57,6 +57,12 @@ import {
 } from '../../src/utils/scheduling.ts';
 
 import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validators.ts';
+import {
+  EXPIRED_BLOCK_ERROR_MESSAGE,
+  filterActiveScheduleBlocks,
+  getStudioTodayYmd,
+  isScheduleBlockDraftInPast,
+} from '../../src/utils/scheduleBlockRules.ts';
 
 const ALLOWED_ADMIN_STATUSES: readonly AppointmentStatus[] = [
   'pending',
@@ -464,11 +470,34 @@ async function handleAdminServices(
     }
 
     if (resource === 'blocks') {
+      let studioToday = getStudioTodayYmd();
+      let deletedExpiredCount = 0;
+
+      // Garante limpeza determinística de bloqueios com data encerrada antes de listar
+      try {
+        const { data: cleanupData } = await supabaseAdmin.rpc(
+          'cleanup_expired_schedule_blocks',
+        );
+        if (cleanupData && typeof cleanupData === 'object') {
+          const rec = cleanupData as Record<string, unknown>;
+          if (typeof rec.studio_today === 'string' && rec.studio_today.trim()) {
+            studioToday = getStudioTodayYmd(rec.studio_today);
+          }
+          deletedExpiredCount = Math.max(
+            0,
+            Number(rec.deleted_schedule_blocks_count ?? 0) || 0,
+          );
+        }
+      } catch {
+        // Segue com filtro determinístico por fuso local caso a RPC esteja indisponível
+      }
+
       const { data: blocks, error: blocksErr } = await supabaseAdmin
         .from('blocked_times')
         .select(
           'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
         )
+        .gte('end_date', studioToday)
         .order('start_date', { ascending: true })
         .order('start_time', { ascending: true });
 
@@ -477,7 +506,14 @@ async function handleAdminServices(
         return;
       }
 
-      res.status(200).json({ ok: true, blocks: blocks ?? [] });
+      const activeBlocks = filterActiveScheduleBlocks(blocks ?? [], studioToday);
+      res.status(200).json({
+        ok: true,
+        blocks: activeBlocks,
+        studio_today: studioToday,
+        deleted_expired_count: deletedExpiredCount,
+        server_time: new Date().toISOString(),
+      });
       return;
     }
 
@@ -897,13 +933,22 @@ async function handleAdminServices(
           .order('name', { ascending: true })
           .limit(150),
         getCachedNormalizedSettingsRow(supabaseAdmin),
-        supabaseAdmin
-          .from('blocked_times')
-          .select(
-            'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
-          )
-          .order('start_date', { ascending: true })
-          .limit(150),
+        (async () => {
+          const studioToday = getStudioTodayYmd();
+          try {
+            await supabaseAdmin.rpc('cleanup_expired_schedule_blocks');
+          } catch {
+            // Melhor esforço: filtro abaixo garante apenas bloqueios ativos
+          }
+          return supabaseAdmin
+            .from('blocked_times')
+            .select(
+              'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
+            )
+            .gte('end_date', studioToday)
+            .order('start_date', { ascending: true })
+            .limit(150);
+        })(),
         supabaseAdmin
           .from('payments')
           .select('appointment_id, amount_pending, due_date, status')
@@ -1095,6 +1140,18 @@ async function handleAdminServices(
         return;
       }
 
+      const studioToday = getStudioTodayYmd();
+      if (
+        isScheduleBlockDraftInPast(
+          validated.data.startDate,
+          validated.data.endDate,
+          studioToday,
+        )
+      ) {
+        res.status(400).json({ error: EXPIRED_BLOCK_ERROR_MESSAGE });
+        return;
+      }
+
       // Garantia transacional/operacional: cria apenas o registro em blocked_times,
       // sem jamais cancelar ou remover agendamentos pré-existentes.
       const { data: createdBlock, error: blockErr } = await supabaseAdmin
@@ -1119,6 +1176,16 @@ async function handleAdminServices(
         .single();
 
       if (blockErr || !createdBlock) {
+        const errCode = (blockErr as { code?: string } | null)?.code ?? '';
+        const errMessage = String(blockErr?.message ?? '');
+        if (
+          errCode === '22023' ||
+          errMessage.toLowerCase().includes('data que ja foi encerrada') ||
+          errMessage.toLowerCase().includes('data que já foi encerrada')
+        ) {
+          res.status(400).json({ error: EXPIRED_BLOCK_ERROR_MESSAGE });
+          return;
+        }
         res.status(500).json({ error: 'Não foi possível criar o bloqueio na agenda.' });
         return;
       }

@@ -14,6 +14,12 @@ import {
   type DetailedDaySchedulePayload,
   type DetailedScheduleSlot,
 } from '../utils/studioChannelsAndSchedule';
+import {
+  filterActiveScheduleBlocks,
+  getStudioTodayYmd,
+  SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS,
+} from '../utils/scheduleBlockRules';
+import { invalidateSmartCache, setSmartCache } from '../store/smartDataCache';
 
 /**
  * Camada de conexão única entre Frontend/Backend e o motor transacional de
@@ -333,12 +339,71 @@ export async function fetchAvailabilityPeriods() {
   return data ?? [];
 }
 
-/** Bloqueios de agenda (RLS restringe a owner/admin). */
-export async function fetchBlockedTimes() {
+export interface RawBlockedTimeEngineRow {
+  readonly id: string;
+  readonly block_type: string;
+  readonly start_date: string;
+  readonly end_date: string;
+  readonly period_name: string | null;
+  readonly start_time: string | null;
+  readonly end_time: string | null;
+  readonly reason: string | null;
+  readonly created_by?: string | null;
+}
+
+/**
+ * Bloqueios de agenda ativos via RPC oficial `admin_list_schedule_blocks_fast()`.
+ * A RPC remove bloqueios com data encerrada no servidor antes de listar e retorna
+ * `deleted_expired_count` + `studio_today`. Caso bloqueios vencidos tenham sido removidos,
+ * invalida os caches de agenda/slots no smartDataCache.
+ */
+export async function fetchBlockedTimes(): Promise<RawBlockedTimeEngineRow[]> {
   const client = await resolveClient();
+
+  try {
+    const { data: rpcData, error: rpcError } = await client.rpc(
+      'admin_list_schedule_blocks_fast',
+    );
+    if (!rpcError && rpcData && typeof rpcData === 'object') {
+      const payload = rpcData as {
+        readonly studio_today?: string | null;
+        readonly deleted_expired_count?: number | null;
+        readonly blocks?: readonly RawBlockedTimeEngineRow[];
+        readonly blocked_times?: readonly RawBlockedTimeEngineRow[];
+        readonly items?: readonly RawBlockedTimeEngineRow[];
+      };
+      const studioToday = getStudioTodayYmd(payload.studio_today);
+      const rawRows = Array.isArray(payload.blocks)
+        ? payload.blocks
+        : Array.isArray(payload.blocked_times)
+          ? payload.blocked_times
+          : Array.isArray(payload.items)
+            ? payload.items
+            : [];
+      const activeRows = filterActiveScheduleBlocks(rawRows, studioToday);
+      const deletedCount = Number(payload.deleted_expired_count ?? 0);
+
+      setSmartCache('schedule_blocks', activeRows, {
+        realtimeTables: ['blocked_times'],
+      });
+      if (Number.isFinite(deletedCount) && deletedCount > 0) {
+        invalidateSmartCache([...SCHEDULE_BLOCK_CACHE_INVALIDATION_KEYS], {
+          backgroundRefresh: true,
+        });
+      }
+      return activeRows;
+    }
+  } catch {
+    // Fallback seguro para leitura direta filtrada pelo dia atual do estúdio
+  }
+
+  const studioToday = getStudioTodayYmd();
   const { data, error } = await client
     .from('blocked_times')
-    .select('id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by')
+    .select(
+      'id, block_type, start_date, end_date, period_name, start_time, end_time, reason, created_by',
+    )
+    .gte('end_date', studioToday)
     .order('start_date', { ascending: true })
     .limit(200);
 
@@ -346,7 +411,14 @@ export async function fetchBlockedTimes() {
     throw new Error(error.message || 'Não foi possível carregar os bloqueios.');
   }
 
-  return data ?? [];
+  const activeRows = filterActiveScheduleBlocks(
+    (data ?? []) as RawBlockedTimeEngineRow[],
+    studioToday,
+  );
+  setSmartCache('schedule_blocks', activeRows, {
+    realtimeTables: ['blocked_times'],
+  });
+  return activeRows;
 }
 
 /**
@@ -361,8 +433,18 @@ export async function fetchDayScheduleSlotsDetailed(
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (!client) {
     if (!import.meta.env.DEV) return null;
+    const studioToday = getStudioTodayYmd();
+    if (date < studioToday) {
+      return {
+        date,
+        isPastDate: true,
+        isFullDayBlocked: false,
+        fullDayBlockReason: null,
+        slots: [],
+      };
+    }
     // Preview local: demonstra um horário bloqueado em vermelho (12:00 às 13:00)
-    // para validação visual do painel de detalhes de bloqueio.
+    // para validação visual do painel de detalhes de bloqueio em datas de hoje/futuras.
     const previewBlockedSlot: DetailedScheduleSlot = {
       startTime: '12:00',
       endTime: '13:00',

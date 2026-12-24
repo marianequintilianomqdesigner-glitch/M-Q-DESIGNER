@@ -120,6 +120,10 @@ import {
 } from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
 import {
+  filterActiveScheduleBlocks,
+  getStudioTodayYmd,
+} from '../../utils/scheduleBlockRules';
+import {
   AdminCancelModal,
   AdminRescheduleModal,
 } from './AdminRescheduleCancelModals';
@@ -419,6 +423,9 @@ export function AdminAppointmentsManager({
           (k) =>
             k.startsWith('admin:agenda') ||
             k.startsWith('appointments:') ||
+            k.startsWith('schedule_blocks') ||
+            k.startsWith('agenda_grid') ||
+            k.startsWith('day_slots') ||
             k.startsWith('admin:crm') ||
             k.startsWith('finance:crm'),
         )
@@ -454,6 +461,14 @@ export function AdminAppointmentsManager({
   );
 
   const clock = useStudioClock();
+  const studioTodayYmd = useMemo(
+    () => getStudioTodayYmd(clock.todayIso),
+    [clock.todayIso],
+  );
+  const activeBlocks = useMemo(
+    () => filterActiveScheduleBlocks(blocks, studioTodayYmd),
+    [blocks, studioTodayYmd],
+  );
 
   useEffect(() => {
     if (prevTodayIsoRef.current === null) {
@@ -462,9 +477,10 @@ export function AdminAppointmentsManager({
     }
     if (prevTodayIsoRef.current !== clock.todayIso) {
       prevTodayIsoRef.current = clock.todayIso;
+      setBlocks((prev) => filterActiveScheduleBlocks(prev, studioTodayYmd));
       void loadData({ forceRefresh: true, silent: true });
     }
-  }, [clock.todayIso, loadData]);
+  }, [clock.todayIso, studioTodayYmd, loadData]);
 
   const activeAppointments = useMemo(
     () =>
@@ -1309,7 +1325,7 @@ export function AdminAppointmentsManager({
             >
               <CalendarOff size={14} className="shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">
-                Bloqueios{blocks.length > 0 ? ` (${blocks.length})` : ''}
+                Bloqueios{activeBlocks.length > 0 ? ` (${activeBlocks.length})` : ''}
               </span>
             </button>
 
@@ -3117,7 +3133,7 @@ export function AdminAppointmentsManager({
                 <AdminBookingCalendarPanel
                   selectedDate={form.scheduledDate}
                   appointments={appointments}
-                  blocks={blocks}
+                  blocks={activeBlocks}
                   excludeAppointmentId={editingAppointment?.id ?? null}
                   conflictingIds={modalConflictIdSet}
                   onSelectDate={(iso) =>
@@ -3260,11 +3276,15 @@ export function AdminAppointmentsManager({
       {blockModalOpen && (
         <AdminQuickBlockModal
           sessionToken={sessionToken}
-          defaultDate={dateFilter || getLocalIsoDate()}
+          defaultDate={
+            dateFilter && dateFilter >= studioTodayYmd
+              ? dateFilter
+              : studioTodayYmd
+          }
           appointments={appointments}
-          blocks={blocks}
+          blocks={activeBlocks}
           onBlocksChanged={(nextBlocks) => {
-            setBlocks(nextBlocks);
+            setBlocks(filterActiveScheduleBlocks(nextBlocks, studioTodayYmd));
             setGridRefreshKey((prev) => prev + 1);
           }}
           onClose={() => setBlockModalOpen(false)}

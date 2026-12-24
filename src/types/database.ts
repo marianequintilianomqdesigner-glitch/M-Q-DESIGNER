@@ -3062,6 +3062,14 @@ export interface Database {
         Args: Record<string, never>;
         Returns: Json;
       };
+      admin_list_schedule_blocks_fast: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      cleanup_expired_schedule_blocks: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
       admin_list_commemorative_campaigns: {
         Args: Record<string, never>;
         Returns: Json;

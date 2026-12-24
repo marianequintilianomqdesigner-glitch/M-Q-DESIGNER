@@ -162,6 +162,16 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'client:booking',
     'appointments:',
   ],
+  blocked_times: [
+    'schedule_blocks',
+    'agenda_grid',
+    'day_slots',
+    'appointments',
+    'appointments:',
+    'admin:agenda',
+    'client:booking',
+    'slots:',
+  ],
   bot_health_state: [
     'admin:dashboard',
     'admin:bot',

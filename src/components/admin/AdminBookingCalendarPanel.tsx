@@ -18,6 +18,10 @@ import {
   type BlockedTimeRecord,
 } from '../../utils/scheduling';
 import { SERVICE_PERIOD_LABELS } from '../../utils/catalog';
+import {
+  filterActiveScheduleBlocks,
+  getStudioTodayYmd,
+} from '../../utils/scheduleBlockRules';
 
 interface AdminBookingCalendarPanelProps {
   readonly selectedDate: string;
@@ -83,7 +87,12 @@ export function AdminBookingCalendarPanel({
     setInspectedBlock(null);
   }, [selectedDate]);
 
-  const todayIso = useMemo(() => getLocalIsoDate(), []);
+  const todayIso = useMemo(() => getStudioTodayYmd(), []);
+
+  const activeBlocks = useMemo(
+    () => filterActiveScheduleBlocks(blocks, todayIso),
+    [blocks, todayIso],
+  );
 
   // Mapa de agendamentos ativos por data (YYYY-MM-DD)
   const activeByDate = useMemo(() => {
@@ -118,10 +127,10 @@ export function AdminBookingCalendarPanel({
 
   const selectedDayBlocks = useMemo(
     () =>
-      blocks.filter(
+      activeBlocks.filter(
         (b) => selectedDate >= b.startDate && selectedDate <= b.endDate,
       ),
-    [blocks, selectedDate],
+    [activeBlocks, selectedDate],
   );
 
   const fullDayBlock = useMemo(
@@ -130,7 +139,7 @@ export function AdminBookingCalendarPanel({
   );
 
   const isDateBlocked = (iso: string): boolean =>
-    blocks.some((b) => iso >= b.startDate && iso <= b.endDate);
+    activeBlocks.some((b) => iso >= b.startDate && iso <= b.endDate);
 
   const goPrevMonth = () => {
     if (viewMonth === 0) {
