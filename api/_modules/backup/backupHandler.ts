@@ -304,10 +304,27 @@ export default async function backupDomainRouter(
     } catch {
       inviteSync = null;
     }
+    // Exclusão automática de bloqueios de agenda vencidos no mesmo cron
+    // diário (Hobby): remove bloqueios datados já encerrados e encerra
+    // bloqueios temporários vencidos de clientes. Falha aqui nunca
+    // derruba o backup agendado.
+    let expiredBlocksCleanup: unknown = null;
+    try {
+      const supabaseAdminBlocks = getSupabaseAdmin();
+      if (supabaseAdminBlocks) {
+        const { data } = await supabaseAdminBlocks.rpc(
+          'cleanup_expired_schedule_blocks',
+        );
+        expiredBlocksCleanup = data;
+      }
+    } catch {
+      expiredBlocksCleanup = null;
+    }
     res.status(200).json({
       ok: true,
       scheduled: outcome,
       admin_invites_sync: inviteSync,
+      expired_schedule_blocks_cleanup: expiredBlocksCleanup,
     });
     return;
   }
