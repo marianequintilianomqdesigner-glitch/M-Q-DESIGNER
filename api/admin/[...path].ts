@@ -2,6 +2,7 @@ import adminActionHandler from '../../serverless/admin/[action].ts';
 import financeDomainRouter from '../../api/_modules/finance/router.ts';
 import appointmentsDomainRouter from '../../api/_modules/appointments/router.ts';
 import backupDomainRouter from '../../api/_modules/backup/backupHandler.ts';
+import copyrightDomainRouter from '../../api/_modules/copyright-contract/contractHandler.ts';
 import {
   applyApiSecurityHeaders,
   type ApiRequest,
@@ -14,6 +15,7 @@ const EXACT_ROUTES: Record<string, RouteHandler> = {
   finance: financeDomainRouter,
   services: appointmentsDomainRouter,
   backup: backupDomainRouter,
+  copyright: copyrightDomainRouter,
 };
 
 function resolveAdminPath(req: ApiRequest): string {

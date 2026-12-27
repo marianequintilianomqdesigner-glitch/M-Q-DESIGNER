@@ -244,7 +244,8 @@ test('Teste B.2: Chaves obrigatórias de invalidação pós-assinatura e contrat
 
   const serviceSrc = readProjectFile('src/services/copyrightContractService.ts');
   assert.ok(serviceSrc.includes("client.rpc('admin_get_copyright_contract')"));
-  assert.ok(serviceSrc.includes("client.rpc('admin_sign_copyright_contract'"));
+  assert.ok(serviceSrc.includes("'/api/admin/copyright'"));
+  assert.ok(serviceSrc.includes("'copyright_contract_sign'"));
   assert.ok(serviceSrc.includes('COPYRIGHT_CONTRACT_CACHE_INVALIDATION_KEYS'));
 
   const onlyOwnerSigned = normalizeCopyrightContractPayload(

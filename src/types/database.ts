@@ -2773,7 +2773,10 @@ export interface Database {
       };
       admin_sign_copyright_contract: {
         Args: {
-          p_contract_code?: string | null;
+          p_signature_data_url: string;
+          p_accepted_terms?: boolean | null;
+          p_signer_ip?: string | null;
+          p_signer_user_agent?: string | null;
         };
         Returns: Json;
       };
