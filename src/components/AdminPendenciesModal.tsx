@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  FileSignature,
   Clock,
   Copy,
   ExternalLink,
@@ -71,6 +72,7 @@ interface AdminPendenciesModalProps {
   readonly onClose: () => void;
   readonly onSnoozed?: (message: string) => void;
   readonly onResolved: () => void;
+  readonly onOpenCopyrightContractSign?: () => void;
 }
 
 const PAYMENT_METHODS: readonly {
@@ -198,6 +200,12 @@ function getPendencyBadgeMeta(item: AdminPendencyRecord): {
       badgeClass: 'border-sky-400/50 bg-sky-950/40 text-sky-200',
     };
   }
+  if (item.pendencyType === 'copyright_contract_signature') {
+    return {
+      label: 'Assinatura pendente',
+      badgeClass: 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold',
+    };
+  }
   return {
     label: 'Reagendamento para conferência',
     badgeClass: 'border-mq-gold/50 bg-mq-gold/15 text-mq-gold',
@@ -213,6 +221,7 @@ export function AdminPendenciesModal({
   onClose,
   onSnoozed,
   onResolved,
+  onOpenCopyrightContractSign,
 }: AdminPendenciesModalProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [snoozingAll, setSnoozingAll] = useState<boolean>(false);
@@ -967,6 +976,24 @@ export function AdminPendenciesModal({
 
                       {/* AÇÕES POR TIPO DE PENDÊNCIA */}
                       <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {item.pendencyType === 'copyright_contract_signature' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`pendency-copyright-sign-${item.id}`}
+                            onClick={() => {
+                              if (onOpenCopyrightContractSign) {
+                                onOpenCopyrightContractSign();
+                              } else {
+                                onClose();
+                              }
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                          >
+                            <FileSignature size={14} aria-hidden="true" />
+                            <span>Ir para assinatura</span>
+                          </button>
+                        )}
                         {isPast && (
                           <>
                             <button
