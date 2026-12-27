@@ -4,6 +4,7 @@ import {
   BellRing,
   Bot,
   DatabaseBackup,
+  FileSignature,
   HelpCircle,
   LayoutDashboard,
   ShieldCheck,
@@ -21,10 +22,12 @@ import type { ActiveTermsVersion } from '../auth/TermsModal';
 import { AccountProfileView } from '../account/AccountProfileView';
 import { DeviceNotificationsCard } from '../common/DeviceNotificationsCard';
 import { HelpCenterView } from '../help/HelpCenterView';
+import { canViewCopyrightContract } from '../../utils/copyrightContract';
 import { AdminBackupCenter } from './AdminBackupCenter';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
 import { CommemorativeDatesCenter } from './CommemorativeDatesCenter';
+import { CopyrightContractTab } from './CopyrightContractTab';
 
 export type AdminSettingsTabId =
   | 'conta'
@@ -34,6 +37,7 @@ export type AdminSettingsTabId =
   | 'alertas'
   | 'backup'
   | 'comemorativas'
+  | 'direitos_autorais'
   | 'ajuda';
 
 interface AdminSettingsHubProps {
@@ -46,6 +50,8 @@ interface AdminSettingsHubProps {
   readonly onConsumeInitialArchiveCategory?: () => void;
   readonly focusArchiveId?: string | null;
   readonly onConsumeFocusArchiveId?: () => void;
+  readonly autoOpenCopyrightSign?: boolean;
+  readonly onConsumeAutoOpenCopyrightSign?: () => void;
   readonly onOpenTeam?: () => void;
   readonly onSignOut: () => void;
 }
@@ -87,6 +93,12 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     icon: Sparkles,
   },
   {
+    id: 'direitos_autorais',
+    label: 'Direitos Autorais',
+    shortLabel: 'Direitos',
+    icon: FileSignature,
+  },
+  {
     id: 'ajuda',
     label: 'Central de Ajuda',
     shortLabel: 'Ajuda',
@@ -104,6 +116,8 @@ export function AdminSettingsHub({
   onConsumeInitialArchiveCategory,
   focusArchiveId = null,
   onConsumeFocusArchiveId,
+  autoOpenCopyrightSign = false,
+  onConsumeAutoOpenCopyrightSign,
   onOpenTeam,
   onSignOut,
 }: AdminSettingsHubProps) {
@@ -111,25 +125,35 @@ export function AdminSettingsHub({
   const isOwner = user.role === 'owner';
   const canAccessBackup = hasAdminPermission(user, 'backup');
   const canAccessCommemoratives = hasAdminPermission(user, 'settings_team');
+  const canAccessCopyrightContract = canViewCopyrightContract(user);
   const canManageTeam = canManageAdminTeam(user);
 
   const visibleTabs = ADMIN_SETTINGS_TABS.filter((tab) => {
     if (tab.ownerOnly && !isOwner) return false;
     if (tab.id === 'backup' && !canAccessBackup) return false;
     if (tab.id === 'comemorativas' && !canAccessCommemoratives) return false;
+    if (tab.id === 'direitos_autorais' && !canAccessCopyrightContract) {
+      return false;
+    }
     return true;
   });
 
   useEffect(() => {
     if (
       (initialTab === 'backup' && !canAccessBackup) ||
-      (initialTab === 'comemorativas' && !canAccessCommemoratives)
+      (initialTab === 'comemorativas' && !canAccessCommemoratives) ||
+      (initialTab === 'direitos_autorais' && !canAccessCopyrightContract)
     ) {
       setActiveTab('conta');
     } else {
       setActiveTab(initialTab);
     }
-  }, [initialTab, canAccessBackup, canAccessCommemoratives]);
+  }, [
+    initialTab,
+    canAccessBackup,
+    canAccessCommemoratives,
+    canAccessCopyrightContract,
+  ]);
 
   return (
     <div
@@ -231,6 +255,16 @@ export function AdminSettingsHub({
               userId={user.id}
               isStaff
               adminSessionToken={adminSessionToken}
+            />
+          </div>
+        )}
+
+        {activeTab === 'direitos_autorais' && canAccessCopyrightContract && (
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
+            <CopyrightContractTab
+              user={user}
+              autoOpenSignModal={autoOpenCopyrightSign}
+              onConsumeAutoOpenSignModal={onConsumeAutoOpenCopyrightSign}
             />
           </div>
         )}

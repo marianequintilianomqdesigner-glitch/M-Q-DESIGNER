@@ -112,6 +112,13 @@ export const REALTIME_TABLE_TO_CACHE_PREFIXES: Readonly<
     'appointments:',
     'pendencies:',
   ],
+  copyright_contracts: [
+    'copyright_contract',
+    'pendencies',
+    'admin_pendencies',
+    'admin:pendencies',
+    'boot',
+  ],
   services: [
     'public:catalog',
     'showcase_services',

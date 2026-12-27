@@ -13,6 +13,7 @@ import { AdminPendenciesModal } from './components/AdminPendenciesModal';
 import { ClientPendencyModal } from './components/client/ClientPendencyModal';
 import { CommemorativePresentationModal } from './components/client/CommemorativePresentationModal';
 import type { AdminPortalSubroute } from './components/admin/AdminPortalApp';
+import type { AdminSettingsTabId } from './components/admin/AdminSettingsHub';
 import { AuthClientView } from './components/auth/AuthClientView';
 import { AuthEmailActionScreen } from './components/auth/AuthEmailActionScreen';
 import { ClientFirstLoginGuard } from './components/auth/ClientFirstLoginGuard';
@@ -66,6 +67,10 @@ import {
   resolvePortalVisitDeviceHint,
   shouldRecordPortalVisitOnReturn,
 } from './utils/clientVisits';
+import {
+  canViewCopyrightContract,
+  OPEN_COPYRIGHT_CONTRACT_EVENT,
+} from './utils/copyrightContract';
 import { normalizeStudioContactLinks } from './utils/studioChannelsAndSchedule';
 import { DesktopShell } from './layouts/DesktopShell';
 import {
@@ -726,15 +731,57 @@ export default function App() {
     };
   }, [isStaffSessionActive]);
 
+  const canAccessCopyrightContract = canViewCopyrightContract(userSummary);
   const canUseStaffPendencies = Boolean(
-    isStaffSessionActive && hasAdminPermission(userSummary, 'pendencies'),
+    isStaffSessionActive &&
+      (hasAdminPermission(userSummary, 'pendencies') ||
+        canAccessCopyrightContract),
   );
+
+  const [pendingSettingsTab, setPendingSettingsTab] =
+    useState<AdminSettingsTabId | null>(null);
+  const [autoOpenCopyrightSign, setAutoOpenCopyrightSign] =
+    useState<boolean>(false);
 
   const staffPendencies = useAdminPendencies({
     enabled: canUseStaffPendencies && deferredStaffBootReady,
     sessionToken: null,
     autoOpenModal: true,
   });
+
+  const handleOpenCopyrightContractSign = (
+    options: { readonly autoOpenSignModal?: boolean } = {},
+  ) => {
+    if (!canViewCopyrightContract(userSummary)) return;
+    staffPendencies.closeModal({ preservePendingAlert: true });
+    setPendingSettingsTab('direitos_autorais');
+    setAutoOpenCopyrightSign(Boolean(options.autoOpenSignModal ?? true));
+    setActiveSlotId('perfil');
+  };
+
+  useEffect(() => {
+    if (!canAccessCopyrightContract) {
+      setPendingSettingsTab(null);
+      setAutoOpenCopyrightSign(false);
+      return;
+    }
+    const handleOpenEvent = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ readonly autoOpenSignModal?: boolean }>
+      ).detail;
+      staffPendencies.closeModal({ preservePendingAlert: true });
+      setPendingSettingsTab('direitos_autorais');
+      setAutoOpenCopyrightSign(Boolean(detail?.autoOpenSignModal ?? true));
+      setActiveSlotId('perfil');
+    };
+    window.addEventListener(OPEN_COPYRIGHT_CONTRACT_EVENT, handleOpenEvent);
+    return () => {
+      window.removeEventListener(
+        OPEN_COPYRIGHT_CONTRACT_EVENT,
+        handleOpenEvent,
+      );
+    };
+  }, [canAccessCopyrightContract, staffPendencies]);
 
   const isAuthenticatedClientPortal = Boolean(
     userSummary &&
@@ -1343,6 +1390,17 @@ export default function App() {
             }
             if (typeof ctx.open_pendencies_count === 'number') {
               bootOpenPendenciesCount = Math.max(0, ctx.open_pendencies_count);
+            }
+            if (
+              typeof ctx.has_pending_copyright_signature === 'boolean' &&
+              profile &&
+              isStaffRole(String((profile as { role?: unknown }).role ?? ''))
+            ) {
+              setSmartCache(
+                'boot:has_pending_copyright_signature',
+                ctx.has_pending_copyright_signature,
+                { realtimeTables: ['copyright_contracts'] },
+              );
             }
           }
         } catch {
@@ -2178,6 +2236,15 @@ export default function App() {
             ? () => staffPendencies.openModal(null, { includeSnoozed: true })
             : undefined
         }
+        initialSettingsTab={pendingSettingsTab}
+        onConsumeInitialSettingsTab={() => setPendingSettingsTab(null)}
+        autoOpenCopyrightSign={autoOpenCopyrightSign}
+        onConsumeAutoOpenCopyrightSign={() => setAutoOpenCopyrightSign(false)}
+        onOpenCopyrightContractSign={
+          canAccessCopyrightContract
+            ? handleOpenCopyrightContractSign
+            : undefined
+        }
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
       />
@@ -2259,10 +2326,11 @@ export default function App() {
             showSnoozed={staffPendencies.showSnoozedInModal}
             sessionToken={null}
             onClose={staffPendencies.closeModal}
-            onOpenCopyrightContractSign={() => {
-              staffPendencies.closeModal();
-              setActiveSlotId('perfil');
-            }}
+            onOpenCopyrightContractSign={
+              canAccessCopyrightContract
+                ? handleOpenCopyrightContractSign
+                : undefined
+            }
             onSnoozed={(message) => staffPendencies.setSnoozeToast(message)}
             onResolved={() => {
               void staffPendencies.refresh({ silent: true });

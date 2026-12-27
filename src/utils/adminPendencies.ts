@@ -1,10 +1,12 @@
 import {
   getLocalIsoDate,
-  minutesToTimeHHMM,
-  timeToMinutes,
   type PreRegistrationContactChannel,
 } from './scheduling.js';
 import type { PaymentMethod } from '../types/database.js';
+import {
+  resolveAppointmentTimeRange,
+  sanitizePendencyMessageTimeRange,
+} from './appointmentTimeRange.js';
 
 export type AdminPendencyType =
   | 'unresolved_past_appointment'
@@ -58,6 +60,8 @@ export interface AdminPendencyRecord {
   readonly scheduledDate: string; // YYYY-MM-DD
   readonly startTime: string | null; // HH:MM marcado no agendamento
   readonly endTime: string | null; // HH:MM real (nunca fallback fixo)
+  readonly durationMinutes?: number | null;
+  readonly timeRangeLabel?: string;
   readonly previousAppointmentDate?: string | null;
   readonly previousStartTime?: string | null;
   readonly newAppointmentDate?: string | null;
@@ -74,6 +78,14 @@ export interface AdminPendencyRecord {
   readonly isSnoozed?: boolean;
   readonly shouldShowModal?: boolean;
   readonly notes: string;
+  readonly reason?: string;
+  readonly category?: string | null;
+  readonly contractId?: string | null;
+  readonly contractCode?: string | null;
+  readonly targetParty?: 'owner' | 'developer' | null;
+  readonly actionLabel?: string | null;
+  readonly actionRoute?: string | null;
+  readonly canDismiss?: boolean;
   readonly metadata?: Record<string, unknown> | null;
   readonly createdAt: string;
 }
@@ -164,6 +176,10 @@ export function isClientReschedulePendency(type: AdminPendencyType): boolean {
 
 export function isRescheduledReviewPendency(type: AdminPendencyType): boolean {
   return type === 'rescheduled_appointment_review';
+}
+
+export function isCopyrightContractPendency(type: AdminPendencyType): boolean {
+  return type === 'copyright_contract_signature';
 }
 
 export function isPendencyClosed(
@@ -368,6 +384,7 @@ export interface ActivePendenciesBannerData {
   readonly missedTimeOrLateRescheduleCount: number;
   readonly lateCancellationCount: number;
   readonly overduePaymentsCount: number;
+  readonly copyrightContractCount: number;
   readonly summaryChips: readonly string[];
 }
 
@@ -395,11 +412,15 @@ export function buildActivePendenciesBannerData(
       missedTimeOrLateRescheduleCount: 0,
       lateCancellationCount: 0,
       overduePaymentsCount: 0,
+      copyrightContractCount: 0,
       summaryChips: [],
     };
   }
 
   const counts = summary?.countsByType;
+  const copyrightContractCount = (summary?.allPendencies ?? []).filter((item) =>
+    isCopyrightContractPendency(item.pendencyType),
+  ).length;
   const overdueAppointmentsCount =
     counts?.unresolved_past_appointment ?? summary?.serviceClosureCount ?? 0;
   const missedTimeOrLateRescheduleCount =
@@ -412,6 +433,9 @@ export function buildActivePendenciesBannerData(
     counts?.overdue_deferred_payment ?? summary?.overdueCount ?? 0;
 
   const summaryChips: string[] = [];
+  if (copyrightContractCount > 0) {
+    summaryChips.push('1 assinatura obrigatória de contrato');
+  }
   if (overdueAppointmentsCount > 0) {
     summaryChips.push(
       overdueAppointmentsCount === 1
@@ -448,6 +472,7 @@ export function buildActivePendenciesBannerData(
     missedTimeOrLateRescheduleCount,
     lateCancellationCount,
     overduePaymentsCount,
+    copyrightContractCount,
     summaryChips,
   };
 }
@@ -638,24 +663,35 @@ export function normalizePendencyRow(
       ? rawNewTime.trim().slice(0, 5)
       : null;
 
-  const rawStartTime =
-    raw.start_time ?? raw.startTime ?? rawNewTime ?? metadata?.start_time;
-  const startTime =
-    typeof rawStartTime === 'string' && rawStartTime.trim().length >= 4
-      ? rawStartTime.trim().slice(0, 5)
-      : null;
-  const rawEndTime = raw.end_time ?? raw.endTime ?? metadata?.end_time;
-  let endTime =
-    typeof rawEndTime === 'string' && rawEndTime.trim().length >= 4
-      ? rawEndTime.trim().slice(0, 5)
-      : null;
+  const asOptStr = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim().length > 0 ? value : null;
   const durationMinutes =
-    Number(raw.duration_minutes ?? raw.durationMinutes ?? 0) || 0;
-  if (startTime && durationMinutes > 0) {
-    if (!endTime || timeToMinutes(endTime) <= timeToMinutes(startTime)) {
-      endTime = minutesToTimeHHMM(timeToMinutes(startTime) + durationMinutes);
-    }
-  }
+    Number(raw.duration_minutes ?? raw.durationMinutes ?? 0) || null;
+  const resolvedRange =
+    pendencyType === 'copyright_contract_signature'
+      ? null
+      : resolveAppointmentTimeRange({
+          start_time: asOptStr(
+            raw.start_time ?? raw.startTime ?? rawNewTime ?? metadata?.start_time,
+          ),
+          end_time: asOptStr(raw.end_time ?? raw.endTime ?? metadata?.end_time),
+          duration_minutes: durationMinutes,
+          service_end_at: asOptStr(
+            raw.service_end_at ?? raw.serviceEndAt ?? metadata?.service_end_at,
+          ),
+          time_range_label: asOptStr(
+            raw.time_range_label ?? raw.timeRangeLabel,
+          ),
+        });
+  const startTime = resolvedRange?.startTime ?? null;
+  const endTime = resolvedRange?.endTime ?? null;
+  const timeRangeLabel = resolvedRange?.label || undefined;
+
+  const rawNotesText = String(raw.notes ?? raw.reason ?? raw.description ?? '');
+  const sanitizedNotes =
+    resolvedRange && rawNotesText
+      ? sanitizePendencyMessageTimeRange(rawNotesText, resolvedRange)
+      : rawNotesText;
 
   return {
     id,
@@ -687,6 +723,8 @@ export function normalizePendencyRow(
     ).slice(0, 10),
     startTime,
     endTime,
+    durationMinutes,
+    timeRangeLabel,
     previousAppointmentDate,
     previousStartTime,
     newAppointmentDate,
@@ -714,7 +752,55 @@ export function normalizePendencyRow(
       typeof (raw.should_show_modal ?? raw.shouldShowModal) === 'boolean'
         ? Boolean(raw.should_show_modal ?? raw.shouldShowModal)
         : undefined,
-    notes: String(raw.notes ?? raw.description ?? ''),
+    notes: sanitizedNotes,
+    reason:
+      typeof raw.reason === 'string' && raw.reason.trim().length > 0
+        ? resolvedRange
+          ? sanitizePendencyMessageTimeRange(raw.reason.trim(), resolvedRange)
+          : raw.reason.trim()
+        : typeof raw.description === 'string' && raw.description.trim().length > 0
+          ? resolvedRange
+            ? sanitizePendencyMessageTimeRange(
+                raw.description.trim(),
+                resolvedRange,
+              )
+            : raw.description.trim()
+          : undefined,
+    category:
+      typeof raw.category === 'string' && raw.category.trim().length > 0
+        ? raw.category.trim()
+        : null,
+    contractId:
+      typeof (raw.contract_id ?? raw.contractId ?? metadata?.contract_id) === 'string'
+        ? String(raw.contract_id ?? raw.contractId ?? metadata?.contract_id)
+        : null,
+    contractCode:
+      typeof (raw.contract_code ?? raw.contractCode ?? metadata?.contract_code) ===
+      'string'
+        ? String(raw.contract_code ?? raw.contractCode ?? metadata?.contract_code)
+        : null,
+    targetParty: (() => {
+      const party = String(
+        raw.target_party ?? raw.targetParty ?? metadata?.target_party ?? '',
+      )
+        .trim()
+        .toLowerCase();
+      return party === 'owner' || party === 'developer' ? party : null;
+    })(),
+    actionLabel:
+      typeof (raw.action_label ?? raw.actionLabel) === 'string'
+        ? String(raw.action_label ?? raw.actionLabel).trim()
+        : null,
+    actionRoute:
+      typeof (raw.action_route ?? raw.actionRoute ?? metadata?.action_route) ===
+      'string'
+        ? String(raw.action_route ?? raw.actionRoute ?? metadata?.action_route).trim()
+        : null,
+    canDismiss:
+      typeof (raw.can_dismiss ?? raw.canDismiss ?? metadata?.can_dismiss) ===
+      'boolean'
+        ? Boolean(raw.can_dismiss ?? raw.canDismiss ?? metadata?.can_dismiss)
+        : pendencyType !== 'copyright_contract_signature',
     metadata,
     createdAt: String(raw.created_at ?? raw.createdAt ?? new Date().toISOString()),
   };

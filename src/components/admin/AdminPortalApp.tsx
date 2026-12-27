@@ -32,6 +32,10 @@ import {
   hasAdminPermission,
 } from '../../utils/adminPermissions';
 import {
+  canViewCopyrightContract,
+  OPEN_COPYRIGHT_CONTRACT_EVENT,
+} from '../../utils/copyrightContract';
+import {
   isArchivesPathname,
   isNotificationsPathname,
   parseNotificationIdFromPath,
@@ -60,6 +64,7 @@ import { LoginHelpModal } from '../help/LoginHelpModal';
 import { CleanModuleCanvas } from '../workspace/CleanModuleCanvas';
 import { AdminInviteRedemption } from './AdminInviteRedemption';
 import type { AdminUserInfo } from './AdminInvitesManager';
+import type { AdminSettingsTabId } from './AdminSettingsHub';
 
 export type AdminPortalSubroute =
   | 'login'
@@ -372,23 +377,73 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
 
   useAutoDismiss(feedback, () => setFeedback(null));
 
+  const canAccessCopyrightContract = canViewCopyrightContract(
+    adminUser
+      ? {
+          id: adminUser.id,
+          role: adminUser.role,
+          isActive: true,
+        }
+      : null,
+  );
+
   const canUsePendencies = Boolean(
     adminUser &&
-      hasAdminPermission(
+      (hasAdminPermission(
         {
           role: adminUser.role,
           adminAccessLevel: adminUser.accessLevel ?? null,
           adminPermissions: adminUser.permissions ?? null,
         },
         'pendencies',
-      ),
+      ) ||
+        canAccessCopyrightContract),
   );
+
+  const [pendingSettingsTab, setPendingSettingsTab] =
+    useState<AdminSettingsTabId | null>(null);
+  const [autoOpenCopyrightSign, setAutoOpenCopyrightSign] =
+    useState<boolean>(false);
 
   const pendencies = useAdminPendencies({
     enabled: canUsePendencies,
     sessionToken,
     autoOpenModal: true,
   });
+
+  const handleOpenCopyrightContractSign = (
+    options: { readonly autoOpenSignModal?: boolean } = {},
+  ) => {
+    if (!canAccessCopyrightContract) return;
+    pendencies.closeModal({ preservePendingAlert: true });
+    setPendingSettingsTab('direitos_autorais');
+    setAutoOpenCopyrightSign(Boolean(options.autoOpenSignModal ?? true));
+    setActiveSlotId('perfil');
+  };
+
+  useEffect(() => {
+    if (!canAccessCopyrightContract) {
+      setPendingSettingsTab(null);
+      setAutoOpenCopyrightSign(false);
+      return;
+    }
+    const handleOpenEvent = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ readonly autoOpenSignModal?: boolean }>
+      ).detail;
+      pendencies.closeModal({ preservePendingAlert: true });
+      setPendingSettingsTab('direitos_autorais');
+      setAutoOpenCopyrightSign(Boolean(detail?.autoOpenSignModal ?? true));
+      setActiveSlotId('perfil');
+    };
+    window.addEventListener(OPEN_COPYRIGHT_CONTRACT_EVENT, handleOpenEvent);
+    return () => {
+      window.removeEventListener(
+        OPEN_COPYRIGHT_CONTRACT_EVENT,
+        handleOpenEvent,
+      );
+    };
+  }, [canAccessCopyrightContract, pendencies]);
 
   openPendenciesModalRef.current = () => {
     pendencies.openModal(null, { includeSnoozed: true });
@@ -967,6 +1022,15 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             ? () => pendencies.openModal(null, { includeSnoozed: true })
             : undefined
         }
+        initialSettingsTab={pendingSettingsTab}
+        onConsumeInitialSettingsTab={() => setPendingSettingsTab(null)}
+        autoOpenCopyrightSign={autoOpenCopyrightSign}
+        onConsumeAutoOpenCopyrightSign={() => setAutoOpenCopyrightSign(false)}
+        onOpenCopyrightContractSign={
+          canAccessCopyrightContract
+            ? handleOpenCopyrightContractSign
+            : undefined
+        }
         onOpenAuth={() => undefined}
         onSignOut={() => {
           void handleLogout();
@@ -980,8 +1044,14 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
           open={pendencies.modalOpen}
           summary={pendencies.summary}
           focusedPendencyId={pendencies.focusedPendencyId}
+          showSnoozed={pendencies.showSnoozedInModal}
           sessionToken={sessionToken}
           onClose={pendencies.closeModal}
+          onOpenCopyrightContractSign={
+            canAccessCopyrightContract
+              ? handleOpenCopyrightContractSign
+              : undefined
+          }
           onSnoozed={(message) => pendencies.setSnoozeToast(message)}
           onResolved={() => {
             void pendencies.refresh({ silent: true });

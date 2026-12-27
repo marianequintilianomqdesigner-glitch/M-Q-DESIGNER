@@ -26,11 +26,11 @@ import {
 import { fetchDayScheduleSlotsDetailed } from '../../services/schedulingEngineService';
 import { invalidateSmartCache } from '../../store/smartDataCache';
 import type { AppNavId } from '../../types/layout';
+import { resolveAppointmentTimeRange } from '../../utils/appointmentTimeRange';
 import {
   buildUpcomingDates,
   formatDateBR,
   formatTimeShort,
-  getSafeTimeRangeLabel,
   getLocalIsoDate,
   getManausMinutesNow,
   timeToMinutes,
@@ -61,7 +61,13 @@ function formatTimeRange(
   endTime: string | null,
   durationMinutes?: number | null,
 ): string {
-  return getSafeTimeRangeLabel(startTime, endTime, durationMinutes);
+  return (
+    resolveAppointmentTimeRange({
+      startTime,
+      endTime,
+      durationMinutes,
+    }).label || 'Horário não informado'
+  );
 }
 
 function formatDeadlinePtBr(deadlineAt: string | null): string | null {

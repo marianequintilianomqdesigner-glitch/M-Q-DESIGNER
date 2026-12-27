@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   FileSignature,
+  FileText,
   Clock,
   Copy,
   ExternalLink,
@@ -35,8 +36,10 @@ import {
   snoozeAdminPendencies24h,
   type PaymentReceiptRecord,
 } from '../services/pendenciesService';
+import { openCopyrightContractNavigation } from '../services/copyrightContractService';
 import {
   isClientReschedulePendency,
+  isCopyrightContractPendency,
   isLateCancellationPendency,
   isLateReschedulePendency,
   isMissedTimeReschedulePendency,
@@ -48,6 +51,14 @@ import {
   type AdminPendenciesSummary,
   type AdminPendencyRecord,
 } from '../utils/adminPendencies';
+import {
+  COPYRIGHT_CONTRACT_CODE,
+  sortPendenciesWithCopyrightFirst,
+} from '../utils/copyrightContract';
+import {
+  resolveAppointmentTimeRange,
+  sanitizePendencyMessageTimeRange,
+} from '../utils/appointmentTimeRange';
 import { formatPriceBRL } from '../utils/catalog';
 import {
   formatDateBR,
@@ -72,7 +83,9 @@ interface AdminPendenciesModalProps {
   readonly onClose: () => void;
   readonly onSnoozed?: (message: string) => void;
   readonly onResolved: () => void;
-  readonly onOpenCopyrightContractSign?: () => void;
+  readonly onOpenCopyrightContractSign?: (options?: {
+    readonly autoOpenSignModal?: boolean;
+  }) => void;
 }
 
 const PAYMENT_METHODS: readonly {
@@ -294,7 +307,9 @@ export function AdminPendenciesModal({
         : dueList.length > 0
           ? dueList
           : summary.allPendencies;
-    const base = baseRaw.filter((item) => !optimisticallyResolvedIds.has(item.id));
+    const base = sortPendenciesWithCopyrightFirst(
+      baseRaw.filter((item) => !optimisticallyResolvedIds.has(item.id)),
+    );
 
     if (!focusedPendencyId) return base;
     const focused = base.find((item) => item.id === focusedPendencyId);
@@ -846,8 +861,111 @@ export function AdminPendenciesModal({
               ) : (
                 visibleItems.map((item) => {
                   const isBusy = busyId === item.id;
-                  const meta = getPendencyBadgeMeta(item);
                   const snoozed = isPendencySnoozedNow(item);
+
+                  if (isCopyrightContractPendency(item.pendencyType)) {
+                    const contractCode =
+                      item.contractCode || COPYRIGHT_CONTRACT_CODE;
+                    const descriptionText =
+                      item.reason ||
+                      item.notes ||
+                      'Seu Contrato de Direitos Autorais do sistema ainda aguarda sua assinatura eletrônica obrigatória.';
+                    const triggerCopyrightNavigation = (
+                      autoOpenSignModal: boolean,
+                    ) => {
+                      if (onOpenCopyrightContractSign) {
+                        onOpenCopyrightContractSign({ autoOpenSignModal });
+                      } else {
+                        onClose();
+                        openCopyrightContractNavigation({ autoOpenSignModal });
+                      }
+                    };
+
+                    return (
+                      <article
+                        key={item.id}
+                        role="button"
+                        tabIndex={0}
+                        data-testid="pendency-card-copyright_contract_signature"
+                        onClick={() => triggerCopyrightNavigation(true)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            triggerCopyrightNavigation(true);
+                          }
+                        }}
+                        className="group cursor-pointer rounded-xl border border-[#C9A24B]/60 bg-gradient-to-br from-[#1C170D] via-[#121212] to-[#171209] p-4 shadow-[0_10px_28px_rgba(201,162,75,0.12)] transition-all hover:border-[#E6C677] hover:shadow-[0_12px_32px_rgba(201,162,75,0.2)]"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-[#C9A24B]/55 bg-[#C9A24B]/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#E6C677]">
+                                <FileSignature size={11} aria-hidden="true" />
+                                Assinatura Obrigatória
+                              </span>
+                              <span className="inline-flex items-center rounded-md border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] font-medium text-[#E7DEC8]">
+                                {contractCode}
+                              </span>
+                              <span className="inline-flex items-center rounded-md border border-amber-400/35 bg-amber-950/35 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                                Pendente até assinatura
+                              </span>
+                              {snoozed && (
+                                <span
+                                  data-testid={`pendency-snoozed-badge-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded-md border border-mq-border bg-mq-charcoal px-2 py-0.5 text-[10px] font-medium text-mq-muted"
+                                >
+                                  <Clock size={10} aria-hidden="true" />
+                                  Lembrete adiado por 24h
+                                </span>
+                              )}
+                            </div>
+
+                            <h3 className="font-display text-sm sm:text-base font-semibold text-[#F7F1E3] group-hover:text-[#E6C677] transition-colors">
+                              {item.title ||
+                                'Assinatura pendente - Contrato de Direitos Autorais'}
+                            </h3>
+
+                            <p className="text-xs leading-relaxed text-[#D7CEBC]">
+                              {descriptionText}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`pendency-copyright-sign-${item.id}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              triggerCopyrightNavigation(true);
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-3.5 py-2 text-xs font-semibold text-[#111111] shadow-[0_4px_16px_rgba(201,162,75,0.28)] transition-all hover:brightness-110 disabled:opacity-50"
+                          >
+                            <FileSignature size={14} aria-hidden="true" />
+                            <span>{item.actionLabel || 'Ir para assinatura'}</span>
+                            <ArrowRight size={13} aria-hidden="true" />
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`pendency-copyright-view-${item.id}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              triggerCopyrightNavigation(false);
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C9A24B]/35 bg-white/5 px-3 py-2 text-xs font-medium text-[#E6C677] transition-colors hover:bg-white/10 disabled:opacity-50"
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>Visualizar contrato</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  }
+
+                  const meta = getPendencyBadgeMeta(item);
                   const isPast = isPastAppointmentPendency(item.pendencyType);
                   const isOverduePay = isOverduePaymentPendency(item.pendencyType);
                   const isRenewal = isRenewalDecisionPendency(item.pendencyType);
@@ -913,21 +1031,31 @@ export function AdminPendenciesModal({
                             <span className="text-mq-gold">{item.serviceName}</span>
                           </h3>
 
-                          <p className="mt-0.5 text-xs text-mq-muted">
-                            {formatDateBR(item.scheduledDate)} ·{' '}
-                            <span className="font-mono font-medium text-mq-white tabular-nums">
-                              {formatTimeShort(item.startTime)}
-                              {item.endTime
-                                ? ` às ${formatTimeShort(item.endTime)}`
-                                : ''}
-                            </span>
-                            {item.bookingCode ? ` · Cód. ${item.bookingCode}` : ''}
-                            {item.amountPending > 0
-                              ? ` · Em aberto: ${formatPriceBRL(item.amountPending)}`
-                              : item.totalPrice > 0
-                                ? ` · ${formatPriceBRL(item.totalPrice)}`
-                                : ''}
-                          </p>
+                          {(() => {
+                            const resolvedRange = resolveAppointmentTimeRange(item);
+                            return (
+                              <p className="mt-0.5 text-xs text-mq-muted">
+                                {formatDateBR(item.scheduledDate)} ·{' '}
+                                <span
+                                  data-testid={`pendency-time-range-${item.id}`}
+                                  className="font-mono font-medium text-mq-white tabular-nums"
+                                >
+                                  {resolvedRange.label ||
+                                    `${formatTimeShort(item.startTime)}${
+                                      item.endTime
+                                        ? ` às ${formatTimeShort(item.endTime)}`
+                                        : ''
+                                    }`}
+                                </span>
+                                {item.bookingCode ? ` · Cód. ${item.bookingCode}` : ''}
+                                {item.amountPending > 0
+                                  ? ` · Em aberto: ${formatPriceBRL(item.amountPending)}`
+                                  : item.totalPrice > 0
+                                    ? ` · ${formatPriceBRL(item.totalPrice)}`
+                                    : ''}
+                              </p>
+                            );
+                          })()}
                         </div>
 
                         {isOverduePay && item.dueDate && (
@@ -970,30 +1098,15 @@ export function AdminPendenciesModal({
 
                       {item.notes && (
                         <p className="mt-2 rounded-lg border border-mq-border/70 bg-mq-charcoal/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-mq-muted">
-                          {item.notes}
+                          {sanitizePendencyMessageTimeRange(
+                            item.notes,
+                            resolveAppointmentTimeRange(item),
+                          )}
                         </p>
                       )}
 
                       {/* AÇÕES POR TIPO DE PENDÊNCIA */}
                       <div className="mt-3 flex flex-wrap items-center gap-2">
-                        {item.pendencyType === 'copyright_contract_signature' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            data-testid={`pendency-copyright-sign-${item.id}`}
-                            onClick={() => {
-                              if (onOpenCopyrightContractSign) {
-                                onOpenCopyrightContractSign();
-                              } else {
-                                onClose();
-                              }
-                            }}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-mq-gold px-3 py-1.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-50"
-                          >
-                            <FileSignature size={14} aria-hidden="true" />
-                            <span>Ir para assinatura</span>
-                          </button>
-                        )}
                         {isPast && (
                           <>
                             <button

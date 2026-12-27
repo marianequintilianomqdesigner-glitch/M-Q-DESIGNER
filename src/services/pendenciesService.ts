@@ -42,6 +42,11 @@ import {
 } from '../utils/scheduling';
 import { triggerBotWorker } from './gmailPushBotService';
 import { APPOINTMENT_ARCHIVE_CACHE_INVALIDATION_KEYS } from '../utils/appointmentArchiveRules';
+import {
+  COPYRIGHT_CONTRACT_CODE,
+  COPYRIGHT_CONTRACT_SIGNED_EVENT,
+  sortPendenciesWithCopyrightFirst,
+} from '../utils/copyrightContract';
 
 export interface PaymentReceiptRecord {
   readonly id: string;
@@ -169,8 +174,79 @@ function offsetIsoDate(deltaDays: number): string {
 
 let previewPendenciesInitialized = false;
 let previewPendenciesStore: AdminPendencyRecord[] = [];
+let previewCopyrightSigned = false;
+let previewCopyrightSnoozedUntil: string | null = null;
+let previewCopyrightListenerBound = false;
+
+function bindPreviewCopyrightListener(): void {
+  if (previewCopyrightListenerBound || typeof window === 'undefined') return;
+  previewCopyrightListenerBound = true;
+  window.addEventListener(COPYRIGHT_CONTRACT_SIGNED_EVENT, () => {
+    previewCopyrightSigned = true;
+    previewCopyrightSnoozedUntil = null;
+  });
+}
+
+function isPreviewCopyrightFlagEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('previewCopyright') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function buildPreviewCopyrightPendency(): AdminPendencyRecord {
+  const snoozed = Boolean(
+    previewCopyrightSnoozedUntil &&
+      Date.parse(previewCopyrightSnoozedUntil) > Date.now(),
+  );
+  return {
+    id: 'preview-pend-copyright-contract-0001',
+    pendencyType: 'copyright_contract_signature',
+    status: snoozed ? 'snoozed' : 'open',
+    title: 'Assinatura pendente - Contrato de Direitos Autorais',
+    description:
+      'Seu Contrato de Direitos Autorais do sistema (CRT-MQ-2026-0001) ainda aguarda sua assinatura eletrônica obrigatória.',
+    reason:
+      'Seu Contrato de Direitos Autorais do sistema (CRT-MQ-2026-0001) ainda aguarda sua assinatura eletrônica obrigatória.',
+    category: 'copyright_contract',
+    contractId: 'preview-copyright-contract-0001',
+    contractCode: COPYRIGHT_CONTRACT_CODE,
+    targetParty: 'owner',
+    actionLabel: 'Ir para assinatura',
+    actionRoute: 'settings:copyright_contract:sign',
+    canDismiss: false,
+    shouldShowModal: !snoozed,
+    isSnoozed: snoozed,
+    appointmentId: '',
+    paymentId: null,
+    renewalRequestId: null,
+    clientId: null,
+    preRegisteredClientId: null,
+    isPreRegistered: false,
+    clientName: 'Mariane Quintiliano Malaquias da Silva',
+    clientPhone: '',
+    contactChannel: 'whatsapp',
+    serviceName: 'Contrato de Direitos Autorais',
+    serviceCategory: 'Jurídico',
+    scheduledDate: '',
+    startTime: null,
+    endTime: null,
+    bookingCode: COPYRIGHT_CONTRACT_CODE,
+    totalPrice: 0,
+    amountPaid: 0,
+    amountPending: 0,
+    dueDate: null,
+    snoozedUntil: previewCopyrightSnoozedUntil,
+    notes:
+      'Seu Contrato de Direitos Autorais do sistema (CRT-MQ-2026-0001) ainda aguarda sua assinatura eletrônica obrigatória.',
+    createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+  };
+}
 
 function ensurePreviewPendencies(): AdminPendencyRecord[] {
+  bindPreviewCopyrightListener();
   if (previewPendenciesInitialized) return previewPendenciesStore;
   const todayIso = getLocalIsoDate(new Date());
   const yesterdayIso = offsetIsoDate(-1);
@@ -604,9 +680,13 @@ export function parseRpcPendenciesSummary(
     ? (raw.upcoming_deferred_payments as Record<string, unknown>[])
     : [];
 
-  const normalizedOpen = rawItems.map((row) => normalizePendencyRow(row));
+  const normalizedOpen = sortPendenciesWithCopyrightFirst(
+    rawItems.map((row) => normalizePendencyRow(row)),
+  );
   const normalizedModalOverride = rawModalItems
-    ? rawModalItems.map((row) => normalizePendencyRow(row))
+    ? sortPendenciesWithCopyrightFirst(
+        rawModalItems.map((row) => normalizePendencyRow(row)),
+      )
     : undefined;
 
   const seenPaymentIds = new Set(
@@ -710,8 +790,15 @@ export async function syncAndGetAdminPendencies(
   const includeSnoozed = options.includeSnoozed ?? true;
   const client = getSupabaseClient() ?? (await bootstrapSupabaseClient());
   if (Boolean(import.meta.env.DEV) && !client && !sessionToken) {
-    const previewList = ensurePreviewPendencies();
-    return summarizeAdminPendencies(previewList, {
+    const baseList = ensurePreviewPendencies();
+    const withCopyright =
+      isPreviewCopyrightFlagEnabled() && !previewCopyrightSigned
+        ? sortPendenciesWithCopyrightFirst([
+            buildPreviewCopyrightPendency(),
+            ...baseList,
+          ])
+        : baseList;
+    return summarizeAdminPendencies(withCopyright, {
       nowMs: Date.now(),
     });
   }
@@ -872,7 +959,11 @@ export async function syncAndGetAdminPendencies(
 
               const staleIds = computeStalePendencyIds({
                 pendencies: parsed.allPendencies
-                  .filter((p) => !p.id.startsWith('upcoming-'))
+                  .filter(
+                    (p) =>
+                      !p.id.startsWith('upcoming-') &&
+                      p.pendencyType !== 'copyright_contract_signature',
+                  )
                   .map(
                     (p): PendencyRowSnapshot => ({
                       id: p.id,
@@ -1007,6 +1098,14 @@ export async function snoozeAdminPendencies24h(
 
   if (isPreviewMode(sessionToken)) {
     let count = 0;
+    if (
+      isPreviewCopyrightFlagEnabled() &&
+      !previewCopyrightSigned &&
+      (!idSet || idSet.has('preview-pend-copyright-contract-0001'))
+    ) {
+      previewCopyrightSnoozedUntil = fallbackUntil;
+      count += 1;
+    }
     previewPendenciesStore = ensurePreviewPendencies().map((item) => {
       if (
         item.status === 'resolved' ||

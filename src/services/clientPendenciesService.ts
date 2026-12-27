@@ -8,6 +8,10 @@ import {
   invalidateSmartCache,
   setSmartCache,
 } from '../store/smartDataCache';
+import {
+  resolveAppointmentTimeRange,
+  sanitizePendencyMessageTimeRange,
+} from '../utils/appointmentTimeRange';
 import { triggerBotWorker } from './botService';
 
 /**
@@ -40,6 +44,7 @@ export interface ClientPendencyFastItem {
   readonly appointmentDate: string | null;
   readonly startTime: string | null;
   readonly endTime: string | null;
+  readonly timeRangeLabel?: string;
   readonly durationMinutes: number | null;
   readonly period: string | null;
   readonly status: string;
@@ -236,20 +241,33 @@ function parseItem(
   const isDeadlineExpired =
     row.is_deadline_expired === true || row.isDeadlineExpired === true;
 
+  const durationMinutes =
+    typeof row.duration_minutes === 'number'
+      ? row.duration_minutes
+      : typeof row.durationMinutes === 'number'
+        ? row.durationMinutes
+        : null;
+  const resolvedRange = resolveAppointmentTimeRange({
+    start_time: asString(row.start_time ?? row.startTime),
+    end_time: asString(row.end_time ?? row.endTime),
+    duration_minutes: durationMinutes,
+    service_end_at: asString(row.service_end_at ?? row.serviceEndAt),
+    time_range_label: asString(row.time_range_label ?? row.timeRangeLabel),
+  });
+  const rawStatusMessage =
+    asString(row.status_message ?? row.statusMessage) ??
+    'Agendamento suspenso após o horário marcado.';
+
   return {
     appointmentId,
     pendencyId: asString(row.pendency_id ?? row.pendencyId),
     serviceId: asString(row.service_id ?? row.serviceId),
     serviceName: asString(row.service_name ?? row.serviceName) ?? 'Atendimento',
     appointmentDate: asString(row.appointment_date ?? row.appointmentDate),
-    startTime: asString(row.start_time ?? row.startTime),
-    endTime: asString(row.end_time ?? row.endTime),
-    durationMinutes:
-      typeof row.duration_minutes === 'number'
-        ? row.duration_minutes
-        : typeof row.durationMinutes === 'number'
-          ? row.durationMinutes
-          : null,
+    startTime: resolvedRange.startTime,
+    endTime: resolvedRange.endTime,
+    timeRangeLabel: resolvedRange.label || undefined,
+    durationMinutes,
     period: asString(row.period),
     status: asString(row.status) ?? 'suspended',
     suspendedAt: asString(row.suspended_at ?? row.suspendedAt),
@@ -274,9 +292,10 @@ function parseItem(
     statusTitle:
       asString(row.status_title ?? row.statusTitle) ??
       (isDeadlineExpired ? 'Prazo Encerrado' : 'Agendamento Suspenso'),
-    statusMessage:
-      asString(row.status_message ?? row.statusMessage) ??
-      'Agendamento suspenso após o horário marcado.',
+    statusMessage: sanitizePendencyMessageTimeRange(
+      rawStatusMessage,
+      resolvedRange,
+    ),
     hasPendingRescheduleRequest:
       row.has_pending_reschedule_request === true ||
       row.hasPendingRescheduleRequest === true,

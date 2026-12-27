@@ -39,6 +39,7 @@ import { AdminDashboardView } from '../admin/AdminDashboardView';
 import type { AdminSettingsTabId } from '../admin/AdminSettingsHub';
 import { ClientDashboardView } from '../client/ClientDashboardView';
 import type { AdminPendenciesSummary } from '../../utils/adminPendencies';
+import { canViewCopyrightContract } from '../../utils/copyrightContract';
 
 const NotificationDetailPage = lazy(() =>
   import('../../pages/NotificationDetailPage').then((m) => ({
@@ -250,6 +251,13 @@ interface CleanModuleCanvasProps {
   readonly openPendenciesCount?: number;
   readonly pendenciesSummary?: AdminPendenciesSummary | null;
   readonly onOpenPendencies?: () => void;
+  readonly initialSettingsTab?: AdminSettingsTabId | null;
+  readonly onConsumeInitialSettingsTab?: () => void;
+  readonly autoOpenCopyrightSign?: boolean;
+  readonly onConsumeAutoOpenCopyrightSign?: () => void;
+  readonly onOpenCopyrightContractSign?: (options?: {
+    readonly autoOpenSignModal?: boolean;
+  }) => void;
 }
 
 export function CleanModuleCanvas({
@@ -281,16 +289,28 @@ export function CleanModuleCanvas({
   openPendenciesCount = 0,
   pendenciesSummary = null,
   onOpenPendencies,
+  initialSettingsTab = null,
+  onConsumeInitialSettingsTab,
+  autoOpenCopyrightSign = false,
+  onConsumeAutoOpenCopyrightSign,
+  onOpenCopyrightContractSign,
 }: CleanModuleCanvasProps) {
   const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
   const [notificationsFilters, setNotificationsFilters] =
     useState<NotificationsPageFilters>(INITIAL_NOTIFICATIONS_FILTERS);
   const [pendingSettingsTab, setPendingSettingsTab] =
-    useState<AdminSettingsTabId | null>(null);
+    useState<AdminSettingsTabId | null>(initialSettingsTab);
   const [pendingArchiveCategory, setPendingArchiveCategory] =
     useState<ArchiveCategory | null>(null);
   const staff = user ? isStaffRole(user.role) : false;
   const openClientPendenciesCount = useClientPendenciesCount(user);
+
+  useEffect(() => {
+    if (initialSettingsTab) {
+      setPendingSettingsTab(initialSettingsTab);
+      onConsumeInitialSettingsTab?.();
+    }
+  }, [initialSettingsTab, onConsumeInitialSettingsTab]);
 
   useEffect(() => {
     if (activeSlotId !== 'perfil' && pendingSettingsTab !== null) {
@@ -495,7 +515,12 @@ export function CleanModuleCanvas({
     }
 
     if (activeSlotId === 'admin-caixa') {
-      return <AdminCashFlowView sessionToken={adminSessionToken} />;
+      return (
+        <AdminCashFlowView
+          sessionToken={adminSessionToken}
+          onOpenCopyrightContractSign={onOpenCopyrightContractSign}
+        />
+      );
     }
 
     if (activeSlotId === 'admin-relatorios') {
@@ -751,6 +776,8 @@ export function CleanModuleCanvas({
           onConsumeInitialArchiveCategory={() => setPendingArchiveCategory(null)}
           focusArchiveId={focusArchiveId}
           onConsumeFocusArchiveId={onConsumeFocusArchiveId}
+          autoOpenCopyrightSign={autoOpenCopyrightSign}
+          onConsumeAutoOpenCopyrightSign={onConsumeAutoOpenCopyrightSign}
           onOpenTeam={
             canManageAdminTeam(user)
               ? () => onNavigateSlot('admin-equipe')
@@ -778,7 +805,8 @@ export function CleanModuleCanvas({
   const showPersistentPendenciesBanner = Boolean(
     staff &&
       user &&
-      hasAdminPermission(user, 'pendencies') &&
+      (hasAdminPermission(user, 'pendencies') ||
+        canViewCopyrightContract(user)) &&
       onOpenPendencies &&
       (openPendenciesCount > 0 ||
         (pendenciesSummary?.totalOpen ?? 0) > 0 ||

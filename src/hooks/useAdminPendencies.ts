@@ -6,6 +6,10 @@ import {
   syncAndGetAdminPendencies,
 } from '../services/pendenciesService';
 import type { AdminPendenciesSummary } from '../utils/adminPendencies';
+import {
+  COPYRIGHT_CONTRACT_SIGNED_EVENT,
+  removeCopyrightPendencyFromSummary,
+} from '../utils/copyrightContract';
 import { useAutoDismiss } from './useAutoDismiss';
 import { useFinancialSync } from './useFinancialSync';
 
@@ -30,7 +34,9 @@ export interface UseAdminPendenciesResult {
     pendencyId?: string | null,
     options?: { readonly includeSnoozed?: boolean },
   ) => void;
-  readonly closeModal: () => void;
+  readonly closeModal: (options?: {
+    readonly preservePendingAlert?: boolean;
+  }) => void;
   readonly refresh: (options?: {
     readonly silent?: boolean;
     readonly includeSnoozed?: boolean;
@@ -208,6 +214,11 @@ export function useAdminPendencies({
           { event: '*', schema: 'public', table: 'payments' },
           scheduleRefresh,
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'copyright_contracts' },
+          scheduleRefresh,
+        )
         .subscribe();
     } catch (realtimeErr) {
       console.warn(
@@ -257,9 +268,24 @@ export function useAdminPendencies({
       void refresh({ silent: true, includeSnoozed });
     };
 
+    const handleCopyrightSigned = () => {
+      setSummary((prev) => {
+        const next = removeCopyrightPendencyFromSummary(prev);
+        if (next && (next.modalItems ?? next.dueAlerts).length === 0) {
+          setModalOpen(false);
+        }
+        return next;
+      });
+      void refresh({ silent: true, includeSnoozed: true });
+    };
+
     window.addEventListener('focus', handleFocus);
     window.addEventListener('mq:refresh-pendencies', handleRefreshEvent);
     window.addEventListener('mq:finance-updated', handleRefreshEvent);
+    window.addEventListener(
+      COPYRIGHT_CONTRACT_SIGNED_EVENT,
+      handleCopyrightSigned,
+    );
     window.addEventListener(
       'mq:open-pendency-modal',
       handleOpenPendencyModalEvent,
@@ -273,6 +299,10 @@ export function useAdminPendencies({
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('mq:refresh-pendencies', handleRefreshEvent);
       window.removeEventListener('mq:finance-updated', handleRefreshEvent);
+      window.removeEventListener(
+        COPYRIGHT_CONTRACT_SIGNED_EVENT,
+        handleCopyrightSigned,
+      );
       window.removeEventListener(
         'mq:open-pendency-modal',
         handleOpenPendencyModalEvent,
@@ -304,19 +334,25 @@ export function useAdminPendencies({
     [refresh],
   );
 
-  const closeModal = useCallback(() => {
-    setModalOpen(false);
-    setFocusedPendencyId(null);
-    showSnoozedRef.current = false;
-    setShowSnoozedInModal(false);
-    const modalItems = summary?.modalItems ?? summary?.dueAlerts ?? [];
-    if (summary && modalItems.length > 0) {
-      dismissedAlertSignatureRef.current = modalItems
-        .map((item) => item.id)
-        .sort()
-        .join(',');
-    }
-  }, [summary]);
+  const closeModal = useCallback(
+    (options?: { readonly preservePendingAlert?: boolean }) => {
+      setModalOpen(false);
+      setFocusedPendencyId(null);
+      showSnoozedRef.current = false;
+      setShowSnoozedInModal(false);
+      if (options?.preservePendingAlert) {
+        return;
+      }
+      const modalItems = summary?.modalItems ?? summary?.dueAlerts ?? [];
+      if (summary && modalItems.length > 0) {
+        dismissedAlertSignatureRef.current = modalItems
+          .map((item) => item.id)
+          .sort()
+          .join(',');
+      }
+    },
+    [summary],
+  );
 
   const totalOpenCount =
     summary?.totalOpen ?? summary?.allPendencies.length ?? 0;

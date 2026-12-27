@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  FileSignature,
   FileSpreadsheet,
   FileText,
   Landmark,
@@ -53,8 +54,10 @@ import {
   type AdminCashFlowPayload,
 } from '../../services/financeService';
 import type { CashTransactionType } from '../../types/database';
+import { openCopyrightContractNavigation } from '../../services/copyrightContractService';
 import {
   isClientReschedulePendency,
+  isCopyrightContractPendency,
   isDeferredPaymentOverdue,
   isLateCancellationPendency,
   isOverduePaymentPendency,
@@ -64,6 +67,10 @@ import {
   isRescheduledReviewPendency,
   type AdminPendencyRecord,
 } from '../../utils/adminPendencies';
+import {
+  COPYRIGHT_CONTRACT_CODE,
+  sortPendenciesWithCopyrightFirst,
+} from '../../utils/copyrightContract';
 import {
   resolveAppointmentTimeRange,
   sanitizePendencyMessageTimeRange,
@@ -114,6 +121,9 @@ import { AdminMonthlyClosingPanel } from './AdminMonthlyClosingPanel';
 
 interface AdminCashFlowViewProps {
   readonly sessionToken?: string | null;
+  readonly onOpenCopyrightContractSign?: (options?: {
+    readonly autoOpenSignModal?: boolean;
+  }) => void;
 }
 
 type ExpandedCashView =
@@ -152,6 +162,7 @@ function getEntryKey(entry: CashOverviewEntry): string {
 
 export function AdminCashFlowView({
   sessionToken = null,
+  onOpenCopyrightContractSign,
 }: AdminCashFlowViewProps) {
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
@@ -492,12 +503,12 @@ export function AdminCashFlowView({
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
       ? list.filter((item) =>
-          `${item.clientName ?? ''} ${item.serviceName ?? ''} ${item.notes ?? ''} ${item.bookingCode ?? ''}`
+          `${item.title ?? ''} ${item.reason ?? ''} ${item.contractCode ?? ''} ${item.clientName ?? ''} ${item.serviceName ?? ''} ${item.notes ?? ''} ${item.bookingCode ?? ''}`
             .toLowerCase()
             .includes(q),
         )
       : list;
-    return [...filtered].sort((a, b) => {
+    const sorted = [...filtered].sort((a, b) => {
       const aUrgent =
         isPastAppointmentPendency(a.pendencyType) ||
         isLateCancellationPendency(a.pendencyType) ||
@@ -513,7 +524,21 @@ export function AdminCashFlowView({
         String(b.dueDate ?? b.scheduledDate ?? ''),
       );
     });
+    return sortPendenciesWithCopyrightFirst(sorted);
   }, [pendencies.summary?.allPendencies, searchQuery, clock.todayIso]);
+
+  const handleNavigateCopyrightContract = useCallback(
+    (options: { readonly autoOpenSignModal?: boolean } = {}) => {
+      setExpandedView(null);
+      pendencies.closeModal({ preservePendingAlert: true });
+      if (onOpenCopyrightContractSign) {
+        onOpenCopyrightContractSign(options);
+      } else {
+        openCopyrightContractNavigation(options);
+      }
+    },
+    [onOpenCopyrightContractSign, pendencies],
+  );
 
   const methodBreakdown = useMemo(
     () => computeMethodBreakdownFromOverview(allEntries, null),
@@ -1852,6 +1877,106 @@ export function AdminCashFlowView({
                   </div>
                 ) : (
                   filteredPendencies.map((item) => {
+                    const isSnoozed = isPendencySnoozedNow(item);
+
+                    if (isCopyrightContractPendency(item.pendencyType)) {
+                      const contractCode =
+                        item.contractCode || COPYRIGHT_CONTRACT_CODE;
+                      const descriptionText =
+                        item.reason ||
+                        item.notes ||
+                        'Seu Contrato de Direitos Autorais do sistema ainda aguarda sua assinatura eletrônica obrigatória.';
+
+                      return (
+                        <article
+                          key={item.id}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`cash-pendency-row-${item.id}`}
+                          data-pendency-type="copyright_contract_signature"
+                          onClick={() =>
+                            handleNavigateCopyrightContract({
+                              autoOpenSignModal: true,
+                            })
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              handleNavigateCopyrightContract({
+                                autoOpenSignModal: true,
+                              });
+                            }
+                          }}
+                          className="group flex cursor-pointer flex-col gap-3 rounded-xl border border-[#C9A24B]/60 bg-gradient-to-br from-[#1C170D] via-[#121212] to-[#171209] px-4 py-3.5 shadow-[0_8px_24px_rgba(201,162,75,0.12)] transition-all hover:border-[#E6C677] sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded border border-[#C9A24B]/55 bg-[#C9A24B]/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#E6C677]">
+                                <FileSignature size={11} aria-hidden="true" />
+                                Assinatura Obrigatória
+                              </span>
+                              <span className="inline-flex items-center rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-[#E7DEC8]">
+                                {contractCode}
+                              </span>
+                              <span className="inline-flex items-center rounded border border-amber-400/35 bg-amber-950/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                                Pendente até assinatura
+                              </span>
+                              {isSnoozed && (
+                                <span
+                                  data-testid={`cash-pendency-snoozed-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-mq-border bg-mq-charcoal px-1.5 py-0.5 text-[10px] text-mq-muted"
+                                >
+                                  <Clock size={10} aria-hidden="true" />
+                                  <span>Lembrete adiado por 24h</span>
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="text-xs sm:text-sm font-semibold text-[#F7F1E3] group-hover:text-[#E6C677] transition-colors">
+                              {item.title ||
+                                'Assinatura pendente - Contrato de Direitos Autorais'}
+                            </p>
+
+                            <p className="text-[11px] leading-relaxed text-[#D7CEBC]">
+                              {descriptionText}
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[#C9A24B]/20 pt-2.5 sm:border-t-0 sm:pt-0">
+                            <button
+                              type="button"
+                              data-testid={`cash-pendency-copyright-view-${item.id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleNavigateCopyrightContract({
+                                  autoOpenSignModal: false,
+                                });
+                              }}
+                              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#C9A24B]/35 bg-white/5 px-3 text-xs font-medium text-[#E6C677] transition-colors hover:bg-white/10 whitespace-nowrap"
+                            >
+                              <FileText size={13} aria-hidden="true" />
+                              <span>Visualizar contrato</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-testid={`cash-pendency-copyright-sign-${item.id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleNavigateCopyrightContract({
+                                  autoOpenSignModal: true,
+                                });
+                              }}
+                              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-3 text-xs font-semibold text-[#111111] shadow-[0_4px_14px_rgba(201,162,75,0.28)] transition-all hover:brightness-110 whitespace-nowrap"
+                            >
+                              <FileSignature size={13} aria-hidden="true" />
+                              <span>{item.actionLabel || 'Ir para assinatura'}</span>
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    }
+
                     const isPastService = isPastAppointmentPendency(
                       item.pendencyType,
                     );
@@ -1874,7 +1999,6 @@ export function AdminCashFlowView({
                       item,
                       clock.todayIso,
                     );
-                    const isSnoozed = isPendencySnoozedNow(item);
 
                     const badgeLabel = isPastService
                       ? 'Atendimento encerrado'
@@ -2398,9 +2522,11 @@ export function AdminCashFlowView({
         open={pendencies.modalOpen}
         summary={pendencies.summary}
         focusedPendencyId={pendencies.focusedPendencyId}
+        showSnoozed={pendencies.showSnoozedInModal}
         sessionToken={sessionToken}
         onClose={pendencies.closeModal}
         onSnoozed={(message) => pendencies.setSnoozeToast(message)}
+        onOpenCopyrightContractSign={handleNavigateCopyrightContract}
         onResolved={() => {
           triggerFinancialRefresh();
           void pendencies.refresh({ silent: true });

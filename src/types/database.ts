@@ -2767,6 +2767,16 @@ export interface Database {
         };
         Returns: Json;
       };
+      admin_get_copyright_contract: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      admin_sign_copyright_contract: {
+        Args: {
+          p_contract_code?: string | null;
+        };
+        Returns: Json;
+      };
       admin_dismiss_or_ack_pendency: {
         Args: {
           p_pendency_id: string;
