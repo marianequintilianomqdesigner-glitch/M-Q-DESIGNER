@@ -89,6 +89,7 @@ export type AdminPendencyType =
   | 'service_closure'
   | 'deferred_payment_due'
   | 'partial_payment_due'
+  | 'copyright_contract_signature'
   | 'unresolved_past_appointment'
   | 'overdue_deferred_payment'
   | 'late_renewal_request'

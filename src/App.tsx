@@ -2259,6 +2259,10 @@ export default function App() {
             showSnoozed={staffPendencies.showSnoozedInModal}
             sessionToken={null}
             onClose={staffPendencies.closeModal}
+            onOpenCopyrightContractSign={() => {
+              staffPendencies.closeModal();
+              setActiveSlotId('perfil');
+            }}
             onSnoozed={(message) => staffPendencies.setSnoozeToast(message)}
             onResolved={() => {
               void staffPendencies.refresh({ silent: true });

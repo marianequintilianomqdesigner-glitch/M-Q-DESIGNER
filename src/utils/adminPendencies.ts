@@ -17,7 +17,8 @@ export type AdminPendencyType =
   | 'rescheduled_appointment_review'
   | 'service_closure'
   | 'deferred_payment_due'
-  | 'partial_payment_due';
+  | 'partial_payment_due'
+  | 'copyright_contract_signature';
 
 export type AdminPendencyStatus =
   | 'open'
@@ -477,6 +478,7 @@ const VALID_PENDENCY_TYPES: ReadonlySet<AdminPendencyType> = new Set([
   'service_closure',
   'deferred_payment_due',
   'partial_payment_due',
+  'copyright_contract_signature',
 ]);
 
 /**
