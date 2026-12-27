@@ -162,7 +162,7 @@ export interface SignCopyrightContractResult {
 
 /**
  * Registra a assinatura eletrônica definitiva da parte logada (Mariane ou Weslei)
- * via `admin_sign_copyright_contract(p_contract_code)` e limpa imediatamente
+ * via handler `/api/admin/copyright` (IP real capturado no servidor) e limpa imediatamente
  * todos os caches de pendências e boot do usuário autenticado.
  */
 export async function signCopyrightContract(params: {
@@ -219,18 +219,42 @@ export async function signCopyrightContract(params: {
     throw new Error('Sessão indisponível para registrar a assinatura.');
   }
 
-  const { data, error } = await client.rpc('admin_sign_copyright_contract', {
-    p_contract_code: code,
+  // Assinatura via handler Vercel: o servidor captura o IP real e o
+  // navegador e executa a RPC com o JWT da sessão (auth.uid exato da parte).
+  const { data: sessionData } = await client.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Sessão expirada. Entre novamente para assinar o contrato.');
+  }
+
+  const response = await fetch('/api/admin/copyright', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'MQ-App',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action: 'copyright_contract_sign',
+      contract_code: code,
+      signature_data_url: params.signatureDataUrl ?? null,
+      accepted_terms: true,
+    }),
   });
 
-  if (error || !data || typeof data !== 'object') {
+  const data = (await response
+    .json()
+    .catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok || !data || typeof data !== 'object') {
+    const handlerMessage =
+      data && typeof data.error === 'string' ? data.error : null;
     throw new Error(
-      error?.message ||
-        'Não foi possível registrar sua assinatura no contrato.',
+      handlerMessage || 'Não foi possível registrar sua assinatura no contrato.',
     );
   }
 
-  const raw = data as Record<string, unknown>;
+  const raw = data;
   const signedJustNow = Boolean(raw.signed ?? raw.signed_just_now ?? raw.ok);
   const previous = peekCachedCopyrightContract();
   const mergedRaw: Record<string, unknown> = {

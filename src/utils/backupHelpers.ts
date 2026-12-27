@@ -51,6 +51,7 @@ export const BACKUP_MODULES: readonly BackupModuleDefinition[] = [
       'help_center_topics',
       'availability_periods',
       'blocked_times',
+      'copyright_contracts',
       'bot_automation_settings',
     ],
     dependencies: [],
