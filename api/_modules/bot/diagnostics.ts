@@ -269,7 +269,12 @@ export async function handleBotHealth(
     ).trim(),
   );
   const appBaseUrlOk = Boolean(
-    (process.env.APP_BASE_URL ?? process.env.VERCEL_URL ?? '').trim(),
+    (
+      process.env.PUBLIC_APP_URL ??
+      process.env.APP_BASE_URL ??
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ??
+      ''
+    ).trim(),
   );
 
   res.status(200).json({

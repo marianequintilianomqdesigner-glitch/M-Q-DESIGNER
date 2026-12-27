@@ -270,6 +270,38 @@ export interface Database {
           created_at?: string;
         }
       >;
+      password_recovery_challenges: TableSchema<
+        {
+          id: string;
+          user_id: string;
+          user_role: 'client' | 'admin' | 'owner';
+          recovery_token_hash: string;
+          challenge_type: 'security_questions' | 'identity_fallback';
+          verified: boolean;
+          verified_at: string | null;
+          reset_authorization_token_hash: string | null;
+          attempts: number;
+          max_attempts: number;
+          expires_at: string;
+          used_at: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          user_id: string;
+          user_role: 'client' | 'admin' | 'owner';
+          recovery_token_hash: string;
+          challenge_type: 'security_questions' | 'identity_fallback';
+          verified?: boolean;
+          verified_at?: string | null;
+          reset_authorization_token_hash?: string | null;
+          attempts?: number;
+          max_attempts?: number;
+          expires_at?: string;
+          used_at?: string | null;
+          created_at?: string;
+        }
+      >;
       profiles: TableSchema<
         {
           id: string;

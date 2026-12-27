@@ -432,33 +432,33 @@ export function buildGmailPushBotEmailHtml(input: BuildBotEmailInput): string {
 </head>
 <body style="margin:0;padding:0;background-color:#1C1C1C;color:#F7F7F5;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${headline}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#1C1C1C;margin:0;padding:28px 14px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#141414;margin:0;padding:12px 8px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:540px;background-color:#2A2A2A;border:1px solid #D4AF55;border-radius:14px;overflow:hidden;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="mq-email-card" style="width:100%;max-width:520px;margin:0 auto;background-color:#1C1C1C;border:1px solid #332B18;border-radius:14px;overflow:hidden;">
           <tr>
-            <td style="height:4px;background-color:#D4AF55;background-image:linear-gradient(90deg,#9E7B2C 0%,#F2D27A 50%,#9E7B2C 100%);font-size:0;line-height:0;">&nbsp;</td>
+            <td style="height:3px;background-color:#D4AF55;background-image:linear-gradient(90deg,#9E7B2C 0%,#F2D27A 50%,#9E7B2C 100%);font-size:0;line-height:0;"></td>
           </tr>
           <tr>
-            <td align="center" style="background-color:#1C1C1C;padding:26px 24px 20px 24px;border-bottom:1px solid #3A3A38;">
-              <img src="${logoUrl}" alt="Mariane Quintiliano — Nail Designer" width="76" height="76" style="display:block;width:76px;height:76px;border-radius:50%;border:2px solid #D4AF55;background-color:#1C1C1C;object-fit:cover;margin:0 auto 12px auto;" />
-              <p style="margin:0;color:#F7F7F5;font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:600;letter-spacing:1px;line-height:1.2;">Mariane Quintiliano</p>
-              <p style="margin:6px 0 0 0;color:#D4AF55;font-size:10px;font-weight:700;letter-spacing:2.4px;text-transform:uppercase;">${categoryLabel}</p>
+            <td align="center" style="background-color:#1C1C1C;padding:14px 16px;border-bottom:1px solid #332B18;">
+              <img src="${logoUrl}" alt="Mariane Quintiliano — Nail Designer" width="56" height="56" style="display:block;width:56px;height:56px;max-width:56px;max-height:56px;margin:0 auto 8px auto;border-radius:50%;object-fit:cover;border:2px solid #D4AF55;" />
+              <p style="margin:0;color:#D4AF55;font-family:Georgia,'Times New Roman',serif;font-size:15px;font-weight:600;letter-spacing:1.2px;line-height:1.25;">Mariane Quintiliano</p>
+              <p style="margin:6px 0 0 0;color:#D4AF55;color:#A8A29E;font-size:11px;font-weight:700;letter-spacing:2.2px;line-height:1.3;text-transform:uppercase;">${categoryLabel}</p>
             </td>
           </tr>
           <tr>
-            <td style="padding:26px 24px 22px 24px;text-align:left;">
-              <h1 style="margin:0 0 14px 0;color:#F7F7F5;font-family:Georgia,'Times New Roman',serif;font-size:20px;font-weight:600;line-height:1.3;text-align:center;">${headline}</h1>
+            <td style="padding:16px 18px;text-align:left;">
+              <h1 style="margin:0 0 14px 0;color:#F7F7F5;font-family:Georgia,'Times New Roman',serif;font-size:19px;font-weight:600;line-height:1.3;text-align:center;">${headline}</h1>
               <p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#F7F7F5;">${greetingName}</p>
               ${paragraphs}
               ${codeBlockHtml}
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 16px 0;">
                 <tr>
                   <td align="center">
-                    <a href="${resolvedAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#D4AF55;color:#1C1C1C;font-size:14px;font-weight:700;letter-spacing:0.3px;text-decoration:none;padding:13px 26px;border-radius:8px;border:1px solid #F2D27A;margin:4px;">${ctaLabel}</a>
+                    <a href="${resolvedAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#D4AF55;color:#1C1C1C;font-size:14px;font-weight:700;letter-spacing:0.3px;text-decoration:none;padding:11px 22px;border-radius:10px;margin:4px;">${ctaLabel}</a>
                     ${
                       secondaryAction
-                        ? `<a href="${secondaryAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#1C1C1C;color:#F7F7F5;font-size:13px;font-weight:600;letter-spacing:0.2px;text-decoration:none;padding:13px 22px;border-radius:8px;border:1px solid #D4AF55;margin:4px;">${secondaryCtaLabel}</a>`
+                        ? `<a href="${secondaryAction}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#1C1C1C;color:#F7F7F5;font-size:13px;font-weight:600;letter-spacing:0.2px;text-decoration:none;padding:11px 20px;border-radius:10px;border:1px solid #D4AF55;margin:4px;">${secondaryCtaLabel}</a>`
                         : ''
                     }
                   </td>

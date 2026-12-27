@@ -2653,6 +2653,35 @@ async function handleCompleteAuthAction(
     ip_address: ipHash,
   });
 
+  // Baixa no desafio de recuperação correspondente (trilha em
+  // password_recovery_challenges), melhor esforço sem bloquear o fluxo já
+  // validado de perguntas de segurança e troca de senha.
+  if (actionType === 'recovery') {
+    try {
+      const { data: openChallenge } = await supabaseAdmin
+        .from('password_recovery_challenges')
+        .select('id')
+        .eq('user_id', user.id)
+        .is('used_at', null)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (openChallenge?.id) {
+        const closedAt = new Date().toISOString();
+        await supabaseAdmin
+          .from('password_recovery_challenges')
+          .update({
+            verified: true,
+            verified_at: closedAt,
+            used_at: closedAt,
+          })
+          .eq('id', openChallenge.id);
+      }
+    } catch {
+      // Trilha auxiliar: nunca bloqueia a redefinição já concluída.
+    }
+  }
+
   // Envia alerta de segurança por e-mail em alterações sensíveis (melhor esforço)
   if (
     isMailerConfigured() &&

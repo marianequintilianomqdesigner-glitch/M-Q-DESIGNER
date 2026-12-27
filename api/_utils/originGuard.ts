@@ -49,12 +49,15 @@ function normalizeOriginUrl(raw: string): string | null {
 function collectAllowedOrigins(req: ApiRequest): Set<string> {
   const allowed = new Set<string>();
 
+  // URLs de deployment/preview da Vercel nunca são usadas como origem
+  // confiável: chamadas vindas de um preview continuam aceitas pela origem
+  // da própria requisição (host abaixo), sem depender do host protegido
+  // pelo login SSO.
   const envCandidates = [
+    process.env.PUBLIC_APP_URL,
     process.env.APP_BASE_URL,
     process.env.NEXT_PUBLIC_APP_URL,
     process.env.VITE_APP_BASE_URL,
-    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
-    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
     process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
       : '',

@@ -65,7 +65,8 @@ describe('gmailPushEmailTemplate — catálogo horário final e moderação', ()
         bodyText: 'Linha 1 de confirmacao.\nLinha 2 de detalhes.',
         actionUrl: '/cliente/pendencias',
       });
-      assert.ok(html.includes('width="76"'), `Missing official logo for ${flow}`);
+      assert.ok(html.includes('width="56" height="56"'), `Missing official logo for ${flow}`);
+      assert.ok(html.includes('max-width:520px'), `Missing compact card for ${flow}`);
       assert.ok(html.includes('#D4AF55'), `Missing brand gold for ${flow}`);
       assert.ok(!html.includes('<script>'));
       const visibleText = html
@@ -121,8 +122,9 @@ describe('gmailPushEmailTemplate — 11 new manual flows', () => {
         bodyText: 'Linha 1 de confirmacao.\nLinha 2 de detalhes.',
         actionUrl: '/dashboard',
       });
+      assert.ok(html.includes('#141414'));
       assert.ok(html.includes('#1C1C1C'));
-      assert.ok(html.includes('#2A2A2A'));
+      assert.ok(html.includes('#332B18'));
       assert.ok(html.includes('#D4AF55'));
       assert.ok(html.includes('#F7F7F5'));
       assert.ok(!html.includes('<script>'));

@@ -4,8 +4,9 @@ import type { jsPDF } from 'jspdf';
  * Fonte única da Logo Oficial Atual da plataforma
  * ("Mariane Quintiliano — Nail Designer") para 100% dos PDFs gerados no sistema.
  *
- * Mesmo ativo oficial exibido em `src/components/brand/BrandLogo.tsx`
- * e nos e-mails oficiais (`api/_utils/emailBrandTemplate.ts`).
+ * Mesmo ativo oficial exibido em `src/components/brand/BrandLogo.tsx`.
+ * Nos e-mails oficiais (`api/_utils/emailBrandTemplate.ts`) é usada a
+ * versão PNG otimizada desta mesma foto em `/brand/logo-email.png`.
  */
 export const OFFICIAL_PDF_LOGO_SRC =
   '/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg';
