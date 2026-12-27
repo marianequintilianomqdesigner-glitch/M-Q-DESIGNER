@@ -1319,6 +1319,8 @@ export default function App() {
         let profile: ProfileBootRow | null = null;
         let bootUnreadNotificationsCount: number | null = null;
         let bootOpenPendenciesCount: number | null = null;
+        let bootCanViewCopyrightContract: boolean | null = null;
+        let bootCopyrightContractParty: 'owner' | 'developer' | null = null;
 
         // Boot ultrarrápido via RPC única `get_fast_boot_context()` (< 30ms) com pré-aquecimento de cache
         try {
@@ -1401,6 +1403,20 @@ export default function App() {
                 ctx.has_pending_copyright_signature,
                 { realtimeTables: ['copyright_contracts'] },
               );
+            }
+            if (
+              profile &&
+              isStaffRole(String((profile as { role?: unknown }).role ?? ''))
+            ) {
+              if (typeof ctx.can_view_copyright_contract === 'boolean') {
+                bootCanViewCopyrightContract = ctx.can_view_copyright_contract;
+              }
+              if (
+                ctx.copyright_contract_party === 'owner' ||
+                ctx.copyright_contract_party === 'developer'
+              ) {
+                bootCopyrightContractParty = ctx.copyright_contract_party;
+              }
             }
           }
         } catch {
@@ -1536,6 +1552,13 @@ export default function App() {
                 profile.admin_access_level ?? null,
                 profile.admin_permissions ?? null,
               ),
+              ...(resolvedRole !== 'client' &&
+              bootCanViewCopyrightContract !== null
+                ? {
+                    canViewCopyrightContract: bootCanViewCopyrightContract,
+                    copyrightContractParty: bootCopyrightContractParty,
+                  }
+                : {}),
             }
           : fallback;
 

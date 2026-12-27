@@ -155,6 +155,12 @@ export function AdminSettingsHub({
     canAccessCopyrightContract,
   ]);
 
+  useEffect(() => {
+    if (activeTab === 'direitos_autorais' && !canAccessCopyrightContract) {
+      setActiveTab('conta');
+    }
+  }, [activeTab, canAccessCopyrightContract]);
+
   return (
     <div
       data-testid="admin-settings-hub"

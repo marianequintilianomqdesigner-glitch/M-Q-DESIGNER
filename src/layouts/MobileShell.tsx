@@ -59,6 +59,8 @@ export interface AuthenticatedUserSummary {
   readonly accessCodeVerified?: boolean;
   readonly adminAccessLevel?: AdminAccessLevel | null;
   readonly adminPermissions?: AdminPermissions;
+  readonly canViewCopyrightContract?: boolean;
+  readonly copyrightContractParty?: 'owner' | 'developer' | null;
 }
 
 /** Alias mantido para compatibilidade com importações existentes. */
