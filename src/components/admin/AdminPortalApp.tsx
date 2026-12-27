@@ -19,6 +19,7 @@ import {
   MobileShell,
   type AuthenticatedUserSummary,
 } from '../../layouts/MobileShell';
+import { apiFetch } from '../../lib/apiFetch';
 import { ADMIN_SESSION_EXPIRED_EVENT } from '../../lib/safeSupabaseCall';
 import {
   bootstrapSupabaseClient,
@@ -877,16 +878,21 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
     try {
       // O link é gerado e enviado pelo servidor sempre sobre o domínio
       // público oficial de produção (nunca host de preview com login SSO).
-      await fetch('/api/auth/recovery-request', {
+      const response = await apiFetch('/api/auth/recovery-request', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'X-Requested-With': 'MQ-App',
         },
         body: JSON.stringify({ email: normalized }),
       });
+      if (!response.ok) {
+        setFeedback({
+          type: 'error',
+          message: 'Não foi possível enviar o link de recuperação no momento.',
+        });
+        return;
+      }
       setFeedback({
         type: 'success',
         message:

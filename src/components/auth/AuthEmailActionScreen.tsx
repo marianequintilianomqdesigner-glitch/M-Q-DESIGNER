@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Lock,
   MailCheck,
   ShieldAlert,
@@ -21,6 +22,7 @@ import {
 import { BrandLogo } from '../brand/BrandLogo';
 import { useMandatoryPushGate } from '../../hooks/useMandatoryPushGate';
 import { PushPermissionGateCard } from './PushPermissionGateCard';
+import { apiFetch } from '../../lib/apiFetch';
 import {
   bootstrapSupabaseClient,
   clearLocalPersistedSupabaseSession,
@@ -33,13 +35,17 @@ import type {
   ParsedAuthCallback,
 } from '../../utils/authCallback';
 import {
+  evaluatePasswordStrength,
+  resolvePostRecoveryDestination,
+  validateRecoveryNewPasswordStep,
+} from '../../utils/passwordRecoveryFlow';
+import { clearAllPrivateSessionData } from '../../utils/sessionIsolation';
+import {
   formatCpf,
   formatPhone,
   isValidCpf,
   isValidPhone,
   stripDigits,
-  validateClientPassword,
-  validatePasswordStrength,
 } from '../../utils/validators';
 
 interface AuthEmailActionScreenProps {
@@ -85,7 +91,7 @@ const ACTION_COPY: Readonly<Record<EmailAuthActionType, ActionCopy>> = {
     badge: 'RECUPERAÇÃO DE ACESSO',
     title: 'Redefinição de Senha',
     subtitle:
-      'Confirme as perguntas de segurança da sua conta antes de criar uma nova senha.',
+      'Confirme as perguntas de segurança da sua conta no servidor antes de criar uma nova senha.',
     submitLabel: 'Salvar nova senha',
     needsPasswordStep: true,
   },
@@ -123,8 +129,13 @@ const ACTION_COPY: Readonly<Record<EmailAuthActionType, ActionCopy>> = {
   },
 };
 
-function resolveDevPreviewChallenge(): SecurityChallengeState | null {
-  if (!import.meta.env.DEV || getSupabaseClient() || typeof window === 'undefined') {
+function resolveDevPreviewChallenge(
+  callback: ParsedAuthCallback,
+): SecurityChallengeState | null {
+  if (!import.meta.env.DEV || typeof window === 'undefined') {
+    return null;
+  }
+  if (callback.hasVerificationCredential) {
     return null;
   }
   const params = new URLSearchParams(window.location.search);
@@ -157,17 +168,24 @@ export function AuthEmailActionScreen({
   onExitToHome,
 }: AuthEmailActionScreenProps) {
   const copy = ACTION_COPY[callback.actionType];
-  const devPreview = useMemo(() => resolveDevPreviewChallenge(), []);
+  const devPreview = useMemo(
+    () => resolveDevPreviewChallenge(callback),
+    [callback],
+  );
   const pushGate = useMandatoryPushGate();
   const requiresPushForInvite = callback.actionType === 'invite';
 
   const [phase, setPhase] = useState<ScreenPhase>(() =>
     devPreview ? 'challenge' : 'verifying-link',
   );
+  // Tokens mantidos estritamente em memória do componente (nunca em localStorage)
   const [accessToken, setAccessToken] = useState<string | null>(() =>
     devPreview ? 'dev-preview-token' : null,
   );
   const [ephemeralRefreshToken, setEphemeralRefreshToken] = useState<
+    string | null
+  >(null);
+  const [resetAuthorizationToken, setResetAuthorizationToken] = useState<
     string | null
   >(null);
   const [challenge, setChallenge] = useState<SecurityChallengeState | null>(
@@ -177,7 +195,7 @@ export function AuthEmailActionScreen({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  // Respostas das perguntas de segurança (verificadas no servidor)
+  // Respostas das perguntas de segurança (verificadas no servidor no Passo 1)
   const [cpfAnswer, setCpfAnswer] = useState<string>('');
   const [phoneLast4Answer, setPhoneLast4Answer] = useState<string>('');
   const [firstNameAnswer, setFirstNameAnswer] = useState<string>('');
@@ -187,7 +205,7 @@ export function AuthEmailActionScreen({
   const [completionCpf, setCompletionCpf] = useState<string>('');
   const [completionPhone, setCompletionPhone] = useState<string>('');
 
-  // Nova senha (para redefinição de senha e convite)
+  // Nova senha (Passo 2: redefinição de senha e convite)
   const [newPassword, setNewPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showNewPassword, setShowNewPassword] = useState<boolean>(false);
@@ -218,14 +236,25 @@ export function AuthEmailActionScreen({
     };
   }, []);
 
+  const clearTransientCredentials = () => {
+    clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
+    clearLocalPersistedSupabaseSession();
+    setAccessToken(null);
+    setEphemeralRefreshToken(null);
+    setResetAuthorizationToken(null);
+    setNewPassword('');
+    setConfirmPassword('');
+  };
+
   // Etapa 0: consome o token do link de e-mail em cliente EFÊMERO (somente memória,
   // sem gravar no localStorage) e carrega o desafio de segurança no servidor.
   useEffect(() => {
     if (devPreview) return;
 
     // Em redefinição de senha, limpa imediatamente qualquer sessão local anterior
-    // para garantir que fechar ou sair da tela nunca deixe a conta logada.
+    // para garantir que fechar ou sair da tela nunca deixe a conta antiga logada.
     if (callback.actionType === 'recovery') {
+      clearAllPrivateSessionData({ supabaseClient: getSupabaseClient() });
       clearLocalPersistedSupabaseSession();
     }
 
@@ -234,7 +263,7 @@ export function AuthEmailActionScreen({
     const verifyEmailLink = async () => {
       if (callback.errorCode || callback.errorDescription) {
         setStatusMessage(
-          'Este link de verificação expirou ou já foi utilizado anteriormente. Solicite um novo envio.',
+          'Este link de verificação expirou ou já foi utilizado anteriormente. Solicite um novo link de redefinição.',
         );
         setPhase('invalid-link');
         return;
@@ -242,7 +271,7 @@ export function AuthEmailActionScreen({
 
       if (!callback.hasVerificationCredential) {
         setStatusMessage(
-          'Acesso direto bloqueado. Utilize o link exclusivo recebido no seu e-mail para realizar esta alteração.',
+          'Link de redefinição ausente, expirado ou já utilizado. Solicite um novo link para redefinir sua senha com segurança.',
         );
         setPhase('invalid-link');
         return;
@@ -324,7 +353,7 @@ export function AuthEmailActionScreen({
           window.history.replaceState(null, '', window.location.pathname);
         }
 
-        const challengeResponse = await fetch('/api/client/security-challenge', {
+        const challengeResponse = await apiFetch('/api/client/security-challenge', {
           method: 'GET',
           headers: {
             Accept: 'application/json',
@@ -358,6 +387,7 @@ export function AuthEmailActionScreen({
 
         setAccessToken(sessionToken);
         setEphemeralRefreshToken(refreshToken);
+        setResetAuthorizationToken(null);
         setChallenge({
           locked: false,
           attemptsRemaining: payload.attemptsRemaining ?? 3,
@@ -416,23 +446,138 @@ export function AuthEmailActionScreen({
     return null;
   };
 
+  /**
+   * Passo 1 de 2: confirma as respostas de segurança diretamente no servidor
+   * ANTES de liberar a tela de criação da nova senha.
+   */
+  const verifyStep1OnServer = async () => {
+    if (!challenge || !accessToken) return;
+
+    // Simulação fiel em ambiente DEV de preview (para testes automatizados e inspeção)
+    if (devPreview) {
+      const normalizedCpf = stripDigits(cpfAnswer);
+      const normalizedLast4 = stripDigits(phoneLast4Answer);
+      const normalizedFirst = firstNameAnswer.trim().toLowerCase();
+      const cpfMatches = !challenge.requiresCpf || normalizedCpf === '12345678909';
+      const phoneMatches =
+        !challenge.requiresPhoneLast4 || normalizedLast4 === '7766';
+      const nameMatches =
+        !challenge.requiresFirstName || normalizedFirst === 'mariane';
+
+      if (!cpfMatches || !phoneMatches || !nameMatches) {
+        const nextRemaining = Math.max(0, challenge.attemptsRemaining - 1);
+        setChallenge((prev) =>
+          prev ? { ...prev, attemptsRemaining: nextRemaining } : prev,
+        );
+        if (nextRemaining === 0) {
+          setStatusMessage(
+            'Limite de 3 tentativas incorretas atingido. Por segurança, esta verificação foi bloqueada.',
+          );
+          setPhase('locked');
+          return;
+        }
+        setErrorMessage(
+          `As respostas de segurança não conferem com os dados cadastrados nesta conta. Restam ${nextRemaining} ${nextRemaining === 1 ? 'tentativa' : 'tentativas'}.`,
+        );
+        return;
+      }
+
+      setResetAuthorizationToken('dev-preview-reset-auth-token');
+      setErrorMessage(null);
+      setPhase('new-password');
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const response = await apiFetch('/api/client/complete-auth-action', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          actionType: callback.actionType,
+          verifyOnly: true,
+          cpfAnswer,
+          phoneLast4Answer,
+          firstNameAnswer,
+          emailConfirmAnswer,
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        verified?: boolean;
+        locked?: boolean;
+        attemptsRemaining?: number;
+        resetAuthorizationToken?: string;
+        error?: string;
+      };
+
+      if (response.status === 429 || data.locked) {
+        clearTransientCredentials();
+        setStatusMessage(
+          data.error ??
+            'Limite de tentativas atingido. Por segurança, esta verificação foi bloqueada.',
+        );
+        setPhase('locked');
+        return;
+      }
+
+      if (!response.ok || !data.ok || !data.verified) {
+        if (typeof data.attemptsRemaining === 'number') {
+          setChallenge((prev) =>
+            prev
+              ? { ...prev, attemptsRemaining: data.attemptsRemaining as number }
+              : prev,
+          );
+        }
+        setResetAuthorizationToken(null);
+        setErrorMessage(
+          data.error ??
+            'As respostas de segurança não conferem com os dados cadastrados nesta conta.',
+        );
+        return;
+      }
+
+      setResetAuthorizationToken(
+        typeof data.resetAuthorizationToken === 'string' &&
+          data.resetAuthorizationToken.trim()
+          ? data.resetAuthorizationToken.trim()
+          : 'verified-in-session',
+      );
+      setErrorMessage(null);
+      setPhase('new-password');
+    } catch {
+      setErrorMessage(
+        'Erro de conexão ao confirmar suas respostas de segurança. Verifique sua internet e tente novamente.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const executeServerCompletion = async () => {
     if (!challenge || !accessToken) return;
 
     if (copy.needsPasswordStep) {
-      const isAdminPasswordFlow =
-        challenge.accountRole === 'admin' || challenge.accountRole === 'owner';
-      const pwdCheck = isAdminPasswordFlow
-        ? validatePasswordStrength(newPassword)
-        : validateClientPassword(newPassword);
-      if (!pwdCheck.valid) {
+      if (!resetAuthorizationToken) {
+        setPhase('challenge');
         setErrorMessage(
-          pwdCheck.reason ?? 'A nova senha não atende aos requisitos mínimos.',
+          'Confirme primeiro as perguntas de segurança antes de definir a nova senha.',
         );
         return;
       }
-      if (newPassword !== confirmPassword) {
-        setErrorMessage('A confirmação de senha não coincide com a nova senha.');
+      const passwordValidation = validateRecoveryNewPasswordStep({
+        accountRole: challenge.accountRole,
+        newPassword,
+        confirmPassword,
+      });
+      if (!passwordValidation.valid) {
+        setErrorMessage(passwordValidation.error);
         return;
       }
     }
@@ -454,14 +599,24 @@ export function AuthEmailActionScreen({
       return;
     }
 
-    // Modo preview em desenvolvimento (sem Supabase)
+    // Modo preview em desenvolvimento
     if (devPreview) {
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      const previewDestination = resolvePostRecoveryDestination(
+        challenge.accountRole,
+        challenge.isAdminAccount ? '/gestao-mq-privado' : '/#entrar',
+      );
+      clearTransientCredentials();
       setCompletedRole(challenge.accountRole);
-      setCompletedRedirectPath('/');
+      setCompletedRedirectPath(previewDestination);
       setStatusMessage(
-        copy.needsPasswordStep
-          ? 'Sua nova senha foi validada e aplicada com sucesso.'
-          : 'Operação validada e concluída com sucesso.',
+        callback.actionType === 'recovery'
+          ? 'Sua nova senha foi salva com segurança. Utilize a nova credencial para entrar na sua conta.'
+          : copy.needsPasswordStep
+            ? 'Sua nova senha foi validada e aplicada com sucesso.'
+            : 'Operação validada e concluída com sucesso.',
       );
       setPhase('completed');
       return;
@@ -470,14 +625,16 @@ export function AuthEmailActionScreen({
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const response = await fetch('/api/client/complete-auth-action', {
+      const response = await apiFetch('/api/client/complete-auth-action', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           actionType: callback.actionType,
+          resetAuthorizationToken: resetAuthorizationToken ?? undefined,
           cpfAnswer,
           phoneLast4Answer,
           firstNameAnswer,
@@ -499,9 +656,7 @@ export function AuthEmailActionScreen({
       };
 
       if (response.status === 429 || data.locked) {
-        clearLocalPersistedSupabaseSession();
-        setAccessToken(null);
-        setEphemeralRefreshToken(null);
+        clearTransientCredentials();
         setStatusMessage(
           data.error ??
             'Limite de tentativas atingido. Por segurança, esta verificação foi bloqueada.',
@@ -519,7 +674,8 @@ export function AuthEmailActionScreen({
           );
         }
         if (response.status === 403 && phase === 'new-password') {
-          // Respostas de titularidade incorretas: retorna à etapa de perguntas
+          // Respostas ou autorização inválida: retorna ao Passo 1
+          setResetAuthorizationToken(null);
           setPhase('challenge');
         }
         setErrorMessage(
@@ -527,6 +683,11 @@ export function AuthEmailActionScreen({
             'Não foi possível validar os dados informados. Revise e tente novamente.',
         );
         return;
+      }
+
+      // Garante remoção de quaisquer resíduos da URL após conclusão
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', window.location.pathname);
       }
 
       // Somente no fluxo de Acesso Mágico (magiclink), após aprovação das
@@ -548,16 +709,25 @@ export function AuthEmailActionScreen({
             })
             .catch(() => undefined);
         }
+        setAccessToken(null);
+        setEphemeralRefreshToken(null);
+        setResetAuthorizationToken(null);
       } else {
-        clearLocalPersistedSupabaseSession();
+        clearTransientCredentials();
       }
 
-      setAccessToken(null);
-      setEphemeralRefreshToken(null);
-      setCompletedRole(data.role ?? challenge.accountRole);
-      setCompletedRedirectPath(data.redirectPath ?? '/');
+      const resolvedRole = data.role ?? challenge.accountRole;
+      setCompletedRole(resolvedRole);
+      setCompletedRedirectPath(
+        callback.actionType === 'recovery'
+          ? resolvePostRecoveryDestination(resolvedRole, data.redirectPath)
+          : (data.redirectPath ?? '/'),
+      );
       setStatusMessage(
-        data.message ?? 'Alteração concluída e registrada com segurança.',
+        data.message ??
+          (callback.actionType === 'recovery'
+            ? 'Sua nova senha foi salva com segurança. Utilize a nova credencial para entrar na sua conta.'
+            : 'Alteração concluída e registrada com segurança.'),
       );
       setPhase('completed');
     } catch {
@@ -584,7 +754,7 @@ export function AuthEmailActionScreen({
     }
 
     if (copy.needsPasswordStep) {
-      setPhase('new-password');
+      await verifyStep1OnServer();
       return;
     }
 
@@ -603,16 +773,10 @@ export function AuthEmailActionScreen({
   const isAdminPasswordFlow =
     challenge?.accountRole === 'admin' || challenge?.accountRole === 'owner';
 
-  const passwordStrengthChecks = useMemo(() => {
-    return {
-      min4: newPassword.length >= 8 && newPassword.trim().length >= 8,
-      length: newPassword.length >= 8,
-      upper: /[A-Z]/.test(newPassword),
-      lower: /[a-z]/.test(newPassword),
-      number: /\d/.test(newPassword),
-      special: /[^A-Za-z0-9]/.test(newPassword),
-    };
-  }, [newPassword]);
+  const passwordStrength = useMemo(
+    () => evaluatePasswordStrength(newPassword),
+    [newPassword],
+  );
 
   const activeStepNumber = phase === 'new-password' ? 2 : 1;
   const totalSteps = copy.needsPasswordStep ? 2 : 1;
@@ -621,11 +785,44 @@ export function AuthEmailActionScreen({
     // Se sair da tela de redefinição (ou de qualquer fluxo antes da conclusão),
     // limpa qualquer vestígio local para garantir que o sistema volte deslogado.
     if (callback.actionType === 'recovery' || phase !== 'completed') {
-      clearLocalPersistedSupabaseSession();
-      setAccessToken(null);
-      setEphemeralRefreshToken(null);
+      clearTransientCredentials();
     }
     onExitToHome(targetPath);
+  };
+
+  const renderStepIndicator = () => {
+    if (
+      totalSteps !== 2 ||
+      (phase !== 'challenge' && phase !== 'new-password')
+    ) {
+      return null;
+    }
+    const isStep2 = phase === 'new-password';
+    return (
+      <div
+        data-testid="recovery-step-indicator"
+        className="mb-3 rounded-xl border border-mq-border/80 bg-mq-black/75 p-2.5"
+      >
+        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+          <span className="text-mq-gold">
+            {isStep2
+              ? 'Passo 2 de 2 — Criar Nova Senha'
+              : 'Passo 1 de 2 — Confirmação de Segurança'}
+          </span>
+          <span className="font-mono text-[10px] text-mq-muted">
+            {activeStepNumber}/2
+          </span>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5" aria-hidden="true">
+          <div className="h-1.5 rounded-full bg-mq-gold" />
+          <div
+            className={`h-1.5 rounded-full transition-colors duration-200 ${
+              isStep2 ? 'bg-mq-gold' : 'bg-mq-border'
+            }`}
+          />
+        </div>
+      </div>
+    );
   };
 
   const renderRightContent = () => {
@@ -633,7 +830,7 @@ export function AuthEmailActionScreen({
       return (
         <div
           data-testid="auth-action-verifying"
-          className="flex flex-col items-center justify-center py-8 text-center"
+          className="flex flex-col items-center justify-center py-6 text-center"
         >
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-mq-gold/50 bg-mq-black">
             <ShieldCheck
@@ -649,12 +846,17 @@ export function AuthEmailActionScreen({
             Verificando autenticidade da solicitação e preparando as perguntas de
             titularidade da sua conta...
           </p>
+          <div className="mt-5 w-full max-w-xs space-y-2" aria-hidden="true">
+            <div className="h-9 w-full animate-pulse rounded-lg bg-mq-black/80" />
+            <div className="h-9 w-full animate-pulse rounded-lg bg-mq-black/80" />
+          </div>
         </div>
       );
     }
 
     if (phase === 'invalid-link' || phase === 'locked') {
       const isLocked = phase === 'locked';
+      const isRecoveryFlow = callback.actionType === 'recovery';
       return (
         <div
           data-testid={isLocked ? 'auth-action-locked' : 'auth-action-invalid'}
@@ -674,10 +876,17 @@ export function AuthEmailActionScreen({
           <div className="mt-6 flex w-full flex-col gap-2.5 sm:flex-row">
             <button
               type="button"
-              onClick={() => handleSafeExit('/#entrar')}
+              data-testid="request-new-reset-link-btn"
+              onClick={() =>
+                handleSafeExit(isRecoveryFlow ? '/#esqueci-senha' : '/#entrar')
+              }
               className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light"
             >
-              <span>Ir para tela de login</span>
+              <span>
+                {isRecoveryFlow
+                  ? 'Solicitar novo link de redefinição'
+                  : 'Ir para tela de login'}
+              </span>
               <ArrowRight size={15} aria-hidden="true" />
             </button>
             <button
@@ -695,6 +904,7 @@ export function AuthEmailActionScreen({
     if (phase === 'completed') {
       const isAdminDestination =
         completedRole === 'owner' || completedRole === 'admin';
+      const isRecoveryFlow = callback.actionType === 'recovery';
       return (
         <div
           data-testid="auth-action-completed"
@@ -708,13 +918,16 @@ export function AuthEmailActionScreen({
             />
           </div>
           <h2 className="font-display text-xl font-semibold text-mq-white">
-            Alteração concluída
+            {isRecoveryFlow
+              ? 'Senha redefinida com sucesso.'
+              : 'Alteração concluída'}
           </h2>
           <p className="mt-2.5 max-w-sm text-xs leading-relaxed text-mq-muted">
             {statusMessage}
           </p>
           <button
             type="button"
+            data-testid="auth-action-login-cta"
             onClick={() =>
               handleSafeExit(
                 isAdminDestination
@@ -728,9 +941,9 @@ export function AuthEmailActionScreen({
           >
             <span>
               {isAdminDestination
-                ? 'Acessar Portal Administrativo'
-                : callback.actionType === 'recovery'
-                  ? 'Entrar com a nova senha'
+                ? 'Entrar no Portal Administrativo'
+                : isRecoveryFlow
+                  ? 'Entrar na minha conta'
                   : callback.actionType === 'magiclink'
                     ? 'Continuar para a plataforma'
                     : 'Ir para tela de login'}
@@ -745,10 +958,14 @@ export function AuthEmailActionScreen({
       return (
         <form
           data-testid="auth-action-challenge-form"
-          onSubmit={handleChallengeSubmit}
+          onSubmit={(event) => {
+            void handleChallengeSubmit(event);
+          }}
           className="flex flex-col gap-2.5 sm:gap-3"
           noValidate
         >
+          {renderStepIndicator()}
+
           <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2">
             <div className="flex items-center gap-2">
               <UserCheck size={15} className="text-mq-gold" aria-hidden="true" />
@@ -756,7 +973,10 @@ export function AuthEmailActionScreen({
                 Perguntas de Segurança
               </h2>
             </div>
-            <span className="text-[11px] font-medium text-mq-gold">
+            <span
+              data-testid="challenge-attempts-remaining"
+              className="text-[11px] font-medium text-mq-gold"
+            >
               {challenge.attemptsRemaining}{' '}
               {challenge.attemptsRemaining === 1
                 ? 'tentativa'
@@ -767,6 +987,7 @@ export function AuthEmailActionScreen({
           {errorMessage && (
             <div
               role="alert"
+              data-testid="challenge-error-alert"
               className="flex items-start gap-2 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-2 text-xs text-red-200"
             >
               <AlertCircle
@@ -792,6 +1013,7 @@ export function AuthEmailActionScreen({
                 type="text"
                 inputMode="numeric"
                 autoComplete="off"
+                data-testid="challenge-cpf-input"
                 value={cpfAnswer}
                 onChange={(e) => setCpfAnswer(formatCpf(e.target.value))}
                 placeholder="000.000.000-00"
@@ -819,6 +1041,7 @@ export function AuthEmailActionScreen({
                 type="text"
                 inputMode="numeric"
                 autoComplete="off"
+                data-testid="challenge-phone-last4-input"
                 value={phoneLast4Answer}
                 onChange={(e) =>
                   setPhoneLast4Answer(stripDigits(e.target.value).slice(0, 4))
@@ -848,6 +1071,7 @@ export function AuthEmailActionScreen({
               <input
                 type="text"
                 autoComplete="off"
+                data-testid="challenge-firstname-input"
                 value={firstNameAnswer}
                 onChange={(e) => setFirstNameAnswer(e.target.value)}
                 placeholder="Digite seu primeiro nome"
@@ -868,6 +1092,7 @@ export function AuthEmailActionScreen({
               <input
                 type="email"
                 autoComplete="email"
+                data-testid="challenge-email-input"
                 value={emailConfirmAnswer}
                 onChange={(e) => setEmailConfirmAnswer(e.target.value)}
                 placeholder="seuemail@exemplo.com"
@@ -922,51 +1147,76 @@ export function AuthEmailActionScreen({
           <button
             type="submit"
             disabled={submitting}
+            data-testid="challenge-submit-btn"
             className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60 sm:h-11"
           >
+            {submitting && (
+              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+            )}
             <span>
               {submitting
-                ? 'Validando identidade...'
+                ? 'Confirmando respostas...'
                 : copy.needsPasswordStep
-                  ? 'Continuar para nova senha'
+                  ? 'Confirmar respostas'
                   : copy.submitLabel}
             </span>
-            <ArrowRight size={15} aria-hidden="true" />
+            {!submitting && <ArrowRight size={15} aria-hidden="true" />}
           </button>
         </form>
       );
     }
 
-    // Etapa 2: Definição da nova senha (para redefinição de senha e convite)
+    // Passo 2: Definição da nova senha (somente liberado após confirmação do Passo 1)
+    const activeBarColor =
+      passwordStrength.barTone === 'emerald'
+        ? 'bg-emerald-400'
+        : passwordStrength.barTone === 'gold'
+          ? 'bg-mq-gold'
+          : passwordStrength.barTone === 'amber'
+            ? 'bg-amber-400'
+            : passwordStrength.barTone === 'red'
+              ? 'bg-red-400'
+              : 'bg-mq-border';
+
+    const strengthLabelColor =
+      passwordStrength.barTone === 'emerald'
+        ? 'text-emerald-300'
+        : passwordStrength.barTone === 'gold'
+          ? 'text-mq-gold'
+          : passwordStrength.barTone === 'amber'
+            ? 'text-amber-300'
+            : passwordStrength.barTone === 'red'
+              ? 'text-red-300'
+              : 'text-mq-muted';
+
     return (
       <form
         data-testid="auth-action-password-form"
-        onSubmit={handlePasswordSubmit}
+        onSubmit={(event) => {
+          void handlePasswordSubmit(event);
+        }}
         className="flex flex-col gap-2.5 sm:gap-3"
         noValidate
       >
+        {renderStepIndicator()}
+
         <div className="flex items-center justify-between gap-2 border-b border-mq-border/70 pb-2">
           <div className="flex items-center gap-2">
             <KeyRound size={15} className="text-mq-gold" aria-hidden="true" />
             <h2 className="text-xs font-semibold text-mq-white sm:text-sm">
-              Defina sua Nova Senha
+              Criar Nova Senha
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setErrorMessage(null);
-              setPhase('challenge');
-            }}
-            className="text-[11px] font-medium text-mq-muted hover:text-mq-gold"
-          >
-            Revisar respostas
-          </button>
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+            <CheckCircle2 size={12} aria-hidden="true" />
+            <span>Identidade confirmada</span>
+          </span>
         </div>
 
         {errorMessage && (
           <div
             role="alert"
+            data-testid="password-error-alert"
             className="flex items-start gap-2 rounded-lg border border-red-400/45 bg-red-950/35 px-3 py-2 text-xs text-red-200"
           >
             <AlertCircle
@@ -984,6 +1234,7 @@ export function AuthEmailActionScreen({
             <input
               type={showNewPassword ? 'text' : 'password'}
               autoComplete="new-password"
+              data-testid="recovery-new-password-input"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder={
@@ -1013,6 +1264,7 @@ export function AuthEmailActionScreen({
             <input
               type={showConfirmPassword ? 'text' : 'password'}
               autoComplete="new-password"
+              data-testid="recovery-confirm-password-input"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Repita a nova senha"
@@ -1032,55 +1284,98 @@ export function AuthEmailActionScreen({
           </div>
         </label>
 
-        {isAdminPasswordFlow ? (
-          <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]">
-            <span
-              className={
-                passwordStrengthChecks.length ? 'text-emerald-300' : 'text-mq-muted'
-              }
-            >
-              {passwordStrengthChecks.length ? '✓' : '•'} 8+ caracteres
-            </span>
-            <span
-              className={
-                passwordStrengthChecks.upper && passwordStrengthChecks.lower
-                  ? 'text-emerald-300'
-                  : 'text-mq-muted'
-              }
-            >
-              {passwordStrengthChecks.upper && passwordStrengthChecks.lower
-                ? '✓'
-                : '•'}{' '}
-              Maiúscula e minúscula
-            </span>
-            <span
-              className={
-                passwordStrengthChecks.number ? 'text-emerald-300' : 'text-mq-muted'
-              }
-            >
-              {passwordStrengthChecks.number ? '✓' : '•'} Número
-            </span>
-            <span
-              className={
-                passwordStrengthChecks.special
-                  ? 'text-emerald-300'
-                  : 'text-mq-muted'
-              }
-            >
-              {passwordStrengthChecks.special ? '✓' : '•'} Símbolo (!@#)
+        {/* Indicador visual de força da senha (Cliente e Administrador) */}
+        <div
+          data-testid="password-strength-meter"
+          className="space-y-2 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-2 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-mq-muted">Força da senha</span>
+            <span className={`font-semibold ${strengthLabelColor}`}>
+              {newPassword ? passwordStrength.label : 'Aguardando'}
             </span>
           </div>
-        ) : (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-mq-border/80 bg-mq-black/80 px-3 py-1.5 text-[11px]">
-            <span
-              className={
-                passwordStrengthChecks.min4 ? 'text-emerald-300' : 'text-mq-muted'
-              }
-            >
-              {passwordStrengthChecks.min4 ? '✓' : '•'} Mín. 8 caracteres
-            </span>
+          <div className="grid grid-cols-4 gap-1" aria-hidden="true">
+            {[1, 2, 3, 4].map((segment) => (
+              <div
+                key={segment}
+                className={`h-1.5 rounded-full transition-colors duration-200 ${
+                  passwordStrength.score >= segment
+                    ? activeBarColor
+                    : 'bg-mq-border/70'
+                }`}
+              />
+            ))}
           </div>
-        )}
+          {isAdminPasswordFlow ? (
+            <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 pt-0.5">
+              <span
+                className={
+                  passwordStrength.checks.minLength
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {passwordStrength.checks.minLength ? '✓' : '•'} 8+ caracteres
+              </span>
+              <span
+                className={
+                  passwordStrength.checks.hasUpper &&
+                  passwordStrength.checks.hasLower
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {passwordStrength.checks.hasUpper &&
+                passwordStrength.checks.hasLower
+                  ? '✓'
+                  : '•'}{' '}
+                Maiúscula e minúscula
+              </span>
+              <span
+                className={
+                  passwordStrength.checks.hasNumber
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {passwordStrength.checks.hasNumber ? '✓' : '•'} Número
+              </span>
+              <span
+                className={
+                  passwordStrength.checks.hasSpecial
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {passwordStrength.checks.hasSpecial ? '✓' : '•'} Símbolo (!@#)
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span
+                className={
+                  passwordStrength.checks.minLength
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {passwordStrength.checks.minLength ? '✓' : '•'} Mínimo de 8
+                caracteres
+              </span>
+              <span
+                className={
+                  newPassword && confirmPassword === newPassword
+                    ? 'text-emerald-300'
+                    : 'text-mq-muted'
+                }
+              >
+                {newPassword && confirmPassword === newPassword ? '✓' : '•'}{' '}
+                Senhas iguais
+              </span>
+            </div>
+          )}
+        </div>
 
         {requiresPushForInvite && (
           <PushPermissionGateCard
@@ -1092,9 +1387,14 @@ export function AuthEmailActionScreen({
         <button
           type="submit"
           disabled={submitting}
+          data-testid="recovery-save-password-btn"
           className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-mq-gold px-4 text-xs font-bold text-mq-black transition-colors duration-150 hover:bg-mq-gold-light disabled:cursor-not-allowed disabled:opacity-60 sm:h-11"
         >
-          <Lock size={14} aria-hidden="true" />
+          {submitting ? (
+            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <Lock size={14} aria-hidden="true" />
+          )}
           <span>{submitting ? 'Salvando...' : copy.submitLabel}</span>
         </button>
       </form>
@@ -1124,7 +1424,7 @@ export function AuthEmailActionScreen({
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5">
+      <main className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-3 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:items-center sm:p-5">
         <div
           className={`w-full overflow-hidden rounded-2xl border border-mq-gold/40 bg-mq-charcoal shadow-2xl ${
             isMobile ? 'max-w-md' : 'max-w-4xl'
@@ -1198,7 +1498,7 @@ export function AuthEmailActionScreen({
                 <div className="mt-5 space-y-1.5 border-t border-mq-border/70 pt-3">
                   {(phase === 'challenge' || phase === 'new-password') && (
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-mq-gold">
-                      Etapa {activeStepNumber} de {totalSteps}
+                      Passo {activeStepNumber} de {totalSteps}
                     </p>
                   )}
                   <p className="text-[11px] leading-relaxed text-mq-muted">

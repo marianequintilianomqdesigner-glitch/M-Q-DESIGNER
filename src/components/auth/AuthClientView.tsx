@@ -495,13 +495,11 @@ export function AuthClientView({
     try {
       // O link é gerado e enviado pelo servidor sempre sobre o domínio
       // público oficial de produção (nunca host de preview com login SSO).
-      const response = await fetch('/api/auth/recovery-request', {
+      const response = await apiFetch('/api/auth/recovery-request', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'X-Requested-With': 'MQ-App',
         },
         body: JSON.stringify({ email: normalized }),
       });

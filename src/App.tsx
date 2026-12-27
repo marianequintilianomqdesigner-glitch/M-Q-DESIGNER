@@ -1957,7 +1957,8 @@ export default function App() {
             targetPath &&
             targetPath.startsWith('/') &&
             targetPath !== '/' &&
-            targetPath !== '/#entrar'
+            targetPath !== '/#entrar' &&
+            targetPath !== '/#esqueci-senha'
           ) {
             window.location.assign(targetPath);
             return;
@@ -1967,6 +1968,9 @@ export default function App() {
           if (targetPath === '/#entrar') {
             setGuestAuthView('login');
             window.history.replaceState(null, '', '/#entrar');
+          } else if (targetPath === '/#esqueci-senha') {
+            setGuestAuthView('reset');
+            window.history.replaceState(null, '', '/#esqueci-senha');
           } else {
             setGuestAuthView(null);
             window.history.replaceState(null, '', '/');

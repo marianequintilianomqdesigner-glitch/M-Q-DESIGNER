@@ -95,8 +95,14 @@ export function parseAuthCallbackFromLocation(
   const searchParams = new URLSearchParams(search);
   const hashParams = parseHashParams(hash);
 
-  const tokenHash = searchParams.get('token_hash')?.trim() || null;
-  const code = searchParams.get('code')?.trim() || null;
+  const tokenHash =
+    searchParams.get('token_hash')?.trim() ||
+    hashParams.get('token_hash')?.trim() ||
+    null;
+  const code =
+    searchParams.get('code')?.trim() ||
+    hashParams.get('code')?.trim() ||
+    null;
   const accessToken = hashParams.get('access_token')?.trim() || null;
   const refreshToken = hashParams.get('refresh_token')?.trim() || null;
   const errorCode =

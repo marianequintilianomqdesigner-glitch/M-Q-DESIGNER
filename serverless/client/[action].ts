@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   extractBearerToken,
   extractRequestIp,
@@ -2111,6 +2112,8 @@ const SECURITY_CHALLENGE_WINDOW_MS = 15 * 60 * 1000;
 
 interface CompleteAuthActionBody {
   actionType?: string;
+  verifyOnly?: boolean;
+  resetAuthorizationToken?: string;
   cpfAnswer?: string;
   phoneLast4Answer?: string;
   firstNameAnswer?: string;
@@ -2522,6 +2525,102 @@ async function handleCompleteAuthAction(
       attemptsRemaining,
     });
     return;
+  }
+
+  // Passo 1 de 2 (verificação de titularidade no servidor antes de exibir o
+  // formulário de nova senha): emite token efêmero de autorização mantido apenas
+  // em memória no cliente e registra a confirmação na trilha do desafio.
+  if (body.verifyOnly === true) {
+    const resetAuthorizationToken = randomBytes(24).toString('hex');
+    const tokenHash = sha256Hex(resetAuthorizationToken);
+    const verifiedAt = new Date().toISOString();
+
+    if (actionType === 'recovery') {
+      try {
+        const { data: openChallenge } = await supabaseAdmin
+          .from('password_recovery_challenges')
+          .select('id')
+          .eq('user_id', user.id)
+          .is('used_at', null)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (openChallenge?.id) {
+          await supabaseAdmin
+            .from('password_recovery_challenges')
+            .update({
+              verified: true,
+              verified_at: verifiedAt,
+              reset_authorization_token_hash: tokenHash,
+            })
+            .eq('id', openChallenge.id);
+        }
+      } catch {
+        // Trilha auxiliar: não bloqueia o avanço já autenticado pelo servidor.
+      }
+    }
+
+    await supabaseAdmin.from('audit_logs').insert({
+      user_id: user.id,
+      action: 'auth_challenge_step1_verified',
+      resource: 'auth_email_action',
+      details: {
+        action_type: actionType,
+        role,
+      },
+      ip_address: ipHash,
+    });
+
+    res.status(200).json({
+      ok: true,
+      verified: true,
+      locked: false,
+      attemptsRemaining: Math.max(
+        0,
+        SECURITY_CHALLENGE_MAX_ATTEMPTS - failedAttempts,
+      ),
+      resetAuthorizationToken,
+    });
+    return;
+  }
+
+  // Se houver um resetAuthorizationToken emitido no Passo 1 e gravado no desafio
+  // aberto, valida em tempo constante antes de aplicar a nova senha.
+  if (
+    actionType === 'recovery' &&
+    typeof body.resetAuthorizationToken === 'string' &&
+    body.resetAuthorizationToken.trim().length > 0
+  ) {
+    try {
+      const { data: openChallenge } = await supabaseAdmin
+        .from('password_recovery_challenges')
+        .select('id, reset_authorization_token_hash')
+        .eq('user_id', user.id)
+        .is('used_at', null)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const storedHash =
+        typeof openChallenge?.reset_authorization_token_hash === 'string'
+          ? openChallenge.reset_authorization_token_hash.trim()
+          : '';
+      if (storedHash) {
+        const candidateHash = sha256Hex(body.resetAuthorizationToken.trim());
+        if (!timingSafeEqualHex(storedHash, candidateHash)) {
+          res.status(403).json({
+            error:
+              'Autorização de redefinição inválida ou expirada. Confirme novamente as perguntas de segurança.',
+            locked: false,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Caso a consulta auxiliar falhe, as respostas de titularidade já foram
+      // revalidadas acima em tempo constante contra o perfil.
+    }
   }
 
   // Se for redefinição de senha ou ativação por convite, valida e aplica a nova senha
