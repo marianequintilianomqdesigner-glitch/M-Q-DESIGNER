@@ -117,10 +117,9 @@ test('Genero (TS): inferencia, prioridade explicita e rotulos', () => {
 });
 
 test('Logo oficial: template mestre injeta a foto atual em qualquer HTML', () => {
-  assert.equal(
-    OFFICIAL_LOGO_RELATIVE_PATH,
-    '/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg',
-  );
+  // E-mails usam a versão PNG otimizada da mesma foto oficial (compatível
+  // com Gmail e sem depender de host de preview protegido pelo SSO).
+  assert.equal(OFFICIAL_LOGO_RELATIVE_PATH, '/brand/logo-email.png');
   const fragment = '<p>Olá!</p>';
   const wrapped = ensureOfficialLogoInEmailHtml(fragment, { headline: 'Teste' });
   assert.ok(wrapped.includes(OFFICIAL_LOGO_RELATIVE_PATH), 'fragmento sem logo apos wrap');

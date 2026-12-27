@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getPublicProductionOrigin } from '../../api/_utils/publicAppUrl.ts';
 import type { UserRole } from '../../src/types/database.ts';
 
 export type AdminSubroute =
@@ -118,41 +119,14 @@ function timingSafeStringMatch(a: string, b: string): boolean {
 }
 
 export function getAppBaseUrl(
-  requestHost?: string | string[],
-  protocol?: string | string[],
-  originHeader?: string | string[],
+  _requestHost?: string | string[],
+  _protocol?: string | string[],
+  _originHeader?: string | string[],
 ): string {
-  const configured = (
-    process.env.APP_BASE_URL ??
-    process.env.APP_URL ??
-    ''
-  ).trim();
-
-  if (configured && /^https?:\/\//i.test(configured)) {
-    return configured.replace(/\/+$/, '');
-  }
-
-  const vercelUrl = (process.env.VERCEL_URL ?? '').trim();
-  if (vercelUrl) {
-    const normalized = /^https?:\/\//i.test(vercelUrl)
-      ? vercelUrl
-      : `https://${vercelUrl}`;
-    return normalized.replace(/\/+$/, '');
-  }
-
-  const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  if (rawOrigin && /^https?:\/\/[^/\s]+/i.test(rawOrigin.trim())) {
-    return rawOrigin.trim().replace(/\/+$/, '');
-  }
-
-  const rawHost = Array.isArray(requestHost) ? requestHost[0] : requestHost;
-  const rawProto = Array.isArray(protocol) ? protocol[0] : protocol;
-  const safeProto = (rawProto || 'https').split(',')[0].trim() || 'https';
-  if (rawHost && rawHost.trim()) {
-    return `${safeProto}://${rawHost.trim()}`.replace(/\/+$/, '');
-  }
-
-  return 'http://localhost:3000';
+  // Links e e-mails sempre apontam para a origem pública oficial de
+  // produção. Nunca usa VERCEL_URL (preview com login SSO) nem o host da
+  // requisição, para nenhum link cair em tela de login da Vercel.
+  return getPublicProductionOrigin();
 }
 
 export function resolveAdminPortalRoute(pathname: string): {

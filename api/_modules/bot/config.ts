@@ -1,3 +1,4 @@
+import { getPublicProductionOrigin } from '../../_utils/publicAppUrl.ts';
 import type { getSupabaseAdmin } from '../../_utils/supabaseAdmin.ts';
 import type { PushCategory, PushTargetScope } from '../../../serverless/push/dispatch.ts';
 import type { GmailPushBotFlow } from '../../../serverless/bot/gmailPushEmailTemplate.ts';
@@ -77,11 +78,7 @@ export const DEFAULT_BOT_RUNTIME_CONFIG: BotAutomationRuntimeConfig = {
 };
 
 export function resolveAppBaseUrl(): string {
-  const envUrl = process.env.APP_BASE_URL?.trim();
-  if (envUrl && /^https?:\/\//i.test(envUrl)) {
-    return envUrl.replace(/\/+$/, '');
-  }
-  return 'https://m-q-designer.vercel.app';
+  return getPublicProductionOrigin();
 }
 
 export function resolvePushCategory(raw: string | undefined): PushCategory {

@@ -239,10 +239,14 @@ test('Teste C (Frente 3): Inferencia de genero, prioridade explicita e rotulos c
 // TESTE D — FRENTE 4: Logo oficial atual em 100% dos PDFs do sistema
 // ============================================================================
 test('Teste D (Frente 4): Motor de PDF usa exclusivamente a Logo Oficial atual sem monograma M&Q antigo', async () => {
-  assert.equal(OFFICIAL_PDF_LOGO_SRC, OFFICIAL_LOGO_RELATIVE_PATH);
-  assert.ok(
-    OFFICIAL_PDF_LOGO_FALLBACK_URL.endsWith(OFFICIAL_LOGO_RELATIVE_PATH),
+  // PDFs continuam na foto oficial original; e-mails usam a versão PNG
+  // otimizada da mesma foto (160x160) servida pela produção.
+  assert.equal(
+    OFFICIAL_PDF_LOGO_SRC,
+    '/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg',
   );
+  assert.equal(OFFICIAL_LOGO_RELATIVE_PATH, '/brand/logo-email.png');
+  assert.ok(OFFICIAL_PDF_LOGO_FALLBACK_URL.endsWith(OFFICIAL_PDF_LOGO_SRC));
 
   // Arquivo fisico da logo oficial deve existir em public/
   const logoAssetPath = path.join(rootDir, 'public', OFFICIAL_PDF_LOGO_SRC);

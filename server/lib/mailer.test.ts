@@ -39,32 +39,45 @@ test('maskMailerSender hides local part safely', () => {
   assert.equal(maskMailerSender(null), null);
 });
 
-test('getAppBaseUrl falls back cleanly across env, VERCEL_URL, origin, and host', () => {
-  const prevAppBase = process.env.APP_BASE_URL;
-  const prevAppUrl = process.env.APP_URL;
-  const prevVercel = process.env.VERCEL_URL;
+test('getAppBaseUrl always resolves to the official production origin', () => {
+  const urlEnvKeys = [
+    'PUBLIC_APP_URL',
+    'APP_URL',
+    'SITE_URL',
+    'APP_BASE_URL',
+    'VERCEL_PROJECT_PRODUCTION_URL',
+    'VERCEL_URL',
+    'VERCEL_BRANCH_URL',
+  ] as const;
+  const saved = new Map(urlEnvKeys.map((key) => [key, process.env[key]]));
   try {
-    delete process.env.APP_BASE_URL;
-    delete process.env.APP_URL;
-    process.env.VERCEL_URL = 'mq-designer-preview.vercel.app';
-    assert.equal(getAppBaseUrl(), 'https://mq-designer-preview.vercel.app');
-
-    delete process.env.VERCEL_URL;
+    for (const key of urlEnvKeys) delete process.env[key];
+    // Preview/deployment URLs (protegidas pelo login SSO da Vercel) e os
+    // argumentos de host/origin são sempre ignorados na geração de links.
+    process.env.VERCEL_URL =
+      'm-q-designer-marianequintilianomqdesigner-glitch.vercel.app';
+    process.env.VERCEL_BRANCH_URL =
+      'm-q-designer-git-main-marianequintilianomqdesigner-glitch.vercel.app';
+    assert.equal(getAppBaseUrl(), 'https://m-q-designer.vercel.app');
     assert.equal(
       getAppBaseUrl('ignored.example.com', 'https', 'https://cliente.mq.app/'),
-      'https://cliente.mq.app',
+      'https://m-q-designer.vercel.app',
     );
     assert.equal(
       getAppBaseUrl('studio.mq.app', 'https'),
-      'https://studio.mq.app',
+      'https://m-q-designer.vercel.app',
     );
+
+    // Uma origem pública oficial configurada tem prioridade, desde que não
+    // seja host de preview protegido pelo SSO.
+    process.env.PUBLIC_APP_URL = 'https://m-q-designer.vercel.app/';
+    assert.equal(getAppBaseUrl(), 'https://m-q-designer.vercel.app');
   } finally {
-    if (prevAppBase !== undefined) process.env.APP_BASE_URL = prevAppBase;
-    else delete process.env.APP_BASE_URL;
-    if (prevAppUrl !== undefined) process.env.APP_URL = prevAppUrl;
-    else delete process.env.APP_URL;
-    if (prevVercel !== undefined) process.env.VERCEL_URL = prevVercel;
-    else delete process.env.VERCEL_URL;
+    for (const key of urlEnvKeys) {
+      const previous = saved.get(key);
+      if (previous !== undefined) process.env[key] = previous;
+      else delete process.env[key];
+    }
   }
 });
 

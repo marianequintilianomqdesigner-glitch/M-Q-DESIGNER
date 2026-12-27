@@ -10,9 +10,14 @@ import {
 } from './emailTemplates.ts';
 
 function assertHealthyBrandHtml(html: string, label: string): void {
-  // Identidade visual oficial (preto #1C1C1C, chumbo #2A2A2A, dourado #D4AF55) e logo circular oficial
+  // Identidade visual oficial compacta (fundo #141414, card #1C1C1C com
+  // borda #332B18, dourado #D4AF55, largura máxima de 520px) e logo circular
   assert.ok(
-    html.includes('#1C1C1C') && html.includes('#2A2A2A') && html.includes('#D4AF55'),
+    html.includes('#141414') &&
+      html.includes('#1C1C1C') &&
+      html.includes('#332B18') &&
+      html.includes('#D4AF55') &&
+      html.includes('max-width:520px'),
     `${label}: paleta oficial M&Q ausente`,
   );
   assert.ok(

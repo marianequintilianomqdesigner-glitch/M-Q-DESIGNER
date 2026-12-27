@@ -493,11 +493,20 @@ export function AuthClientView({
 
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(normalized, {
-        redirectTo: `${window.location.origin}/auth/redefinir-senha`,
+      // O link é gerado e enviado pelo servidor sempre sobre o domínio
+      // público oficial de produção (nunca host de preview com login SSO).
+      const response = await fetch('/api/auth/recovery-request', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'MQ-App',
+        },
+        body: JSON.stringify({ email: normalized }),
       });
 
-      if (error) {
+      if (!response.ok) {
         setFeedback({
           type: 'error',
           message: 'Não foi possível enviar o link de recuperação no momento.',

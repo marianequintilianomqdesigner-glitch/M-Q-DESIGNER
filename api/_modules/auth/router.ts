@@ -2,6 +2,7 @@ import type { ApiRequest, ApiResponse } from '../../../server/lib/http.ts';
 import checkIdentityHandler from '../../../serverless/auth/check-identity.ts';
 import sendAccessCodeHandler from '../../../serverless/auth/send-access-code.ts';
 import verifyAccessCodeHandler from '../../../serverless/auth/verify-access-code.ts';
+import handlePasswordRecoveryRequest from './passwordRecovery.ts';
 
 /**
  * Roteador modular do domínio de Autenticação e Códigos de Acesso (/api/auth/*).
@@ -19,6 +20,10 @@ export default async function authDomainRouter(
   }
   if (pathname.endsWith('/verify-access-code')) {
     await verifyAccessCodeHandler(req, res);
+    return;
+  }
+  if (pathname.endsWith('/recovery-request')) {
+    await handlePasswordRecoveryRequest(req, res);
     return;
   }
   await checkIdentityHandler(req, res);
