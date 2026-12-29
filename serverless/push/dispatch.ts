@@ -464,7 +464,7 @@ export async function dispatchPushInternal(
             },
           },
           payload,
-          { TTL: 3600, urgency: 'high' },
+          { TTL: 86400, urgency: 'high' },
         );
         sentCount += 1;
         succeededIds.push(row.subscription_id);
