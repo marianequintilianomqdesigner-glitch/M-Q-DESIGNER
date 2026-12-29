@@ -65,6 +65,14 @@ import {
 } from '../../src/utils/scheduling.ts';
 import { normalizeAllowedPeriods } from '../../src/utils/catalog.ts';
 import {
+  CLOSED_DAY_ERROR_MESSAGE,
+  CLOSED_DAY_REASON,
+  OUTSIDE_WORKING_HOURS_ERROR_MESSAGE,
+  findWorkingDayForDate,
+  parseWorkingDaysConfig,
+  type WorkingDayEntry,
+} from '../../src/utils/workingDays.ts';
+import {
   encodeClientPasswordForSupabase,
   formatCpf,
   formatPhone,
@@ -142,6 +150,10 @@ function mapBookingFailure(code: unknown): { status: number; message: string } {
         message:
           'Horário fora dos períodos de atendimento. Escolha outro horário.',
       };
+    case 'closed_day':
+      return { status: 422, message: CLOSED_DAY_ERROR_MESSAGE };
+    case 'outside_working_hours':
+      return { status: 422, message: OUTSIDE_WORKING_HOURS_ERROR_MESSAGE };
     case 'service_not_found':
       return { status: 404, message: 'Serviço indisponível ou não encontrado.' };
     case 'past_time':
@@ -1031,6 +1043,28 @@ async function handleSyncOverdue(
  * (que considera turnos ativos, bloqueios, buffer e reservas ativas).
  * Mantém também `occupied` (sem PII) e `settings` para compatibilidade.
  */
+/**
+ * Le a configuracao de Dias de Atendimento para uma data (service_role).
+ * Em qualquer falha devolve null e o handler segue apenas com a grade de
+ * turnos (fail-open); a regra definitiva continua no PostgreSQL (RPCs e
+ * trigger), que bloqueia criacao/reagendamento em dia fechado.
+ */
+async function fetchWorkingDayForAvailabilityDate(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  dateIso: string,
+): Promise<WorkingDayEntry | null> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('working_days_config')
+      .select('day_of_week, day_label, is_open, open_time, close_time');
+    if (error || !Array.isArray(data)) return null;
+    const config = parseWorkingDaysConfig({ days: data });
+    return findWorkingDayForDate(config, dateIso);
+  } catch {
+    return null;
+  }
+}
+
 async function handleAvailability(
   req: ApiRequest,
   res: ApiResponse,
@@ -1051,7 +1085,15 @@ async function handleAvailability(
   const settings = await loadNormalizedSettings();
   const supabaseAdmin = getSupabaseAdmin();
   if (!supabaseAdmin) {
-    res.status(200).json({ ok: true, date, settings, occupied: [], slots: [] });
+    res.status(200).json({
+      ok: true,
+      date,
+      settings,
+      occupied: [],
+      slots: [],
+      isClosedDay: false,
+      closedReason: null,
+    });
     return;
   }
 
@@ -1093,6 +1135,23 @@ async function handleAvailability(
       return;
     }
 
+    const workingDay = await fetchWorkingDayForAvailabilityDate(
+      supabaseAdmin,
+      date,
+    );
+    if (workingDay && workingDay.isOpen !== true) {
+      res.status(200).json({
+        ok: true,
+        date,
+        settings,
+        slots: [],
+        occupied: [],
+        isClosedDay: true,
+        closedReason: CLOSED_DAY_REASON,
+      });
+      return;
+    }
+
     const todayManaus = getManausIsoDate();
     const minStartMinutes =
       date === todayManaus ? getManausMinutesNow() : undefined;
@@ -1129,8 +1188,23 @@ async function handleAvailability(
       reason: b.reason ?? '',
     }));
 
-    const slots = filterSlotsByBlocks(rawSlots, date, mappedBlocks);
-    res.status(200).json({ ok: true, date, settings, slots, occupied: occupiedList });
+    const blockedFilteredSlots = filterSlotsByBlocks(rawSlots, date, mappedBlocks);
+    const slots = workingDay
+      ? blockedFilteredSlots.filter(
+          (slot) =>
+            slot.startTime >= workingDay.openTime &&
+            slot.endTime <= workingDay.closeTime,
+        )
+      : blockedFilteredSlots;
+    res.status(200).json({
+      ok: true,
+      date,
+      settings,
+      slots,
+      occupied: occupiedList,
+      isClosedDay: false,
+      closedReason: null,
+    });
     return;
   }
 
@@ -1150,7 +1224,20 @@ async function handleAvailability(
     endTime: normalizeTimeHHMM(row.end_time) ?? row.end_time.slice(0, 5),
   }));
 
-  res.status(200).json({ ok: true, date, settings, occupied });
+  const workingDay = await fetchWorkingDayForAvailabilityDate(
+    supabaseAdmin,
+    date,
+  );
+  const isClosedDay = Boolean(workingDay && workingDay.isOpen !== true);
+
+  res.status(200).json({
+    ok: true,
+    date,
+    settings,
+    occupied,
+    isClosedDay,
+    closedReason: isClosedDay ? CLOSED_DAY_REASON : null,
+  });
 }
 
 interface CreateClientAppointmentBody {
@@ -1318,6 +1405,15 @@ async function handleClientAppointments(
     }
     if (!startTime) {
       res.status(400).json({ error: 'Escolha um horário válido para o atendimento.' });
+      return;
+    }
+
+    const createWorkingDay = await fetchWorkingDayForAvailabilityDate(
+      supabaseAdmin,
+      scheduledDate,
+    );
+    if (createWorkingDay && createWorkingDay.isOpen !== true) {
+      res.status(422).json({ error: CLOSED_DAY_ERROR_MESSAGE });
       return;
     }
 
@@ -1698,6 +1794,15 @@ async function handleClientAppointments(
       return;
     }
 
+    const rebookWorkingDay = await fetchWorkingDayForAvailabilityDate(
+      supabaseAdmin,
+      scheduledDate,
+    );
+    if (rebookWorkingDay && rebookWorkingDay.isOpen !== true) {
+      res.status(422).json({ error: CLOSED_DAY_ERROR_MESSAGE });
+      return;
+    }
+
     await syncAvailabilityPeriodsFromSettings(supabaseAdmin, settings).catch(
       () => undefined,
     );
@@ -1824,6 +1929,15 @@ async function handleClientAppointments(
     }
     if (!startTime) {
       res.status(400).json({ error: 'Escolha um novo horário livre válido.' });
+      return;
+    }
+
+    const rescheduleWorkingDay = await fetchWorkingDayForAvailabilityDate(
+      supabaseAdmin,
+      scheduledDate,
+    );
+    if (rescheduleWorkingDay && rescheduleWorkingDay.isOpen !== true) {
+      res.status(422).json({ error: CLOSED_DAY_ERROR_MESSAGE });
       return;
     }
 

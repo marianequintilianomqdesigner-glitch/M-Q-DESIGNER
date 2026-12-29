@@ -58,6 +58,8 @@ export type EngineResultCode =
   | 'forbidden'
   | 'not_eligible'
   | 'already_rebooked'
+  | 'closed_day'
+  | 'outside_working_hours'
   | 'unknown';
 
 export interface EngineResult {
@@ -440,6 +442,8 @@ export async function fetchDayScheduleSlotsDetailed(
         isPastDate: true,
         isFullDayBlocked: false,
         fullDayBlockReason: null,
+        isClosedDay: false,
+        closedReason: null,
         slots: [],
       };
     }
@@ -458,6 +462,8 @@ export async function fetchDayScheduleSlotsDetailed(
       isPastDate: false,
       isFullDayBlocked: false,
       fullDayBlockReason: null,
+      isClosedDay: false,
+      closedReason: null,
       slots: [previewBlockedSlot],
     };
   }

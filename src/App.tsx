@@ -164,6 +164,8 @@ import {
   normalizeStudioSchedulePolicies,
   STUDIO_POLICIES_CACHE_KEY,
 } from './utils/studioPolicies';
+import { parseWorkingDaysConfig } from './utils/workingDays';
+import { primeWorkingDaysCache } from './services/workingDaysService';
 import { toast } from './utils/toastBus';
 
 const AdminPortalApp = lazy(() =>
@@ -1380,6 +1382,9 @@ export default function App() {
                 normalizeStudioSchedulePolicies(ctx.studio_policies),
                 { scope: 'public', realtimeTables: ['business_settings'] },
               );
+            }
+            if (ctx.working_days && typeof ctx.working_days === 'object') {
+              primeWorkingDaysCache(parseWorkingDaysConfig(ctx.working_days));
             }
             if (ctx.server_clock && typeof ctx.server_clock === 'object') {
               seedServerClockFromBoot(ctx.server_clock);

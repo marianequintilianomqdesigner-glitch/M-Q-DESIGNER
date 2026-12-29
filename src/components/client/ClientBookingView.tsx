@@ -136,6 +136,8 @@ export function ClientBookingView({
   const [detailedSlots, setDetailedSlots] = useState<DetailedScheduleSlot[]>([]);
   const [isFullDayBlocked, setIsFullDayBlocked] = useState<boolean>(false);
   const [fullDayBlockReason, setFullDayBlockReason] = useState<string | null>(null);
+  const [isClosedDay, setIsClosedDay] = useState<boolean>(false);
+  const [closedReason, setClosedReason] = useState<string | null>(null);
   const [inspectedBlockedSlot, setInspectedBlockedSlot] =
     useState<DetailedScheduleSlot | null>(null);
   const [availabilityLoading, setAvailabilityLoading] = useState<boolean>(false);
@@ -235,6 +237,10 @@ export function ClientBookingView({
       setDetailedSlots([...(detailed?.slots ?? [])]);
       setIsFullDayBlocked(Boolean(detailed?.isFullDayBlocked));
       setFullDayBlockReason(detailed?.fullDayBlockReason ?? null);
+      setIsClosedDay(Boolean(detailed?.isClosedDay) || res.isClosedDay === true);
+      setClosedReason(
+        detailed?.closedReason ?? res.closedReason ?? null,
+      );
 
       // Seleciona automaticamente o primeiro turno com horários disponíveis ou bloqueios visíveis
       const firstPeriodWithSlots = PERIOD_OPTIONS.find((p) =>
@@ -263,6 +269,8 @@ export function ClientBookingView({
       setDetailedSlots([]);
       setIsFullDayBlocked(false);
       setFullDayBlockReason(null);
+      setIsClosedDay(false);
+      setClosedReason(null);
     } finally {
       setAvailabilityLoading(false);
     }
@@ -825,7 +833,8 @@ export function ClientBookingView({
               <div className="grid flex-1 grid-cols-7 gap-1">
                 {visibleWeekDates.map((d) => {
                   const isSelected = d.iso === selectedDate;
-                  const isSelectedBlockedDay = isSelected && isFullDayBlocked;
+                  const isSelectedBlockedDay =
+                    isSelected && (isFullDayBlocked || isClosedDay);
                   return (
                     <button
                       key={d.iso}
@@ -905,6 +914,32 @@ export function ClientBookingView({
                 <p className="text-center text-xs text-mq-muted">
                   Consultando horários livres para {formatDateBR(selectedDate)}...
                 </p>
+              </div>
+            ) : isClosedDay ? (
+              <div
+                data-testid="closed-day-panel"
+                className="rounded-xl border border-red-500/70 bg-red-950/60 p-4 text-left text-red-100"
+              >
+                <div className="flex items-start gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/50 bg-red-900/60 text-red-200">
+                    <Lock size={15} aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold uppercase tracking-wide text-red-200">
+                      Dia fechado
+                    </p>
+                    <p className="mt-1 text-xs text-red-100/90">
+                      <strong className="font-semibold text-white">Data:</strong> {formatDateBR(selectedDate)}
+                    </p>
+                    <p className="mt-1 text-xs text-red-100/90">
+                      <strong className="font-semibold text-white">Motivo:</strong>{' '}
+                      {closedReason?.trim() || 'Estudio fechado neste dia da semana.'}
+                    </p>
+                    <p className="mt-1 text-xs text-red-100/90">
+                      Escolha outra data para continuar o agendamento.
+                    </p>
+                  </div>
+                </div>
               </div>
             ) : isFullDayBlocked ? (
               <div

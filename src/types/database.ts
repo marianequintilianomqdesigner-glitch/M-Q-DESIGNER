@@ -12,6 +12,9 @@
  * - 20261218120000_fechamento_manual_controle_admin_robo.sql
  *   (client_experience_config, fidelização, avaliações, estoque, metas,
  *    reativação, LGPD e novos bot_flows do robô Gmail/Push)
+ * - 20261229140000_dias_semana_atendimento_working_days.sql
+ *   (working_days_config, get/admin_save_working_days_config, trava de
+ *    dias fechados em disponibilidade, criacao e reagendamento)
  */
 
 export type Json =
@@ -903,6 +906,33 @@ export interface Database {
           end_time?: string | null;
           reason?: string | null;
           created_by?: string | null;
+        }
+      >;
+      working_days_config: TableSchema<
+        {
+          day_of_week: number;
+          day_label: string;
+          is_open: boolean;
+          open_time: string;
+          close_time: string;
+          updated_at: string;
+          updated_by: string | null;
+        },
+        {
+          day_of_week: number;
+          day_label: string;
+          is_open?: boolean;
+          open_time?: string;
+          close_time?: string;
+          updated_at?: string;
+          updated_by?: string | null;
+        },
+        {
+          is_open?: boolean;
+          open_time?: string;
+          close_time?: string;
+          updated_at?: string;
+          updated_by?: string | null;
         }
       >;
       appointment_status_history: TableSchema<
@@ -3353,6 +3383,24 @@ export interface Database {
       get_fast_boot_context: {
         Args: Record<PropertyKey, never>;
         Returns: Json;
+      };
+      get_working_days_config: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      admin_save_working_days_config: {
+        Args: {
+          p_days: Json;
+        };
+        Returns: Json;
+      };
+      assert_working_day_and_time: {
+        Args: {
+          p_date: string;
+          p_start_time?: string | null;
+          p_end_time?: string | null;
+        };
+        Returns: undefined;
       };
       get_public_studio_contact_links: {
         Args: Record<PropertyKey, never>;

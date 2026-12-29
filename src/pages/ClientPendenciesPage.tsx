@@ -37,6 +37,7 @@ import { fetchDayScheduleSlotsDetailed } from '../services/schedulingEngineServi
 import { invalidateSmartCache } from '../store/smartDataCache';
 import type { AppNavId } from '../types/layout';
 import { resolveAppointmentTimeRange } from '../utils/appointmentTimeRange';
+import { CLOSED_DAY_REASON } from '../utils/workingDays';
 import {
   buildUpcomingDates,
   formatDateBR,
@@ -160,6 +161,13 @@ export function ClientPendenciesPage({
         const nowMinutes = getManausMinutesNow();
 
         const detailed = await fetchDayScheduleSlotsDetailed(dateIso, serviceId);
+
+        if (detailed?.isClosedDay) {
+          setAvailableSlots([]);
+          setRescheduleError(detailed.closedReason ?? CLOSED_DAY_REASON);
+          return;
+        }
+
         let options: RescheduleSlotOption[] = [];
 
         if (detailed && !detailed.isFullDayBlocked && detailed.slots.length > 0) {

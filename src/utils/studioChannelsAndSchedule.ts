@@ -7,6 +7,7 @@
  */
 
 import { isAppointmentActiveInSchedule } from './appointmentArchiveRules';
+import { CLOSED_DAY_REASON } from './workingDays';
 
 export const OFFICIAL_STUDIO_WHATSAPP_URL =
   'https://wa.me/message/HAYNZGWGHWPUM1';
@@ -130,6 +131,9 @@ export interface DayScheduleDetailedPayload {
   readonly isPastDate: boolean;
   readonly isFullDayBlocked: boolean;
   readonly fullDayBlockReason: string | null;
+  /** Dia configurado como fechado em Dias de Atendimento (working_days_config). */
+  readonly isClosedDay: boolean;
+  readonly closedReason: string | null;
   readonly slots: readonly DetailedScheduleSlot[];
 }
 
@@ -256,6 +260,8 @@ export function normalizeDayScheduleDetailedRpc(
       isPastDate: pastDate,
       isFullDayBlocked: false,
       fullDayBlockReason: null,
+      isClosedDay: false,
+      closedReason: null,
       slots: [],
     };
   }
@@ -281,6 +287,18 @@ export function normalizeDayScheduleDetailedRpc(
       : typeof rec.block_reason === 'string' && rec.block_reason.trim()
         ? rec.block_reason.trim()
         : null;
+
+  const isClosedDay = Boolean(
+    rec.is_closed_day ?? rec.isClosedDay ?? false,
+  );
+  const closedReason: string | null =
+    typeof rec.closed_reason === 'string' && rec.closed_reason.trim()
+      ? rec.closed_reason.trim()
+      : typeof rec.closedReason === 'string' && rec.closedReason.trim()
+        ? rec.closedReason.trim()
+        : isClosedDay
+          ? CLOSED_DAY_REASON
+          : null;
 
   const slots: DetailedScheduleSlot[] = rawSlots
     .filter(
@@ -362,6 +380,8 @@ export function normalizeDayScheduleDetailedRpc(
     isPastDate: pastDate,
     isFullDayBlocked,
     fullDayBlockReason,
+    isClosedDay,
+    closedReason,
     slots,
   };
 }

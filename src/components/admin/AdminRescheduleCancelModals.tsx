@@ -30,6 +30,7 @@ import {
   whatsappService,
 } from '../../services/whatsappService';
 import { toast } from '../../utils/toastBus';
+import { CLOSED_DAY_REASON } from '../../utils/workingDays';
 import {
   formatPriceBRL,
   SERVICE_PERIOD_LABELS,
@@ -83,6 +84,7 @@ export function AdminRescheduleModal({
   const [slots, setSlots] = useState<AvailableTimeSlot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(true);
   const [slotsError, setSlotsError] = useState<string | null>(null);
+  const [slotsClosedReason, setSlotsClosedReason] = useState<string | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<AvailableTimeSlot | null>(null);
   const [reason, setReason] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -100,6 +102,7 @@ export function AdminRescheduleModal({
     let active = true;
     setLoadingSlots(true);
     setSlotsError(null);
+    setSlotsClosedReason(null);
     setSelectedSlot(null);
 
     void fetchServiceAvailableSlots({
@@ -112,6 +115,11 @@ export function AdminRescheduleModal({
     })
       .then((res) => {
         if (!active) return;
+        if (res.isClosedDay) {
+          setSlots([]);
+          setSlotsClosedReason(res.closedReason ?? CLOSED_DAY_REASON);
+          return;
+        }
         setSlots(res.slots);
         // Ajusta automaticamente o turno se o turno atual não tiver horários livres mas outro tiver
         const hasInCurrent = res.slots.some((s) => s.period === selectedPeriod);
@@ -434,6 +442,19 @@ export function AdminRescheduleModal({
                         <div className="flex h-36 items-center justify-center gap-2 text-xs text-mq-muted">
                           <Loader2 size={15} className="animate-spin text-mq-gold" />
                           <span>Buscando horários livres...</span>
+                        </div>
+                      ) : slotsClosedReason ? (
+                        <div
+                          data-testid="admin-closed-day-panel"
+                          className="flex h-36 flex-col items-center justify-center gap-1 px-3 text-center"
+                        >
+                          <p className="text-xs font-bold uppercase tracking-wide text-red-200">
+                            Dia fechado
+                          </p>
+                          <p className="text-xs text-red-100/90">{slotsClosedReason}</p>
+                          <p className="text-xs text-mq-muted">
+                            Escolha outra data para reagendar.
+                          </p>
                         </div>
                       ) : slotsError ? (
                         <p className="py-6 text-center text-xs text-red-300">
