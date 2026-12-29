@@ -649,6 +649,7 @@ export interface Database {
           allowed_periods: string[] | null;
           is_published: boolean | null;
           is_featured: boolean | null;
+          sort_order: number | null;
           maintenance_interval_days: number | null;
           created_at: string | null;
           updated_at: string | null;
@@ -664,6 +665,7 @@ export interface Database {
           allowed_periods?: string[] | null;
           is_published?: boolean | null;
           is_featured?: boolean | null;
+          sort_order?: number | null;
           maintenance_interval_days?: number | null;
           created_at?: string | null;
           updated_at?: string | null;

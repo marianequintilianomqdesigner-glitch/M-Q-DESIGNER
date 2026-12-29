@@ -203,7 +203,7 @@ test('resolveClientGateAfterRpc requires devicePushRegistered and canProceedToCo
   );
 });
 
-test('gmailFallback permite o OTP sem Push sem contornar erros ou verificação', () => {
+test('sem Push registrado o cliente fica em needs_push mesmo sem erro', () => {
   assert.equal(
     resolveClientGateAfterRpc({
       error: false,
@@ -211,15 +211,15 @@ test('gmailFallback permite o OTP sem Push sem contornar erros ou verificação'
       accessCodeVerified: false,
       devicePushRegistered: false,
       canProceedToCodeConfirmation: false,
-      gmailFallback: true,
     }),
-    'needs_code',
+    'needs_push',
   );
   assert.equal(
     resolveClientGateAfterRpc({
       error: true,
       role: 'client',
-      gmailFallback: true,
+      devicePushRegistered: false,
+      canProceedToCodeConfirmation: false,
     }),
     'verification_error',
   );
@@ -228,7 +228,8 @@ test('gmailFallback permite o OTP sem Push sem contornar erros ou verificação'
       error: false,
       role: 'client',
       accessCodeVerified: true,
-      gmailFallback: true,
+      devicePushRegistered: false,
+      canProceedToCodeConfirmation: false,
     }),
     'verified',
   );

@@ -391,6 +391,8 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
       supabaseUrl: null,
       supabaseAnonKey: null,
       vapidPublicKey: vapidPublicKey || null,
+      vapid_public_key: vapidPublicKey || null,
+      push_enabled: Boolean(vapidPublicKey),
     });
     return;
   }
@@ -406,6 +408,8 @@ function handleConfig(req: ApiRequest, res: ApiResponse): void {
     supabaseUrl: config.supabaseUrl,
     supabaseAnonKey: config.supabaseAnonKey,
     vapidPublicKey: vapidPublicKey || null,
+    vapid_public_key: vapidPublicKey || null,
+    push_enabled: Boolean(vapidPublicKey),
   });
 }
 

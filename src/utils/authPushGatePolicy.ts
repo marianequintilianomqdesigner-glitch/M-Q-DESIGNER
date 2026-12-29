@@ -164,8 +164,6 @@ export interface RpcAccessStatusInput {
   readonly accessCodeVerified?: boolean | null;
   readonly devicePushRegistered?: boolean | null;
   readonly canProceedToCodeConfirmation?: boolean | null;
-  /** Permite avançar para o OTP por Gmail somente em dispositivo sem Push. */
-  readonly gmailFallback?: boolean;
 }
 
 /**
@@ -173,9 +171,8 @@ export interface RpcAccessStatusInput {
  * - Erros de rede ou respostas inválidas NUNCA liberam o dashboard (`'verification_error'`).
  * - Para cliente com 1º acesso pendente, avança para `'needs_code'` quando
  *   `devicePushRegistered === true` E `canProceedToCodeConfirmation === true`.
- * - O sinal `gmailFallback` permite o mesmo avanço somente quando o navegador
- *   não oferece Push ou está no Safari iOS; erros e verificação continuam obrigatórios.
  * - Caso contrário, bloqueia na tela obrigatória `'needs_push'` sem navegar para `/confirmar-acesso`.
+ *   Não existe fallback por Gmail: a permissão é sempre Push PWA real.
  */
 export function resolveClientGateAfterRpc(
   input: RpcAccessStatusInput,
@@ -188,9 +185,6 @@ export function resolveClientGateAfterRpc(
   }
   if (input.accessCodeVerified === true) {
     return 'verified';
-  }
-  if (input.gmailFallback === true) {
-    return 'needs_code';
   }
   if (
     input.devicePushRegistered === true &&

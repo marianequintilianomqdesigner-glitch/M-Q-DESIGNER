@@ -26,7 +26,6 @@ import {
   enforcePersistentRateLimits,
   extractIpFromRequest,
 } from '../../api/_utils/rateLimit.ts';
-import { shouldUseGmailAccessCodeFallback } from '../../src/utils/accessCodePushPolicy.ts';
 
 type ClientAccessPurpose = 'first_login' | 'password_reset';
 
@@ -294,51 +293,10 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
-    // Política de entrega de código: consulta RPC oficial `get_client_code_delivery_policy`
-    // com fallback seguro para `shouldUseGmailAccessCodeFallback`. Nunca bloqueia com 412
-    // clientes em navegadores sem Web Push (como Safari iOS ou quando `browserSupportsPush === false`).
-    const effectivePushSupported =
-      typeof body.browserSupportsPush === 'boolean'
-        ? body.browserSupportsPush
-        : body.pushSupported;
-
-    let gmailFallback =
-      purpose === 'first_login' &&
-      shouldUseGmailAccessCodeFallback({
-        role: profile.role,
-        pushSupported: effectivePushSupported,
-        isIosBrowser: body.isIosBrowser,
-        userAgent: requestUserAgent,
-      });
-
-    if (purpose === 'first_login' && profile.role === 'client') {
-      try {
-        const { data: policyData, error: policyErr } = await supabaseAdmin.rpc(
-          'get_client_code_delivery_policy',
-          {
-            p_user_id: profile.id,
-            p_device_fingerprint: deviceFingerprint || null,
-            p_browser_supports_push:
-              typeof effectivePushSupported === 'boolean'
-                ? effectivePushSupported
-                : !body.isIosBrowser,
-          },
-        );
-        if (!policyErr && policyData && typeof policyData === 'object') {
-          const policy = policyData as Record<string, unknown>;
-          if (
-            policy.allow_gmail_only === true ||
-            policy.require_push === false ||
-            policy.delivery_mode === 'gmail_only' ||
-            policy.can_send_gmail_immediately === true
-          ) {
-            gmailFallback = true;
-          }
-        }
-      } catch {
-        // mantém decisão local segura de `shouldUseGmailAccessCodeFallback`
-      }
-    }
+    // Permissão de notificação é 100% Push PWA real: sem assinatura Push
+    // ativa neste aparelho, o 1º login recebe 412 na trava abaixo. O e-mail
+    // transacional do código continua sendo enviado em paralelo pelo
+    // backend, mas nunca substitui a permissão Push.
 
     const targetEmail = (profile.email ?? resolvedEmail).trim().toLowerCase();
     if (!EMAIL_PATTERN.test(targetEmail)) {
@@ -373,9 +331,8 @@ export default async function sendClientAccessCodeHandler(
       return;
     }
 
-    // Trava de servidor: quando Push existe, o aparelho precisa ter inscrição
-    // ativa. Dispositivos sem Web Push usam Gmail, mas ainda exigem Bearer + OTP.
-    if (purpose === 'first_login' && !gmailFallback) {
+    // Trava de servidor: o 1º login exige inscrição Push ativa neste aparelho.
+    if (purpose === 'first_login') {
       if (!deviceFingerprint) {
         res.status(412).json({
           ok: false,
@@ -524,7 +481,7 @@ export default async function sendClientAccessCodeHandler(
         text: `${bodyText}\n\nCódigo: ${code}\nVálido por 1 hora.\nConfirmar automaticamente: ${baseUrl}${actionPath}`,
         senderName,
       }),
-      !gmailFallback && isVapidConfigured()
+      isVapidConfigured()
         ? dispatchPushInternal(supabaseAdmin, {
             event_type: botFlow,
             category: 'access_codes',

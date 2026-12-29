@@ -59,7 +59,7 @@ export function ConfirmAccessCodePage({
   onVerified,
   onSignOut,
 }: ConfirmAccessCodePageProps) {
-  const pushGate = useMandatoryPushGate({ allowGmailFallback: true });
+  const pushGate = useMandatoryPushGate();
   const [code, setCode] = useState<string>('');
   const [verifying, setVerifying] = useState<boolean>(false);
   const [resending, setResending] = useState<boolean>(false);
@@ -293,7 +293,7 @@ export function ConfirmAccessCodePage({
       }
 
       const deviceFingerprint = getOrCreateDeviceFingerprint();
-      if (!pushGate.isGmailFallback) {
+      {
         const pushCheck = await verifyDevicePushReady(deviceFingerprint);
         if (!pushCheck.ok || !pushCheck.pushRegistered) {
           const msg =
@@ -334,10 +334,7 @@ export function ConfirmAccessCodePage({
           onVerified();
           return;
         }
-        if (
-          !pushGate.isGmailFallback &&
-          statusPayload.can_proceed_to_code_confirmation !== true
-        ) {
+        if (statusPayload.can_proceed_to_code_confirmation !== true) {
           const msg =
             'Ative as notificações Push neste aparelho para solicitar um novo código.';
           setErrorMessage(msg);
@@ -363,7 +360,7 @@ export function ConfirmAccessCodePage({
           purpose: 'first_login',
           deviceFingerprint,
           device_fingerprint: deviceFingerprint,
-          pushSupported: !pushGate.isGmailFallback,
+          pushSupported: true,
           isIosBrowser: pushGate.isIosSafari,
         }),
       });
@@ -473,22 +470,18 @@ export function ConfirmAccessCodePage({
             </h1>
             <p className="mt-1 text-xs leading-snug text-mq-muted">
               Olá, <strong className="text-mq-white">{firstName}</strong>! Enviamos
-              um código de 6 dígitos{' '}
-              {pushGate.isGmailFallback
-                ? 'para o seu Gmail'
-                : 'por Push e para o seu Gmail'}
-              .
+              um código de 6 dígitos por Push neste aparelho.
             </p>
           </div>
 
-          {!previewMode && !pushGate.isReady && !pushGate.isGmailFallback ? (
+          {!previewMode && !pushGate.isReady ? (
             <div
               data-testid="confirm-access-push-blocker"
               className="mt-4 space-y-3"
             >
               <div className="rounded-lg border border-mq-gold/45 bg-mq-black/80 px-3 py-2.5 text-center text-xs leading-relaxed text-mq-muted">
                 Antes de digitar ou solicitar seu código de 6 dígitos, ative as
-                notificações do <strong className="text-mq-white">Robô Push PWA e Gmail</strong>{' '}
+                notificações <strong className="text-mq-white">Push PWA</strong>{' '}
                 neste dispositivo.
               </div>
               <PushPermissionGateCard
@@ -516,11 +509,9 @@ export function ConfirmAccessCodePage({
                   )}
                   <span className="leading-snug">
                     {initialDispatching
-                      ? pushGate.isGmailFallback
-                        ? 'Enviando seu código automaticamente para o Gmail...'
-                        : 'Enviando seu código automaticamente via Push e Gmail...'
+                      ? 'Enviando seu código automaticamente via Push...'
                       : delivery?.message ??
-                        'Aguardando detecção automática do Push ou clique no botão dourado do seu Gmail.'}
+                        'Aguardando a detecção automática do Push neste aparelho.'}
                   </span>
                 </div>
                 <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-mq-border/60 pt-1.5 text-[11px] text-mq-muted">
@@ -592,20 +583,14 @@ export function ConfirmAccessCodePage({
                 </button>
               </form>
 
-              {!previewMode &&
-                (pushGate.isGmailFallback ? (
-                  <p className="mt-2.5 text-xs text-mq-muted">
-                    Push não disponível neste navegador. Utilize o código
-                    recebido por Gmail.
-                  </p>
-                ) : (
-                  <div className="mt-2.5">
-                    <PushPermissionGateCard
-                      gate={pushGate}
-                      contextLabel="obrigatório antes de confirmar o código"
-                    />
-                  </div>
-                ))}
+              {!previewMode && (
+                <div className="mt-2.5">
+                  <PushPermissionGateCard
+                    gate={pushGate}
+                    contextLabel="obrigatório antes de confirmar o código"
+                  />
+                </div>
+              )}
             </>
           )}
 

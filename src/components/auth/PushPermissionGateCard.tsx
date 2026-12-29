@@ -45,7 +45,7 @@ export function PushPermissionGateCard({
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
           <CheckCircle2 size={13} className="shrink-0" aria-hidden="true" />
           <span className="truncate">
-            Notificações do Robô Push PWA e Gmail ativadas
+            Notificações Push PWA ativadas neste aparelho
           </span>
         </span>
         <span className="shrink-0 text-[10px] font-semibold tracking-wide text-emerald-400 uppercase">
@@ -64,34 +64,7 @@ export function PushPermissionGateCard({
         className={`rounded-lg border border-[#D4AF55]/50 bg-[#1C1C1C] px-3 py-2.5 transition-all duration-200 ${pulseClasses}`}
       >
         {gate.status === 'ios_safari_required' ? (
-          gate.allowGmailFallback ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 items-start gap-2">
-                <CheckCircle2
-                  size={15}
-                  className="mt-0.5 shrink-0 text-emerald-400"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-semibold leading-snug text-[#F7F7F5]">
-                    Confirmação pelo Gmail liberada no Safari do iPhone
-                  </p>
-                  <p className="mt-0.5 text-[10px] leading-snug text-[#B8B8B2]">
-                    No Safari do iPhone, as notificações Push só ficam disponíveis após instalar o app — mas você pode confirmar seu código agora mesmo pelo Gmail sem precisar instalar nada!
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                data-testid="push-gate-ios-guide-btn"
-                onClick={() => gate.setIosGuideOpen(true)}
-                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-[#D4AF55]/50 bg-[#2A2A2A] px-3 text-[11px] font-semibold text-[#D4AF55] transition-colors hover:bg-[#D4AF55]/15 whitespace-nowrap"
-              >
-                <Smartphone size={12} aria-hidden="true" />
-                <span>Quero instalar o app depois (ver passo a passo com desenhos)</span>
-              </button>
-            </div>
-          ) : (
+          (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-start gap-2">
                 <Smartphone
@@ -104,7 +77,7 @@ export function PushPermissionGateCard({
                     iPhone: adicione à Tela de Início para receber Push
                   </p>
                   <p className="text-[10px] leading-snug text-[#B8B8B2]">
-                    No Safari iOS, instale o app em 3 passos rápidos para ativar o Robô Push PWA e Gmail.
+                    No Safari iOS, instale o app em 3 passos rápidos para ativar as notificações Push PWA.
                   </p>
                 </div>
               </div>
@@ -149,16 +122,6 @@ export function PushPermissionGateCard({
                 <RefreshCw size={12} aria-hidden="true" />
                 <span>Já liberei, verificar novamente</span>
               </button>
-              {gate.allowGmailFallback && !gate.isGmailFallback && (
-                <button
-                  type="button"
-                  data-testid="push-gate-denied-gmail-btn"
-                  onClick={() => gate.enableDeniedGmailRescue()}
-                  className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-[#D4AF55] px-3 text-[11px] font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90 whitespace-nowrap"
-                >
-                  <span>Confirmar código pelo Gmail</span>
-                </button>
-              )}
             </div>
           </div>
         ) : gate.status === 'unsupported' ? (
@@ -170,14 +133,10 @@ export function PushPermissionGateCard({
             />
             <div className="min-w-0">
               <p className="text-[11px] font-semibold text-[#F7F7F5]">
-                {gate.allowGmailFallback
-                  ? 'Confirmação direta pelo Gmail disponível'
-                  : 'Navegador sem suporte a Push PWA'}
+                Navegador sem suporte a Push PWA
               </p>
               <p className="text-[10px] leading-snug text-[#B8B8B2]">
-                {gate.allowGmailFallback
-                  ? 'Este navegador não suporta Push, mas seu código de acesso será enviado normalmente pelo Gmail sem precisar instalar o app.'
-                  : 'Abra o sistema no Google Chrome, Edge ou Safari instalado como aplicativo para liberar o Push.'}
+                Abra o sistema no Google Chrome, Edge ou Safari instalado como aplicativo para liberar o Push.
               </p>
             </div>
           </div>

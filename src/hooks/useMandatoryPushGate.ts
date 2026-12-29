@@ -18,17 +18,9 @@ import { toast } from '../utils/toastBus';
 
 export type MandatoryPushStatus = SyncPushGateStatus;
 
-export interface MandatoryPushGateOptions {
-  /** Clientes sem Web Push podem receber o código por Gmail. */
-  readonly allowGmailFallback?: boolean;
-}
-
 export interface MandatoryPushGateState {
   readonly status: MandatoryPushStatus;
   readonly isReady: boolean;
-  /** Verdadeiro somente quando o cliente pode usar Gmail por falta de Push ou resgate. */
-  readonly isGmailFallback: boolean;
-  readonly allowGmailFallback: boolean;
   readonly isChecking: boolean;
   readonly isRequesting: boolean;
   readonly pulseHighlight: boolean;
@@ -39,13 +31,12 @@ export interface MandatoryPushGateState {
   readonly activatedNoticeFading: boolean;
   readonly setIosGuideOpen: (open: boolean) => void;
   readonly activatePush: () => Promise<boolean>;
-  readonly enableDeniedGmailRescue: () => void;
   readonly refreshStatus: () => Promise<MandatoryPushStatus>;
   readonly guardAction: () => boolean;
 }
 
 const BLOCKED_TOAST_MESSAGE =
-  'Para continuar neste dispositivo, ative primeiro as notificações do Robô Push PWA e Gmail.';
+  'Para continuar neste dispositivo, ative primeiro as notificações Push PWA.';
 
 const ACTIVATED_NOTICE_HOLD_MS = 2300;
 const ACTIVATED_NOTICE_FADE_MS = 500;
@@ -194,16 +185,13 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
   return 'needs_subscription';
 }
 
-export function useMandatoryPushGate({
-  allowGmailFallback = false,
-}: MandatoryPushGateOptions = {}): MandatoryPushGateState {
+export function useMandatoryPushGate(): MandatoryPushGateState {
   const [status, setStatus] = useState<MandatoryPushStatus>(() =>
     readInitialBrowserStatus(),
   );
   const [isRequesting, setIsRequesting] = useState(false);
   const [pulseHighlight, setPulseHighlight] = useState(false);
   const [iosGuideOpen, setIosGuideOpen] = useState(false);
-  const [deniedGmailRescue, setDeniedGmailRescue] = useState(false);
   const [showActivatedNotice, setShowActivatedNotice] = useState(false);
   const [activatedNoticeFading, setActivatedNoticeFading] = useState(false);
 
@@ -441,24 +429,7 @@ export function useMandatoryPushGate({
     }
   }, [isRequesting, triggerActivatedNotice]);
 
-  const enableDeniedGmailRescue = useCallback(() => {
-    if (!allowGmailFallback) return;
-    setDeniedGmailRescue(true);
-    setPulseHighlight(false);
-    toast.info(
-      'Modo Gmail liberado! Você pode confirmar seu código de acesso agora mesmo pelo Gmail.',
-    );
-  }, [allowGmailFallback]);
-
   const guardAction = useCallback((): boolean => {
-    if (
-      allowGmailFallback &&
-      (statusRef.current === 'unsupported' ||
-        statusRef.current === 'ios_safari_required' ||
-        (statusRef.current === 'denied' && deniedGmailRescue))
-    ) {
-      return true;
-    }
     if (statusRef.current === 'ready') {
       // Verificação rápida em memória caso a permissão tenha sido revogada manualmente
       if (
@@ -476,19 +447,11 @@ export function useMandatoryPushGate({
     triggerPulse();
     toast.warning(BLOCKED_TOAST_MESSAGE);
     return false;
-  }, [allowGmailFallback, deniedGmailRescue, triggerPulse]);
-
-  const isGmailFallback =
-    allowGmailFallback &&
-    (status === 'unsupported' ||
-      status === 'ios_safari_required' ||
-      (status === 'denied' && deniedGmailRescue));
+  }, [triggerPulse]);
 
   return {
     status,
     isReady: status === 'ready',
-    isGmailFallback,
-    allowGmailFallback,
     isChecking: status === 'checking',
     isRequesting,
     pulseHighlight,
@@ -498,7 +461,6 @@ export function useMandatoryPushGate({
     activatedNoticeFading,
     setIosGuideOpen,
     activatePush,
-    enableDeniedGmailRescue,
     refreshStatus,
     guardAction,
   };

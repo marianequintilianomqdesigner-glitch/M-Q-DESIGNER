@@ -29,6 +29,8 @@ export interface CatalogServiceItem {
   readonly allowedPeriods: readonly ServicePeriod[];
   readonly isPublished: boolean;
   readonly isFeatured: boolean;
+  /** Ordem de exibição na vitrine (services.sort_order). */
+  readonly sortOrder?: number;
   readonly maintenanceIntervalDays?: number | null;
   readonly media: readonly ServiceMediaItem[];
 }

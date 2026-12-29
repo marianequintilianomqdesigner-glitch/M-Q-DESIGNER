@@ -419,6 +419,10 @@ export async function dispatchPushInternal(
 
   await Promise.allSettled(
     targets.map(async ({ row, actionUrl }) => {
+      const pushTag =
+        params.payload_type === 'access_code_otp'
+          ? `mq-access-otp-${row.user_id}`
+          : `mq-${row.audience_role}-${category}-${Date.now()}`;
       const payload = JSON.stringify({
         type: params.payload_type ?? 'notification',
         otpCode: params.otp_code ?? null,
@@ -434,11 +438,20 @@ export async function dispatchPushInternal(
         sound_enabled: Boolean(row.sound_enabled),
         icon: '/mq-logo-192-v4.png',
         badge: '/mq-favicon-64-v4.png',
-        tag:
-          params.payload_type === 'access_code_otp'
-            ? `mq-access-otp-${row.user_id}`
-            : `mq-${row.audience_role}-${category}-${Date.now()}`,
+        tag: pushTag,
         timestamp: Date.now(),
+        data: {
+          title,
+          body: messageBody,
+          url: actionUrl,
+          tag: pushTag,
+          icon: '/mq-logo-192-v4.png',
+          badge: '/mq-favicon-64-v4.png',
+          category,
+          event_type: eventType,
+          audience_role: row.audience_role,
+          notification_id: notificationEventId,
+        },
       });
 
       try {
@@ -550,6 +563,19 @@ export async function dispatchPushInternal(
   };
 }
 
+function withPushTestReason(result: DispatchPushInternalResult) {
+  const reason = !result.configured
+    ? 'vapid_not_configured'
+    : result.sent > 0
+      ? 'push_delivered'
+      : result.targeted === 0
+        ? 'no_eligible_push_subscription'
+        : result.failed > 0
+          ? 'push_delivery_failed'
+          : 'unknown';
+  return { ...result, reason };
+}
+
 /**
  * Serverless Function: POST /api/push/dispatch
  *
@@ -597,10 +623,14 @@ export default async function handler(
     return;
   }
 
+  const isSelfTestRoute =
+    typeof req.url === 'string' && req.url.includes('push_test_self');
   const eventType =
     typeof body.event_type === 'string' && body.event_type.trim()
       ? body.event_type.trim().slice(0, 80)
-      : 'general_notification';
+      : isSelfTestRoute
+        ? 'device_push_test'
+        : 'general_notification';
 
   const rawCategory =
     typeof body.category === 'string' ? body.category.trim().toLowerCase() : 'general';
@@ -678,7 +708,7 @@ export default async function handler(
       return;
     }
 
-    res.status(200).json(selfResult);
+    res.status(200).json(withPushTestReason(selfResult));
     return;
   }
 
@@ -712,5 +742,7 @@ export default async function handler(
     return;
   }
 
-  res.status(200).json(result);
+  res.status(200).json(
+    eventType === 'device_push_test' ? withPushTestReason(result) : result,
+  );
 }
