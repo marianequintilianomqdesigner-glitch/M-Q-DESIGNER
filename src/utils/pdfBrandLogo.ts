@@ -12,7 +12,7 @@ export const OFFICIAL_PDF_LOGO_SRC =
   '/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg';
 
 export const OFFICIAL_PDF_LOGO_FALLBACK_URL =
-  'https://m-q-designer.vercel.app/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg';
+  'https://www.marianemqnaildesigner.com.br/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg';
 
 const PDF_LOGO_CANVAS_PX = 256;
 

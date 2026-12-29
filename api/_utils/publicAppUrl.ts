@@ -13,7 +13,7 @@ import { isProductionRuntime } from './originGuard.ts';
  * Em produção, também rejeita `localhost`.
  */
 
-export const OFFICIAL_PRODUCTION_ORIGIN = 'https://m-q-designer.vercel.app';
+export const OFFICIAL_PRODUCTION_ORIGIN = 'https://www.marianemqnaildesigner.com.br';
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const TEAM_PREVIEW_SUFFIX = '-marianequintilianomqdesigner-glitch.vercel.app';
@@ -51,6 +51,8 @@ function sanitizePublicOriginCandidate(
   if (isLocalHost && isProductionRuntime()) return null;
   // Hosts de preview/deployment da Vercel são protegidos por login SSO.
   if (!isLocalHost && isPreviewDeploymentHost(hostname)) return null;
+  // Host legado desativado (404 DEPLOYMENT_NOT_FOUND): nunca usar em links.
+  if (hostname === 'm-q-designer.vercel.app') return null;
   // Somente HTTPS é aceito para links públicos (exceto localhost em dev).
   if (parsed.protocol !== 'https:' && !(isLocalHost && !isProductionRuntime())) {
     return null;
@@ -63,7 +65,8 @@ function sanitizePublicOriginCandidate(
  * Resolve SEMPRE o domínio público oficial de produção, nesta prioridade:
  * 1. PUBLIC_APP_URL, APP_URL, SITE_URL ou APP_BASE_URL saneados;
  * 2. VERCEL_PROJECT_PRODUCTION_URL (domínio oficial sem SSO);
- * 3. constante oficial `https://m-q-designer.vercel.app`.
+ * 3. constante oficial `https://www.marianemqnaildesigner.com.br`.
+ * O host legado `m-q-designer.vercel.app` é rejeitado (desativado).
  */
 export function getPublicProductionOrigin(): string {
   const envCandidates = [

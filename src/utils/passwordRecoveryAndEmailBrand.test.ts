@@ -64,7 +64,7 @@ test('origem publica nunca usa host de preview protegido pelo SSO da Vercel', ()
     },
     () => {
       assert.equal(getPublicProductionOrigin(), OFFICIAL_PRODUCTION_ORIGIN);
-      assert.equal(OFFICIAL_PRODUCTION_ORIGIN, 'https://m-q-designer.vercel.app');
+      assert.equal(OFFICIAL_PRODUCTION_ORIGIN, 'https://www.marianemqnaildesigner.com.br');
     },
   );
 
@@ -73,22 +73,22 @@ test('origem publica nunca usa host de preview protegido pelo SSO da Vercel', ()
       PUBLIC_APP_URL:
         'https://m-q-designer-marianequintilianomqdesigner-glitch.vercel.app',
       APP_BASE_URL: 'https://m-abc123-q-designer-team.vercel.app',
-      VERCEL_PROJECT_PRODUCTION_URL: 'm-q-designer.vercel.app',
+      VERCEL_PROJECT_PRODUCTION_URL: 'www.marianemqnaildesigner.com.br',
     },
     () => {
-      assert.equal(getPublicProductionOrigin(), 'https://m-q-designer.vercel.app');
+      assert.equal(getPublicProductionOrigin(), 'https://www.marianemqnaildesigner.com.br');
     },
   );
 
   withUrlEnv(
-    { PUBLIC_APP_URL: 'https://m-q-designer.vercel.app/' },
+    { PUBLIC_APP_URL: 'https://www.marianemqnaildesigner.com.br/' },
     () => {
-      assert.equal(getPublicProductionOrigin(), 'https://m-q-designer.vercel.app');
+      assert.equal(getPublicProductionOrigin(), 'https://www.marianemqnaildesigner.com.br');
     },
   );
 
   assert.equal(
-    isPreviewDeploymentHost('m-q-designer.vercel.app'),
+    isPreviewDeploymentHost('www.marianemqnaildesigner.com.br'),
     false,
   );
   assert.equal(
@@ -120,14 +120,14 @@ test('logo oficial de e-mail e PNG otimizada servida pela producao', () => {
       resolveOfficialLogoUrl(
         'https://m-q-designer-marianequintilianomqdesigner-glitch.vercel.app',
       ),
-      'https://m-q-designer.vercel.app/brand/logo-email.png',
+      'https://www.marianemqnaildesigner.com.br/brand/logo-email.png',
     );
   });
 });
 
 test('template mestre compacto: logo 56px, card 520px e zero rolagem por link longo', () => {
   const recoveryLink =
-    'https://m-q-designer.vercel.app/auth/redefinir-senha?token_hash=pkce_teste&type=recovery';
+    'https://www.marianemqnaildesigner.com.br/auth/redefinir-senha?token_hash=pkce_teste&type=recovery';
   const html = renderBrandEmailShell({
     preheader: 'Redefinição de senha da sua conta',
     categoryLabel: 'Recuperação de acesso',
@@ -148,7 +148,7 @@ test('template mestre compacto: logo 56px, card 520px e zero rolagem por link lo
   const upgraded = ensureOfficialLogoInEmailHtml(
     '<html><body><img src="https://m-q-designer-marianequintilianomqdesigner-glitch.vercel.app/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg" width="88" height="88" /></body></html>',
   );
-  assert.ok(upgraded.includes('https://m-q-designer.vercel.app/brand/logo-email.png'));
+  assert.ok(upgraded.includes('https://www.marianemqnaildesigner.com.br/brand/logo-email.png'));
   assert.ok(!upgraded.includes('WhatsApp_Image'));
 });
 

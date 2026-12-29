@@ -62,7 +62,7 @@ test('templates Gmail SMTP (2FA admin, convite admin e alerta de segurança) esc
   const html2fa = buildAdmin2faEmailHtml({
     accessTimestamp: '07/12/2026 15:00:00',
     loginCode: '482910',
-    baseUrl: 'https://m-q-designer.vercel.app',
+    baseUrl: 'https://www.marianemqnaildesigner.com.br',
   });
   assertHealthyBrandHtml(html2fa, 'admin-2fa');
   assert.ok(html2fa.includes('482910'));
@@ -70,8 +70,8 @@ test('templates Gmail SMTP (2FA admin, convite admin e alerta de segurança) esc
   const htmlInvite = buildAdminInviteEmailHtml({
     inviteName: '<script>alert(1)</script>Ana',
     inviteExpiresHours: 24,
-    inviteLink: 'https://m-q-designer.vercel.app/gestao-mq-privado/aceitar-convite?token=abc',
-    baseUrl: 'https://m-q-designer.vercel.app',
+    inviteLink: 'https://www.marianemqnaildesigner.com.br/gestao-mq-privado/aceitar-convite?token=abc',
+    baseUrl: 'https://www.marianemqnaildesigner.com.br',
   });
   assertHealthyBrandHtml(htmlInvite, 'admin-invite');
   assert.equal(htmlInvite.includes('<script>'), false);
@@ -83,7 +83,7 @@ test('templates Gmail SMTP (2FA admin, convite admin e alerta de segurança) esc
     actionSummary: 'Sua senha administrativa foi redefinida.',
     timestamp: '07/12/2026 15:10:00',
     accountScope: 'admin',
-    baseUrl: 'https://m-q-designer.vercel.app',
+    baseUrl: 'https://www.marianemqnaildesigner.com.br',
   });
   assertHealthyBrandHtml(htmlAlert, 'security-alert');
   assert.equal(htmlAlert.includes('<b>Quintiliano</b>'), false);

@@ -58,20 +58,20 @@ test('getAppBaseUrl always resolves to the official production origin', () => {
       'm-q-designer-marianequintilianomqdesigner-glitch.vercel.app';
     process.env.VERCEL_BRANCH_URL =
       'm-q-designer-git-main-marianequintilianomqdesigner-glitch.vercel.app';
-    assert.equal(getAppBaseUrl(), 'https://m-q-designer.vercel.app');
+    assert.equal(getAppBaseUrl(), 'https://www.marianemqnaildesigner.com.br');
     assert.equal(
       getAppBaseUrl('ignored.example.com', 'https', 'https://cliente.mq.app/'),
-      'https://m-q-designer.vercel.app',
+      'https://www.marianemqnaildesigner.com.br',
     );
     assert.equal(
       getAppBaseUrl('studio.mq.app', 'https'),
-      'https://m-q-designer.vercel.app',
+      'https://www.marianemqnaildesigner.com.br',
     );
 
     // Uma origem pública oficial configurada tem prioridade, desde que não
     // seja host de preview protegido pelo SSO.
-    process.env.PUBLIC_APP_URL = 'https://m-q-designer.vercel.app/';
-    assert.equal(getAppBaseUrl(), 'https://m-q-designer.vercel.app');
+    process.env.PUBLIC_APP_URL = 'https://www.marianemqnaildesigner.com.br/';
+    assert.equal(getAppBaseUrl(), 'https://www.marianemqnaildesigner.com.br');
   } finally {
     for (const key of urlEnvKeys) {
       const previous = saved.get(key);

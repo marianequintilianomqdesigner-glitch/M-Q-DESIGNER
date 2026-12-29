@@ -1,4 +1,5 @@
 import {
+  OFFICIAL_PRODUCTION_ORIGIN,
   getPublicProductionOrigin,
   resolveSafePublicOrigin,
 } from './publicAppUrl.ts';
@@ -24,7 +25,7 @@ import {
  * e alertas de saúde do robô) passam por este shell.
  */
 
-export const DEFAULT_PRODUCTION_APP_URL = 'https://m-q-designer.vercel.app';
+export const DEFAULT_PRODUCTION_APP_URL = OFFICIAL_PRODUCTION_ORIGIN;
 export const OFFICIAL_LOGO_RELATIVE_PATH = '/brand/logo-email.png';
 export const LEGACY_OFFICIAL_LOGO_RELATIVE_PATH =
   '/assets/aistudio/WhatsApp_Image_2026-12-06_at_11.19.50_e4321b7e.jpeg';
