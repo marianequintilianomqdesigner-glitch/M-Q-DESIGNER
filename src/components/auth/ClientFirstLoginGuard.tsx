@@ -23,6 +23,7 @@ import {
   type ClientAccessGateState,
 } from '../../utils/authPushGatePolicy';
 import { BrandLogo } from '../brand/BrandLogo';
+import { MandatoryPushGate } from './MandatoryPushGate';
 import { PushPermissionGateCard } from './PushPermissionGateCard';
 
 export interface ClientFirstLoginGuardProps {
@@ -663,56 +664,16 @@ export function ClientFirstLoginGuard({
     );
   }
 
-  // Em sessão real de cliente, exige Push PWA ativo neste aparelho. Não há
-  // fallback por Gmail nesta trava.
-  if (!isStaff && Boolean(client) && !pushGate.isReady) {
-    return (
-      <div
-        data-testid="client-push-mandatory-gate"
-        className="flex h-[100dvh] max-h-[100dvh] w-full flex-col overflow-hidden bg-mq-black pb-[var(--safe-bottom)] text-mq-white"
-      >
-        <div aria-hidden="true" className="safe-top-strip" />
-        <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-mq-border bg-mq-charcoal px-4 py-1.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <BrandLogo size="sm" />
-            <span className="truncate font-display text-sm font-semibold text-mq-white sm:text-base">
-              Mariane Quintiliano
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void onSignOut();
-            }}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-mq-border bg-mq-black px-2.5 text-xs font-semibold text-mq-muted transition-colors hover:border-mq-gold/60 hover:text-mq-gold whitespace-nowrap"
-          >
-            <LogOut size={13} aria-hidden="true" />
-            <span>Sair</span>
-          </button>
-        </header>
-        <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
-          <div className="w-full max-w-md space-y-4 rounded-xl border border-mq-gold/50 bg-mq-charcoal p-5 shadow-2xl">
-            <div className="flex flex-col items-center text-center">
-              <span className="flex h-11 w-11 items-center justify-center rounded-full border border-mq-gold/55 bg-mq-gold/15 text-mq-gold">
-                <ShieldCheck size={22} aria-hidden="true" />
-              </span>
-              <h1 className="mt-2.5 font-display text-lg font-semibold text-mq-white">
-                Ative as Notificações neste Aparelho
-              </h1>
-              <p className="mt-1 text-xs leading-snug text-mq-muted">
-                Para garantir que você receba confirmações, lembretes e avisos da
-                sua agenda, ative o Push uma única vez neste dispositivo.
-              </p>
-            </div>
-            <PushPermissionGateCard
-              gate={pushGate}
-              contextLabel="obrigatório para liberar o painel"
-            />
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  return <>{children}</>;
+  // Em sessão real de cliente, exige Push PWA ativo neste aparelho.
+  // Não há fallback por Gmail nesta trava.
+  return (
+    <MandatoryPushGate
+      active={!isStaff && Boolean(client)}
+      audienceLabel="cliente"
+      userName={userName}
+      onSignOut={onSignOut}
+    >
+      {children}
+    </MandatoryPushGate>
+  );
 }

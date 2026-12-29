@@ -3,7 +3,6 @@ import {
   Calendar,
   CalendarDays,
   Clock,
-  Expand,
   Megaphone,
   Sparkles,
   Star,
@@ -32,10 +31,44 @@ import {
 import { PortfolioGalleryFolders } from './PortfolioGalleryFolders';
 import { PublicServiceReviewsSection } from './PublicServiceReviewsSection';
 import { ServiceDetailModal } from './ServiceDetailModal';
-import { ServiceMediaCarousel } from './ServiceMediaCarousel';
 
 interface PublicServicesShowcaseProps {
   readonly onBookService: (service: CatalogServiceItem) => void;
+}
+
+function getServiceCoverImage(service: CatalogServiceItem): string | null {
+  const imageItem = service.media.find(
+    (item) => item.mediaType === 'image' && Boolean(item.mediaUrl),
+  );
+  return imageItem?.mediaUrl ?? null;
+}
+
+function ServiceCoverThumb({
+  service,
+  priority = false,
+}: {
+  readonly service: CatalogServiceItem;
+  readonly priority?: boolean;
+}) {
+  const coverUrl = getServiceCoverImage(service);
+  if (coverUrl) {
+    return (
+      <img
+        src={coverUrl}
+        alt={service.name}
+        loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
+        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+      />
+    );
+  }
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#232323] via-[#1C1C1C] to-[#2B2412]">
+      <span className="font-display text-sm font-semibold tracking-wider text-mq-gold/80 sm:text-xl">
+        MQ
+      </span>
+    </div>
+  );
 }
 
 export function PublicServicesShowcase({
@@ -77,6 +110,7 @@ export function PublicServicesShowcase({
     useState<CatalogServiceItem | null>(null);
   const [selectedReviewServiceId, setSelectedReviewServiceId] =
     useState<string>('all');
+  const [offersPaused, setOffersPaused] = useState(false);
 
   const handleFilterReviewsByService = useCallback((serviceId: string) => {
     setSelectedReviewServiceId(serviceId);
@@ -90,15 +124,37 @@ export function PublicServicesShowcase({
     ? activeCategorySlug
     : 'todos';
 
-  const filteredServices = useMemo(
-    () => filterServicesByCategory(services, effectiveCategorySlug),
-    [services, effectiveCategorySlug],
-  );
+  // Serviços ordenados com destaques sempre na frente (preservando ordem original dentro de cada grupo)
+  const filteredServices = useMemo(() => {
+    const filtered = filterServicesByCategory(services, effectiveCategorySlug);
+    return [...filtered].sort((a, b) => {
+      if (a.isFeatured === b.isFeatured) return 0;
+      return a.isFeatured ? -1 : 1;
+    });
+  }, [services, effectiveCategorySlug]);
 
-  const featuredServices = useMemo(() => {
+  // Ofertas em destaque no topo: serviços marcados como destaque primeiro (ou top 4 caso nenhum marcado)
+  const featuredOffers = useMemo(() => {
     const source = catalogData?.featuredServices ?? services;
-    return source.filter((s) => s.isPublished && s.isFeatured);
+    const marked = source.filter((s) => s.isPublished && s.isFeatured);
+    if (marked.length > 0) return marked;
+    return services.filter((s) => s.isPublished).slice(0, 4);
   }, [catalogData?.featuredServices, services]);
+
+  // Duplica itens da faixa de ofertas para deslizar continuamente sem corte (loop 0% -> -50%)
+  const marqueeOfferItems = useMemo(() => {
+    if (featuredOffers.length === 0) return [];
+    const base =
+      featuredOffers.length >= 4
+        ? featuredOffers
+        : [
+            ...featuredOffers,
+            ...featuredOffers,
+            ...featuredOffers,
+            ...featuredOffers,
+          ].slice(0, Math.max(4, featuredOffers.length * 2));
+    return [...base, ...base];
+  }, [featuredOffers]);
 
   const countBySlug = useMemo(() => {
     const counts: Record<string, number> = { todos: services.length };
@@ -124,8 +180,7 @@ export function PublicServicesShowcase({
     );
   }
 
-  const ctaLabel = showcase.cta_button_label?.trim() || 'Agendar Atendimento';
-  const isCompactList = showcase.card_layout === 'compact_list';
+  const ctaLabel = showcase.cta_button_label?.trim() || 'Agendar';
 
   return (
     <section
@@ -137,30 +192,30 @@ export function PublicServicesShowcase({
       {showcase.announcement_enabled && showcase.announcement_text.trim() && (
         <div
           data-testid="public-showcase-announcement"
-          className="shrink-0 border-b border-mq-gold/40 bg-mq-gold/15 px-4 py-2 text-center text-xs font-semibold text-mq-gold sm:px-6 lg:px-8 xl:px-10"
+          className="shrink-0 border-b border-mq-gold/40 bg-mq-gold/15 px-3 py-1.5 text-center text-[11px] font-semibold text-mq-gold sm:px-6 lg:px-8 xl:px-10"
         >
           <span className="inline-flex items-center justify-center gap-1.5">
-            <Megaphone size={13} className="shrink-0" aria-hidden="true" />
+            <Megaphone size={12} className="shrink-0" aria-hidden="true" />
             <span>{showcase.announcement_text}</span>
           </span>
         </div>
       )}
 
-      {/* Filtro superior fixo em largura total no Desktop e responsivo no Mobile */}
+      {/* Barra limpa de categorias em largura total */}
       {showcase.show_category_pills && (
-        <div className="shrink-0 border-b border-mq-border bg-mq-black/95 px-4 py-2.5 sm:px-6 lg:px-8 lg:py-3 xl:px-10">
-          <div className="flex w-full items-center justify-between gap-3">
+        <div className="shrink-0 border-b border-mq-border bg-mq-black/95 px-2.5 py-2 sm:px-6 lg:px-8 xl:px-10">
+          <div className="flex w-full items-center justify-between gap-2">
             <div
               role="tablist"
               aria-label="Filtrar serviços por categoria"
-              className="flex flex-wrap items-center gap-1.5 sm:gap-2"
+              className="mq-no-scrollbar flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:gap-2"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeCategorySlug === 'todos'}
                 onClick={() => setActiveCategorySlug('todos')}
-                className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                className={`inline-flex h-8 shrink-0 items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition-colors duration-150 whitespace-nowrap sm:h-9 sm:px-3 sm:text-xs ${
                   activeCategorySlug === 'todos'
                     ? 'border-mq-gold bg-mq-gold text-mq-black'
                     : 'border-mq-border bg-mq-charcoal text-mq-white/85 hover:border-mq-gold/60 hover:text-mq-gold'
@@ -179,7 +234,7 @@ export function PublicServicesShowcase({
                     role="tab"
                     aria-selected={isSelected}
                     onClick={() => setActiveCategorySlug(slug)}
-                    className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-xs font-semibold transition-colors duration-150 whitespace-nowrap ${
+                    className={`inline-flex h-8 shrink-0 items-center justify-center rounded-lg border px-2.5 text-[11px] font-semibold transition-colors duration-150 whitespace-nowrap sm:h-9 sm:px-3 sm:text-xs ${
                       isSelected
                         ? 'border-mq-gold bg-mq-gold text-mq-black'
                         : 'border-mq-border bg-mq-charcoal text-mq-white/85 hover:border-mq-gold/60 hover:text-mq-gold'
@@ -191,7 +246,7 @@ export function PublicServicesShowcase({
               })}
             </div>
 
-            <p className="hidden font-mono text-xs text-mq-muted tabular-nums sm:block whitespace-nowrap shrink-0">
+            <p className="hidden shrink-0 font-mono text-xs text-mq-muted tabular-nums sm:block whitespace-nowrap">
               {filteredServices.length}{' '}
               {filteredServices.length === 1 ? 'serviço' : 'serviços'}
             </p>
@@ -199,284 +254,194 @@ export function PublicServicesShowcase({
         </div>
       )}
 
-      {/* Área central responsiva em largura total no Desktop com scroll interno isolado */}
+      {/* Área principal limpa em largura total no Desktop e 4 quadros compactos estilo iFood no Mobile */}
       <div
         data-testid="services-scroll-region"
-        className="mq-scroll-isolated min-h-0 flex-1 px-4 py-3.5 sm:px-6 lg:px-8 lg:py-5 xl:px-10"
+        className="mq-scroll-isolated min-h-0 flex-1 px-2.5 py-2.5 sm:px-6 sm:py-4 lg:px-8 lg:py-5 xl:px-10"
       >
         <div
           data-testid="public-showcase-container"
-          className="w-full space-y-5 lg:space-y-6"
+          className="w-full space-y-4 lg:space-y-6"
         >
-          {/* Cabeçalho Hero em largura total com card dinâmico de Dias e Horários de Atendimento */}
-          <header
-            data-testid="public-showcase-hero"
-            className="flex flex-col gap-3 rounded-xl border border-mq-gold/30 bg-gradient-to-r from-mq-charcoal via-mq-charcoal to-mq-gold/10 px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between lg:gap-6 lg:px-6 lg:py-4"
+          {/* Faixa enxuta de Horário de Atendimento dinâmico (sem blocos excessivos) */}
+          <div
+            data-testid="public-operating-hours-card"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/30 bg-mq-charcoal/90 px-3 py-2 sm:px-4"
           >
-            <div className="min-w-0 flex-1">
-              {showcase.hero_title.trim() ? (
-                <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl lg:text-2xl">
-                  {showcase.hero_title}
-                </h1>
-              ) : (
-                <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl lg:text-2xl">
-                  Mariane Quintiliano · Nail Designer
-                </h1>
-              )}
-              {showcase.hero_subtitle.trim() && (
-                <p className="mt-1 max-w-3xl text-xs leading-relaxed text-mq-muted sm:text-sm">
-                  {showcase.hero_subtitle}
-                </p>
-              )}
-            </div>
-
-            <div
-              data-testid="public-operating-hours-card"
-              className="flex shrink-0 items-center gap-2.5 rounded-xl border border-mq-gold/40 bg-mq-black/85 px-3.5 py-2.5"
-            >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/35 bg-mq-gold/10 text-mq-gold">
-                <CalendarDays size={15} aria-hidden="true" />
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-gold/40 bg-mq-gold/10 text-mq-gold">
+                <CalendarDays size={14} aria-hidden="true" />
               </span>
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-mq-gold">
+                <p className="text-[10px] font-semibold tracking-wider text-mq-gold uppercase">
                   Horário de Atendimento
                 </p>
                 <p
                   data-testid="public-operating-hours-text"
-                  className="text-xs font-medium text-mq-white"
+                  className="truncate text-[11px] font-medium text-mq-white sm:text-xs"
                 >
                   {publicHoursSummary}
                 </p>
               </div>
             </div>
-          </header>
+            <span className="hidden text-[11px] text-mq-muted sm:inline">
+              Toque em qualquer serviço para ver fotos e agendar
+            </span>
+          </div>
 
-          {/* Seção de Serviços em Destaque quando ativada */}
-          {showcase.show_featured_section &&
-            effectiveCategorySlug === 'todos' &&
-            featuredServices.length > 0 && (
-              <section
-                data-testid="public-showcase-featured"
-                aria-label="Serviços em destaque"
-                className="space-y-2.5"
-              >
-                <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-mq-gold uppercase">
-                  <Sparkles size={14} aria-hidden="true" />
-                  <span>Destaques do Estúdio</span>
+          {/* FRENTE 3: Serviços em Destaque PRIMEIRO NA FRENTE puxando continuamente igual oferta de lojas */}
+          {effectiveCategorySlug === 'todos' && marqueeOfferItems.length > 0 && (
+            <section
+              data-testid="public-featured-offers-strip"
+              aria-label="Serviços em destaque"
+              className="w-full space-y-1.5 sm:space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase sm:text-xs">
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>Em Destaque</span>
                 </div>
+                <span className="text-[10px] text-mq-muted sm:text-[11px]">
+                  Ofertas do estúdio
+                </span>
+              </div>
+
+              <div
+                className="mq-offers-marquee-viewport mq-no-scrollbar w-full overflow-x-auto overflow-y-hidden"
+                onMouseEnter={() => setOffersPaused(true)}
+                onMouseLeave={() => setOffersPaused(false)}
+                onTouchStart={() => setOffersPaused(true)}
+                onTouchEnd={() => setOffersPaused(false)}
+              >
                 <div
-                  className={`grid grid-cols-1 gap-3 ${
-                    featuredServices.length === 1
-                      ? ''
-                      : featuredServices.length === 2
-                        ? 'sm:grid-cols-2'
-                        : featuredServices.length === 3
-                          ? 'sm:grid-cols-2 lg:grid-cols-3'
-                          : 'sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-                  }`}
+                  data-testid="public-featured-offers-track"
+                  data-paused={offersPaused ? 'true' : 'false'}
+                  className="mq-offers-marquee-track gap-1.5 sm:gap-3 lg:gap-4"
                 >
-                  {featuredServices.map((svc) => (
-                    <div
-                      key={`featured-${svc.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-mq-gold/40 bg-mq-charcoal px-3.5 py-2.5"
+                  {marqueeOfferItems.map((svc, idx) => (
+                    <button
+                      key={`offer-${svc.id}-${idx}`}
+                      type="button"
+                      data-testid="featured-offer-card"
+                      onClick={() => setSelectedService(svc)}
+                      className="group flex w-[calc((100vw-38px)/4)] min-w-[78px] max-w-[104px] shrink-0 flex-col overflow-hidden rounded-xl border border-mq-gold/40 bg-mq-charcoal p-1.5 text-left transition-colors hover:border-mq-gold sm:w-[162px] sm:max-w-[162px] sm:p-2.5 lg:w-[196px] lg:max-w-[196px]"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedService(svc)}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <p className="truncate text-xs font-semibold text-mq-white hover:text-mq-gold">
-                          {svc.name}
+                      <div className="aspect-square w-full overflow-hidden rounded-lg bg-mq-black">
+                        <ServiceCoverThumb service={svc} priority={idx < 4} />
+                      </div>
+                      <p className="mt-1.5 line-clamp-2 min-h-[24px] text-[10px] leading-[1.2] font-medium text-mq-white group-hover:text-mq-gold sm:mt-2 sm:min-h-[34px] sm:text-xs sm:font-semibold">
+                        {svc.name}
+                      </p>
+                      {showcase.show_prices && (
+                        <p className="mt-1 font-mono text-[11px] font-bold text-mq-gold tabular-nums whitespace-nowrap sm:text-sm">
+                          {formatPriceBRL(svc.price)}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-mq-muted">
-                          {svc.categoryName}
-                          {showcase.show_prices
-                            ? ` · ${formatPriceBRL(svc.price)}`
-                            : ''}
-                        </p>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onBookService(svc)}
-                        className="inline-flex h-8 shrink-0 items-center rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black hover:opacity-90"
-                      >
-                        Agendar
-                      </button>
-                    </div>
+                      )}
+                    </button>
                   ))}
                 </div>
-              </section>
-            )}
+              </div>
+            </section>
+          )}
 
-          {/* Lista / Grade Principal de Serviços */}
-          {filteredServices.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-10 text-center">
-              <p className="font-display text-lg font-semibold text-mq-white">
-                Nenhum serviço publicado nesta categoria
-              </p>
-              <p className="mt-1.5 max-w-sm text-xs text-mq-muted">
-                Escolha outra categoria acima ou aguarde novas opções cadastradas
-                pelo estúdio.
-              </p>
-              {effectiveCategorySlug !== 'todos' && (countBySlug.todos ?? 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveCategorySlug('todos')}
-                  className="mt-4 inline-flex h-10 items-center justify-center rounded-lg border border-mq-gold/60 px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
-                >
-                  Ver todos os serviços
-                </button>
-              )}
+          {/* FRENTE 4: Catálogo em Grade Compacta Estilo iFood (4 quadros lado a lado no Mobile e 4 no Desktop) */}
+          <section
+            aria-label="Catálogo completo de serviços"
+            className="w-full space-y-2 sm:space-y-3"
+          >
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+                {effectiveCategorySlug === 'todos'
+                  ? 'Serviços'
+                  : categories.find(
+                      (c) => c.slug.toLowerCase() === effectiveCategorySlug,
+                    )?.name ?? 'Serviços'}
+              </h2>
+              <span className="font-mono text-[10px] text-mq-muted tabular-nums sm:hidden">
+                {filteredServices.length}{' '}
+                {filteredServices.length === 1 ? 'opção' : 'opções'}
+              </span>
             </div>
-          ) : isCompactList ? (
-            <div
-              data-testid="public-services-compact-list"
-              className="grid grid-cols-1 gap-3 xl:grid-cols-2"
-            >
-              {filteredServices.map((service) => {
-                const ratingSummary = showcase.show_public_reviews
-                  ? findServiceRatingSummary(serviceRatingSummaries, service)
-                  : null;
-                return (
-                  <article
-                    key={service.id}
-                    data-testid="service-card"
-                    data-category={service.categorySlug}
-                    className="flex flex-col gap-3 rounded-xl border border-mq-border bg-mq-charcoal p-3.5 transition-colors hover:border-mq-gold/55 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-mq-muted">
-                        <span className="font-medium text-mq-gold">
-                          {service.categoryName}
-                          {service.isFeatured ? ' · Destaque' : ''}
-                        </span>
-                        {showcase.show_duration && (
-                          <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                            <Clock size={11} aria-hidden="true" />
-                            {formatDuration(service.durationMinutes)}
-                          </span>
-                        )}
-                      </div>
-                      <h2 className="mt-0.5 font-display text-base font-semibold text-mq-white">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedService(service)}
-                          className="text-left hover:text-mq-gold"
-                        >
-                          {service.name}
-                        </button>
-                      </h2>
-                      {ratingSummary && (
-                        <button
-                          type="button"
-                          data-testid={`service-rating-badge-${service.id}`}
-                          onClick={() =>
-                            handleFilterReviewsByService(ratingSummary.serviceId)
-                          }
-                          aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
-                          className="mt-1 inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-2 py-0.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10"
-                        >
-                          <Star
-                            size={11}
-                            className="fill-mq-gold text-mq-gold"
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono font-semibold tabular-nums">
-                            {formatRatingBR(ratingSummary.averageRating)}
-                          </span>
-                          <span className="text-mq-muted">
-                            {formatReviewCountLabel(ratingSummary.reviewsCount)}
-                          </span>
-                        </button>
-                      )}
-                      {showcase.show_service_description && service.description && (
-                        <p className="mt-1 line-clamp-2 text-xs text-mq-muted">
-                          {service.description}
-                        </p>
-                      )}
-                    </div>
 
-                    <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
-                      {showcase.show_prices && (
-                        <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap">
-                          {formatPriceBRL(service.price)}
-                        </span>
-                      )}
+            {filteredServices.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal px-6 py-10 text-center">
+                <p className="font-display text-lg font-semibold text-mq-white">
+                  Nenhum serviço publicado nesta categoria
+                </p>
+                <p className="mt-1.5 max-w-sm text-xs text-mq-muted">
+                  Escolha outra categoria acima ou aguarde novas opções cadastradas
+                  pelo estúdio.
+                </p>
+                {effectiveCategorySlug !== 'todos' &&
+                  (countBySlug.todos ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategorySlug('todos')}
+                      className="mt-4 inline-flex h-10 items-center justify-center rounded-lg border border-mq-gold/60 px-4 text-xs font-semibold text-mq-gold transition-colors duration-150 hover:bg-mq-gold/10 whitespace-nowrap"
+                    >
+                      Ver todos os serviços
+                    </button>
+                  )}
+              </div>
+            ) : (
+              <div
+                data-testid="public-services-grid"
+                className="grid w-full grid-cols-4 gap-1.5 sm:gap-3 lg:gap-4 xl:grid-cols-4 xl:gap-5"
+              >
+                {filteredServices.map((service) => {
+                  const ratingSummary = showcase.show_public_reviews
+                    ? findServiceRatingSummary(serviceRatingSummaries, service)
+                    : null;
+                  return (
+                    <article
+                      key={service.id}
+                      data-testid="service-card"
+                      data-category={service.categorySlug}
+                      className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal transition-all duration-150 hover:border-mq-gold/60 sm:hover:-translate-y-0.5"
+                    >
+                      {/* Área clicável principal (no Mobile abre o modal completo com fotos, detalhes e Agendar) */}
                       <button
                         type="button"
-                        onClick={() => onBookService(service)}
-                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 whitespace-nowrap"
+                        data-testid={`service-card-open-${service.id}`}
+                        onClick={() => setSelectedService(service)}
+                        aria-label={`Ver detalhes de ${service.name}`}
+                        className="flex min-w-0 flex-1 flex-col p-1.5 text-left sm:p-2.5 lg:p-3"
                       >
-                        <Calendar size={14} aria-hidden="true" />
-                        <span>{ctaLabel}</span>
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {filteredServices.map((service) => {
-                const ratingSummary = showcase.show_public_reviews
-                  ? findServiceRatingSummary(serviceRatingSummaries, service)
-                  : null;
-                return (
-                  <article
-                    key={service.id}
-                    data-testid="service-card"
-                    data-category={service.categorySlug}
-                    className="flex flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal transition-transform duration-150 hover:-translate-y-0.5 hover:border-mq-gold/55"
-                  >
-                    {showcase.show_media_carousel && (
-                      <div className="relative">
-                        <ServiceMediaCarousel
-                          media={service.media}
-                          serviceName={service.name}
-                          aspectClass="aspect-[16/10]"
-                          allowVideo={showcase.show_video_media}
-                          maxItems={mediaCfg.max_photos_per_service_display}
-                          autoplay
-                          showCaptions={mediaCfg.show_media_captions}
-                          onOpenDetail={() => setSelectedService(service)}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setSelectedService(service)}
-                          aria-label={`Ver detalhes de ${service.name}`}
-                          className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-mq-border bg-mq-black/75 text-mq-white/90 transition-colors duration-150 hover:border-mq-gold hover:text-mq-gold"
-                        >
-                          <Expand size={13} aria-hidden="true" />
-                        </button>
-                      </div>
-                    )}
+                        <div className="aspect-square w-full overflow-hidden rounded-lg bg-mq-black sm:aspect-[4/3]">
+                          <ServiceCoverThumb service={service} />
+                        </div>
 
-                    <div className="flex flex-1 flex-col p-3.5 lg:p-4">
-                      <div className="flex items-center justify-between gap-2 text-xs text-mq-muted">
-                        <span className="truncate font-medium text-mq-gold">
-                          {service.categoryName}
-                          {service.isFeatured ? ' · Destaque' : ''}
-                        </span>
-                        {showcase.show_duration && (
-                          <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
-                            <Clock size={12} aria-hidden="true" />
-                            {formatDuration(service.durationMinutes)}
+                        {/* Meta compacta apenas em telas maiores (limpo no mobile) */}
+                        <div className="mt-2 hidden items-center justify-between gap-1.5 text-[11px] text-mq-muted sm:flex">
+                          <span className="truncate font-medium text-mq-gold">
+                            {service.categoryName}
                           </span>
-                        )}
-                      </div>
+                          {showcase.show_duration && (
+                            <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+                              <Clock size={11} aria-hidden="true" />
+                              {formatDuration(service.durationMinutes)}
+                            </span>
+                          )}
+                        </div>
 
-                      <h2 className="mt-1 line-clamp-1 font-display text-lg font-semibold text-mq-white lg:text-xl">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedService(service)}
-                          className="text-left transition-colors hover:text-mq-gold"
-                        >
+                        <h3 className="mt-1.5 line-clamp-2 min-h-[24px] text-[10px] leading-[1.2] font-medium text-mq-white transition-colors group-hover:text-mq-gold sm:mt-1 sm:min-h-[38px] sm:font-display sm:text-base sm:leading-snug sm:font-semibold lg:text-lg">
                           {service.name}
-                        </button>
-                      </h2>
+                        </h3>
 
-                      {ratingSummary && (
-                        <div className="mt-1.5">
+                        {showcase.show_prices ? (
+                          <p className="mt-1 font-mono text-[11px] font-bold text-mq-gold tabular-nums whitespace-nowrap sm:mt-1.5 sm:text-base">
+                            {formatPriceBRL(service.price)}
+                          </p>
+                        ) : (
+                          <p className="mt-1 truncate text-[10px] text-mq-muted sm:text-xs">
+                            Consulte
+                          </p>
+                        )}
+                      </button>
+
+                      {/* Rodapé discreto apenas para telas sm/Desktop (Mobile mantém mini-card limpo estilo iFood) */}
+                      <div className="hidden items-center justify-between gap-2 border-t border-mq-border/80 px-2.5 py-2 sm:flex lg:px-3 lg:py-2.5">
+                        {ratingSummary ? (
                           <button
                             type="button"
                             data-testid={`service-rating-badge-${service.id}`}
@@ -486,57 +451,45 @@ export function PublicServicesShowcase({
                               )
                             }
                             aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-2 py-0.5 text-[11px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10"
+                            className="inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10 lg:px-2 lg:text-[11px]"
                           >
                             <Star
-                              size={11}
+                              size={10}
                               className="fill-mq-gold text-mq-gold"
                               aria-hidden="true"
                             />
                             <span className="font-mono font-semibold tabular-nums">
                               {formatRatingBR(ratingSummary.averageRating)}
                             </span>
-                            <span className="text-mq-muted">
+                            <span className="hidden text-mq-muted xl:inline">
                               {formatReviewCountLabel(
                                 ratingSummary.reviewsCount,
                               )}
                             </span>
                           </button>
-                        </div>
-                      )}
-
-                      {showcase.show_service_description && (
-                        <p className="mt-1.5 line-clamp-2 flex-1 text-xs leading-relaxed text-mq-muted">
-                          {service.description}
-                        </p>
-                      )}
-
-                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-mq-border pt-3">
-                        {showcase.show_prices ? (
-                          <span className="font-mono text-base font-semibold text-mq-gold tabular-nums whitespace-nowrap lg:text-lg">
-                            {formatPriceBRL(service.price)}
-                          </span>
                         ) : (
-                          <span className="text-xs text-mq-muted">
-                            Consulte no agendamento
+                          <span className="text-[11px] text-mq-muted">
+                            {showcase.show_duration
+                              ? formatDuration(service.durationMinutes)
+                              : 'Detalhes'}
                           </span>
                         )}
 
                         <button
                           type="button"
                           onClick={() => onBookService(service)}
-                          className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3.5 text-xs font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap shrink-0"
+                          className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap lg:h-9 lg:px-3 lg:text-xs"
                         >
-                          <Calendar size={14} aria-hidden="true" />
+                          <Calendar size={13} aria-hidden="true" />
                           <span>{ctaLabel}</span>
                         </button>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Galeria de Trabalhos organizada em pastas por serviço */}
           {mediaCfg.show_portfolio_gallery && (

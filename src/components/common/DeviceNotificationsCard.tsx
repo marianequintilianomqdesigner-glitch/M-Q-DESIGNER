@@ -97,9 +97,9 @@ export function DeviceNotificationsCard({
   const statusText = push.loading
     ? 'Verificando...'
     : push.isSubscribed && push.isEnabled
-      ? 'Ativas neste dispositivo'
+      ? 'Notificações Push Ativas neste aparelho'
       : push.isSubscribed
-        ? 'Pausadas neste dispositivo'
+        ? 'Pausadas neste aparelho'
         : 'Não ativadas';
 
   return (
@@ -203,7 +203,7 @@ export function DeviceNotificationsCard({
             className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-mq-gold px-3 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
           >
             <Smartphone size={14} aria-hidden="true" />
-            <span>Ver Guia Ilustrado (3 Passos)</span>
+            <span>Ver Guia Ilustrado (4 Passos)</span>
           </button>
         </div>
       ) : push.permission === 'denied' ? (
@@ -243,10 +243,10 @@ export function DeviceNotificationsCard({
             <BellRing size={15} aria-hidden="true" />
             <span>
               {push.busy
-                ? 'Ativando neste dispositivo...'
+                ? 'Ativando neste aparelho...'
                 : isIosStandalone
-                  ? 'Ativar Push Inteligente neste iPhone'
-                  : 'Ativar notificações neste dispositivo'}
+                  ? 'Permitir Notificações Agora neste iPhone'
+                  : 'Permitir Notificações Agora'}
             </span>
           </button>
 
@@ -260,7 +260,7 @@ export function DeviceNotificationsCard({
             className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 py-2 text-center text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
           >
             <Send size={13} className="shrink-0" aria-hidden="true" />
-            <span>Enviar Notificação de Teste neste Dispositivo</span>
+            <span>Testar notificação agora</span>
           </button>
         </div>
       ) : (
@@ -350,7 +350,7 @@ export function DeviceNotificationsCard({
               className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-gold/10 px-3 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black disabled:opacity-50"
             >
               <Send size={13} aria-hidden="true" />
-              <span>Enviar Notificação de Teste neste Dispositivo</span>
+              <span>Testar notificação agora</span>
             </button>
 
             <button

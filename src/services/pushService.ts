@@ -106,8 +106,13 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
     if (!response.ok) {
       return null;
     }
-    const data = (await response.json()) as { vapidPublicKey?: string | null };
-    const resolved = sanitizeVapidKey(data.vapidPublicKey);
+    const data = (await response.json()) as {
+      vapidPublicKey?: string | null;
+      vapid_public_key?: string | null;
+    };
+    const resolved = sanitizeVapidKey(
+      data.vapid_public_key ?? data.vapidPublicKey,
+    );
     if (resolved) {
       cachedRuntimeVapidKey = resolved;
     }

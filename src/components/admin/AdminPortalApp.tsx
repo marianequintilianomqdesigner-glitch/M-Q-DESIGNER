@@ -57,6 +57,7 @@ import {
 import { syncAdminRetentionAutomationsOnce } from '../../services/studioRetentionService';
 import { toast } from '../../utils/toastBus';
 import { AdminPendenciesModal } from '../AdminPendenciesModal';
+import { MandatoryPushGate } from '../auth/MandatoryPushGate';
 import { PushPermissionGateCard } from '../auth/PushPermissionGateCard';
 import { FALLBACK_LGPD_TERMS } from '../auth/TermsModal';
 import { BrandBootGate } from '../brand/BrandBootGate';
@@ -1085,10 +1086,50 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
       </>
     ) : null;
 
+    const requireAdminPush = Boolean(getSupabaseClient());
+
     if (deviceShell.shellMode === 'mobile') {
       return (
+        <MandatoryPushGate
+          active={requireAdminPush}
+          audienceLabel="administrador"
+          userName={resolvedAdminName}
+          onSignOut={() => {
+            void handleLogout();
+          }}
+        >
+          <NotificationsProvider user={adminSummary} adminSessionToken={sessionToken}>
+            <MobileShell
+              slots={adminSlots}
+              activeSlotId={activeSlotId}
+              onSelectSlot={handleSelectAdminSlot}
+              onOpenNotificationDetail={handleOpenAdminNotificationDetail}
+              onOpenAuth={() => undefined}
+              onSignOut={() => {
+                void handleLogout();
+              }}
+              user={adminSummary}
+              adminSessionToken={sessionToken}
+            >
+              {workspace}
+            </MobileShell>
+            {pendenciesOverlay}
+          </NotificationsProvider>
+        </MandatoryPushGate>
+      );
+    }
+
+    return (
+      <MandatoryPushGate
+        active={requireAdminPush}
+        audienceLabel="administrador"
+        userName={resolvedAdminName}
+        onSignOut={() => {
+          void handleLogout();
+        }}
+      >
         <NotificationsProvider user={adminSummary} adminSessionToken={sessionToken}>
-          <MobileShell
+          <DesktopShell
             slots={adminSlots}
             activeSlotId={activeSlotId}
             onSelectSlot={handleSelectAdminSlot}
@@ -1101,30 +1142,10 @@ export function AdminPortalApp({ initialSubroute }: AdminPortalAppProps) {
             adminSessionToken={sessionToken}
           >
             {workspace}
-          </MobileShell>
+          </DesktopShell>
           {pendenciesOverlay}
         </NotificationsProvider>
-      );
-    }
-
-    return (
-      <NotificationsProvider user={adminSummary} adminSessionToken={sessionToken}>
-        <DesktopShell
-          slots={adminSlots}
-          activeSlotId={activeSlotId}
-          onSelectSlot={handleSelectAdminSlot}
-          onOpenNotificationDetail={handleOpenAdminNotificationDetail}
-          onOpenAuth={() => undefined}
-          onSignOut={() => {
-            void handleLogout();
-          }}
-          user={adminSummary}
-          adminSessionToken={sessionToken}
-        >
-          {workspace}
-        </DesktopShell>
-        {pendenciesOverlay}
-      </NotificationsProvider>
+      </MandatoryPushGate>
     );
   }
 

@@ -74,10 +74,10 @@ export function PushPermissionGateCard({
                 />
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold leading-snug text-[#F7F7F5]">
-                    iPhone: adicione à Tela de Início para receber Push
+                    iPhone detectado: adicione à Tela de Início para ativar Push
                   </p>
                   <p className="text-[10px] leading-snug text-[#B8B8B2]">
-                    No Safari iOS, instale o app em 3 passos rápidos para ativar as notificações Push PWA.
+                    No Safari do iPhone, siga os 4 passos ilustrados e abra pelo ícone instalado para liberar as notificações.
                   </p>
                 </div>
               </div>
@@ -87,7 +87,7 @@ export function PushPermissionGateCard({
                 onClick={() => gate.setIosGuideOpen(true)}
                 className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md bg-[#D4AF55] px-3 text-[11px] font-semibold text-[#1C1C1C] transition-opacity hover:opacity-90 whitespace-nowrap"
               >
-                <span>Ver guia (3 passos)</span>
+                <span>Ver guia ilustrado</span>
               </button>
             </div>
           )
@@ -105,7 +105,7 @@ export function PushPermissionGateCard({
                 </p>
                 <p className="mt-0.5 text-[10px] leading-snug text-[#B8B8B2]">
                   {isMobileUa
-                    ? 'Toque no ícone de cadeado ou configurações do site na barra do navegador, altere Notificações para Permitir e toque abaixo.'
+                    ? 'Toque no ícone de cadeado ou configurações do site na barra do navegador (ou Ajustes no iPhone), altere Notificações para Permitir e toque abaixo.'
                     : 'Clique no ícone de cadeado ao lado do endereço do site, altere Notificações para Permitir e valide abaixo.'}
                 </p>
               </div>
@@ -126,17 +126,17 @@ export function PushPermissionGateCard({
           </div>
         ) : gate.status === 'unsupported' ? (
           <div className="flex items-start gap-2">
-            <CheckCircle2
+            <BellOff
               size={15}
-              className="mt-0.5 shrink-0 text-emerald-400"
+              className="mt-0.5 shrink-0 text-amber-400"
               aria-hidden="true"
             />
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#F7F7F5]">
+              <p className="text-[11px] font-semibold text-amber-200">
                 Navegador sem suporte a Push PWA
               </p>
               <p className="text-[10px] leading-snug text-[#B8B8B2]">
-                Abra o sistema no Google Chrome, Edge ou Safari instalado como aplicativo para liberar o Push.
+                Abra o sistema no Google Chrome, Edge ou Safari instalado na Tela de Início para liberar o Push.
               </p>
             </div>
           </div>
@@ -150,10 +150,10 @@ export function PushPermissionGateCard({
               />
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold leading-snug text-[#F7F7F5]">
-                  Permita notificações direto neste navegador (sem baixar app)
+                  Notificações Push obrigatórias neste aparelho
                 </p>
                 <p className="mt-0.5 text-[10px] leading-snug text-[#B8B8B2]">
-                  Funciona direto no Chrome, Safari, Edge ou Firefox · {contextLabel}
+                  Alertas reais de agenda e segurança · {contextLabel}
                 </p>
               </div>
             </div>
@@ -176,7 +176,7 @@ export function PushPermissionGateCard({
                   ? 'Ativando...'
                   : gate.isChecking
                     ? 'Verificando...'
-                    : 'Permitir Notificações no Navegador'}
+                    : 'Permitir Notificações Agora'}
               </span>
             </button>
           </div>

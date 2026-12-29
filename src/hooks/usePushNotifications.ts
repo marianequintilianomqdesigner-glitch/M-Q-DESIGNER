@@ -3,10 +3,10 @@ import { useAutoDismiss } from './useAutoDismiss';
 import { getSupabaseClient } from '../lib/supabase';
 import { getRealtimeNotificationsStatus } from '../services/notificationsService';
 import {
-  dispatchPushNotification,
   ensureBrowserPushSubscription,
   resolvePublicVapidKey,
 } from '../services/pushService';
+import { sendRealSelfPushTest } from '../services/pushNotificationService';
 import { toast } from '../utils/toastBus';
 import {
   applyCategoryOptionToggle,
@@ -733,19 +733,12 @@ export function usePushNotifications({
         return;
       }
 
-      const result = await dispatchPushNotification(
-        {
-          event_type: 'device_push_test',
-          category: 'general',
-          recipient_role: isStaff ? 'admin' : 'client',
-          recipient_user_id: userId,
-          device_fingerprint: deviceFingerprint,
-          title: 'Mariane Quintiliano — Teste de notificação',
-          body: 'Este dispositivo está pronto para receber alertas da agenda em tempo real.',
-          url: '/',
-        },
+      const result = await sendRealSelfPushTest({
+        userId,
+        isStaff,
+        deviceFingerprint,
         adminSessionToken,
-      );
+      });
 
       if (!result.ok) {
         const errMsg =
@@ -756,28 +749,28 @@ export function usePushNotifications({
         return;
       }
 
-      if (result.configured === false) {
+      if (!result.configured) {
         await triggerNativeLocalTest();
         const msg =
-          'Notificação de teste exibida neste dispositivo. Alertas em tempo real estão ativos.';
+          'Notificação de teste exibida neste aparelho. Alertas em tempo real estão ativos.';
         setFeedback(msg);
         toast.info(msg);
         return;
       }
 
-      if (result.sent && result.sent > 0) {
-        const sentMsg = `Notificação de teste enviada com sucesso para este dispositivo (${result.sent} entrega confirmada).`;
+      if (result.sent > 0) {
+        const sentMsg = `Notificação de teste enviada com sucesso para este aparelho (${result.sent} entrega confirmada).`;
         setFeedback(sentMsg);
         toast.success(sentMsg);
-      } else if (result.failed && result.failed > 0) {
-        const failMsg = result.lastError
-          ? `Falha na entrega Push: ${result.lastError}. Toque em "Reativar" para renovar a assinatura deste navegador.`
+      } else if (result.failed > 0) {
+        const failMsg = result.error
+          ? `Falha na entrega Push: ${result.error}. Desconecte e ative novamente acima.`
           : 'O servidor Push recusou a entrega neste navegador. Desconecte e ative novamente acima.';
         setError(failMsg);
         toast.error(failMsg);
       } else {
         const warnMsg =
-          'Nenhum dispositivo ativo encontrado para este navegador. Toque em "Ativar notificações" acima e teste novamente.';
+          'Nenhum aparelho ativo encontrado para este navegador. Toque em "Permitir Notificações Agora" acima e teste novamente.';
         setFeedback(warnMsg);
         toast.warning(warnMsg);
       }

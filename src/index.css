@@ -181,9 +181,41 @@
   animation: mqGoldBorderPulse 1.55s ease-in-out infinite;
 }
 
+@keyframes mqOffersScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.mq-offers-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: mqOffersScroll 24s linear infinite;
+}
+
+.mq-offers-marquee-viewport:hover .mq-offers-marquee-track,
+.mq-offers-marquee-viewport:focus-within .mq-offers-marquee-track,
+.mq-offers-marquee-track[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+.mq-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.mq-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mq-skeleton-shimmer,
-  .mq-gold-border-pulse {
+  .mq-gold-border-pulse,
+  .mq-offers-marquee-track {
     animation: none;
   }
 }

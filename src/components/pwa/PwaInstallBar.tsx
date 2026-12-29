@@ -1,14 +1,17 @@
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
-  PlusSquare,
+  HelpCircle,
   RefreshCw,
-  Share,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { usePwaInstallManager } from '../../hooks/usePwaInstallManager';
+import { readBrowserDevicePwaEnvironment } from '../../utils/devicePwaDetection';
 import type { InstallTargetPlatform } from '../../utils/pwa';
+import { PwaInstallHelpModal } from '../PwaInstallHelpModal';
 
 interface PwaInstallBarProps {
   /** Compacta em barra horizontal para encaixar acima da vitrine em 100dvh, ou em card central na tela Início. */
@@ -96,6 +99,8 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
     closeInstalledStatusModal,
   } = usePwaInstallManager();
 
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const deviceEnv = useMemo(() => readBrowserDevicePwaEnvironment(), []);
   const installedState = isInstalled || isStandalone;
   const resolvedPlatformLabel = installedPlatform
     ? PLATFORM_NAMES[installedPlatform]
@@ -141,7 +146,7 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
             </span>
           </div>
 
-          {/* Sempre exibe os 3 botões de aplicativo (Android, iOS, Windows) */}
+          {/* Botões de aplicativo + Ajuda / Instalar App sempre acessível */}
           <div className="flex shrink-0 items-center gap-1.5">
             {INSTALL_BUTTONS.map((btn) => {
               const isCurrentOs = platform === btn.id;
@@ -153,19 +158,48 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
                   onClick={() => {
                     void handleInstallClick(btn.id);
                   }}
-                  className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     isCurrentOs
                       ? 'border-mq-gold bg-mq-gold text-mq-black hover:opacity-90'
                       : 'border-mq-border bg-mq-black text-mq-white/90 hover:border-mq-gold/60 hover:text-mq-gold'
                   }`}
                 >
                   {renderGlyph(btn.id)}
-                  <span>{btn.label}</span>
+                  <span className="hidden xs:inline sm:inline">{btn.label}</span>
                 </button>
               );
             })}
+            <button
+              type="button"
+              data-testid="pwa-open-help-modal-btn"
+              onClick={() => setHelpModalOpen(true)}
+              aria-label="Ajuda para instalar o aplicativo"
+              className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-mq-gold/55 bg-mq-black px-2.5 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15 whitespace-nowrap"
+            >
+              <HelpCircle size={13} aria-hidden="true" />
+              <span className="hidden sm:inline">Ajuda / Instalar App</span>
+              <span className="sm:hidden">Ajuda</span>
+            </button>
           </div>
         </div>
+
+        {/* Aviso discreto automático quando iPhone fora do modo standalone */}
+        {deviceEnv.isIOSBrowser && (
+          <button
+            type="button"
+            data-testid="iphone-auto-detected-banner"
+            onClick={() => setHelpModalOpen(true)}
+            className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-lg border border-mq-gold/45 bg-mq-gold/10 px-3 py-1.5 text-left text-[11px] text-mq-white transition-colors hover:bg-mq-gold/15"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Smartphone size={14} className="shrink-0 text-mq-gold" aria-hidden="true" />
+              <span className="truncate font-medium">
+                Detectamos que você está no iPhone — Veja como instalar o aplicativo
+              </span>
+            </span>
+            <span className="shrink-0 font-semibold text-mq-gold">Ver guia</span>
+          </button>
+        )}
 
         {(mismatchWarning || installFeedback) && (
           <div
@@ -340,107 +374,19 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
         </div>
       )}
 
-      {/* Modal Ilustrado em 3 Passos para Instalação no iOS Safari */}
-      {iosGuideOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Como instalar no iPhone ou iPad (iOS Safari)"
-          data-testid="pwa-ios-guide-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              closeIosGuide();
-            }
-          }}
-        >
-          <div className="w-full max-w-md overflow-hidden rounded-xl border border-mq-gold/55 bg-mq-charcoal shadow-2xl">
-            <header className="flex items-center justify-between border-b border-mq-border bg-mq-black px-4 py-3.5">
-              <div>
-                <p className="text-[11px] font-semibold tracking-wider text-mq-gold uppercase">
-                  Instalação no iOS Safari
-                </p>
-                <h2 className="mt-0.5 font-display text-lg font-semibold text-mq-white">
-                  Adicionar à Tela de Início
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={closeIosGuide}
-                aria-label="Fechar instruções do iOS"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-mq-border bg-mq-charcoal text-mq-muted hover:border-mq-gold/60 hover:text-mq-white"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </header>
-
-            <ol className="space-y-3 p-4 text-xs text-mq-white">
-              <li className="flex items-start gap-3 rounded-lg border border-mq-border bg-mq-black p-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
-                  <Share size={15} aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="font-semibold text-mq-white">
-                    1. Toque no botão Compartilhar
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-mq-muted">
-                    Na barra inferior do Safari, toque no ícone de compartilhamento
-                    (quadrado com seta para cima).
-                  </p>
-                </div>
-              </li>
-
-              <li className="flex items-start gap-3 rounded-lg border border-mq-border bg-mq-black p-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
-                  <PlusSquare size={15} aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="font-semibold text-mq-white">
-                    2. Escolha &ldquo;Adicionar à Tela de Início&rdquo;
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-mq-muted">
-                    Role as opções do menu e toque em Adicionar à Tela de Início.
-                  </p>
-                </div>
-              </li>
-
-              <li className="flex items-start gap-3 rounded-lg border border-mq-border bg-mq-black p-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/50 bg-mq-gold/15 text-mq-gold">
-                  <CheckCircle2 size={15} aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="font-semibold text-mq-white">
-                    3. Confirme tocando em &ldquo;Adicionar&rdquo;
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-mq-muted">
-                    O ícone da plataforma Mariane Quintiliano aparecerá na sua tela
-                    inicial pronto para abrir em tela cheia.
-                  </p>
-                </div>
-              </li>
-            </ol>
-
-            <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-mq-border bg-mq-black px-4 py-3">
-              <button
-                type="button"
-                data-testid="pwa-ios-confirm-installed"
-                onClick={confirmManualInstall}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-mq-gold/60 bg-mq-charcoal px-3.5 text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold/15"
-              >
-                <CheckCircle2 size={14} aria-hidden="true" />
-                <span>Já adicionei à Tela de Início</span>
-              </button>
-              <button
-                type="button"
-                onClick={closeIosGuide}
-                className="inline-flex min-h-[40px] items-center rounded-lg bg-mq-gold px-5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
-              >
-                Entendi
-              </button>
-            </footer>
-          </div>
-        </div>
-      )}
+      {/* Modal Ilustrado em 4 Passos SVG para Instalação (iPhone, Android e Computador) */}
+      <PwaInstallHelpModal
+        open={iosGuideOpen || helpModalOpen}
+        initialTab={iosGuideOpen ? 'iphone' : undefined}
+        onClose={() => {
+          closeIosGuide();
+          setHelpModalOpen(false);
+        }}
+        onInstallCompleted={() => {
+          confirmManualInstall();
+          setHelpModalOpen(false);
+        }}
+      />
     </>
   );
 }
