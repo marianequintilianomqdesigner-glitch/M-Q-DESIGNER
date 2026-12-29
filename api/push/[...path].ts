@@ -25,7 +25,7 @@ export default async function handler(
     await processQueueHandler(req, res);
     return;
   }
-  if (segment === 'dispatch' || !segment) {
+  if (segment === 'dispatch' || segment === 'push_test_self' || !segment) {
     await dispatchHandler(req, res);
     return;
   }

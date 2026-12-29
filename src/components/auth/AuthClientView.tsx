@@ -82,7 +82,7 @@ interface AuthClientViewProps {
 }
 
 const POST_SIGNUP_GUIDANCE =
-  'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.';
+  'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.';
 
 export function AuthClientView({
   initialMode = 'login',
@@ -98,7 +98,7 @@ export function AuthClientView({
   onAuthenticated,
 }: AuthClientViewProps) {
   const iosPwa = useIosPwaDetector({ autoOpenOnIosBrowser: false });
-  const pushGate = useMandatoryPushGate({ allowGmailFallback: true });
+  const pushGate = useMandatoryPushGate();
 
   const [mode, setMode] = useState<ClientAuthMode>(initialMode);
   const [mobileSignupStep, setMobileSignupStep] = useState<1 | 2>(1);
@@ -127,7 +127,7 @@ export function AuthClientView({
   const [privacyAccepted, setPrivacyAccepted] = useState<boolean>(false);
   const [cpfTouched, setCpfTouched] = useState<boolean>(false);
 
-  // Recuperação de Senha exclusivamente via Gmail
+  // Recuperação de Senha via e-mail transacional (backend)
   const [resetEmail, setResetEmail] = useState<string>('');
 
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -644,21 +644,14 @@ export function AuthClientView({
               </div>
 
               <div className="mt-2.5">
-                {pushGate.isGmailFallback ? (
-                  <p className="rounded-lg border border-mq-border bg-mq-black/60 px-3 py-2 text-xs text-mq-muted">
-                    Este navegador não oferece Push. Seu código de acesso será
-                    enviado por Gmail.
-                  </p>
-                ) : (
-                  <PushPermissionGateCard
-                    gate={pushGate}
-                    contextLabel={
-                      mode === 'login'
-                        ? 'obrigatório para liberar o acesso'
-                        : 'obrigatório para concluir o cadastro'
-                    }
-                  />
-                )}
+                <PushPermissionGateCard
+                  gate={pushGate}
+                  contextLabel={
+                    mode === 'login'
+                      ? 'obrigatório para liberar o acesso'
+                      : 'obrigatório para concluir o cadastro'
+                  }
+                />
               </div>
             </>
           )}
@@ -1100,17 +1093,10 @@ export function AuthClientView({
                 </div>
               </div>
 
-              {pushGate.isGmailFallback ? (
-                <p className="text-xs text-mq-muted">
-                  Push não está disponível neste navegador; use o código enviado
-                  por Gmail.
-                </p>
-              ) : (
-                <PushPermissionGateCard
-                  gate={pushGate}
-                  contextLabel="obrigatório para receber seu código"
-                />
-              )}
+              <PushPermissionGateCard
+                gate={pushGate}
+                contextLabel="obrigatório para receber seu código"
+              />
 
               <button
                 type="button"
@@ -1239,11 +1225,6 @@ export function AuthClientView({
         onClose={iosPwa.closeModal}
         onChooseChannel={async (channel) => {
           await iosPwa.chooseChannel(channel);
-          if (channel === 'gmail') {
-            toast.success(
-              'Perfeito! Seus avisos e confirmações chegarão no seu Gmail.',
-            );
-          }
         }}
       />
     </div>

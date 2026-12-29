@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Mail,
   Smartphone,
   Sparkles,
   X,
@@ -291,16 +290,6 @@ export function IosPwaChoiceModal({
   const currentStep = GUIDE_STEPS[guideIndex] ?? GUIDE_STEPS[0];
   const StepIllustration = currentStep.Illustration;
 
-  const handleSelectGmail = async () => {
-    setBusyChoice('gmail');
-    try {
-      await onChooseChannel('gmail');
-    } finally {
-      setBusyChoice(null);
-      onClose();
-    }
-  };
-
   const handleSelectPwaPush = async () => {
     setBusyChoice('pwa_push');
     try {
@@ -336,7 +325,7 @@ export function IosPwaChoiceModal({
                 className="truncate font-display text-sm font-semibold text-mq-white"
               >
                 {view === 'choice'
-                  ? 'Escolha como receber avisos'
+                  ? 'Ative as notificações Push'
                   : `Instalar App · Passo ${currentStep.number} de 3`}
               </h2>
             </div>
@@ -357,7 +346,7 @@ export function IosPwaChoiceModal({
         {view === 'choice' ? (
           <div className="flex flex-1 flex-col justify-between gap-3 p-4">
             <p className="text-xs leading-relaxed text-mq-muted">
-              No iPhone, as notificações Push funcionam quando o app está instalado na Tela de Início. Como prefere usar agora?
+              No iPhone, as notificações Push funcionam quando o app está instalado na Tela de Início.
             </p>
 
             <div className="flex flex-col gap-2.5">
@@ -382,28 +371,10 @@ export function IosPwaChoiceModal({
                 <p className="text-[11px] leading-snug text-mq-white/90">
                   {busyChoice === 'pwa_push'
                     ? 'Abrindo guia visual de instalação...'
-                    : 'Veja o passo a passo ilustrado (3 toques) e receba alertas instantâneos na tela bloqueada + Gmail.'}
+                    : 'Veja o passo a passo ilustrado (3 toques) e receba alertas instantâneos na tela bloqueada.'}
                 </p>
               </button>
 
-              {/* Opção 2: Apenas Gmail */}
-              <button
-                type="button"
-                disabled={busyChoice !== null}
-                onClick={() => void handleSelectGmail()}
-                data-testid="ios-choose-gmail"
-                className="flex w-full flex-col gap-1.5 rounded-xl border border-mq-border bg-mq-black p-3.5 text-left transition-colors hover:border-mq-gold/50 disabled:opacity-60"
-              >
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-mq-white">
-                  <Mail size={14} className="text-mq-gold" aria-hidden="true" />
-                  Usar apenas pelo Gmail
-                </span>
-                <p className="text-[11px] leading-snug text-mq-muted">
-                  {busyChoice === 'gmail'
-                    ? 'Salvando sua preferência...'
-                    : 'Continue no Safari normalmente e receba confirmações, códigos e recibos direto no seu e-mail.'}
-                </p>
-              </button>
             </div>
 
             <p className="text-center text-[10px] text-mq-muted">

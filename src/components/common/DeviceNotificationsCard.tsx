@@ -17,7 +17,6 @@ import { usePushNotifications } from '../../hooks/usePushNotifications';
 import { isCategoryOptionEnabled } from '../../utils/pushNotifications';
 import { saveIosChannelPreference } from '../../utils/iosPwaDetection';
 import { IosPwaChoiceModal } from '../pwa/IosPwaChoiceModal';
-import { toast } from '../../utils/toastBus';
 
 interface DeviceNotificationsCardProps {
   readonly userId: string;
@@ -455,9 +454,6 @@ export function DeviceNotificationsCard({
         onClose={() => setIosGuideOpen(false)}
         onChooseChannel={async (channel) => {
           await saveIosChannelPreference(channel, userId);
-          if (channel === 'gmail') {
-            toast.success('Preferência salva: avisos automáticos pelo Gmail.');
-          }
         }}
       />
     </section>

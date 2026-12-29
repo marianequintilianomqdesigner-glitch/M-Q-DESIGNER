@@ -329,7 +329,7 @@ export function PreRegistrationCompleteScreen({
       const isLocalPreview = import.meta.env.DEV && !getSupabaseClient();
       if (isLocalPreview) {
         setCompletedMessage(
-          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
+          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
         );
         setStatus('completed');
         return;
@@ -435,7 +435,7 @@ export function PreRegistrationCompleteScreen({
       });
       setCompletedMessage(
         data.message ??
-          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo e por Gmail). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
+          'Cadastro concluído! Agora entre com seu e-mail e senha para receber automaticamente seu código de confirmação (via Push no aplicativo). Atenção: o código expira a cada 1 hora — se expirar, basta tentar entrar novamente com seu login e senha para receber um novo código.',
       );
       setStatus('completed');
     } catch {

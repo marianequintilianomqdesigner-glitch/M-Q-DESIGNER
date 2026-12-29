@@ -212,7 +212,6 @@ export interface DevicePushReadyCheck {
   readonly ok: boolean;
   readonly ready: boolean;
   readonly pushRegistered: boolean;
-  readonly gmailReady: boolean;
   readonly deviceFingerprint: string;
   readonly error?: string;
 }
@@ -231,7 +230,6 @@ export async function verifyDevicePushReady(
     ok: false,
     ready: false,
     pushRegistered: false,
-    gmailReady: false,
     deviceFingerprint: fingerprint,
   };
   const client = getSupabaseClient();
@@ -264,7 +262,6 @@ export async function verifyDevicePushReady(
       ok?: boolean;
       ready?: boolean;
       push_registered?: boolean;
-      gmail_ready?: boolean;
       device_fingerprint?: string | null;
       message?: string;
     };
@@ -279,7 +276,6 @@ export async function verifyDevicePushReady(
       ok: true,
       ready: payload.ready === true,
       pushRegistered: payload.push_registered === true,
-      gmailReady: payload.gmail_ready === true,
       deviceFingerprint: (payload.device_fingerprint ?? fingerprint).trim(),
     };
   } catch {
@@ -417,7 +413,7 @@ export async function enableBrowserPushOneTap(): Promise<{
       ok: false,
       permission: 'unsupported',
       message:
-        'Este navegador não suporta Push PWA. Seu código chegará normalmente pelo Gmail.',
+        'Este navegador não suporta Push PWA. Abra o app no Chrome, Edge ou Safari instalado na Tela de Início.',
     };
   }
 
@@ -428,7 +424,7 @@ export async function enableBrowserPushOneTap(): Promise<{
         ok: false,
         permission,
         message:
-          'Permissão de notificações não concedida. Seu código continuará chegando pelo Gmail.',
+          'Permissão de notificações não concedida. Libere as notificações nas configurações do site e tente novamente.',
       };
     }
 
@@ -451,7 +447,7 @@ export async function enableBrowserPushOneTap(): Promise<{
       ok: false,
       permission: Notification.permission,
       message:
-        'Não foi possível ativar Push agora. Seu código continuará chegando pelo Gmail.',
+        'Não foi possível ativar o Push agora. Tente novamente.',
     };
   }
 }

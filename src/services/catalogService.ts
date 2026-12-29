@@ -96,6 +96,7 @@ interface RawServiceRow {
   readonly allowed_periods: string[] | null;
   readonly is_published: boolean | null;
   readonly is_featured: boolean | null;
+  readonly sort_order?: number | null;
   readonly maintenance_interval_days?: number | null;
 }
 
@@ -172,6 +173,7 @@ function hydrateCatalog(
       allowedPeriods: normalizeAllowedPeriods(svc.allowed_periods),
       isPublished: svc.is_published !== false,
       isFeatured: Boolean(svc.is_featured),
+      sortOrder: svc.sort_order ?? 0,
       maintenanceIntervalDays:
         typeof svc.maintenance_interval_days === 'number' &&
         Number.isFinite(svc.maintenance_interval_days)
@@ -375,10 +377,11 @@ export async function fetchPublicCatalog(
           client
             .from('services')
             .select(
-              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, maintenance_interval_days',
+              'id, category_id, name, description, price, duration_minutes, buffer_minutes, allowed_periods, is_published, is_featured, sort_order, maintenance_interval_days',
             )
             .eq('is_published', true)
             .order('is_featured', { ascending: false })
+            .order('sort_order', { ascending: true })
             .order('name', { ascending: true })
             .limit(150),
           client

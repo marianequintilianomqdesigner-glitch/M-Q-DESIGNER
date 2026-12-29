@@ -165,10 +165,14 @@ export async function syncPendingIosChannelPreference(
   if (typeof window === 'undefined' || !userId) return;
   const env = readBrowserIosPwaEnvironment();
 
-  // Se o usuário abriu como PWA instalado no iPhone, promove automaticamente para 'pwa_push'
+  // Se o usuário abriu como PWA instalado no iPhone, promove automaticamente para 'pwa_push'.
+  // Preferência legada 'gmail' é ignorada: o canal de notificação é sempre Push PWA.
+  const storedChannel = readStoredIosChannelPreference();
   const desiredChannel: IosPreferredChannel | null = env.isIosStandalone
     ? 'pwa_push'
-    : readStoredIosChannelPreference();
+    : storedChannel === 'gmail'
+      ? null
+      : storedChannel;
 
   if (!desiredChannel) return;
   if (profileCurrentChannel === desiredChannel) return;

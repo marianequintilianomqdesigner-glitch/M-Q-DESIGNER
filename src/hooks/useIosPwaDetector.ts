@@ -24,8 +24,8 @@ export function useIosPwaDetector(options?: UseIosPwaDetectorOptions) {
     if (!current.isIosBrowser) return false;
     // Em modo preview explícito (?previewIos=1), abre automaticamente para validação
     if (current.isPreviewOverride) return true;
-    // Se já escolheu Gmail antes, não interrompe toda hora (mantém botão no topo)
-    return readStoredIosChannelPreference() !== 'gmail';
+    // Sem fallback por Gmail: o guia de instalação é sempre oferecido no Safari iOS.
+    return true;
   });
 
   useEffect(() => {

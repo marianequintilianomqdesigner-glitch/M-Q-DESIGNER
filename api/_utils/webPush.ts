@@ -107,6 +107,14 @@ export async function sendDirectOwnerPushAlert(
     urgency: 'high',
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
+    data: {
+      title: input.title,
+      body: input.body,
+      url: input.url ?? '/',
+      tag: input.tag ?? 'mq-bot-health-alert',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+    },
   });
 
   let sent = 0;
