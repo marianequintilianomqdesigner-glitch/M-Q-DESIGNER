@@ -329,7 +329,7 @@ test('TESTE D: authBootGate elimina flash da Vitrine Pública em todos os 4 cen�
   assert.equal(session.getItem('mq_admin_session_token'), null);
 });
 
-test('TESTE E: integridade Vercel Hobby <= 12 rotas, SW NetworkOnly e zero permissão administrativa no modal de avaliação', () => {
+test('TESTE E: integridade Vercel Hobby <= 12 rotas, SW sem interceptação de fetch e zero permissão administrativa no modal de avaliação', () => {
   const rootDir = process.cwd();
   const apiDir = path.join(rootDir, 'api');
   const directApiRoutes = fs
@@ -341,8 +341,18 @@ test('TESTE E: integridade Vercel Hobby <= 12 rotas, SW NetworkOnly e zero permi
   );
 
   const swContent = fs.readFileSync(path.join(rootDir, 'src/sw.ts'), 'utf8');
-  assert.match(swContent, /request\.mode === 'navigate'[\s\S]*?new NetworkOnly/);
-  assert.match(swContent, /url\.pathname\.startsWith\('\/api\/'\)[\s\S]*?new NetworkOnly/);
+  // Blindagem anti ERR_FAILED: o SW nunca intercepta fetch. Sem Workbox
+  // routing/precache, ele limpa todos os caches no activate e assume na
+  // hora via skipWaiting no install, preservando push e notificationclick.
+  assert.match(swContent, /SW_VERSION = 'mq-safe-2026-12-29-v1'/);
+  assert.match(swContent, /addEventListener\('install'[\s\S]*?skipWaiting\(\)/);
+  assert.match(swContent, /addEventListener\('activate'[\s\S]*?caches\.keys\(\)/);
+  assert.equal(swContent.includes('registerRoute'), false);
+  assert.equal(swContent.includes('precacheAndRoute'), false);
+  assert.equal(swContent.includes("addEventListener('fetch'"), false);
+  assert.equal(swContent.includes('respondWith'), false);
+  assert.match(swContent, /addEventListener\('push'/);
+  assert.match(swContent, /addEventListener\('notificationclick'/);
 
   const reviewModalContent = fs.readFileSync(
     path.join(rootDir, 'src/components/client/PostAppointmentReviewModal.tsx'),

@@ -1,8 +1,8 @@
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary.tsx';
 import { ToastProvider } from './components/ui/ToastProvider.tsx';
+import { initPwaSelfHeal } from './utils/pwaSelfHeal.ts';
 import { initGlobalPwaListeners } from './utils/pwaRuntime.ts';
 import { installGlobalApiCsrfInterceptor } from './lib/apiFetch.ts';
 import './index.css';
@@ -21,22 +21,16 @@ try {
   // Não bloqueia inicialização em ambientes restritos
 }
 
-const VITE_PRELOAD_RELOAD_KEY = 'mq_vite_preload_reload_v1';
+// Blindagem anti ERR_FAILED: registro do SW sem cache de atualização,
+// auto-heal silencioso em erro de chunk e SKIP_WAITING quando houver
+// nova versão aguardando. Ver src/utils/pwaSelfHeal.ts.
+try {
+  initPwaSelfHeal();
+} catch {
+  // Não bloqueia inicialização em ambientes restritos
+}
 
-// Recuperação automática (1 vez por sessão) caso um chunk antigo expire após atualização em produção
 if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
-    try {
-      if (window.sessionStorage.getItem(VITE_PRELOAD_RELOAD_KEY) === '1') {
-        return;
-      }
-      window.sessionStorage.setItem(VITE_PRELOAD_RELOAD_KEY, '1');
-    } catch {
-      // Segue com recarregamento único
-    }
-    window.location.reload();
-  });
 
   // Limpa qualquer Service Worker de desenvolvimento residual que possa travar o preview no Desktop
   if (import.meta.env.DEV && 'serviceWorker' in navigator) {
@@ -54,26 +48,8 @@ if (typeof window !== 'undefined') {
     }
   }
 
-  // Registra o Service Worker do PWA apenas em produção e fora de iframes restritos
-  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-    try {
-      const isTopLevel = window.self === window.top;
-      if (isTopLevel) {
-        const hadExistingController = Boolean(navigator.serviceWorker.controller);
-        let reloadedForSwUpdate = false;
-        if (hadExistingController) {
-          navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (reloadedForSwUpdate) return;
-            reloadedForSwUpdate = true;
-            window.location.reload();
-          });
-        }
-        registerSW({ immediate: true });
-      }
-    } catch {
-      // Ignora restrições de sandbox/terceiros sem bloquear a interface
-    }
-  }
+  // O registro em produção do `/sw.js` acontece em initPwaSelfHeal():
+  // scope `/`, updateViaCache none, update ao abrir e ao voltar ao app.
 }
 
 const container = document.getElementById('root');
@@ -82,7 +58,6 @@ if (container) {
   win.__MQ_APP_MOUNTED__ = true;
   try {
     window.sessionStorage.removeItem('mq_boot_recover_v1');
-    window.sessionStorage.removeItem(VITE_PRELOAD_RELOAD_KEY);
     const currentUrl = new URL(window.location.href);
     if (currentUrl.searchParams.has('__mq_boot')) {
       currentUrl.searchParams.delete('__mq_boot');
