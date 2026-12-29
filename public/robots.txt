@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+Disallow: /api/
+Disallow: /admin/
+Disallow: /cliente/
+Disallow: /auth/
+
+Sitemap: https://www.marianemqnaildesigner.com.br/sitemap.xml
