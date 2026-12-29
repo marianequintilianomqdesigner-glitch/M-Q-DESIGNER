@@ -125,7 +125,12 @@
                             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
                           }
                         } catch (e) {}
-                        return reg.unregister().catch(function () {});
+                        return reg
+                          .update()
+                          .catch(function () {})
+                          .then(function () {
+                            return reg.unregister().catch(function () {});
+                          });
                       }),
                     );
                   })
@@ -154,14 +159,14 @@
             done = true;
             try {
               var nextUrl = new URL(window.location.href);
-              nextUrl.searchParams.set('__mq_boot', String(Date.now()));
+              nextUrl.searchParams.delete('__mq_boot');
               window.location.replace(nextUrl.toString());
             } catch (e) {
               window.location.reload();
             }
           }
 
-          window.setTimeout(navigateFresh, 2500);
+          window.setTimeout(navigateFresh, 6000);
           Promise.all(tasks).then(navigateFresh, navigateFresh);
         }
 
@@ -182,7 +187,7 @@
           }
         }
 
-        function triggerScriptBootRecovery() {
+        function triggerBootRecovery() {
           if (window.__MQ_APP_MOUNTED__) return;
           var alreadyTried = false;
           try {
@@ -210,17 +215,46 @@
             if (window.__MQ_APP_MOUNTED__) return;
             var target = event && event.target;
             if (isCriticalAppScriptError(target)) {
-              triggerScriptBootRecovery();
+              triggerBootRecovery();
+            } else if (
+              event &&
+              event.message &&
+              (!target || target === window)
+            ) {
+              // Erro de execução na avaliação do módulo (antes da montagem):
+              // uma única recuperação automática antes do botão manual.
+              triggerBootRecovery();
             }
           },
           true,
         );
 
+        // Página restaurada do BFCache (iOS/Android) pode mostrar a tela de
+        // recuperação congelada; nesses casos tenta a recuperação automática.
+        window.addEventListener('pageshow', function (event) {
+          if (event.persisted && !window.__MQ_APP_MOUNTED__) {
+            triggerBootRecovery();
+          }
+        });
+
+        // Ao voltar para o app já com a caixa de recuperação visível, tenta a
+        // recuperação automática pendente em vez de exigir novo toque.
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState !== 'visible') return;
+          if (window.__MQ_APP_MOUNTED__) return;
+          var box = document.getElementById('mq-boot-recovery-box');
+          if (box && box.style.display === 'flex') {
+            triggerBootRecovery();
+          }
+        });
+
+        // 20s: redes móveis lentas e aparelhos simples podem passar de 12s
+        // apenas baixando/analisando os chunks, sem nenhuma falha real.
         window.setTimeout(function () {
           if (!window.__MQ_APP_MOUNTED__) {
             showManualRecovery();
           }
-        }, 12000);
+        }, 20000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
