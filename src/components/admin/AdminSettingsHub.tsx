@@ -3,6 +3,7 @@ import {
   Archive,
   BellRing,
   Bot,
+  CalendarDays,
   DatabaseBackup,
   FileSignature,
   HelpCircle,
@@ -26,6 +27,7 @@ import { canViewCopyrightContract } from '../../utils/copyrightContract';
 import { AdminBackupCenter } from './AdminBackupCenter';
 import { AdminClientDashboardConfigPage } from './AdminClientDashboardConfigPage';
 import { AdminGmailPushBotPanel } from './AdminGmailPushBotPanel';
+import { AdminWorkingDaysPanel } from './AdminWorkingDaysPanel';
 import { CommemorativeDatesCenter } from './CommemorativeDatesCenter';
 import { CopyrightContractTab } from './CopyrightContractTab';
 
@@ -36,6 +38,7 @@ export type AdminSettingsTabId =
   | 'arquivos'
   | 'alertas'
   | 'backup'
+  | 'dias_atendimento'
   | 'comemorativas'
   | 'direitos_autorais'
   | 'ajuda';
@@ -87,6 +90,12 @@ const ADMIN_SETTINGS_TABS: readonly SettingsTabOption[] = [
     icon: DatabaseBackup,
   },
   {
+    id: 'dias_atendimento',
+    label: 'Dias de Atendimento',
+    shortLabel: 'Dias',
+    icon: CalendarDays,
+  },
+  {
     id: 'comemorativas',
     label: 'Datas Comemorativas',
     shortLabel: 'Comemorativas',
@@ -125,12 +134,14 @@ export function AdminSettingsHub({
   const isOwner = user.role === 'owner';
   const canAccessBackup = hasAdminPermission(user, 'backup');
   const canAccessCommemoratives = hasAdminPermission(user, 'settings_team');
+  const canAccessWorkingDays = hasAdminPermission(user, 'settings_team');
   const canAccessCopyrightContract = canViewCopyrightContract(user);
   const canManageTeam = canManageAdminTeam(user);
 
   const visibleTabs = ADMIN_SETTINGS_TABS.filter((tab) => {
     if (tab.ownerOnly && !isOwner) return false;
     if (tab.id === 'backup' && !canAccessBackup) return false;
+    if (tab.id === 'dias_atendimento' && !canAccessWorkingDays) return false;
     if (tab.id === 'comemorativas' && !canAccessCommemoratives) return false;
     if (tab.id === 'direitos_autorais' && !canAccessCopyrightContract) {
       return false;
@@ -141,6 +152,7 @@ export function AdminSettingsHub({
   useEffect(() => {
     if (
       (initialTab === 'backup' && !canAccessBackup) ||
+      (initialTab === 'dias_atendimento' && !canAccessWorkingDays) ||
       (initialTab === 'comemorativas' && !canAccessCommemoratives) ||
       (initialTab === 'direitos_autorais' && !canAccessCopyrightContract)
     ) {
@@ -151,6 +163,7 @@ export function AdminSettingsHub({
   }, [
     initialTab,
     canAccessBackup,
+    canAccessWorkingDays,
     canAccessCommemoratives,
     canAccessCopyrightContract,
   ]);
@@ -230,6 +243,12 @@ export function AdminSettingsHub({
         )}
 
         {activeTab === 'dashboard' && <AdminClientDashboardConfigPage />}
+
+        {activeTab === 'dias_atendimento' && canAccessWorkingDays && (
+          <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
+            <AdminWorkingDaysPanel />
+          </div>
+        )}
 
         {activeTab === 'comemorativas' && canAccessCommemoratives && (
           <div className="mq-scroll-isolated min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5">

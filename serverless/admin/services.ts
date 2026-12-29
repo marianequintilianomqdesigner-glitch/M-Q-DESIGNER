@@ -58,6 +58,13 @@ import {
 
 import { formatPhone, isValidPhone, stripDigits } from '../../src/utils/validators.ts';
 import {
+  CLOSED_DAY_ERROR_MESSAGE,
+  OUTSIDE_WORKING_HOURS_ERROR_MESSAGE,
+  findWorkingDayForDate,
+  parseWorkingDaysConfig,
+  type WorkingDayEntry,
+} from '../../src/utils/workingDays.ts';
+import {
   EXPIRED_BLOCK_ERROR_MESSAGE,
   filterActiveScheduleBlocks,
   getStudioTodayYmd,
@@ -208,6 +215,36 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
     msg.includes('could not find the function') ||
     msg.includes('does not exist')
   );
+}
+
+/**
+ * Dias de Atendimento: le a linha do dia em working_days_config (service_role)
+ * e devolve a mensagem amigavel quando a data esta fechada ou o horario esta
+ * fora da janela aberta. Retorna null quando o agendamento pode seguir (a
+ * trava definitiva continua nas RPCs e no trigger do PostgreSQL).
+ */
+async function fetchWorkingDayBlockMessage(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  dateIso: string,
+  startTime: string,
+  endTime: string,
+): Promise<string | null> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('working_days_config')
+      .select('day_of_week, day_label, is_open, open_time, close_time');
+    if (error || !Array.isArray(data)) return null;
+    const config = parseWorkingDaysConfig({ days: data });
+    const day: WorkingDayEntry | null = findWorkingDayForDate(config, dateIso);
+    if (!day) return null;
+    if (day.isOpen !== true) return CLOSED_DAY_ERROR_MESSAGE;
+    if (startTime < day.openTime || endTime > day.closeTime) {
+      return OUTSIDE_WORKING_HOURS_ERROR_MESSAGE;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export default async function handler(
@@ -1912,6 +1949,17 @@ async function handleAdminServices(
         return;
       }
 
+      const workingDayBlock = await fetchWorkingDayBlockMessage(
+        supabaseAdmin,
+        scheduledDate,
+        startTime,
+        endTime,
+      );
+      if (workingDayBlock) {
+        res.status(422).json({ error: workingDayBlock });
+        return;
+      }
+
       // Garante que os turnos ativos (Manhã, Tarde, Noite) estejam sincronizados em availability_periods
       // antes de a RPC `admin_create_appointment` executar `mq_slot_check`.
       const normalizedSettings = await getCachedNormalizedSettingsRow(supabaseAdmin);
@@ -2200,6 +2248,23 @@ async function handleAdminServices(
         res.status(400).json({
           error: 'Informe o agendamento, a nova data e o novo horário válidos.',
         });
+        return;
+      }
+
+      const { data: currentForWindow } = await supabaseAdmin
+        .from('appointments')
+        .select('duration_minutes')
+        .eq('id', appointmentId)
+        .maybeSingle();
+      const durationForWindow = Number(currentForWindow?.duration_minutes ?? 60);
+      const workingDayBlock = await fetchWorkingDayBlockMessage(
+        supabaseAdmin,
+        newDate,
+        newStartTime,
+        addMinutesToTime(newStartTime, durationForWindow),
+      );
+      if (workingDayBlock) {
+        res.status(422).json({ error: workingDayBlock });
         return;
       }
 

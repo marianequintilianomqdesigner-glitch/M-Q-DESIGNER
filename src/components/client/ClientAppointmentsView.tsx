@@ -27,6 +27,7 @@ import { useAutoDismiss } from '../../hooks/useAutoDismiss';
 import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
 import { isManualBookingOrigin } from '../../utils/clientExperienceConfig';
+import { CLOSED_DAY_REASON } from '../../utils/workingDays';
 import {
   cancelClientAppointmentWithPolicy,
   evaluateAppointmentPolicy,
@@ -379,6 +380,11 @@ export function ClientAppointmentsView({
           dateIso === nowIso
             ? res.slots.filter((slot) => timeToMinutes(slot.startTime) > nowMin)
             : res.slots;
+        if (res.isClosedDay) {
+          setPickerSlots([]);
+          setPickerError(res.closedReason ?? CLOSED_DAY_REASON);
+          return;
+        }
         setPickerSlots(strictlyFutureSlots);
         const firstAvailable = PERIOD_TABS.find((p) =>
           strictlyFutureSlots.some((slot) => slot.period === p.id),

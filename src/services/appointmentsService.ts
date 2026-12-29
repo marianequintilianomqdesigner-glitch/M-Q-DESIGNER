@@ -54,6 +54,12 @@ import {
 } from '../utils/studioPolicies';
 import { triggerFinancialRefresh } from '../hooks/useFinancialSync';
 import {
+  CLOSED_DAY_REASON,
+  DEFAULT_WORKING_DAYS_CONFIG,
+  findWorkingDayForDate,
+  isTimeOutsideWorkingWindow,
+} from '../utils/workingDays';
+import {
   ADMIN_HISTORY_DELETE_INVALIDATION_KEYS,
   normalizeFastHistoryItem,
   type FastHistoryItemRecord,
@@ -914,6 +920,8 @@ export async function fetchServiceAvailableSlots(params: {
 }): Promise<{
   readonly settings: BusinessSettingsData;
   readonly slots: AvailableTimeSlot[];
+  readonly isClosedDay: boolean;
+  readonly closedReason: string | null;
 }> {
   const client = await resolveActiveSupabase();
   if (!client) {
@@ -947,8 +955,33 @@ export async function fetchServiceAvailableSlots(params: {
       minStartMinutes,
     });
 
-    const filtered = filterSlotsByBlocks(rawSlots, params.date, previewBlocksStore);
-    return { settings: { ...previewSettingsStore }, slots: filtered };
+    const previewWorkingDay = findWorkingDayForDate(
+      DEFAULT_WORKING_DAYS_CONFIG,
+      params.date,
+    );
+    if (previewWorkingDay && previewWorkingDay.isOpen !== true) {
+      return {
+        settings: { ...previewSettingsStore },
+        slots: [],
+        isClosedDay: true,
+        closedReason: CLOSED_DAY_REASON,
+      };
+    }
+
+    const filtered = filterSlotsByBlocks(
+      rawSlots,
+      params.date,
+      previewBlocksStore,
+    ).filter(
+      (slot) =>
+        !isTimeOutsideWorkingWindow(previewWorkingDay, slot.startTime, slot.endTime),
+    );
+    return {
+      settings: { ...previewSettingsStore },
+      slots: filtered,
+      isClosedDay: false,
+      closedReason: null,
+    };
   }
 
   const slotKey = `slots:${params.date}:${params.serviceId}`;
@@ -968,6 +1001,8 @@ export async function fetchServiceAvailableSlots(params: {
         ok?: boolean;
         settings?: BusinessSettingsData;
         slots?: AvailableTimeSlot[];
+        isClosedDay?: boolean;
+        closedReason?: string | null;
         error?: unknown;
       }>(response);
 
@@ -982,9 +1017,16 @@ export async function fetchServiceAvailableSlots(params: {
 
       const resolvedSlotsSettings = data.settings ?? { ...DEFAULT_BUSINESS_SETTINGS };
       syncLiveWhatsappConfig(resolvedSlotsSettings);
+      const handlerClosedDay = data.isClosedDay === true;
       return {
         settings: resolvedSlotsSettings,
-        slots: data.slots ?? [],
+        slots: handlerClosedDay ? [] : (data.slots ?? []),
+        isClosedDay: handlerClosedDay,
+        closedReason: handlerClosedDay
+          ? typeof data.closedReason === 'string' && data.closedReason.trim()
+            ? data.closedReason
+            : CLOSED_DAY_REASON
+          : null,
       };
     },
     { ttlMs: 20_000 },
