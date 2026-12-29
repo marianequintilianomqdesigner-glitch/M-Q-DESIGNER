@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
   Calendar,
+  CalendarDays,
   Clock,
   Expand,
   Megaphone,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useClientExperienceConfig } from '../../hooks/useClientExperienceConfig';
 import { useSmartQuery } from '../../hooks/useSmartQuery';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
 import { fetchPublicCatalog } from '../../services/catalogService';
 import { fetchPublicServiceReviewsFast } from '../../services/clientExperienceService';
 import {
@@ -40,6 +42,7 @@ export function PublicServicesShowcase({
   onBookService,
 }: PublicServicesShowcaseProps) {
   const { config: experienceConfig } = useClientExperienceConfig();
+  const { publicHoursSummary } = useWorkingDaysConfig();
   const showcase = experienceConfig.showcase_and_dashboard_config.showcase;
   const mediaCfg = experienceConfig.showcase_and_dashboard_config.media;
 
@@ -134,7 +137,7 @@ export function PublicServicesShowcase({
       {showcase.announcement_enabled && showcase.announcement_text.trim() && (
         <div
           data-testid="public-showcase-announcement"
-          className="shrink-0 border-b border-mq-gold/40 bg-mq-gold/15 px-3 py-2 text-center text-xs font-semibold text-mq-gold lg:px-6"
+          className="shrink-0 border-b border-mq-gold/40 bg-mq-gold/15 px-4 py-2 text-center text-xs font-semibold text-mq-gold sm:px-6 lg:px-8 xl:px-10"
         >
           <span className="inline-flex items-center justify-center gap-1.5">
             <Megaphone size={13} className="shrink-0" aria-hidden="true" />
@@ -143,10 +146,10 @@ export function PublicServicesShowcase({
         </div>
       )}
 
-      {/* Filtro superior fixo sem rolagem horizontal (controlado por show_category_pills) */}
+      {/* Filtro superior fixo em largura total no Desktop e responsivo no Mobile */}
       {showcase.show_category_pills && (
-        <div className="shrink-0 border-b border-mq-border bg-mq-black/95 px-3 py-2.5 lg:px-6 lg:py-3">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2">
+        <div className="shrink-0 border-b border-mq-border bg-mq-black/95 px-4 py-2.5 sm:px-6 lg:px-8 lg:py-3 xl:px-10">
+          <div className="flex w-full items-center justify-between gap-3">
             <div
               role="tablist"
               aria-label="Filtrar serviços por categoria"
@@ -196,30 +199,57 @@ export function PublicServicesShowcase({
         </div>
       )}
 
-      {/* Área central responsiva com scroll interno isolado (viewport 100dvh fixa) */}
+      {/* Área central responsiva em largura total no Desktop com scroll interno isolado */}
       <div
         data-testid="services-scroll-region"
-        className="mq-scroll-isolated min-h-0 flex-1 px-3 py-3 lg:px-6 lg:py-4"
+        className="mq-scroll-isolated min-h-0 flex-1 px-4 py-3.5 sm:px-6 lg:px-8 lg:py-5 xl:px-10"
       >
-        <div className="mx-auto w-full max-w-6xl space-y-5">
-          {/* Cabeçalho Hero editável pelo Admin */}
-          {(showcase.hero_title.trim() || showcase.hero_subtitle.trim()) && (
-            <header
-              data-testid="public-showcase-hero"
-              className="rounded-xl border border-mq-gold/30 bg-gradient-to-r from-mq-charcoal via-mq-charcoal to-mq-gold/10 px-4 py-3.5 sm:px-5"
-            >
-              {showcase.hero_title.trim() && (
+        <div
+          data-testid="public-showcase-container"
+          className="w-full space-y-5 lg:space-y-6"
+        >
+          {/* Cabeçalho Hero em largura total com card dinâmico de Dias e Horários de Atendimento */}
+          <header
+            data-testid="public-showcase-hero"
+            className="flex flex-col gap-3 rounded-xl border border-mq-gold/30 bg-gradient-to-r from-mq-charcoal via-mq-charcoal to-mq-gold/10 px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between lg:gap-6 lg:px-6 lg:py-4"
+          >
+            <div className="min-w-0 flex-1">
+              {showcase.hero_title.trim() ? (
                 <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl lg:text-2xl">
                   {showcase.hero_title}
                 </h1>
+              ) : (
+                <h1 className="font-display text-lg font-semibold text-mq-white sm:text-xl lg:text-2xl">
+                  Mariane Quintiliano · Nail Designer
+                </h1>
               )}
               {showcase.hero_subtitle.trim() && (
-                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-mq-muted sm:text-sm">
+                <p className="mt-1 max-w-3xl text-xs leading-relaxed text-mq-muted sm:text-sm">
                   {showcase.hero_subtitle}
                 </p>
               )}
-            </header>
-          )}
+            </div>
+
+            <div
+              data-testid="public-operating-hours-card"
+              className="flex shrink-0 items-center gap-2.5 rounded-xl border border-mq-gold/40 bg-mq-black/85 px-3.5 py-2.5"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mq-gold/35 bg-mq-gold/10 text-mq-gold">
+                <CalendarDays size={15} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-mq-gold">
+                  Horário de Atendimento
+                </p>
+                <p
+                  data-testid="public-operating-hours-text"
+                  className="text-xs font-medium text-mq-white"
+                >
+                  {publicHoursSummary}
+                </p>
+              </div>
+            </div>
+          </header>
 
           {/* Seção de Serviços em Destaque quando ativada */}
           {showcase.show_featured_section &&
@@ -234,7 +264,17 @@ export function PublicServicesShowcase({
                   <Sparkles size={14} aria-hidden="true" />
                   <span>Destaques do Estúdio</span>
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div
+                  className={`grid grid-cols-1 gap-3 ${
+                    featuredServices.length === 1
+                      ? ''
+                      : featuredServices.length === 2
+                        ? 'sm:grid-cols-2'
+                        : featuredServices.length === 3
+                          ? 'sm:grid-cols-2 lg:grid-cols-3'
+                          : 'sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+                  }`}
+                >
                   {featuredServices.map((svc) => (
                     <div
                       key={`featured-${svc.id}`}
@@ -291,7 +331,7 @@ export function PublicServicesShowcase({
           ) : isCompactList ? (
             <div
               data-testid="public-services-compact-list"
-              className="space-y-2.5"
+              className="grid grid-cols-1 gap-3 xl:grid-cols-2"
             >
               {filteredServices.map((service) => {
                 const ratingSummary = showcase.show_public_reviews
@@ -376,7 +416,7 @@ export function PublicServicesShowcase({
               })}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {filteredServices.map((service) => {
                 const ratingSummary = showcase.show_public_reviews
                   ? findServiceRatingSummary(serviceRatingSummaries, service)

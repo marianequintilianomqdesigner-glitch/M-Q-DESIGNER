@@ -2169,7 +2169,7 @@ export default function App() {
           className="flex h-full w-full flex-col overflow-hidden bg-mq-black text-mq-white"
         >
           <div aria-hidden="true" className="safe-top-strip" />
-          <header className="flex min-h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal py-1.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] lg:min-h-[60px] lg:px-6">
+          <header className="flex min-h-[56px] shrink-0 items-center justify-between gap-4 border-b border-mq-border bg-mq-charcoal py-1.5 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] sm:px-6 lg:min-h-[60px] lg:px-8 xl:px-10">
             <div className="flex min-w-0 items-center gap-2.5">
               <BrandLogo size="sm" />
               <span className="truncate font-display text-lg font-semibold tracking-wide text-mq-white">

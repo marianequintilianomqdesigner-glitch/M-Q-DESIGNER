@@ -35,6 +35,9 @@ import {
   isStudioDateInPast,
   isStudioSlotTimeInPast,
 } from '../../utils/studioChannelsAndSchedule';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
+import type { WorkingDaysConfigData } from '../../utils/workingDays';
+import { evaluateWorkingDate } from '../../utils/workingDaysRules';
 
 export interface QuickBookSlotPayload {
   readonly date: string;
@@ -48,9 +51,11 @@ interface AdminAgendaGridViewProps {
   readonly isDesktop: boolean;
   readonly refreshKey: number;
   readonly previewAppointments?: readonly AppointmentRecord[];
+  readonly workingDaysConfig?: WorkingDaysConfigData;
   readonly onChangeReferenceDate: (nextIso: string) => void;
   readonly onQuickBookSlot: (slot: QuickBookSlotPayload) => void;
   readonly onSelectAppointment: (item: AgendaGridAppointmentItem, dateIso: string) => void;
+  readonly onOpenWorkingDays?: () => void;
 }
 
 const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
@@ -122,10 +127,14 @@ export function AdminAgendaGridView({
   isDesktop,
   refreshKey,
   previewAppointments,
+  workingDaysConfig: workingDaysConfigProp,
   onChangeReferenceDate,
   onQuickBookSlot,
   onSelectAppointment,
+  onOpenWorkingDays,
 }: AdminAgendaGridViewProps) {
+  const { config: hookWorkingDaysConfig } = useWorkingDaysConfig();
+  const workingDaysConfig = workingDaysConfigProp ?? hookWorkingDaysConfig;
   const [grid, setGrid] = useState<AgendaGridResponse | null>(null);
   const [allergyMap, setAllergyMap] = useState<Map<string, string>>(
     () => new Map(),
@@ -228,6 +237,9 @@ export function AdminAgendaGridView({
     if (isStudioDateInPast(day.date, todayIso)) {
       return [];
     }
+    if (evaluateWorkingDate(workingDaysConfig, day.date).isClosed) {
+      return [];
+    }
     const raw = computeFreeWindowsForDay({
       availabilityPeriods: day.availability_periods,
       blockedTimes: day.blocked_times,
@@ -266,6 +278,8 @@ export function AdminAgendaGridView({
 
   const renderDayDetail = (day: AgendaGridDay) => {
     const isPastDay = isStudioDateInPast(day.date, todayIso);
+    const workingEval = evaluateWorkingDate(workingDaysConfig, day.date);
+    const isClosedWeekday = workingEval.isClosed;
     const freeWindows = computeActiveFreeWindows(day, 30);
     const isToday = day.date === todayIso;
     const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
@@ -285,7 +299,7 @@ export function AdminAgendaGridView({
           }`}
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wide text-mq-gold">
                 {weekday}
               </span>
@@ -295,6 +309,14 @@ export function AdminAgendaGridView({
               {isToday && (
                 <span className="rounded bg-mq-gold px-1.5 py-0.5 text-[9px] font-bold uppercase text-mq-black">
                   Hoje
+                </span>
+              )}
+              {isClosedWeekday && (
+                <span
+                  data-testid={`grid-day-working-closed-${day.date}`}
+                  className="rounded border border-zinc-500/60 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-zinc-300"
+                >
+                  Fechado
                 </span>
               )}
               {isPastDay && (
@@ -309,9 +331,11 @@ export function AdminAgendaGridView({
             <p className="mt-0.5 text-[11px] text-mq-muted">
               {day.appointments_count}{' '}
               {day.appointments_count === 1 ? 'atendimento' : 'atendimentos'}
-              {!isPastDay
-                ? ` · ${freeWindows.length} ${freeWindows.length === 1 ? 'janela livre' : 'janelas livres'}`
-                : ' · Somente histórico'}
+              {isPastDay
+                ? ' · Somente histórico'
+                : isClosedWeekday
+                  ? ' · Dia fechado para novos agendamentos'
+                  : ` · ${freeWindows.length} ${freeWindows.length === 1 ? 'janela livre' : 'janelas livres'}`}
             </p>
           </div>
 
@@ -552,6 +576,27 @@ export function AdminAgendaGridView({
                     Data encerrada. Não há horários livres disponíveis para agendamento retroativo.
                   </p>
                 </div>
+              ) : isClosedWeekday ? (
+                <div
+                  data-testid={`grid-day-working-closed-notice-${day.date}`}
+                  className="flex min-h-[120px] flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-amber-400/45 bg-amber-950/20 p-3 text-center"
+                >
+                  <p className="text-xs font-semibold text-amber-200">
+                    {workingEval.fullDayLabel} — Fechado
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-mq-muted">
+                    {workingEval.warningMessage}
+                  </p>
+                  {onOpenWorkingDays && (
+                    <button
+                      type="button"
+                      onClick={onOpenWorkingDays}
+                      className="inline-flex h-8 items-center rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                    >
+                      Alterar em Dias de Atendimento
+                    </button>
+                  )}
+                </div>
               ) : freeWindows.length === 0 ? (
                 <div className="flex min-h-[100px] flex-1 items-center justify-center rounded-lg border border-dashed border-mq-border p-3 text-center">
                   <p className="text-xs text-mq-muted">
@@ -701,6 +746,10 @@ export function AdminAgendaGridView({
             {days.map((day) => {
               const isToday = day.date === todayIso;
               const isPastDay = isStudioDateInPast(day.date, todayIso);
+              const isClosedWeekday = evaluateWorkingDate(
+                workingDaysConfig,
+                day.date,
+              ).isClosed;
               const weekday = WEEKDAY_SHORT_PT[day.day_of_week] ?? '';
               const freeWindows = computeActiveFreeWindows(day, 45);
 
@@ -708,10 +757,11 @@ export function AdminAgendaGridView({
                 <section
                   key={day.date}
                   data-testid={`grid-week-col-${day.date}`}
+                  data-closed-weekday={isClosedWeekday ? 'true' : 'false'}
                   className={`flex min-h-0 flex-col overflow-hidden rounded-xl border p-2 ${
                     isToday
                       ? 'border-mq-gold/70 bg-mq-black'
-                      : isPastDay
+                      : isClosedWeekday || isPastDay
                         ? 'border-mq-border/60 bg-mq-black/40 opacity-85'
                         : 'border-mq-border bg-mq-black/65'
                   }`}
@@ -723,6 +773,11 @@ export function AdminAgendaGridView({
                         {isToday && (
                           <span className="rounded bg-mq-gold px-1 py-0.5 text-[8px] font-bold text-mq-black">
                             HOJE
+                          </span>
+                        )}
+                        {isClosedWeekday && (
+                          <span className="rounded border border-zinc-500/60 bg-zinc-900 px-1 py-0.5 text-[8px] font-semibold text-zinc-300">
+                            Fechado
                           </span>
                         )}
                       </span>

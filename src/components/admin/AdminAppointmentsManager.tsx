@@ -43,6 +43,7 @@ import {
 } from '../../hooks/useFinancialSync';
 import { useStudioClock } from '../../hooks/useStudioClock';
 import { useSyncOverdueAppointments } from '../../hooks/useSyncOverdueAppointments';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
 import { invalidateSmartCache } from '../../store/smartDataCache';
 import {
   createAdminAppointment,
@@ -119,10 +120,16 @@ import {
   type PaymentModalTarget,
 } from './AdminPaymentModal';
 import { AdminQuickBlockModal } from './AdminQuickBlockModal';
+import { AdminWorkingDaysModal } from './AdminWorkingDaysModal';
 import {
   filterActiveScheduleBlocks,
   getStudioTodayYmd,
 } from '../../utils/scheduleBlockRules';
+import { isTimeOutsideWorkingWindow } from '../../utils/workingDays';
+import {
+  evaluateWorkingDate,
+  findNextOpenWorkingDate,
+} from '../../utils/workingDaysRules';
 import {
   AdminCancelModal,
   AdminRescheduleModal,
@@ -264,6 +271,11 @@ export function AdminAppointmentsManager({
     useState<ServicePeriod>('morning');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
+  const [workingDaysModalOpen, setWorkingDaysModalOpen] = useState<boolean>(false);
+  const {
+    config: workingDaysConfig,
+    compactSummary: workingDaysCompactSummary,
+  } = useWorkingDaysConfig();
 
   // Modal WhatsApp Business após agendamento manual ou decisão de renovação
   const [whatsappModal, setWhatsappModal] = useState<{
@@ -345,6 +357,20 @@ export function AdminAppointmentsManager({
     () => new Set(modalTimeConflicts.map((item) => item.id)),
     [modalTimeConflicts],
   );
+
+  const modalDateEvaluation = useMemo(
+    () => evaluateWorkingDate(workingDaysConfig, form.scheduledDate),
+    [workingDaysConfig, form.scheduledDate],
+  );
+
+  const modalOutsideWorkingHours = useMemo(() => {
+    if (modalDateEvaluation.isClosed || !modalDateEvaluation.day) return false;
+    return isTimeOutsideWorkingWindow(
+      modalDateEvaluation.day,
+      form.startTime,
+      form.endTime,
+    );
+  }, [modalDateEvaluation, form.startTime, form.endTime]);
 
   const [feedback, setFeedback] = useState<{
     readonly type: 'error' | 'success';
@@ -626,7 +652,12 @@ export function AdminAppointmentsManager({
       serviceName: firstService?.name ?? '',
       price: String(firstService?.price ?? 0),
       durationMinutes: String(dur),
-      scheduledDate: presetDate || dateFilter || clock.todayIso,
+      scheduledDate:
+        presetDate ||
+        findNextOpenWorkingDate(
+          workingDaysConfig,
+          dateFilter || clock.todayIso,
+        ),
       startTime: initialStart,
       endTime: addMinutesToTime(initialStart, dur),
       status: 'confirmed',
@@ -925,6 +956,27 @@ export function AdminAppointmentsManager({
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
+
+    const dateChangedOnEdit =
+      !editingAppointment ||
+      editingAppointment.scheduledDate !== form.scheduledDate ||
+      editingAppointment.startTime !== form.startTime;
+
+    if (dateChangedOnEdit && modalDateEvaluation.isClosed) {
+      setFormError(
+        modalDateEvaluation.warningMessage ??
+          'Estúdio fechado neste dia da semana.',
+      );
+      return;
+    }
+
+    if (dateChangedOnEdit && modalOutsideWorkingHours && modalDateEvaluation.day) {
+      setFormError(
+        `Horário fora do funcionamento configurado para ${modalDateEvaluation.fullDayLabel} (${modalDateEvaluation.day.openTime} às ${modalDateEvaluation.day.closeTime}).`,
+      );
+      return;
+    }
+
     setSaving(true);
 
     const parsedPrice = parseLocalizedNumber(form.price);
@@ -1318,6 +1370,21 @@ export function AdminAppointmentsManager({
 
             <button
               type="button"
+              onClick={() => setWorkingDaysModalOpen(true)}
+              data-testid="open-working-days-modal-btn"
+              aria-label={`Dias de Atendimento (${workingDaysCompactSummary})`}
+              title={`Dias de Atendimento · ${workingDaysCompactSummary}`}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-mq-gold/55 bg-mq-black text-xs font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap sm:w-auto sm:px-2.5 lg:h-10 lg:px-3"
+            >
+              <CalendarDays size={14} className="shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Dias de Atendimento</span>
+              <span className="hidden rounded border border-mq-gold/35 bg-mq-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-mq-gold xl:inline">
+                {workingDaysCompactSummary}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setBlockModalOpen(true)}
               data-testid="open-quick-block-btn"
               aria-label="Bloqueios de agenda"
@@ -1691,9 +1758,11 @@ export function AdminAppointmentsManager({
             isDesktop={isDesktop}
             refreshKey={gridRefreshKey}
             previewAppointments={activeAppointments}
+            workingDaysConfig={workingDaysConfig}
             onChangeReferenceDate={setGridReferenceDate}
             onQuickBookSlot={handleQuickBookSlot}
             onSelectAppointment={handleSelectGridAppointment}
+            onOpenWorkingDays={() => setWorkingDaysModalOpen(true)}
           />
         ) : viewMode === 'shifts' ? (
           <div
@@ -3107,6 +3176,59 @@ export function AdminAppointmentsManager({
                   </div>
                 </div>
 
+                {modalDateEvaluation.isClosed && (
+                  <div
+                    role="alert"
+                    data-testid="adm-apt-closed-day-alert"
+                    className="flex items-start justify-between gap-2.5 rounded-lg border border-amber-400/60 bg-amber-950/45 px-3 py-2.5 text-xs text-amber-100"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle
+                        size={14}
+                        className="mt-0.5 shrink-0 text-amber-300"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-amber-200">
+                          {modalDateEvaluation.fullDayLabel} — Dia fechado para agendamentos
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/90">
+                          {modalDateEvaluation.warningMessage}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWorkingDaysModalOpen(true)}
+                      className="shrink-0 rounded-md border border-mq-gold/55 bg-mq-gold/10 px-2.5 py-1 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black whitespace-nowrap"
+                    >
+                      Alterar em Dias de Atendimento
+                    </button>
+                  </div>
+                )}
+
+                {!modalDateEvaluation.isClosed &&
+                  modalOutsideWorkingHours &&
+                  modalDateEvaluation.day && (
+                    <div
+                      role="alert"
+                      data-testid="adm-apt-outside-hours-alert"
+                      className="flex items-start gap-2 rounded-lg border border-amber-400/60 bg-amber-950/45 px-3 py-2 text-xs text-amber-100"
+                    >
+                      <AlertTriangle
+                        size={14}
+                        className="mt-0.5 shrink-0 text-amber-300"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Horário fora da janela configurada para{' '}
+                        <strong>{modalDateEvaluation.fullDayLabel}</strong> (
+                        {modalDateEvaluation.day.openTime} às{' '}
+                        {modalDateEvaluation.day.closeTime}).
+                      </span>
+                    </div>
+                  )}
+
                 {modalTimeConflicts.length > 0 && (
                   <div
                     role="alert"
@@ -3134,6 +3256,7 @@ export function AdminAppointmentsManager({
                   selectedDate={form.scheduledDate}
                   appointments={appointments}
                   blocks={activeBlocks}
+                  workingDaysConfig={workingDaysConfig}
                   excludeAppointmentId={editingAppointment?.id ?? null}
                   conflictingIds={modalConflictIdSet}
                   onSelectDate={(iso) =>
@@ -3149,6 +3272,7 @@ export function AdminAppointmentsManager({
                       };
                     });
                   }}
+                  onOpenWorkingDays={() => setWorkingDaysModalOpen(true)}
                 />
               </div>
 
@@ -3258,7 +3382,11 @@ export function AdminAppointmentsManager({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={
+                    saving ||
+                    (!editingAppointment &&
+                      (modalDateEvaluation.isClosed || modalOutsideWorkingHours))
+                  }
                   className="inline-flex min-h-[42px] items-center rounded-lg bg-mq-gold px-5 text-xs font-semibold text-mq-black transition-opacity hover:opacity-90 disabled:opacity-55"
                 >
                   {saving
@@ -3283,11 +3411,23 @@ export function AdminAppointmentsManager({
           }
           appointments={appointments}
           blocks={activeBlocks}
+          workingDaysConfig={workingDaysConfig}
           onBlocksChanged={(nextBlocks) => {
             setBlocks(filterActiveScheduleBlocks(nextBlocks, studioTodayYmd));
             setGridRefreshKey((prev) => prev + 1);
           }}
+          onOpenWorkingDays={() => setWorkingDaysModalOpen(true)}
           onClose={() => setBlockModalOpen(false)}
+        />
+      )}
+
+      {workingDaysModalOpen && (
+        <AdminWorkingDaysModal
+          onClose={() => setWorkingDaysModalOpen(false)}
+          onSaved={() => {
+            setGridRefreshKey((prev) => prev + 1);
+            void loadData({ forceRefresh: true, silent: true });
+          }}
         />
       )}
 
@@ -3311,6 +3451,7 @@ export function AdminAppointmentsManager({
           appointment={rescheduleTarget}
           sessionToken={sessionToken}
           settings={settings}
+          onOpenWorkingDays={() => setWorkingDaysModalOpen(true)}
           onClose={() => setRescheduleTarget(null)}
           onRescheduled={(result) => {
             setFeedback({

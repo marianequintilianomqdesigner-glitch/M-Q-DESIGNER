@@ -31,6 +31,11 @@ import {
 } from '../../services/whatsappService';
 import { toast } from '../../utils/toastBus';
 import { CLOSED_DAY_REASON } from '../../utils/workingDays';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
+import {
+  evaluateWorkingDate,
+  findNextOpenWorkingDate,
+} from '../../utils/workingDaysRules';
 import {
   formatPriceBRL,
   SERVICE_PERIOD_LABELS,
@@ -53,6 +58,7 @@ interface AdminRescheduleModalProps {
   readonly settings: BusinessSettingsData;
   readonly onClose: () => void;
   readonly onRescheduled: (result: AdminRescheduleResult) => void;
+  readonly onOpenWorkingDays?: () => void;
 }
 
 const PERIOD_OPTIONS: readonly {
@@ -71,12 +77,20 @@ export function AdminRescheduleModal({
   settings,
   onClose,
   onRescheduled,
+  onOpenWorkingDays,
 }: AdminRescheduleModalProps) {
+  const { config: workingDaysConfig } = useWorkingDaysConfig();
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
   const todayIso = useMemo(() => getLocalIsoDate(), []);
-  const [newDate, setNewDate] = useState<string>(() =>
-    appointment.scheduledDate >= todayIso ? appointment.scheduledDate : todayIso,
+  const [newDate, setNewDate] = useState<string>(() => {
+    const base =
+      appointment.scheduledDate >= todayIso ? appointment.scheduledDate : todayIso;
+    return findNextOpenWorkingDate(workingDaysConfig, base);
+  });
+  const selectedDateEval = useMemo(
+    () => evaluateWorkingDate(workingDaysConfig, newDate),
+    [workingDaysConfig, newDate],
   );
   const [selectedPeriod, setSelectedPeriod] = useState<ServicePeriod>(
     appointment.period ?? 'morning',
@@ -100,10 +114,18 @@ export function AdminRescheduleModal({
 
   useEffect(() => {
     let active = true;
-    setLoadingSlots(true);
-    setSlotsError(null);
-    setSlotsClosedReason(null);
     setSelectedSlot(null);
+    setSlotsError(null);
+
+    if (selectedDateEval.isClosed) {
+      setSlots([]);
+      setSlotsClosedReason(selectedDateEval.warningMessage ?? CLOSED_DAY_REASON);
+      setLoadingSlots(false);
+      return;
+    }
+
+    setLoadingSlots(true);
+    setSlotsClosedReason(null);
 
     void fetchServiceAvailableSlots({
       date: newDate,
@@ -117,7 +139,11 @@ export function AdminRescheduleModal({
         if (!active) return;
         if (res.isClosedDay) {
           setSlots([]);
-          setSlotsClosedReason(res.closedReason ?? CLOSED_DAY_REASON);
+          setSlotsClosedReason(
+            selectedDateEval.warningMessage ??
+              res.closedReason ??
+              CLOSED_DAY_REASON,
+          );
           return;
         }
         setSlots(res.slots);
@@ -145,6 +171,8 @@ export function AdminRescheduleModal({
     };
   }, [
     newDate,
+    selectedDateEval.isClosed,
+    selectedDateEval.warningMessage,
     appointment.id,
     appointment.serviceId,
     appointment.durationMinutes,
@@ -446,15 +474,29 @@ export function AdminRescheduleModal({
                       ) : slotsClosedReason ? (
                         <div
                           data-testid="admin-closed-day-panel"
-                          className="flex h-36 flex-col items-center justify-center gap-1 px-3 text-center"
+                          className="flex min-h-36 flex-col items-center justify-center gap-1.5 px-3 py-3 text-center"
                         >
                           <p className="text-xs font-bold uppercase tracking-wide text-red-200">
                             Dia fechado
                           </p>
-                          <p className="text-xs text-red-100/90">{slotsClosedReason}</p>
+                          <p className="text-xs leading-relaxed text-red-100/90">
+                            {slotsClosedReason}
+                          </p>
                           <p className="text-xs text-mq-muted">
                             Escolha outra data para reagendar.
                           </p>
+                          {onOpenWorkingDays && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenWorkingDays();
+                              }}
+                              className="mt-1 inline-flex h-8 items-center rounded-lg border border-mq-gold/55 bg-mq-gold/10 px-3 text-[11px] font-semibold text-mq-gold transition-colors hover:bg-mq-gold hover:text-mq-black"
+                            >
+                              Alterar em Dias de Atendimento
+                            </button>
+                          )}
                         </div>
                       ) : slotsError ? (
                         <p className="py-6 text-center text-xs text-red-300">

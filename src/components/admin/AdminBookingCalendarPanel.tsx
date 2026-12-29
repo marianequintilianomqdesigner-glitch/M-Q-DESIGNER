@@ -22,15 +22,20 @@ import {
   filterActiveScheduleBlocks,
   getStudioTodayYmd,
 } from '../../utils/scheduleBlockRules';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
+import type { WorkingDaysConfigData } from '../../utils/workingDays';
+import { evaluateWorkingDate } from '../../utils/workingDaysRules';
 
 interface AdminBookingCalendarPanelProps {
   readonly selectedDate: string;
   readonly appointments: readonly AppointmentRecord[];
   readonly blocks?: readonly BlockedTimeRecord[];
+  readonly workingDaysConfig?: WorkingDaysConfigData;
   readonly excludeAppointmentId?: string | null;
   readonly conflictingIds?: ReadonlySet<string>;
   readonly onSelectDate: (isoDate: string) => void;
   readonly onPickStartAfter?: (endTimeHHMM: string) => void;
+  readonly onOpenWorkingDays?: () => void;
 }
 
 const WEEKDAY_HEADERS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
@@ -68,11 +73,15 @@ export function AdminBookingCalendarPanel({
   selectedDate,
   appointments,
   blocks = [],
+  workingDaysConfig: workingDaysConfigProp,
   excludeAppointmentId = null,
   conflictingIds,
   onSelectDate,
   onPickStartAfter,
+  onOpenWorkingDays,
 }: AdminBookingCalendarPanelProps) {
+  const { config: hookWorkingDaysConfig } = useWorkingDaysConfig();
+  const workingDaysConfig = workingDaysConfigProp ?? hookWorkingDaysConfig;
   const initialMonth = useMemo(() => parseMonthYear(selectedDate), [selectedDate]);
   const [viewYear, setViewYear] = useState<number>(initialMonth.year);
   const [viewMonth, setViewMonth] = useState<number>(initialMonth.monthIndex);
@@ -136,6 +145,11 @@ export function AdminBookingCalendarPanel({
   const fullDayBlock = useMemo(
     () => selectedDayBlocks.find((b) => b.blockType === 'full_day') ?? null,
     [selectedDayBlocks],
+  );
+
+  const selectedDateEval = useMemo(
+    () => evaluateWorkingDate(workingDaysConfig, selectedDate),
+    [workingDaysConfig, selectedDate],
   );
 
   const isDateBlocked = (iso: string): boolean =>
@@ -210,6 +224,10 @@ export function AdminBookingCalendarPanel({
             const bookedCount = activeByDate.get(iso)?.length ?? 0;
             const hasBookings = bookedCount > 0;
             const hasBlock = isDateBlocked(iso);
+            const isClosedWeekday = evaluateWorkingDate(
+              workingDaysConfig,
+              iso,
+            ).isClosed;
             const isSelected = iso === selectedDate;
             const isToday = iso === todayIso;
             const isPast = iso < todayIso;
@@ -219,43 +237,59 @@ export function AdminBookingCalendarPanel({
                 key={iso}
                 type="button"
                 data-testid={
-                  hasBlock
-                    ? 'calendar-blocked-day'
-                    : hasBookings
-                      ? 'calendar-booked-day'
-                      : 'calendar-free-day'
+                  isClosedWeekday
+                    ? 'calendar-closed-weekday'
+                    : hasBlock
+                      ? 'calendar-blocked-day'
+                      : hasBookings
+                        ? 'calendar-booked-day'
+                        : 'calendar-free-day'
                 }
                 data-date={iso}
                 data-booked={hasBookings ? 'true' : 'false'}
                 data-blocked={hasBlock ? 'true' : 'false'}
+                data-closed-weekday={isClosedWeekday ? 'true' : 'false'}
+                title={
+                  isClosedWeekday
+                    ? 'Fechado — dia da semana sem atendimento'
+                    : undefined
+                }
                 aria-pressed={isSelected}
                 aria-label={`${formatDateBR(iso)}${
-                  hasBlock
-                    ? ', com bloqueio'
-                    : hasBookings
-                      ? `, ${bookedCount} agendamento${bookedCount > 1 ? 's' : ''}`
-                      : ', livre'
+                  isClosedWeekday
+                    ? ', fechado para agendamentos'
+                    : hasBlock
+                      ? ', com bloqueio'
+                      : hasBookings
+                        ? `, ${bookedCount} agendamento${bookedCount > 1 ? 's' : ''}`
+                        : ', livre'
                 }`}
                 onClick={() => onSelectDate(iso)}
                 className={`relative flex h-7 w-full items-center justify-center rounded-md border font-mono text-[11px] font-semibold tabular-nums transition-colors ${
                   isPast && !isSelected ? 'opacity-45' : ''
                 } ${
-                  hasBlock
+                  isClosedWeekday && !hasBookings
                     ? isSelected
-                      ? 'border-red-400 bg-red-600/90 text-white ring-2 ring-[#D4AF55]/80'
-                      : 'border-red-500/80 bg-red-950/85 text-red-200 hover:border-red-400 hover:bg-red-900/85'
-                    : hasBookings
+                      ? 'border-zinc-400 bg-zinc-700 text-zinc-100 ring-2 ring-mq-gold/70'
+                      : 'border-mq-border/40 bg-mq-black/70 text-mq-muted/55 opacity-60 hover:border-zinc-500 hover:text-zinc-200'
+                    : hasBlock
                       ? isSelected
-                        ? 'border-mq-gold bg-red-600/85 text-white ring-2 ring-mq-gold/80'
-                        : 'border-red-500/70 bg-red-950/75 text-red-200 hover:border-red-400 hover:bg-red-900/80'
-                      : isSelected
-                        ? 'border-mq-gold bg-mq-gold text-mq-black'
-                        : isToday
-                          ? 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:border-mq-gold'
-                          : 'border-mq-border/70 bg-mq-charcoal/70 text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
+                        ? 'border-red-400 bg-red-600/90 text-white ring-2 ring-[#D4AF55]/80'
+                        : 'border-red-500/80 bg-red-950/85 text-red-200 hover:border-red-400 hover:bg-red-900/85'
+                      : hasBookings
+                        ? isSelected
+                          ? 'border-mq-gold bg-red-600/85 text-white ring-2 ring-mq-gold/80'
+                          : 'border-red-500/70 bg-red-950/75 text-red-200 hover:border-red-400 hover:bg-red-900/80'
+                        : isSelected
+                          ? 'border-mq-gold bg-mq-gold text-mq-black'
+                          : isToday
+                            ? 'border-mq-gold/55 bg-mq-charcoal text-mq-gold hover:border-mq-gold'
+                            : 'border-mq-border/70 bg-mq-charcoal/70 text-mq-white hover:border-mq-gold/60 hover:text-mq-gold'
                 }`}
               >
-                <span>{day}</span>
+                <span className={isClosedWeekday && !hasBookings ? 'line-through decoration-mq-muted/60' : ''}>
+                  {day}
+                </span>
                 {(hasBookings || hasBlock) && (
                   <span
                     aria-hidden="true"
@@ -275,6 +309,10 @@ export function AdminBookingCalendarPanel({
             Bloqueado ou ocupado
           </span>
           <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-xs border border-mq-border/60 bg-mq-black opacity-60" />
+            Fechado
+          </span>
+          <span className="inline-flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-xs border border-mq-gold bg-mq-gold" />
             Selecionado
           </span>
@@ -290,14 +328,20 @@ export function AdminBookingCalendarPanel({
           </span>
           <span
             className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
-              selectedDayAppointments.length > 0
-                ? 'border border-red-500/45 bg-red-950/50 text-red-200'
-                : 'border border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
+              selectedDateEval.isClosed
+                ? 'border border-zinc-500/60 bg-zinc-900 text-zinc-300'
+                : selectedDayAppointments.length > 0
+                  ? 'border border-red-500/45 bg-red-950/50 text-red-200'
+                  : 'border border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
             }`}
           >
-            {selectedDayAppointments.length > 0
-              ? `${selectedDayAppointments.length} marcado${selectedDayAppointments.length > 1 ? 's' : ''}`
-              : 'Dia livre'}
+            {selectedDateEval.isClosed
+              ? selectedDayAppointments.length > 0
+                ? `Fechado · ${selectedDayAppointments.length} marc.`
+                : 'Fechado'
+              : selectedDayAppointments.length > 0
+                ? `${selectedDayAppointments.length} marcado${selectedDayAppointments.length > 1 ? 's' : ''}`
+                : 'Dia livre'}
           </span>
         </div>
 
@@ -305,6 +349,29 @@ export function AdminBookingCalendarPanel({
           data-testid="selected-date-appointments-list"
           className="mt-2 space-y-1.5"
         >
+          {selectedDateEval.isClosed && (
+            <div
+              data-testid="calendar-closed-weekday-notice"
+              className="rounded-lg border border-amber-400/50 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-100"
+            >
+              <p className="font-semibold text-amber-200">
+                {selectedDateEval.fullDayLabel} — Fechado
+              </p>
+              <p className="mt-0.5 leading-relaxed text-amber-100/90">
+                {selectedDateEval.warningMessage}
+              </p>
+              {onOpenWorkingDays && (
+                <button
+                  type="button"
+                  onClick={onOpenWorkingDays}
+                  className="mt-1.5 inline-flex items-center text-[11px] font-semibold text-mq-gold underline hover:opacity-85"
+                >
+                  Alterar em Dias de Atendimento
+                </button>
+              )}
+            </div>
+          )}
+
           {selectedDayBlocks.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex flex-wrap gap-1.5">
@@ -376,7 +443,7 @@ export function AdminBookingCalendarPanel({
           )}
 
           {selectedDayAppointments.length === 0 ? (
-            selectedDayBlocks.length === 0 ? (
+            selectedDayBlocks.length === 0 && !selectedDateEval.isClosed ? (
               <div className="flex h-full min-h-24 flex-col items-center justify-center rounded-lg border border-dashed border-mq-border/80 bg-mq-charcoal/40 px-3 py-4 text-center">
                 <p className="text-xs font-medium text-mq-white">
                   Nenhum agendamento nesta data

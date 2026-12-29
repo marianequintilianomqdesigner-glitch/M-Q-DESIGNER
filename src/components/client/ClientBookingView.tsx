@@ -64,6 +64,12 @@ import type {
   WaitlistPeriod,
 } from '../../utils/retentionAndClosing';
 import { toast } from '../../utils/toastBus';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
+import { isTimeOutsideWorkingWindow } from '../../utils/workingDays';
+import {
+  evaluateWorkingDate,
+  findNextOpenWorkingDate,
+} from '../../utils/workingDaysRules';
 import { AgendaSkeleton } from '../ui/ScreenSkeleton';
 
 interface ClientBookingViewProps {
@@ -125,9 +131,23 @@ export function ClientBookingView({
   );
   const [dateWeekIndex, setDateWeekIndex] = useState<0 | 1>(0);
 
+  const { config: workingDaysConfig, publicHoursSummary } = useWorkingDaysConfig();
   const upcomingDates = useMemo(() => buildUpcomingDates(14), []);
-  const [selectedDate, setSelectedDate] = useState<string>(
-    () => bookingDeepLink?.date ?? upcomingDates[0]?.iso ?? getLocalIsoDate(),
+  const [hasManuallyPickedDate, setHasManuallyPickedDate] = useState<boolean>(
+    () => Boolean(bookingDeepLink?.date),
+  );
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    if (bookingDeepLink?.date) return bookingDeepLink.date;
+    const base = upcomingDates[0]?.iso ?? getLocalIsoDate();
+    return findNextOpenWorkingDate(workingDaysConfig, base);
+  });
+  const selectedDateEval = useMemo(
+    () => evaluateWorkingDate(workingDaysConfig, selectedDate),
+    [workingDaysConfig, selectedDate],
+  );
+  const nextOpenDateSuggestion = useMemo(
+    () => findNextOpenWorkingDate(workingDaysConfig, getLocalIsoDate()),
+    [workingDaysConfig],
   );
   const [settings, setSettings] = useState<BusinessSettingsData>(
     DEFAULT_BUSINESS_SETTINGS,
@@ -213,11 +233,46 @@ export function ClientBookingView({
     [services, selectedServiceId],
   );
 
+  // Se a configuracao oficial atualizar em tempo real e a data inicial automatica for fechada,
+  // avanca automaticamente para a proxima data aberta disponivel.
+  useEffect(() => {
+    if (hasManuallyPickedDate) return;
+    if (!selectedDateEval.isClosed) return;
+    const nextOpen = findNextOpenWorkingDate(workingDaysConfig, getLocalIsoDate());
+    if (nextOpen && nextOpen !== selectedDate) {
+      setSelectedDate(nextOpen);
+      const idx = upcomingDates.findIndex((d) => d.iso === nextOpen);
+      if (idx >= 7) {
+        setDateWeekIndex(1);
+      } else if (idx >= 0) {
+        setDateWeekIndex(0);
+      }
+    }
+  }, [
+    hasManuallyPickedDate,
+    selectedDateEval.isClosed,
+    workingDaysConfig,
+    selectedDate,
+    upcomingDates,
+  ]);
+
   const loadSlots = useCallback(async () => {
     if (!activeService) return;
-    setAvailabilityLoading(true);
     setSelectedSlot(null);
     setInspectedBlockedSlot(null);
+
+    if (selectedDateEval.isClosed) {
+      setAvailabilityLoading(false);
+      setSlots([]);
+      setDetailedSlots([]);
+      setIsFullDayBlocked(false);
+      setFullDayBlockReason(null);
+      setIsClosedDay(true);
+      setClosedReason(selectedDateEval.warningMessage);
+      return;
+    }
+
+    setAvailabilityLoading(true);
     try {
       const [res, detailed] = await Promise.all([
         fetchServiceAvailableSlots({
@@ -230,16 +285,32 @@ export function ClientBookingView({
         fetchDayScheduleSlotsDetailed(selectedDate, activeService.id),
       ]);
       setSettings(res.settings);
+      const workingDay = selectedDateEval.day;
       const filteredAvailable = isStudioDateInPast(selectedDate)
         ? []
-        : res.slots.filter((slot) => !isStudioSlotTimeInPast(selectedDate, slot.startTime));
+        : res.slots.filter(
+            (slot) =>
+              !isStudioSlotTimeInPast(selectedDate, slot.startTime) &&
+              !isTimeOutsideWorkingWindow(
+                workingDay,
+                slot.startTime,
+                slot.endTime,
+              ),
+          );
       setSlots(filteredAvailable);
       setDetailedSlots([...(detailed?.slots ?? [])]);
       setIsFullDayBlocked(Boolean(detailed?.isFullDayBlocked));
       setFullDayBlockReason(detailed?.fullDayBlockReason ?? null);
-      setIsClosedDay(Boolean(detailed?.isClosedDay) || res.isClosedDay === true);
+      const serverClosed =
+        Boolean(detailed?.isClosedDay) || res.isClosedDay === true;
+      setIsClosedDay(serverClosed);
       setClosedReason(
-        detailed?.closedReason ?? res.closedReason ?? null,
+        serverClosed
+          ? selectedDateEval.warningMessage ??
+              detailed?.closedReason ??
+              res.closedReason ??
+              null
+          : null,
       );
 
       // Seleciona automaticamente o primeiro turno com horários disponíveis ou bloqueios visíveis
@@ -274,7 +345,7 @@ export function ClientBookingView({
     } finally {
       setAvailabilityLoading(false);
     }
-  }, [activeService, selectedDate]);
+  }, [activeService, selectedDate, selectedDateEval]);
 
   useEffect(() => {
     if (step === 2 && activeService) {
@@ -379,6 +450,14 @@ export function ClientBookingView({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!activeService || !selectedSlot || !acceptedRules) return;
+    if (selectedDateEval.isClosed || isClosedDay) {
+      setErrorMessage(
+        selectedDateEval.warningMessage ??
+          'Estúdio fechado neste dia da semana.',
+      );
+      setStep(2);
+      return;
+    }
 
     setSubmitting(true);
     setErrorMessage(null);
@@ -811,13 +890,18 @@ export function ClientBookingView({
                 value={selectedDate}
                 onChange={(event) => {
                   if (event.target.value) {
+                    setHasManuallyPickedDate(true);
                     setSelectedDate(event.target.value);
                     setErrorMessage(null);
                   }
                 }}
-                className="h-9 rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white focus:border-mq-gold focus:outline-none"
+                className="h-9 rounded-lg border border-mq-border bg-mq-black px-2.5 font-mono text-xs text-mq-white [color-scheme:dark] focus:border-mq-gold focus:outline-none"
               />
             </div>
+
+            <p className="text-[11px] text-mq-gold/90">
+              {publicHoursSummary}
+            </p>
 
             {/* Semana de 7 dias sem scroll horizontal + seletor Semana 1 / 2 */}
             <div className="flex items-center gap-1.5">
@@ -826,37 +910,62 @@ export function ClientBookingView({
                 disabled={dateWeekIndex === 0}
                 onClick={() => setDateWeekIndex(0)}
                 aria-label="Semana anterior"
-                className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                className="flex h-12 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
               >
                 <ChevronLeft size={14} aria-hidden="true" />
               </button>
               <div className="grid flex-1 grid-cols-7 gap-1">
                 {visibleWeekDates.map((d) => {
                   const isSelected = d.iso === selectedDate;
+                  const isClosedWeekday = evaluateWorkingDate(
+                    workingDaysConfig,
+                    d.iso,
+                  ).isClosed;
                   const isSelectedBlockedDay =
                     isSelected && (isFullDayBlocked || isClosedDay);
                   return (
                     <button
                       key={d.iso}
                       type="button"
+                      disabled={isClosedWeekday}
+                      data-closed-weekday={isClosedWeekday ? 'true' : 'false'}
+                      title={
+                        isClosedWeekday
+                          ? 'Fechado — estúdio sem atendimento neste dia da semana'
+                          : undefined
+                      }
+                      aria-label={
+                        isClosedWeekday
+                          ? `${d.weekday} ${d.dayLabel}, fechado`
+                          : `${d.weekday} ${d.dayLabel}`
+                      }
                       onClick={() => {
+                        if (isClosedWeekday) return;
+                        setHasManuallyPickedDate(true);
                         setSelectedDate(d.iso);
                         setErrorMessage(null);
                       }}
-                      className={`flex h-11 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
-                        isSelectedBlockedDay
-                          ? 'border-red-500 bg-red-600/85 text-white'
-                          : isSelected
-                            ? 'border-mq-gold bg-mq-gold text-mq-black'
-                            : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
+                      className={`flex h-12 flex-col items-center justify-center rounded-lg border px-1 text-center transition-colors ${
+                        isClosedWeekday
+                          ? 'cursor-not-allowed border-mq-border/50 bg-mq-black/50 text-mq-muted/50 opacity-50'
+                          : isSelectedBlockedDay
+                            ? 'border-red-500 bg-red-600/85 text-white'
+                            : isSelected
+                              ? 'border-mq-gold bg-mq-gold text-mq-black'
+                              : 'border-mq-border bg-mq-black text-mq-muted hover:border-mq-gold/55 hover:text-mq-white'
                       }`}
                     >
                       <span className="text-[9px] font-semibold uppercase">
                         {d.weekday.slice(0, 3)}
                       </span>
-                      <span className="font-mono text-[11px] font-bold tabular-nums">
+                      <span className="font-mono text-[11px] font-bold leading-tight tabular-nums">
                         {d.dayLabel}
                       </span>
+                      {isClosedWeekday && (
+                        <span className="text-[8px] font-semibold uppercase leading-none text-mq-muted/80">
+                          Fechado
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -866,7 +975,7 @@ export function ClientBookingView({
                 disabled={dateWeekIndex === 1}
                 onClick={() => setDateWeekIndex(1)}
                 aria-label="Próxima semana"
-                className="flex h-11 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
+                className="flex h-12 w-7 shrink-0 items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-white disabled:opacity-35"
               >
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
@@ -915,29 +1024,51 @@ export function ClientBookingView({
                   Consultando horários livres para {formatDateBR(selectedDate)}...
                 </p>
               </div>
-            ) : isClosedDay ? (
+            ) : isClosedDay || selectedDateEval.isClosed ? (
               <div
                 data-testid="closed-day-panel"
-                className="rounded-xl border border-red-500/70 bg-red-950/60 p-4 text-left text-red-100"
+                className="rounded-xl border border-amber-500/60 bg-amber-950/40 p-4 text-left text-amber-100"
               >
                 <div className="flex items-start gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/50 bg-red-900/60 text-red-200">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/50 bg-amber-900/50 text-amber-200">
                     <Lock size={15} aria-hidden="true" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold uppercase tracking-wide text-red-200">
-                      Dia fechado
+                    <p className="text-xs font-bold uppercase tracking-wide text-amber-200">
+                      Dia fechado · {selectedDateEval.fullDayLabel}
                     </p>
-                    <p className="mt-1 text-xs text-red-100/90">
-                      <strong className="font-semibold text-white">Data:</strong> {formatDateBR(selectedDate)}
+                    <p className="mt-1 text-xs text-amber-100/95">
+                      <strong className="font-semibold text-white">Data:</strong>{' '}
+                      {formatDateBR(selectedDate)}
                     </p>
-                    <p className="mt-1 text-xs text-red-100/90">
-                      <strong className="font-semibold text-white">Motivo:</strong>{' '}
-                      {closedReason?.trim() || 'Estudio fechado neste dia da semana.'}
+                    <p className="mt-1 text-xs leading-relaxed text-amber-100/95">
+                      {selectedDateEval.warningMessage ??
+                        closedReason?.trim() ??
+                        'Estúdio fechado neste dia da semana.'}
                     </p>
-                    <p className="mt-1 text-xs text-red-100/90">
-                      Escolha outra data para continuar o agendamento.
-                    </p>
+                    {nextOpenDateSuggestion &&
+                      nextOpenDateSuggestion !== selectedDate &&
+                      !evaluateWorkingDate(
+                        workingDaysConfig,
+                        nextOpenDateSuggestion,
+                      ).isClosed && (
+                        <button
+                          type="button"
+                          data-testid="jump-next-open-date-btn"
+                          onClick={() => {
+                            setHasManuallyPickedDate(true);
+                            setSelectedDate(nextOpenDateSuggestion);
+                            const idx = upcomingDates.findIndex(
+                              (d) => d.iso === nextOpenDateSuggestion,
+                            );
+                            if (idx >= 7) setDateWeekIndex(1);
+                            else if (idx >= 0) setDateWeekIndex(0);
+                          }}
+                          className="mt-3 inline-flex h-9 items-center justify-center rounded-lg bg-mq-gold px-3.5 text-xs font-bold text-mq-black transition-opacity hover:opacity-90"
+                        >
+                          Ir para próxima data aberta ({formatDateBR(nextOpenDateSuggestion)})
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>

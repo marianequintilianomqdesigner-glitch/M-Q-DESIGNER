@@ -3,6 +3,7 @@ import {
   getSupabaseClient,
   type TypedSupabaseClient,
 } from '../lib/supabase';
+import { invalidateSmartCache } from '../store/smartDataCache';
 import {
   DEFAULT_WORKING_DAYS_CONFIG,
   buildWorkingDaysSavePayload,
@@ -11,10 +12,37 @@ import {
   type WorkingDayEntry,
   type WorkingDaysConfigData,
 } from '../utils/workingDays';
+import { WORKING_DAYS_CACHE_INVALIDATION_KEYS } from '../utils/workingDaysRules';
+
+type WorkingDaysListener = (config: WorkingDaysConfigData) => void;
 
 let cachedConfig: WorkingDaysConfigData | null = null;
 let cachedAtMs = 0;
 const CACHE_TTL_MS = 60_000;
+const listeners = new Set<WorkingDaysListener>();
+
+function notifyListeners(config: WorkingDaysConfigData): void {
+  for (const listener of listeners) {
+    try {
+      listener(config);
+    } catch {
+      // Isola falhas individuais de subscribers
+    }
+  }
+}
+
+export function peekCachedWorkingDaysConfig(): WorkingDaysConfigData | null {
+  return cachedConfig;
+}
+
+export function subscribeWorkingDaysConfig(
+  listener: WorkingDaysListener,
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 export function invalidateWorkingDaysCache(): void {
   cachedConfig = null;
@@ -25,6 +53,7 @@ export function primeWorkingDaysCache(config: WorkingDaysConfigData | null): voi
   if (!config) return;
   cachedConfig = config;
   cachedAtMs = Date.now();
+  notifyListeners(config);
 }
 
 async function resolveClient(): Promise<TypedSupabaseClient | null> {
@@ -64,6 +93,7 @@ export async function fetchWorkingDaysConfig(
     }
     cachedConfig = parsed;
     cachedAtMs = Date.now();
+    notifyListeners(parsed);
     return parsed;
   } catch {
     return cachedConfig ?? DEFAULT_WORKING_DAYS_CONFIG;
@@ -119,5 +149,9 @@ export async function saveWorkingDaysConfig(
 
   cachedConfig = parsed;
   cachedAtMs = Date.now();
+  notifyListeners(parsed);
+  invalidateSmartCache([...WORKING_DAYS_CACHE_INVALIDATION_KEYS], {
+    backgroundRefresh: true,
+  });
   return parsed;
 }

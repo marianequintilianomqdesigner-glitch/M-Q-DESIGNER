@@ -35,8 +35,8 @@ function PublicReviewsSkeleton() {
         <SkeletonBlock className="h-9 w-44 shrink-0 rounded-lg" />
         <SkeletonBlock className="h-9 w-40 shrink-0 rounded-lg" />
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, idx) => (
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, idx) => (
           <div
             key={idx}
             className="space-y-2.5 rounded-xl border border-mq-border bg-mq-charcoal p-4"
@@ -210,7 +210,7 @@ export function PublicServiceReviewsSection({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {filteredReviews.map((review) => (
             <article
               key={review.id}

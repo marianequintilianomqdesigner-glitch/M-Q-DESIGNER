@@ -328,7 +328,7 @@ export function PortfolioGalleryFolders({
       {/* Grade de Pastas: estilo galeria de celular no mobile e pastas de computador no desktop */}
       <div
         data-testid="portfolio-folder-grid"
-        className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4"
+        className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4 xl:grid-cols-5"
       >
         {albums.map((album) => {
           const countLabel =

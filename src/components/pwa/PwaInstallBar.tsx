@@ -116,14 +116,14 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
         data-installed={installedState ? 'true' : 'false'}
         className={
           variant === 'banner'
-            ? 'shrink-0 border-b border-mq-border bg-mq-charcoal/95 px-3 py-1.5 sm:px-4 lg:px-6'
+            ? 'shrink-0 border-b border-mq-border bg-mq-charcoal/95 px-4 py-1.5 sm:px-6 lg:px-8 xl:px-10'
             : 'w-full max-w-md rounded-xl border border-mq-border bg-mq-charcoal p-3.5 text-left'
         }
       >
         <div
           className={
             variant === 'banner'
-              ? 'mx-auto flex w-full max-w-6xl items-center justify-between gap-2'
+              ? 'flex w-full items-center justify-between gap-2'
               : 'flex flex-col gap-2.5'
           }
         >
@@ -171,7 +171,7 @@ export function PwaInstallBar({ variant = 'banner' }: PwaInstallBarProps) {
           <div
             role="alert"
             data-testid="pwa-install-alert"
-            className={`mx-auto mt-2 flex w-full max-w-6xl items-start justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+            className={`mt-2 flex w-full items-start justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
               mismatchWarning
                 ? 'border-amber-400/55 bg-amber-950/40 text-amber-100'
                 : 'border-mq-gold/45 bg-mq-black text-mq-white/90'

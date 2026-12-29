@@ -34,13 +34,21 @@ import {
   isScheduleBlockDraftInPast,
 } from '../../utils/scheduleBlockRules';
 import { toast } from '../../utils/toastBus';
+import { useWorkingDaysConfig } from '../../hooks/useWorkingDaysConfig';
+import type { WorkingDaysConfigData } from '../../utils/workingDays';
+import {
+  formatOpenDaysFullList,
+  getClosedDaysInRange,
+} from '../../utils/workingDaysRules';
 
 interface AdminQuickBlockModalProps {
   readonly sessionToken: string | null;
   readonly defaultDate: string;
   readonly appointments: readonly AppointmentRecord[];
   readonly blocks: readonly BlockedTimeRecord[];
+  readonly workingDaysConfig?: WorkingDaysConfigData;
   readonly onBlocksChanged: (nextBlocks: BlockedTimeRecord[]) => void;
+  readonly onOpenWorkingDays?: () => void;
   readonly onClose: () => void;
 }
 
@@ -49,9 +57,13 @@ export function AdminQuickBlockModal({
   defaultDate,
   appointments,
   blocks,
+  workingDaysConfig: workingDaysConfigProp,
   onBlocksChanged,
+  onOpenWorkingDays,
   onClose,
 }: AdminQuickBlockModalProps) {
+  const { config: hookWorkingDaysConfig } = useWorkingDaysConfig();
+  const workingDaysConfig = workingDaysConfigProp ?? hookWorkingDaysConfig;
   const { shellMode } = useAdaptiveDeviceShell();
   const isDesktop = shellMode === 'desktop';
   const [studioTodayYmd, setStudioTodayYmd] = useState<string>(() =>
@@ -102,6 +114,21 @@ export function AdminQuickBlockModal({
   const activeBlocks = useMemo(
     () => filterActiveScheduleBlocks(blocks, studioTodayYmd),
     [blocks, studioTodayYmd],
+  );
+
+  const closedDaysInRange = useMemo(
+    () =>
+      getClosedDaysInRange(
+        workingDaysConfig,
+        startDate,
+        endDate || startDate,
+      ),
+    [workingDaysConfig, startDate, endDate],
+  );
+
+  const openDaysListLabel = useMemo(
+    () => formatOpenDaysFullList(workingDaysConfig),
+    [workingDaysConfig],
   );
 
   const impactedAppointments = useMemo(() => {
@@ -289,6 +316,38 @@ export function AdminQuickBlockModal({
           />
         </div>
       </div>
+
+      {closedDaysInRange.length > 0 && (
+        <div
+          data-testid="block-already-closed-banner"
+          className="flex items-start gap-2 rounded-xl border border-sky-400/45 bg-sky-950/35 px-3 py-2.5 text-[11px] text-sky-100"
+        >
+          <Info size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="font-semibold text-sky-200">
+              {closedDaysInRange.length === 1
+                ? `${closedDaysInRange[0].fullDayLabel} (${formatDateBR(closedDaysInRange[0].iso)}) já está fechado em Dias de Atendimento`
+                : `${closedDaysInRange.length} dia(s) deste período já estão fechados em Dias de Atendimento`}
+            </p>
+            <p className="mt-0.5 leading-relaxed text-sky-100/90">
+              Dias abertos atualmente: {openDaysListLabel}. Bloqueios manuais
+              continuam válidos normalmente para datas abertas ou exceções.
+            </p>
+            {onOpenWorkingDays && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenWorkingDays();
+                }}
+                className="mt-1 font-semibold text-mq-gold underline hover:opacity-85"
+              >
+                Abrir Dias de Atendimento
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Turno (quando blockType === 'period') */}
       {blockType === 'period' && (
