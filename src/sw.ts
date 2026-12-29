@@ -1,104 +1,40 @@
 /// <reference lib="webworker" />
-import { clientsClaim } from 'workbox-core';
-import { CacheableResponsePlugin } from 'workbox-cacheable-response';
-import { ExpirationPlugin } from 'workbox-expiration';
-import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
-import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 
 declare let self: ServiceWorkerGlobalScope;
 
+// Blindagem anti ERR_FAILED (2026-12-29): este Service Worker nunca
+// intercepta requisições. Sem listener de fetch e sem sequestro de resposta, o
+// navegador usa a rede nativa para navegações, redirects, chunks e APIs,
+// o que elimina a tela de erro após deploys e na troca de domínio com
+// redirect. As únicas responsabilidades são push, clique em notificação
+// e atualização imediata via SKIP_WAITING.
+const SW_VERSION = 'mq-safe-2026-12-29-v1';
 const DEFAULT_NOTIFICATION_ICON = '/mq-logo-192-v4.png';
 const DEFAULT_NOTIFICATION_BADGE = '/mq-favicon-64-v4.png';
 const MQ_OTP_BROADCAST_CHANNEL = 'mq-otp-channel';
 
-self.skipWaiting();
-clientsClaim();
-cleanupOutdatedCaches();
+(self as unknown as { __MQ_SW_VERSION?: string }).__MQ_SW_VERSION =
+  SW_VERSION;
 
-// Remove caches legados de HTML que possam apontar para bundles JS de deploys antigos
-self.addEventListener('activate', (event: ExtendableEvent) => {
-  event.waitUntil(
-    (async () => {
-      try {
-        const names = await caches.keys();
-        await Promise.all(
-          names
-            .filter(
-              (name) =>
-                name === 'mq-pages-cache' ||
-                name === 'mq-pages-v2' ||
-                name.startsWith('mq-pages-'),
-            )
-            .map((name) => caches.delete(name)),
-        );
-      } catch {
-        // Ignora falhas de limpeza de cache legado
-      }
-      await self.clients.claim();
-    })(),
-  );
+// Ponto de injeção do vite-plugin-pwa mantido apenas para o build gerar
+// este arquivo em /sw.js. O manifesto injetado não é roteado nem servido
+// pelo SW: nenhum ativo passa por interceptação de fetch.
+const injectedPrecacheManifest = (
+  self as unknown as { __WB_MANIFEST?: unknown }
+).__WB_MANIFEST;
+void injectedPrecacheManifest;
+
+self.addEventListener('install', (event: ExtendableEvent) => {
+  event.waitUntil(self.skipWaiting());
 });
 
-// Precache apenas de ativos estáticos seguros (ícones/imagens/fontes) — NUNCA index.html/chunks JS antigos
-precacheAndRoute(self.__WB_MANIFEST);
-
-// 1. Rotas de API e version.json sempre direto na rede (nunca cacheadas)
-registerRoute(
-  ({ url }) => url.pathname.startsWith('/api/') || url.pathname === '/version.json',
-  new NetworkOnly(),
-);
-
-// 2. manifest.webmanifest priorizando rede com fallback em cache
-registerRoute(
-  ({ url }) => url.pathname === '/manifest.webmanifest',
-  new NetworkFirst({
-    cacheName: 'mq-manifest-cache',
-    networkTimeoutSeconds: 4,
-    fetchOptions: { cache: 'no-store' },
-  }),
-);
-
-// 3. Navegações de página (HTML) sempre direto na rede (nunca cacheadas no SW para evitar flash de telas antigas/autenticadas)
-registerRoute(
-  ({ request }) => request.mode === 'navigate',
-  new NetworkOnly({
-    fetchOptions: { cache: 'no-store' },
-  }),
-);
-
-// 4. Fontes Google em CacheFirst duradouro
-registerRoute(
-  ({ url }) => url.origin === 'https://fonts.googleapis.com',
-  new CacheFirst({
-    cacheName: 'google-fonts-cache',
-    plugins: [
-      new ExpirationPlugin({
-        maxEntries: 10,
-        maxAgeSeconds: 60 * 60 * 24 * 365,
-      }),
-      new CacheableResponsePlugin({
-        statuses: [0, 200],
-      }),
-    ],
-  }),
-);
-
-registerRoute(
-  ({ url }) => url.origin === 'https://fonts.gstatic.com',
-  new CacheFirst({
-    cacheName: 'gstatic-fonts-cache',
-    plugins: [
-      new ExpirationPlugin({
-        maxEntries: 10,
-        maxAgeSeconds: 60 * 60 * 24 * 365,
-      }),
-      new CacheableResponsePlugin({
-        statuses: [0, 200],
-      }),
-    ],
-  }),
-);
+self.addEventListener('activate', (event: ExtendableEvent) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
+});
 
 interface IncomingPushPayload {
   readonly type?: string;

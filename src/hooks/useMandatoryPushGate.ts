@@ -87,7 +87,7 @@ async function getActiveSwRegistration(
       return existing;
     }
     const registered = await navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .catch(() => null);
     if (registered?.pushManager) {
       return registered;
