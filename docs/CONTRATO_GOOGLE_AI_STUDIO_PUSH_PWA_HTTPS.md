@@ -253,3 +253,51 @@ fila de espera, avaliações e moderação, pagamentos e recibos.
   catch-alls `api/push/[...path].ts` e congêneres, sem novos arquivos.
 - Nenhum cron sub-diário em `vercel.json` (somente backup diário).
   A fila de Push roda por pg_cron/pg_net no Supabase a cada minuto.
+
+
+## 9. Adendo 2026-12-30 — Push mobile multi-device, fotos completas e auto-atualizacao
+
+### 9.1 Assinaturas exatas no Supabase (producao)
+
+- `public.bind_push_subscription_isolated(p_endpoint text, p_p256dh text, p_auth text, p_user_agent text DEFAULT NULL) RETURNS jsonb`
+  - Retorno: `{ok, registered, id, subscription_id, user_id, audience_role ('client' ou 'admin'), device_type, endpoint}`.
+  - Exige `auth.uid()`; endpoint, p256dh e auth nao vazios.
+  - Isolamento: apaga apenas vinculos do MESMO endpoint pertencentes a outros usuarios; os demais aparelhos do mesmo usuario sao preservados (multiplos dispositivos simultaneos por endpoint).
+  - `device_type` derivado do user_agent: contem `android` = `mobile_android`; `ipad` = `tablet`; `iphone` ou `mobile` = `mobile_ios`; demais = `desktop`. Rotulos: Celular Android, Celular iPhone, Tablet, Computador.
+- `public.unbind_push_subscription_on_logout(p_endpoint text) RETURNS jsonb` = `{ok, removed}`; apaga somente linhas do endpoint do usuario atual.
+- `public.upsert_push_subscription(p_device_fingerprint text, p_device_type text, p_device_label text, p_endpoint text, p_p256dh text, p_auth text, p_preferences jsonb DEFAULT NULL, p_sound_enabled boolean DEFAULT true, p_user_agent text DEFAULT NULL) RETURNS jsonb` (contrato da secao 3; normalizacao de tipo: `android`/`mobile` = `mobile_android`; `ios`/`iphone` = `mobile_ios`; `tablet`/`ipad` = `tablet`; `desktop`/`web`/`browser` = `desktop`; `chrome`/`safari`/`firefox`/`edge` = sufixo `_browser`; demais = `unknown`).
+- `push_subscriptions.endpoint` e `text` sem limite de caracteres (endpoints longos de Android FCM e Apple Web Push aceitos; testados com 175 a 197 caracteres).
+- CHECK de `device_type` aceita: `android`, `ios`, `desktop`, `mobile`, `web`, `mobile_android`, `mobile_ios`, `tablet`, `unknown`, `browser`, `chrome_browser`, `safari_browser`, `firefox_browser`, `edge_browser`.
+- ZERO logica, flag, fallback ou bypass de permissao por Gmail no backend. E-mail continua apenas transacional e isolado.
+
+### 9.2 Envio web-push (motores) e chave publica
+
+- Options obrigatorias nos tres motores de envio: `{ TTL: 86400, urgency: 'high' }` — `api/_utils/webPush.ts`, `serverless/push/dispatch.ts`, `serverless/push/processQueue.ts`. `topic` nao se aplica (notificacoes nao-colapsaveis).
+- Leitura da chave publica ANTES do clique: `GET /api/client/config` = `{ok, configured, vapidPublicKey, vapid_public_key, push_enabled}` (as duas chaves identicas).
+- Chave publica valida: 87 caracteres base64url, 65 bytes decodificados, primeiro byte `0x04` (ponto nao-comprimido P-256).
+- Autoteste autenticado: `POST /api/push/push_test_self` (ver secao 4).
+
+### 9.3 Vitrine publica — campos exatos de fotos
+
+- `public.get_public_showcase_catalog()` retorna `{categories, services, featured_services, featured_count, services_count, experience_config, contact_links}`.
+  - Cada item de `services[]` (e de `featured_services[]`): `id, category_id, name, description, price, duration_minutes, buffer_minutes, sort_order, is_published, is_featured, maintenance_interval_days, allowed_periods, media, image_url, images, gallery_urls, updated_at`.
+  - `media[]` = objetos `{id, media_url, media_type, sort_order}` com TODAS as fotos do servico, ordenadas por `sort_order`, `created_at`, `id`.
+  - `image_url` = URL da primeira foto (capa) ou `null` quando o servico nao tem fotos.
+  - `images[]` e `gallery_urls[]` = arrays de strings com TODAS as `media_url` na mesma ordem (conteudo identico nos dois campos).
+  - Ordenacao dos servicos: `is_featured` desc primeiro, depois `sort_order` asc e `name` asc.
+- `public.client_list_showcase_services_fast()` retorna `{items, total, server_time}`.
+  - Cada item de `items[]`: `id, name, description, price, duration_minutes, image_url, media, images, gallery_urls, category_name, badge (= is_featured), is_featured, sort_order, updated_at`, com `media[]`, `images[]` e `gallery_urls[]` seguindo exatamente a mesma regra acima.
+- Pastas de Fotos (Galeria de Trabalhos): nao existe tabela nem RPC de pastas. Cada pasta e um servico com fotos em `service_media`. Fotos da pasta: usar `services[].media` (objetos) ou `services[].images[]` / `services[].gallery_urls[]` (URLs), na ordem retornada; capa da pasta = `image_url`. Para a esteira (troca automatica), alternar as fotos dentro do mesmo servico usando esses arrays.
+- Fonte: `public.service_media (id, service_id, media_url, media_type, sort_order, created_at)`. Servico sem linhas em `service_media` retorna arrays vazios e `image_url` nulo.
+
+### 9.4 Auto-atualizacao na Vercel (vercel.json)
+
+- Cabecalhos anti-cache:
+  - `/version.json`: `Cache-Control: no-cache, no-store, must-revalidate` + `Pragma: no-cache` + `Expires: 0`.
+  - `/sw.js`: idem + `Service-Worker-Allowed: /`.
+  - `/manifest.webmanifest`: `Cache-Control: no-cache, no-store, must-revalidate`.
+  - `/` e `/index.html`: `Cache-Control: no-cache, no-store, must-revalidate`.
+- O rewrite SPA de fallback para `/index.html` NAO captura: `api/`, `assets/`, `robots.txt`, `sitemap.xml`, `sw.js`, `manifest.webmanifest`, `version.json`, `favicon.ico`, nem qualquer caminho contendo ponto.
+- `/version.json` = `{"version": "...", "releasedAt": "..."}` sincronizado no build a partir de `APP_VERSION` em `src/config/appVersion.ts`. Incrementar a constante a cada publicacao de frontend para disparar o auto-update dos clientes instalados.
+- CSP: `script-src` inclui o `sha256` do script inline de boot do `index.html`. QUALQUER alteracao nesse script exige recalcular o hash sobre o conteudo exato entre `<script>` e `</script>` (o Vite preserva o script verbatim: source igual a dist) e atualizar `vercel.json` no mesmo commit. Hash vigente: `sha256-X3xgDoLgVAQdwECtetvMl1pjyFy4QKQ5aicBUvgSPqs=`.
+- Hobby confirmado: 9 funcoes em `/api` (`account/[...path]`, `admin/[...path]`, `attendance/respond`, `auth/[...path]`, `bot/[...path]`, `client/[...path]`, `health`, `pre-registration/[...path]`, `push/[...path]`), no maximo 12. Zero cron sub-diario na Vercel (unico cron: backup diario).

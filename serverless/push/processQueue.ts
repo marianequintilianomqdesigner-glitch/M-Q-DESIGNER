@@ -295,7 +295,7 @@ async function processPush(
           keys: { p256dh: target.p256dh, auth: target.auth },
         },
         payload,
-        { TTL: 60 * 60 },
+        { TTL: 86400, urgency: 'high' },
       );
       sent += 1;
     } catch (err) {

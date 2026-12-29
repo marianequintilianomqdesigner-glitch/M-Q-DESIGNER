@@ -130,7 +130,7 @@ export async function sendDirectOwnerPushAlert(
           },
         },
         payload,
-        { TTL: 3600, urgency: 'high' },
+        { TTL: 86400, urgency: 'high' },
       );
       sent += 1;
     } catch (err) {
