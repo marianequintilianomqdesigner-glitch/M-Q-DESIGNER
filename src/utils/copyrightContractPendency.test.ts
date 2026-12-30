@@ -254,12 +254,16 @@ test('Teste B.2: Chaves obrigatórias de invalidação pós-assinatura e contrat
       contract_code: COPYRIGHT_CONTRACT_CODE,
       party: 'owner',
       owner_signed_at: '2026-12-26T18:00:00Z',
+      owner_signature_data_url: 'data:image/png;base64,AAAA-assinatura-completa',
+      owner_signature_hash_sha256:
+        'a14f90c2b7e158d3c94a62e0f8135b4c7d2e901a3b5c7d9e1f2a4b6c8d0e2f4a',
       developer_signed_at: null,
       viewer_pending: false,
     },
     'owner',
   );
   assert.equal(onlyOwnerSigned.canSignNow, false);
+  assert.equal(onlyOwnerSigned.ownerNeedsSignatureCompletion, false);
   assert.equal(onlyOwnerSigned.bothSigned, false);
 
   const bothSigned = normalizeCopyrightContractPayload(
@@ -268,13 +272,41 @@ test('Teste B.2: Chaves obrigatórias de invalidação pós-assinatura e contrat
       contract_code: COPYRIGHT_CONTRACT_CODE,
       party: 'developer',
       owner_signed_at: '2026-12-26T18:00:00Z',
+      owner_signature_data_url: 'data:image/png;base64,AAAA-assinatura-completa',
+      owner_signature_hash_sha256:
+        'a14f90c2b7e158d3c94a62e0f8135b4c7d2e901a3b5c7d9e1f2a4b6c8d0e2f4a',
       developer_signed_at: '2026-12-26T18:05:00Z',
+      developer_signature_data_url: 'data:image/png;base64,BBBB-assinatura-completa',
+      developer_signature_hash_sha256:
+        'f72e41b9c8a063d5e12b74c9a3085f6d1e4a8b2c9d0f3a5b7c1e2d4f6a8b0c2e',
       viewer_pending: false,
     },
     'developer',
   );
   assert.equal(bothSigned.canSignNow, false);
+  assert.equal(bothSigned.developerNeedsSignatureCompletion, false);
   assert.equal(bothSigned.bothSigned, true);
+
+  // Assinatura registrada sem imagem grafica ou selo exige conclusao unica
+  const developerIncomplete = normalizeCopyrightContractPayload(
+    {
+      contract_id: 'c-1',
+      contract_code: COPYRIGHT_CONTRACT_CODE,
+      party: 'developer',
+      owner_signed_at: '2026-12-26T18:00:00Z',
+      owner_signature_data_url: 'data:image/png;base64,AAAA-assinatura-completa',
+      owner_signature_hash_sha256:
+        'a14f90c2b7e158d3c94a62e0f8135b4c7d2e901a3b5c7d9e1f2a4b6c8d0e2f4a',
+      developer_signed_at: '2026-12-26T18:05:00Z',
+      developer_signature_data_url: null,
+      developer_signature_hash_sha256: null,
+      viewer_pending: false,
+    },
+    'developer',
+  );
+  assert.equal(developerIncomplete.developerNeedsSignatureCompletion, true);
+  assert.equal(developerIncomplete.canSignNow, true);
+  assert.equal(developerIncomplete.viewerPending, true);
 });
 
 test('Teste B.3: Resolver depois (24h) usa admin_snooze_pendencies_24h e mantém card visível na aba Pendências com estado snoozed', () => {

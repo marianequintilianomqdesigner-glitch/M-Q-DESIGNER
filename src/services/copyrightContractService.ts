@@ -179,6 +179,8 @@ function ensurePreviewCopyrightContract(
       otherPartySigned,
       viewerPending: !viewerAlreadySigned,
       canSignNow: status !== 'fully_signed' && !viewerAlreadySigned,
+      ownerNeedsSignatureCompletion: false,
+      developerNeedsSignatureCompletion: false,
       canDownloadPdf: bothSigned,
       bothSigned,
       createdAt: nowIso,

@@ -129,6 +129,8 @@ export interface CopyrightContractData {
   readonly otherPartySigned: boolean;
   readonly viewerPending: boolean;
   readonly canSignNow: boolean;
+  readonly ownerNeedsSignatureCompletion: boolean;
+  readonly developerNeedsSignatureCompletion: boolean;
   readonly canDownloadPdf: boolean;
   readonly bothSigned: boolean;
   readonly createdAt: string;
@@ -460,15 +462,42 @@ export function normalizeCopyrightContractPayload(
         ? developerSignedAt !== null
         : ownerSignedAt !== null;
 
-  const viewerPending =
-    typeof merged.viewer_pending === 'boolean'
-      ? merged.viewer_pending
-      : !viewerAlreadySigned;
+  const ownerNeedsSignatureCompletion =
+    typeof merged.owner_needs_signature_completion === 'boolean'
+      ? merged.owner_needs_signature_completion
+      : ownerSignedAt !== null &&
+        (pickNonEmptyString(
+          merged.owner_signature_data_url,
+          merged.ownerSignatureDataUrl,
+        ) === null ||
+          pickNonEmptyString(
+            merged.owner_signature_hash_sha256,
+            merged.ownerSignatureHashSha256,
+          ) === null);
+  const developerNeedsSignatureCompletion =
+    typeof merged.developer_needs_signature_completion === 'boolean'
+      ? merged.developer_needs_signature_completion
+      : developerSignedAt !== null &&
+        (pickNonEmptyString(
+          merged.developer_signature_data_url,
+          merged.developerSignatureDataUrl,
+        ) === null ||
+          pickNonEmptyString(
+            merged.developer_signature_hash_sha256,
+            merged.developerSignatureHashSha256,
+          ) === null);
+  const viewerNeedsSignatureCompletion =
+    party === 'owner'
+      ? ownerNeedsSignatureCompletion
+      : developerNeedsSignatureCompletion;
+
+  const viewerPending = !viewerAlreadySigned || viewerNeedsSignatureCompletion;
 
   const canSignNow =
-    typeof merged.can_sign_now === 'boolean'
-      ? merged.can_sign_now && status !== 'fully_signed' && !viewerAlreadySigned
-      : status !== 'fully_signed' && !viewerAlreadySigned;
+    viewerNeedsSignatureCompletion ||
+    (typeof merged.can_sign_now === 'boolean'
+      ? merged.can_sign_now && !viewerAlreadySigned
+      : status !== 'fully_signed' && !viewerAlreadySigned);
 
   const canDownloadPdf = status === 'fully_signed' && bothSigned;
 
@@ -668,6 +697,8 @@ export function normalizeCopyrightContractPayload(
     otherPartySigned,
     viewerPending,
     canSignNow,
+    ownerNeedsSignatureCompletion,
+    developerNeedsSignatureCompletion,
     canDownloadPdf,
     bothSigned,
     createdAt: String(
