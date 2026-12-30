@@ -177,6 +177,26 @@ export function normalizeShowcaseServicesFastPayload(
     }
 
     const media: ServiceMediaItem[] = [];
+    const seenUrls = new Set<string>();
+    const appendImageUrl = (
+      rawUrl: unknown,
+      fallbackId: string,
+      sortOrder: number,
+      mediaType: 'image' | 'video' = 'image',
+    ) => {
+      if (typeof rawUrl !== 'string') return;
+      const trimmed = rawUrl.trim();
+      if (!trimmed || !isSafeMediaUrl(trimmed) || seenUrls.has(trimmed)) return;
+      seenUrls.add(trimmed);
+      media.push({
+        id: fallbackId,
+        serviceId: id,
+        mediaUrl: trimmed,
+        mediaType,
+        sortOrder,
+      });
+    };
+
     if (Array.isArray(row.media)) {
       for (let i = 0; i < row.media.length; i += 1) {
         const m = row.media[i] as Record<string, unknown> | null;
@@ -187,15 +207,29 @@ export function normalizeShowcaseServicesFastPayload(
             : typeof m.url === 'string'
               ? m.url
               : '';
-        if (!url || !isSafeMediaUrl(url)) continue;
-        media.push({
-          id: typeof m.id === 'string' ? m.id : `${id}-media-${i}`,
-          serviceId: id,
-          mediaUrl: url,
-          mediaType: m.media_type === 'video' || m.type === 'video' ? 'video' : 'image',
-          sortOrder: typeof m.sort_order === 'number' ? m.sort_order : i,
-        });
+        appendImageUrl(
+          url,
+          typeof m.id === 'string' ? m.id : `${id}-media-${i}`,
+          typeof m.sort_order === 'number' ? m.sort_order : i,
+          m.media_type === 'video' || m.type === 'video' ? 'video' : 'image',
+        );
       }
+    }
+
+    const extraUrlLists = [
+      ...(Array.isArray(row.images) ? row.images : []),
+      ...(Array.isArray(row.gallery_urls) ? row.gallery_urls : []),
+    ];
+    for (let i = 0; i < extraUrlLists.length; i += 1) {
+      const item = extraUrlLists[i];
+      const url =
+        typeof item === 'string'
+          ? item
+          : item && typeof item === 'object'
+            ? ((item as Record<string, unknown>).media_url ??
+                (item as Record<string, unknown>).url)
+            : null;
+      appendImageUrl(url, `${id}-img-${i}`, media.length + i, 'image');
     }
 
     const candidateImageUrl =
@@ -206,18 +240,8 @@ export function normalizeShowcaseServicesFastPayload(
       (typeof row.thumbnail_url === 'string' && row.thumbnail_url) ||
       '';
 
-    if (
-      media.length === 0 &&
-      candidateImageUrl &&
-      isSafeMediaUrl(candidateImageUrl)
-    ) {
-      media.push({
-        id: `${id}-cover`,
-        serviceId: id,
-        mediaUrl: candidateImageUrl,
-        mediaType: 'image',
-        sortOrder: 0,
-      });
+    if (candidateImageUrl) {
+      appendImageUrl(candidateImageUrl, `${id}-cover`, 0, 'image');
     }
 
     const priceNum = Number(row.price ?? 0);

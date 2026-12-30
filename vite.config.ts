@@ -9,29 +9,46 @@ import { APP_VERSION } from './src/config/appVersion.ts';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-function buildVersionJsonPayload(): string {
+function buildVersionJsonPayload(buildId: string, builtAt: string): string {
   return JSON.stringify(
     {
       version: APP_VERSION,
-      releasedAt: new Date().toISOString(),
+      buildId,
+      builtAt,
+      releasedAt: builtAt,
     },
     null,
     2,
   );
 }
 
-function shouldWriteVersionFile(filePath: string): boolean {
+function shouldWritePublicVersionFile(
+  filePath: string,
+  expectedBuildId: string,
+): boolean {
   try {
     if (!fs.existsSync(filePath)) return true;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as { version?: string };
-    return parsed?.version !== APP_VERSION;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as {
+      version?: string;
+      buildId?: string;
+    };
+    return parsed?.version !== APP_VERSION || parsed?.buildId !== expectedBuildId;
   } catch {
     return true;
   }
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const builtAt = new Date().toISOString();
+  const buildId =
+    command === 'build'
+      ? `${APP_VERSION}-${Date.now().toString(36)}`
+      : `dev-${APP_VERSION}`;
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -40,8 +57,16 @@ export default defineConfig(() => {
         configResolved(): void {
           const publicDir = path.resolve(rootDir, 'public');
           const versionFile = path.resolve(publicDir, 'version.json');
-          if (fs.existsSync(publicDir) && shouldWriteVersionFile(versionFile)) {
-            fs.writeFileSync(versionFile, buildVersionJsonPayload(), 'utf-8');
+          if (
+            fs.existsSync(publicDir) &&
+            (command === 'build' ||
+              shouldWritePublicVersionFile(versionFile, buildId))
+          ) {
+            fs.writeFileSync(
+              versionFile,
+              buildVersionJsonPayload(buildId, builtAt),
+              'utf-8',
+            );
           }
         },
         closeBundle(error?: Error): void {
@@ -50,7 +75,7 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(
               path.resolve(distDir, 'version.json'),
-              buildVersionJsonPayload(),
+              buildVersionJsonPayload(buildId, builtAt),
               'utf-8',
             );
           }

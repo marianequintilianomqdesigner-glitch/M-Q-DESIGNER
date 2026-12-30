@@ -8,6 +8,8 @@ import { readBrowserDevicePwaEnvironment } from '../utils/devicePwaDetection';
 import {
   dispatchPushNotification,
   ensureBrowserPushSubscription,
+  getCachedPublicVapidKey,
+  preloadPushRuntime,
   resolvePublicVapidKey,
   silentlySyncDevicePushSubscription,
   unlinkCurrentDevicePushSubscription,
@@ -20,11 +22,14 @@ export interface RealPushActivationResult {
   readonly status:
     | 'granted_and_bound'
     | 'ios_install_required'
+    | 'in_app_browser'
     | 'denied'
     | 'dismissed'
     | 'unsupported'
     | 'subscription_failed';
   readonly endpoint: string | null;
+  readonly inAppBrowserName?: string | null;
+  readonly errorDetail?: string | null;
   readonly message: string;
 }
 
@@ -38,12 +43,66 @@ export interface SelfPushTestResult {
 }
 
 /**
+ * Pré-carrega em segundo plano (no mount da tela) o Service Worker `/sw.js` e a
+ * chave pública VAPID (`/api/client/config`) para que o clique em
+ * "Permitir Notificações Agora" nunca faça `await` antes de `Notification.requestPermission()`.
+ */
+export async function preloadPushPrerequisites(): Promise<{
+  readonly registration: ServiceWorkerRegistration | null;
+  readonly vapidPublicKey: string | null;
+}> {
+  return preloadPushRuntime();
+}
+
+/**
+ * Invoca `Notification.requestPermission()` sincronamente como primeira instrução
+ * do gesto de clique do usuário, suportando tanto a assinatura Promise quanto a
+ * assinatura legada por callback de alguns WebViews/Safari antigos.
+ */
+export function requestNotificationPermissionSync(): Promise<NotificationPermission> {
+  if (typeof Notification === 'undefined') {
+    return Promise.resolve('denied');
+  }
+  if (Notification.permission === 'granted') {
+    return Promise.resolve('granted');
+  }
+  return new Promise<NotificationPermission>((resolve, reject) => {
+    try {
+      const maybePromise = Notification.requestPermission((legacyResult) => {
+        resolve(legacyResult);
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function formatPushErrorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    const raw = `${error.name ? `${error.name}: ` : ''}${error.message}`.trim();
+    if (/permission\s+denied|not\s+allowed/i.test(raw)) {
+      return 'O navegador recusou a criação da assinatura Push. Verifique se as notificações estão permitidas.';
+    }
+    if (/registration\s+failed|push\s+service|abort/i.test(raw)) {
+      return 'O serviço de notificações do navegador não respondeu (verifique sua conexão com a internet e tente novamente).';
+    }
+    if (raw.length > 0) {
+      return raw.slice(0, 180);
+    }
+  }
+  return 'Falha técnica ao registrar a assinatura Push neste navegador.';
+}
+
+/**
  * Executa o fluxo 100% real de Web Push diretamente a partir do clique do usuário:
- * 1. Detecta iPhone fora do modo standalone e direciona para o guia ilustrado.
- * 2. Chama Notification.requestPermission() sincronamente no gesto de clique.
- * 3. Garante Service Worker pronto + chave VAPID pública (/api/client/config).
- * 4. Cria/renova PushSubscription real no PushManager.
- * 5. Vincula isoladamente no Supabase (bind_push_subscription_isolated + upsert_push_subscription).
+ * 1. Detecta iPhone fora do modo standalone -> guia ilustrado SVG.
+ * 2. Detecta navegadores internos (WhatsApp, Instagram, Facebook, TikTok, WebView) -> instrução para abrir no Chrome/Safari.
+ * 3. Chama Notification.requestPermission() SINCRONAMENTE como 1ª instrução assíncrona (ZERO await antes!).
+ * 4. Somente após `granted`: usa SW pré-registrado + chave VAPID pré-carregada para criar/renovar PushSubscription (tratando InvalidStateError).
+ * 5. Vincula isoladamente no Supabase (`bind_push_subscription_isolated` + `upsert_push_subscription`).
  */
 export async function requestAndBindRealPushSubscription(): Promise<RealPushActivationResult> {
   const deviceEnv = readBrowserDevicePwaEnvironment();
@@ -52,8 +111,20 @@ export async function requestAndBindRealPushSubscription(): Promise<RealPushActi
       ok: false,
       status: 'ios_install_required',
       endpoint: null,
+      inAppBrowserName: deviceEnv.inAppBrowserName,
       message:
         'No iPhone, adicione o aplicativo à Tela de Início pelo Safari e abra pelo ícone instalado para liberar as notificações.',
+    };
+  }
+
+  if (deviceEnv.isInAppBrowser) {
+    const appLabel = deviceEnv.inAppBrowserName ?? 'este aplicativo';
+    return {
+      ok: false,
+      status: 'in_app_browser',
+      endpoint: null,
+      inAppBrowserName: deviceEnv.inAppBrowserName,
+      message: `O navegador interno do ${appLabel} bloqueia notificações Push. Copie o link abaixo e abra no Google Chrome (Android) ou Safari (iPhone).`,
     };
   }
 
@@ -72,45 +143,72 @@ export async function requestAndBindRealPushSubscription(): Promise<RealPushActi
     };
   }
 
+  // CRÍTICO: ZERO `await` antes de chamar `Notification.requestPermission()` para
+  // preservar o gesto de clique do usuário no Android Chrome e iOS Safari PWA.
+  let permission: NotificationPermission;
   try {
-    const permission = await Notification.requestPermission();
-    if (permission === 'denied') {
-      clearPushDeviceVerified();
-      return {
-        ok: false,
-        status: 'denied',
-        endpoint: null,
-        message:
-          'As notificações estão bloqueadas neste navegador. Libere no ícone de cadeado ou nos ajustes do site e toque em "Já liberei, verificar novamente".',
-      };
-    }
+    const permissionPromise = requestNotificationPermissionSync();
+    permission = await permissionPromise;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'subscription_failed',
+      endpoint: null,
+      errorDetail: formatPushErrorDetail(err),
+      message:
+        'Não foi possível abrir o pedido de permissão do navegador. Verifique se você não está em aba anônima ou navegador restrito.',
+    };
+  }
 
-    if (permission !== 'granted') {
-      clearPushDeviceVerified();
-      return {
-        ok: false,
-        status: 'dismissed',
-        endpoint: null,
-        message:
-          'Permita o envio de notificações no aviso do navegador para liberar sua entrada.',
-      };
-    }
+  if (permission === 'denied') {
+    clearPushDeviceVerified();
+    return {
+      ok: false,
+      status: 'denied',
+      endpoint: null,
+      message:
+        'As notificações estão bloqueadas neste aparelho. Siga as instruções abaixo para liberar e toque em "Já liberei, verificar novamente".',
+    };
+  }
 
-    const vapidPublicKey = await resolvePublicVapidKey();
+  if (permission !== 'granted') {
+    clearPushDeviceVerified();
+    return {
+      ok: false,
+      status: 'dismissed',
+      endpoint: null,
+      message:
+        'Você fechou o aviso sem autorizar. Toque novamente em "Permitir Notificações Agora" e escolha "Permitir".',
+    };
+  }
+
+  try {
+    const vapidPublicKey =
+      getCachedPublicVapidKey() ?? (await resolvePublicVapidKey());
     let endpoint: string | null = null;
 
     if (vapidPublicKey) {
-      const subscription = await ensureBrowserPushSubscription(
-        vapidPublicKey,
-        5000,
-      ).catch(() => null);
+      let subscribeError: unknown = null;
+      const subscription = await Promise.race<PushSubscription | null>([
+        ensureBrowserPushSubscription(vapidPublicKey, 6500).catch((err) => {
+          subscribeError = err;
+          return null;
+        }),
+        new Promise<null>((resolve) =>
+          window.setTimeout(() => resolve(null), 7000),
+        ),
+      ]);
+
       if (!subscription?.endpoint) {
         return {
           ok: false,
           status: 'subscription_failed',
           endpoint: null,
+          errorDetail: subscribeError
+            ? formatPushErrorDetail(subscribeError)
+            : 'O Service Worker ou o serviço Push do navegador demorou para responder.',
           message:
-            'Não foi possível concluir a assinatura Push agora. Recarregue a página e toque em "Permitir Notificações Agora" novamente.',
+            'A permissão foi aceita, mas não foi possível concluir a assinatura Push agora. Toque em "Tentar novamente".',
         };
       }
       endpoint = subscription.endpoint;
@@ -119,17 +217,18 @@ export async function requestAndBindRealPushSubscription(): Promise<RealPushActi
         ok: false,
         status: 'subscription_failed',
         endpoint: null,
+        errorDetail: 'Chave pública VAPID não recebida do servidor (/api/client/config).',
         message:
-          'Serviço de notificações Push temporariamente indisponível. Tente novamente em instantes.',
+          'Serviço de notificações Push temporariamente indisponível. Toque em "Tentar novamente" em instantes.',
       };
     }
 
     markPushDeviceVerified(endpoint ?? 'dev-local');
 
-    // Vincula no Supabase se já houver sessão autenticada
+    // Vincula isoladamente no Supabase se já houver sessão autenticada
     const client = getSupabaseClient();
     if (client) {
-      await silentlySyncDevicePushSubscription(4500).catch(() => false);
+      await silentlySyncDevicePushSubscription(5000).catch(() => false);
     }
 
     return {
@@ -138,13 +237,14 @@ export async function requestAndBindRealPushSubscription(): Promise<RealPushActi
       endpoint,
       message: 'Notificações Push ativas neste aparelho.',
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
       status: 'subscription_failed',
       endpoint: null,
+      errorDetail: formatPushErrorDetail(err),
       message:
-        'Não foi possível ativar as notificações agora. Tente novamente.',
+        'Não foi possível ativar as notificações agora. Confira sua conexão e toque em "Tentar novamente".',
     };
   }
 }

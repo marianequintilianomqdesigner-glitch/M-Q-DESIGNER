@@ -210,7 +210,7 @@ test('workingDaysRules contrato: Vitrine em largura total no Desktop, modal no A
   );
   assert.ok(showcase.includes('useWorkingDaysConfig'));
   assert.ok(showcase.includes('public-operating-hours-card'));
-  assert.ok(showcase.includes('xl:grid-cols-4'));
+  assert.ok(showcase.includes('lg:grid-cols-4'));
 
   const appointments = readRepoFile('src/components/admin/AdminAppointmentsManager.tsx');
   assert.ok(appointments.includes('open-working-days-modal-btn'));

@@ -5,8 +5,6 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  FolderOpen,
-  Images,
   X,
 } from 'lucide-react';
 import {
@@ -14,6 +12,7 @@ import {
   type CatalogServiceItem,
   type PortfolioGalleryAlbum,
 } from '../../utils/catalog';
+import { AutoCycleCardImage } from '../AutoCycleCardImage';
 
 interface PortfolioGalleryFoldersProps {
   readonly services: readonly CatalogServiceItem[];
@@ -149,18 +148,18 @@ export function PortfolioGalleryFolders({
                       type="button"
                       onClick={handleCloseFolder}
                       aria-label="Voltar para pastas"
-                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-mq-border bg-mq-surface text-mq-white transition-colors hover:border-mq-gold/50 hover:text-mq-gold shrink-0"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-mq-border bg-mq-charcoal text-mq-white transition-colors hover:border-mq-gold/50 hover:text-mq-gold shrink-0"
                     >
                       <ArrowLeft size={18} aria-hidden="true" />
                     </button>
 
                     <div className="min-w-0">
                       <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-mq-muted">
-                        <span>Galeria de Trabalhos</span>
+                        <span>Galerias</span>
                         <span aria-hidden="true">/</span>
                         <span>{openAlbum.categoryName}</span>
                       </div>
-                      <h3 className="truncate font-serif text-base font-medium text-mq-white sm:text-lg">
+                      <h3 className="truncate font-display text-base font-semibold text-mq-white sm:text-lg">
                         {openAlbum.serviceName}
                       </h3>
                       <p className="text-[11px] text-mq-muted tabular-nums">
@@ -187,7 +186,7 @@ export function PortfolioGalleryFolders({
                       type="button"
                       onClick={handleCloseFolder}
                       aria-label="Fechar pasta"
-                      className="hidden sm:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-mq-border bg-mq-surface text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white"
+                      className="hidden sm:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-mq-border bg-mq-black text-mq-muted transition-colors hover:border-mq-gold/50 hover:text-mq-white"
                     >
                       <X size={16} aria-hidden="true" />
                     </button>
@@ -204,7 +203,7 @@ export function PortfolioGalleryFolders({
                         data-testid={`portfolio-folder-photo-${index}`}
                         aria-label={`Ampliar foto ${index + 1} de ${openAlbum.serviceName}`}
                         onClick={() => setLightboxIndex(index)}
-                        className="group relative aspect-square sm:aspect-[4/3] overflow-hidden rounded-xl border border-mq-border bg-mq-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold"
+                        className="group relative aspect-square overflow-hidden rounded-xl border border-mq-border bg-mq-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold"
                       >
                         <img
                           src={photo.mediaUrl}
@@ -310,29 +309,30 @@ export function PortfolioGalleryFolders({
   return (
     <section
       data-testid="public-showcase-portfolio"
-      aria-label="Galeria de Trabalhos"
-      className="space-y-4 border-t border-mq-border pt-5"
+      aria-label="Galerias"
+      className="w-full space-y-2.5 border-t border-mq-border pt-5 sm:space-y-3"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Images size={16} className="text-mq-gold" aria-hidden="true" />
-          <h2 className="font-serif text-lg font-medium text-mq-white sm:text-xl">
-            Galeria de Trabalhos
-          </h2>
-        </div>
-        <span className="text-xs text-mq-muted tabular-nums">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <h2
+          data-testid="galleries-section-heading"
+          className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl"
+        >
+          Galerias
+        </h2>
+        <span className="font-mono text-[11px] text-mq-muted tabular-nums">
           {albums.length} {albums.length === 1 ? 'pasta' : 'pastas'}
         </span>
       </div>
 
-      {/* Grade de Pastas: estilo galeria de celular no mobile e pastas de computador no desktop */}
+      {/* Grade de Pastas padronizada EXATAMENTE igual aos quadros de Serviços: 3 no Mobile, 4 no Desktop */}
       <div
         data-testid="portfolio-folder-grid"
-        className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4 xl:grid-cols-5"
+        className="grid w-full grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-4 lg:gap-5"
       >
-        {albums.map((album) => {
+        {albums.map((album, index) => {
           const countLabel =
             album.photoCount === 1 ? '1 foto' : `${album.photoCount} fotos`;
+          const albumImageUrls = album.photos.map((photo) => photo.mediaUrl);
           return (
             <button
               key={album.serviceId}
@@ -343,41 +343,30 @@ export function PortfolioGalleryFolders({
                 setOpenAlbumId(album.serviceId);
                 setLightboxIndex(null);
               }}
-              className="group flex flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold/70 focus-visible:ring-offset-2 focus-visible:ring-offset-mq-black rounded-2xl"
+              className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-2 text-left transition-all duration-150 hover:border-mq-gold/60 sm:p-3 sm:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mq-gold/70"
             >
-              {/* Aba superior estilo pasta no Desktop (>= sm) */}
-              <div
-                aria-hidden="true"
-                className="hidden sm:flex items-center gap-1.5 h-5 w-20 rounded-t-lg border-t border-x border-mq-border bg-mq-charcoal px-2.5 text-mq-gold/80 transition-colors duration-150 group-hover:border-mq-gold/50 group-hover:text-mq-gold"
-              >
-                <FolderOpen size={11} />
-              </div>
-
-              {/* Camada superior sutil estilo álbum empilhado de celular no Mobile (< sm) */}
-              <div
-                aria-hidden="true"
-                className="sm:hidden mx-2.5 h-1.5 rounded-t-lg border-x border-t border-mq-border/80 bg-mq-surface/90 transition-colors duration-150 group-hover:border-mq-gold/40"
+              <AutoCycleCardImage
+                images={albumImageUrls}
+                alt={`Pasta ${album.serviceName}`}
+                aspectRatio="aspect-square"
+                staggerIndex={index}
+                onImageError={(failedUrl) => {
+                  const matched = album.photos.find(
+                    (photo) => photo.mediaUrl === failedUrl,
+                  );
+                  if (matched) {
+                    handleMarkFailed(matched.id);
+                  }
+                }}
               />
 
-              {/* Capa da pasta = sempre a 1ª foto real do serviço */}
-              <div className="relative aspect-square sm:aspect-[4/3] w-full overflow-hidden rounded-2xl sm:rounded-tl-none sm:rounded-tr-2xl sm:rounded-b-2xl border border-mq-border bg-mq-charcoal transition-colors duration-150 group-hover:border-mq-gold/50">
-                <img
-                  src={album.coverUrl}
-                  alt={`Capa de ${album.serviceName}`}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onError={() => handleMarkFailed(album.coverMediaId)}
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                />
-              </div>
+              <h3 className="mt-2 min-h-[32px] line-clamp-2 font-sans text-xs leading-snug font-medium text-mq-white transition-colors duration-150 group-hover:text-mq-gold sm:min-h-[40px] sm:text-sm">
+                {album.serviceName}
+              </h3>
 
-              {/* Nome do serviço abaixo da capa da pasta */}
-              <div className="mt-2 px-0.5 space-y-0.5">
-                <span className="block text-sm font-medium text-mq-white leading-snug line-clamp-2 transition-colors duration-150 group-hover:text-mq-gold">
-                  {album.serviceName}
-                </span>
-                <span className="block text-[11px] text-mq-muted truncate tabular-nums">
-                  {album.categoryName} · {countLabel}
+              <div className="mt-1 flex min-h-[20px] items-center justify-between gap-1.5 sm:min-h-[24px]">
+                <span className="truncate font-mono text-[11px] text-mq-muted tabular-nums sm:text-xs">
+                  {countLabel}
                 </span>
               </div>
             </button>

@@ -7,11 +7,11 @@ import {
   PWA_INSTALL_SOURCE_KEY,
   PWA_INSTALLED_AT_KEY,
   resolveEffectivePwaInstallState,
-  shouldTriggerSilentUpdate,
   type DevicePlatform,
   type InstallTargetPlatform,
   type PwaInstallSource,
 } from '../utils/pwa';
+import { checkForAppUpdate } from '../utils/appAutoUpdater';
 import {
   clearCapturedDeferredPrompt,
   clearPersistedPwaInstallRecord,
@@ -273,112 +273,17 @@ export function usePwaInstallManager(): PwaInstallManagerState {
     };
   }, [syncRuntimeState, verifyInstalledRelatedApps]);
 
-  // Atualização silenciosa e automática ao iniciar, focar ou retornar à aba (/version.json?t=...)
+  // Delega verificação de versão para o motor global `appAutoUpdater` (sem unregister do SW Push)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-
-    const checkRemoteVersionSilently = async (forceCheck = false) => {
-      const now = Date.now();
-      if (!forceCheck && now - lastVersionCheckRef.current < 30_000) return;
-      lastVersionCheckRef.current = now;
-
-      try {
-        const response = await fetch(`/version.json?t=${now}`, {
-          method: 'GET',
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) return;
-        const data = (await response.json()) as { version?: string };
-        const remoteVersion = typeof data.version === 'string' ? data.version.trim() : '';
-        if (shouldTriggerSilentUpdate(APP_VERSION, remoteVersion)) {
-          // Evita recarregamentos em sequência: só tenta de novo após alguns segundos
-          // se o bundle antigo ainda estiver rodando.
-          const attemptKey = 'mq_pwa_update_attempt_v2';
-          const retryIntervalMs = 15_000;
-          try {
-            const rawAttempt = window.sessionStorage.getItem(attemptKey);
-            if (rawAttempt) {
-              const attempt = JSON.parse(rawAttempt) as {
-                from?: string;
-                to?: string;
-                at?: number;
-              };
-              if (
-                attempt.from === APP_VERSION &&
-                attempt.to === remoteVersion &&
-                typeof attempt.at === 'number' &&
-                now - attempt.at < retryIntervalMs
-              ) {
-                return;
-              }
-            }
-            window.sessionStorage.setItem(
-              attemptKey,
-              JSON.stringify({
-                from: APP_VERSION,
-                to: remoteVersion,
-                at: now,
-              }),
-            );
-          } catch {
-            // Segue com a atualização mesmo se sessionStorage estiver restrito
-          }
-
-          if ('caches' in window) {
-            const cacheNames = await window.caches
-              .keys()
-              .catch(() => [] as string[]);
-            await Promise.all(
-              cacheNames
-                .filter(
-                  (name) =>
-                    !name.includes('google-fonts') &&
-                    !name.includes('gstatic-fonts'),
-                )
-                .map((name) => window.caches.delete(name).catch(() => false)),
-            );
-          }
-          if ('serviceWorker' in navigator) {
-            // Remove Service Workers antigos para garantir que o HTML novo venha da rede.
-            try {
-              const registrations = await navigator.serviceWorker
-                .getRegistrations()
-                .catch(() => [] as readonly ServiceWorkerRegistration[]);
-              await Promise.all(
-                registrations.map((registration) =>
-                  registration.unregister().catch(() => false),
-                ),
-              );
-            } catch {
-              // Segue com o recarregamento mesmo sem acesso ao Service Worker
-            }
-          }
-          window.location.reload();
-        }
-      } catch {
-        // Silencioso em modo offline ou falha temporária de rede
-      }
-    };
-
-    // Verifica imediatamente ao abrir o app/PWA para eliminar bundle antigo em cache
-    void checkRemoteVersionSilently(true);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void checkRemoteVersionSilently(false);
-      }
-    };
-
     const handleFocus = () => {
-      void checkRemoteVersionSilently(false);
+      const now = Date.now();
+      if (now - lastVersionCheckRef.current < 60_000) return;
+      lastVersionCheckRef.current = now;
+      void checkForAppUpdate({ force: false });
     };
-
-    document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('focus', handleFocus);
-
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
     };
   }, []);

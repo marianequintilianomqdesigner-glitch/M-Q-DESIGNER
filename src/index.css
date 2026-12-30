@@ -190,11 +190,34 @@
   }
 }
 
+.mq-offers-marquee-viewport {
+  container-type: inline-size;
+}
+
 .mq-offers-marquee-track {
   display: flex;
   width: max-content;
   will-change: transform;
   animation: mqOffersScroll 24s linear infinite;
+}
+
+.mq-offers-marquee-card {
+  width: calc((100cqw - 16px) / 3);
+  min-width: calc((100cqw - 16px) / 3);
+}
+
+@media (min-width: 640px) {
+  .mq-offers-marquee-card {
+    width: calc((100cqw - 24px) / 3);
+    min-width: calc((100cqw - 24px) / 3);
+  }
+}
+
+@media (min-width: 1024px) {
+  .mq-offers-marquee-card {
+    width: calc((100cqw - 60px) / 4);
+    min-width: calc((100cqw - 60px) / 4);
+  }
 }
 
 .mq-offers-marquee-viewport:hover .mq-offers-marquee-track,

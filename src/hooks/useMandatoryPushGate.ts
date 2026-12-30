@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  preloadPushPrerequisites,
+  requestAndBindRealPushSubscription,
+} from '../services/pushNotificationService';
+import {
   ensureBrowserPushSubscription,
   resolvePublicVapidKey,
-  silentlySyncDevicePushSubscription,
 } from '../services/pushService';
 import {
   clearPushDeviceVerified,
@@ -11,7 +14,10 @@ import {
   resolveSyncPushGateStatus,
   type SyncPushGateStatus,
 } from '../utils/authPushGatePolicy';
-import { readBrowserIosPwaEnvironment } from '../utils/iosPwaDetection';
+import {
+  readBrowserDevicePwaEnvironment,
+  type DevicePwaEnvironment,
+} from '../utils/devicePwaDetection';
 import { compareVapidKeys } from '../utils/accessCodeOtp';
 import { urlBase64ToUint8Array } from '../utils/pushNotifications';
 import { toast } from '../utils/toastBus';
@@ -25,11 +31,16 @@ export interface MandatoryPushGateState {
   readonly isRequesting: boolean;
   readonly pulseHighlight: boolean;
   readonly isIosSafari: boolean;
+  readonly isInAppBrowser: boolean;
+  readonly inAppBrowserName: string | null;
+  readonly deviceEnv: DevicePwaEnvironment;
+  readonly lastError: string | null;
   readonly iosGuideOpen: boolean;
   /** Exibido somente logo após ativar Push neste dispositivo, desaparecendo suavemente. */
   readonly showActivatedNotice: boolean;
   readonly activatedNoticeFading: boolean;
   readonly setIosGuideOpen: (open: boolean) => void;
+  readonly clearError: () => void;
   readonly activatePush: () => Promise<boolean>;
   readonly refreshStatus: () => Promise<MandatoryPushStatus>;
   readonly guardAction: () => boolean;
@@ -45,7 +56,7 @@ function readInitialBrowserStatus(): MandatoryPushStatus {
   if (typeof window === 'undefined') {
     return 'checking';
   }
-  const iosEnv = readBrowserIosPwaEnvironment();
+  const deviceEnv = readBrowserDevicePwaEnvironment();
   const hasNotificationApi = typeof Notification !== 'undefined';
   const permission: NotificationPermission | 'unsupported' = hasNotificationApi
     ? Notification.permission
@@ -56,7 +67,8 @@ function readInitialBrowserStatus(): MandatoryPushStatus {
   }
 
   return resolveSyncPushGateStatus({
-    isIosBrowser: iosEnv.isIosBrowser,
+    isIosBrowser: deviceEnv.isIOSBrowser,
+    isInAppBrowser: deviceEnv.isInAppBrowser,
     hasNotificationApi,
     hasServiceWorker:
       typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
@@ -67,20 +79,22 @@ function readInitialBrowserStatus(): MandatoryPushStatus {
 }
 
 async function getActiveSwRegistration(
-  timeoutMs = 4000,
+  timeoutMs = 4500,
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing?.pushManager) {
+    const existing = await navigator.serviceWorker
+      .getRegistration('/')
+      .catch(() => navigator.serviceWorker.getRegistration().catch(() => undefined));
+    if (existing?.active && existing.pushManager) {
       return existing;
     }
     const registered = await navigator.serviceWorker
       .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .catch(() => null);
-    if (registered?.pushManager) {
+    if (registered?.active && registered.pushManager) {
       return registered;
     }
     const ready = await Promise.race<ServiceWorkerRegistration | null>([
@@ -89,7 +103,13 @@ async function getActiveSwRegistration(
         window.setTimeout(() => resolve(null), timeoutMs),
       ),
     ]);
-    return ready?.pushManager ? ready : null;
+    return ready?.pushManager
+      ? ready
+      : registered?.pushManager
+        ? registered
+        : existing?.pushManager
+          ? existing
+          : null;
   } catch {
     return null;
   }
@@ -100,9 +120,13 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
     return 'checking';
   }
 
-  const iosEnv = readBrowserIosPwaEnvironment();
-  if (iosEnv.isIosBrowser) {
+  const deviceEnv = readBrowserDevicePwaEnvironment();
+  if (deviceEnv.isIOSBrowser) {
     return 'ios_safari_required';
+  }
+
+  if (deviceEnv.isInAppBrowser) {
+    return 'in_app_browser';
   }
 
   if (
@@ -130,7 +154,7 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
     return 'ready';
   }
 
-  const registration = await getActiveSwRegistration(1600);
+  const registration = await getActiveSwRegistration(2200);
   if (registration?.pushManager) {
     const vapidKey = await resolvePublicVapidKey();
     const existingSub = await registration.pushManager
@@ -159,9 +183,9 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
 
     if (vapidKey) {
       const createdSub = await Promise.race<PushSubscription | null>([
-        ensureBrowserPushSubscription(vapidKey).catch(() => null),
+        ensureBrowserPushSubscription(vapidKey, 4500).catch(() => null),
         new Promise<null>((resolve) =>
-          window.setTimeout(() => resolve(null), 3500),
+          window.setTimeout(() => resolve(null), 5000),
         ),
       ]);
       if (createdSub?.endpoint) {
@@ -186,10 +210,14 @@ async function evaluateAndCacheBrowserPushStatus(): Promise<MandatoryPushStatus>
 }
 
 export function useMandatoryPushGate(): MandatoryPushGateState {
+  const [deviceEnv] = useState<DevicePwaEnvironment>(() =>
+    readBrowserDevicePwaEnvironment(),
+  );
   const [status, setStatus] = useState<MandatoryPushStatus>(() =>
     readInitialBrowserStatus(),
   );
   const [isRequesting, setIsRequesting] = useState(false);
+  const [lastError, setLastError] = useState<string | null>(null);
   const [pulseHighlight, setPulseHighlight] = useState(false);
   const [iosGuideOpen, setIosGuideOpen] = useState(false);
   const [showActivatedNotice, setShowActivatedNotice] = useState(false);
@@ -244,6 +272,7 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
   }, []);
 
   const refreshStatus = useCallback(async (): Promise<MandatoryPushStatus> => {
+    setLastError(null);
     const previous = statusRef.current;
     const next = await evaluateAndCacheBrowserPushStatus();
     setStatus(next);
@@ -257,6 +286,16 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
   useEffect(() => {
     let active = true;
 
+    // Pré-carrega silenciosamente o Service Worker e a chave VAPID ao montar,
+    // evitando qualquer `await` antes de `Notification.requestPermission()` no clique.
+    if (
+      statusRef.current !== 'ios_safari_required' &&
+      statusRef.current !== 'in_app_browser' &&
+      statusRef.current !== 'unsupported'
+    ) {
+      void preloadPushPrerequisites();
+    }
+
     // Só executa a checagem assíncrona inicial uma única vez quando o navegador já está
     // com permissão 'granted' mas o aparelho ainda não foi marcado como verificado.
     if (statusRef.current === 'checking') {
@@ -267,7 +306,6 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
     }
 
     // Só revalida ao voltar para a aba se ainda NÃO estiver ativo (ex.: usuária foi nos ajustes liberar).
-    // Uma vez verificado neste dispositivo, NUNCA fica re-verificando ao trocar de aba ou tela.
     const handleReturnFromSettings = () => {
       if (document.visibilityState === 'hidden') return;
       if (statusRef.current === 'ready') {
@@ -289,6 +327,7 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
           if (!active) return;
           setStatus(next);
           if (next === 'ready') {
+            setLastError(null);
             setPulseHighlight(false);
             triggerActivatedNotice();
           }
@@ -318,6 +357,7 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
               if (!active) return;
               setStatus(next);
               if (previous !== 'ready' && next === 'ready') {
+                setLastError(null);
                 setPulseHighlight(false);
                 triggerActivatedNotice();
               }
@@ -343,83 +383,78 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
 
   const activatePush = useCallback(async (): Promise<boolean> => {
     if (isRequesting) return false;
+    setLastError(null);
 
-    const iosEnv = readBrowserIosPwaEnvironment();
-    if (iosEnv.isIosBrowser) {
-      setStatus('ios_safari_required');
-      setIosGuideOpen(true);
-      return false;
-    }
-
-    if (
-      typeof window === 'undefined' ||
-      typeof Notification === 'undefined' ||
-      !('serviceWorker' in navigator) ||
-      !('PushManager' in window)
-    ) {
-      setStatus('unsupported');
-      toast.warning(
-        'Este navegador não suporta Push PWA. Abra o aplicativo no Chrome, Edge ou Safari instalado na Tela de Início.',
-      );
-      return false;
-    }
-
+    // Invoca imediatamente requestAndBindRealPushSubscription() sem NENHUM `await`
+    // prévio para garantir que `Notification.requestPermission()` dispare dentro do
+    // gesto síncrono do usuário no Android Chrome e iOS Safari PWA.
+    const activationPromise = requestAndBindRealPushSubscription();
     setIsRequesting(true);
+
     try {
-      const permission = await Notification.requestPermission();
-      if (permission === 'denied') {
-        clearPushDeviceVerified();
+      const result = await activationPromise;
+
+      if (result.ok) {
+        setLastError(null);
+        setStatus('ready');
+        setPulseHighlight(false);
+        triggerActivatedNotice();
+        toast.success(
+          'Notificações Push ativadas! Acesso liberado neste aparelho.',
+        );
+        return true;
+      }
+
+      if (result.status === 'ios_install_required') {
+        setStatus('ios_safari_required');
+        setIosGuideOpen(true);
+        return false;
+      }
+
+      if (result.status === 'in_app_browser') {
+        setStatus('in_app_browser');
+        setLastError(result.message);
+        toast.warning(result.message);
+        return false;
+      }
+
+      if (result.status === 'unsupported') {
+        setStatus('unsupported');
+        setLastError(result.message);
+        toast.warning(result.message);
+        return false;
+      }
+
+      if (result.status === 'denied') {
         setStatus('denied');
-        toast.warning(
-          'Permissão bloqueada no navegador. Libere as notificações nas configurações do site e tente novamente.',
-        );
+        setLastError(result.message);
+        toast.warning(result.message);
         return false;
       }
 
-      if (permission !== 'granted') {
-        clearPushDeviceVerified();
+      if (result.status === 'dismissed') {
         setStatus('prompt');
-        toast.info(
-          'Autorize o envio de notificações no aviso do navegador para liberar o acesso.',
-        );
+        setLastError(result.message);
+        toast.info(result.message);
         return false;
       }
 
-      let subscriptionEndpoint: string | null = null;
-      const vapidKey = await resolvePublicVapidKey();
-      if (vapidKey) {
-        const subscription = await Promise.race<PushSubscription | null>([
-          ensureBrowserPushSubscription(vapidKey).catch(() => null),
-          new Promise<null>((resolve) =>
-            window.setTimeout(() => resolve(null), 5000),
-          ),
-        ]);
-        if (!subscription?.endpoint) {
-          setStatus('needs_subscription');
-          toast.warning(
-            'Não foi possível concluir a assinatura Push agora. Recarregue o aplicativo e toque em Ativar Notificações novamente.',
-          );
-          return false;
-        }
-        subscriptionEndpoint = subscription.endpoint;
-      }
-
-      // Persiste a validação única para este dispositivo
-      markPushDeviceVerified(subscriptionEndpoint);
-
-      // Vincula ao banco em segundo plano sem travar a UI
-      void silentlySyncDevicePushSubscription().catch(() => false);
-
-      setStatus('ready');
-      setPulseHighlight(false);
-      triggerActivatedNotice();
-      toast.success(
-        'Notificações Push ativadas! Acesso liberado neste dispositivo.',
-      );
-      return true;
-    } catch {
+      // subscription_failed: exibe o motivo real visivelmente para o usuário
+      const visibleError = result.errorDetail
+        ? `${result.message} (${result.errorDetail})`
+        : result.message;
+      setStatus('needs_subscription');
+      setLastError(visibleError);
+      toast.error(result.message);
+      return false;
+    } catch (err) {
       const fallbackStatus = await evaluateAndCacheBrowserPushStatus();
       setStatus(fallbackStatus);
+      const detail =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Erro inesperado ao ativar notificações Push.';
+      setLastError(detail);
       toast.error(
         'Não foi possível ativar as notificações Push neste momento. Tente novamente.',
       );
@@ -431,7 +466,6 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
 
   const guardAction = useCallback((): boolean => {
     if (statusRef.current === 'ready') {
-      // Verificação rápida em memória caso a permissão tenha sido revogada manualmente
       if (
         typeof Notification !== 'undefined' &&
         Notification.permission !== 'granted'
@@ -456,10 +490,15 @@ export function useMandatoryPushGate(): MandatoryPushGateState {
     isRequesting,
     pulseHighlight,
     isIosSafari: status === 'ios_safari_required',
+    isInAppBrowser: status === 'in_app_browser',
+    inAppBrowserName: deviceEnv.inAppBrowserName,
+    deviceEnv,
+    lastError,
     iosGuideOpen,
     showActivatedNotice,
     activatedNoticeFading,
     setIosGuideOpen,
+    clearError: () => setLastError(null),
     activatePush,
     refreshStatus,
     guardAction,

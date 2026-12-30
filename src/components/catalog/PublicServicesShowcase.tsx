@@ -1,8 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
-  Calendar,
   CalendarDays,
-  Clock,
   Megaphone,
   Sparkles,
   Star,
@@ -14,16 +12,16 @@ import { fetchPublicCatalog } from '../../services/catalogService';
 import { fetchPublicServiceReviewsFast } from '../../services/clientExperienceService';
 import {
   filterServicesByCategory,
-  formatDuration,
   formatPriceBRL,
   OFFICIAL_CATEGORIES,
+  resolveValidCarouselMedia,
   type CatalogServiceItem,
 } from '../../utils/catalog';
 import {
   findServiceRatingSummary,
   formatRatingBR,
-  formatReviewCountLabel,
 } from '../../utils/publicServiceReviews';
+import { AutoCycleCardImage } from '../AutoCycleCardImage';
 import {
   CatalogServicesSkeleton,
   SmartScreenGate,
@@ -36,39 +34,11 @@ interface PublicServicesShowcaseProps {
   readonly onBookService: (service: CatalogServiceItem) => void;
 }
 
-function getServiceCoverImage(service: CatalogServiceItem): string | null {
-  const imageItem = service.media.find(
-    (item) => item.mediaType === 'image' && Boolean(item.mediaUrl),
-  );
-  return imageItem?.mediaUrl ?? null;
-}
-
-function ServiceCoverThumb({
-  service,
-  priority = false,
-}: {
-  readonly service: CatalogServiceItem;
-  readonly priority?: boolean;
-}) {
-  const coverUrl = getServiceCoverImage(service);
-  if (coverUrl) {
-    return (
-      <img
-        src={coverUrl}
-        alt={service.name}
-        loading={priority ? 'eager' : 'lazy'}
-        decoding="async"
-        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-      />
-    );
-  }
-  return (
-    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#232323] via-[#1C1C1C] to-[#2B2412]">
-      <span className="font-display text-sm font-semibold tracking-wider text-mq-gold/80 sm:text-xl">
-        MQ
-      </span>
-    </div>
-  );
+function getServiceImageUrls(service: CatalogServiceItem): string[] {
+  const validPhotos = resolveValidCarouselMedia(service.media, {
+    allowVideo: false,
+  });
+  return validPhotos.map((item) => item.mediaUrl);
 }
 
 export function PublicServicesShowcase({
@@ -254,16 +224,16 @@ export function PublicServicesShowcase({
         </div>
       )}
 
-      {/* Área principal limpa em largura total no Desktop e 4 quadros compactos estilo iFood no Mobile */}
+      {/* Área principal em largura total no Desktop e grade equilibrada de 3 quadros no Mobile / 4 no Desktop */}
       <div
         data-testid="services-scroll-region"
         className="mq-scroll-isolated min-h-0 flex-1 px-2.5 py-2.5 sm:px-6 sm:py-4 lg:px-8 lg:py-5 xl:px-10"
       >
         <div
           data-testid="public-showcase-container"
-          className="w-full space-y-4 lg:space-y-6"
+          className="w-full space-y-5 lg:space-y-6"
         >
-          {/* Faixa enxuta de Horário de Atendimento dinâmico (sem blocos excessivos) */}
+          {/* Faixa enxuta de Horário de Atendimento dinâmico */}
           <div
             data-testid="public-operating-hours-card"
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-mq-gold/30 bg-mq-charcoal/90 px-3 py-2 sm:px-4"
@@ -289,19 +259,19 @@ export function PublicServicesShowcase({
             </span>
           </div>
 
-          {/* FRENTE 3: Serviços em Destaque PRIMEIRO NA FRENTE puxando continuamente igual oferta de lojas */}
+          {/* Esteira de Ofertas / Destaques no topo: 3 quadros visíveis no Mobile, 4 no Desktop, fotos ciclando */}
           {effectiveCategorySlug === 'todos' && marqueeOfferItems.length > 0 && (
             <section
               data-testid="public-featured-offers-strip"
               aria-label="Serviços em destaque"
-              className="w-full space-y-1.5 sm:space-y-2.5"
+              className="w-full space-y-2 sm:space-y-3"
             >
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-mq-gold uppercase sm:text-xs">
                   <Sparkles size={13} aria-hidden="true" />
                   <span>Em Destaque</span>
                 </div>
-                <span className="text-[10px] text-mq-muted sm:text-[11px]">
+                <span className="text-[11px] text-mq-muted">
                   Ofertas do estúdio
                 </span>
               </div>
@@ -316,48 +286,64 @@ export function PublicServicesShowcase({
                 <div
                   data-testid="public-featured-offers-track"
                   data-paused={offersPaused ? 'true' : 'false'}
-                  className="mq-offers-marquee-track gap-1.5 sm:gap-3 lg:gap-4"
+                  className="mq-offers-marquee-track gap-2 sm:gap-3 lg:gap-5"
                 >
-                  {marqueeOfferItems.map((svc, idx) => (
-                    <button
-                      key={`offer-${svc.id}-${idx}`}
-                      type="button"
-                      data-testid="featured-offer-card"
-                      onClick={() => setSelectedService(svc)}
-                      className="group flex w-[calc((100vw-38px)/4)] min-w-[78px] max-w-[104px] shrink-0 flex-col overflow-hidden rounded-xl border border-mq-gold/40 bg-mq-charcoal p-1.5 text-left transition-colors hover:border-mq-gold sm:w-[162px] sm:max-w-[162px] sm:p-2.5 lg:w-[196px] lg:max-w-[196px]"
-                    >
-                      <div className="aspect-square w-full overflow-hidden rounded-lg bg-mq-black">
-                        <ServiceCoverThumb service={svc} priority={idx < 4} />
-                      </div>
-                      <p className="mt-1.5 line-clamp-2 min-h-[24px] text-[10px] leading-[1.2] font-medium text-mq-white group-hover:text-mq-gold sm:mt-2 sm:min-h-[34px] sm:text-xs sm:font-semibold">
-                        {svc.name}
-                      </p>
-                      {showcase.show_prices && (
-                        <p className="mt-1 font-mono text-[11px] font-bold text-mq-gold tabular-nums whitespace-nowrap sm:text-sm">
-                          {formatPriceBRL(svc.price)}
+                  {marqueeOfferItems.map((svc, idx) => {
+                    const offerImages = getServiceImageUrls(svc);
+                    return (
+                      <button
+                        key={`offer-${svc.id}-${idx}`}
+                        type="button"
+                        data-testid="featured-offer-card"
+                        onClick={() => setSelectedService(svc)}
+                        className="mq-offers-marquee-card group flex shrink-0 flex-col overflow-hidden rounded-xl border border-mq-gold/40 bg-mq-charcoal p-2 text-left transition-colors hover:border-mq-gold sm:p-3"
+                      >
+                        <AutoCycleCardImage
+                          images={offerImages}
+                          alt={svc.name}
+                          aspectRatio="aspect-square"
+                          staggerIndex={idx}
+                          priority={idx < 4}
+                        />
+                        <p className="mt-2 line-clamp-2 min-h-[32px] text-xs leading-snug font-medium text-mq-white transition-colors group-hover:text-mq-gold sm:min-h-[40px] sm:text-sm">
+                          {svc.name}
                         </p>
-                      )}
-                    </button>
-                  ))}
+                        <div className="mt-1 flex min-h-[20px] items-center justify-between gap-1 sm:min-h-[24px]">
+                          {showcase.show_prices ? (
+                            <p className="font-mono text-xs font-bold text-mq-gold tabular-nums whitespace-nowrap sm:text-base">
+                              {formatPriceBRL(svc.price)}
+                            </p>
+                          ) : (
+                            <p className="truncate text-[11px] text-mq-muted sm:text-xs">
+                              Consulte
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </section>
           )}
 
-          {/* FRENTE 4: Catálogo em Grade Compacta Estilo iFood (4 quadros lado a lado no Mobile e 4 no Desktop) */}
+          {/* Grade de Serviços: exatamente 3 quadros por linha no Mobile e 4 no Desktop, com fotos trocando */}
           <section
             aria-label="Catálogo completo de serviços"
-            className="w-full space-y-2 sm:space-y-3"
+            className="w-full space-y-2.5 sm:space-y-3"
           >
-            <div className="flex items-center justify-between px-0.5">
-              <h2 className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <h2
+                data-testid="services-section-heading"
+                className="font-display text-base font-semibold text-mq-white sm:text-lg lg:text-xl"
+              >
                 {effectiveCategorySlug === 'todos'
                   ? 'Serviços'
                   : categories.find(
                       (c) => c.slug.toLowerCase() === effectiveCategorySlug,
                     )?.name ?? 'Serviços'}
               </h2>
-              <span className="font-mono text-[10px] text-mq-muted tabular-nums sm:hidden">
+              <span className="font-mono text-[11px] text-mq-muted tabular-nums">
                 {filteredServices.length}{' '}
                 {filteredServices.length === 1 ? 'opção' : 'opções'}
               </span>
@@ -386,9 +372,10 @@ export function PublicServicesShowcase({
             ) : (
               <div
                 data-testid="public-services-grid"
-                className="grid w-full grid-cols-4 gap-1.5 sm:gap-3 lg:gap-4 xl:grid-cols-4 xl:gap-5"
+                className="grid w-full grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-4 lg:gap-5"
               >
-                {filteredServices.map((service) => {
+                {filteredServices.map((service, index) => {
+                  const serviceImages = getServiceImageUrls(service);
                   const ratingSummary = showcase.show_public_reviews
                     ? findServiceRatingSummary(serviceRatingSummaries, service)
                     : null;
@@ -397,93 +384,72 @@ export function PublicServicesShowcase({
                       key={service.id}
                       data-testid="service-card"
                       data-category={service.categorySlug}
-                      className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal transition-all duration-150 hover:border-mq-gold/60 sm:hover:-translate-y-0.5"
+                      className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-mq-border bg-mq-charcoal p-2 transition-all duration-150 hover:border-mq-gold/60 sm:p-3 sm:hover:-translate-y-0.5"
                     >
-                      {/* Área clicável principal (no Mobile abre o modal completo com fotos, detalhes e Agendar) */}
                       <button
                         type="button"
                         data-testid={`service-card-open-${service.id}`}
                         onClick={() => setSelectedService(service)}
                         aria-label={`Ver detalhes de ${service.name}`}
-                        className="flex min-w-0 flex-1 flex-col p-1.5 text-left sm:p-2.5 lg:p-3"
+                        className="flex min-w-0 flex-1 flex-col text-left focus-visible:outline-none"
                       >
-                        <div className="aspect-square w-full overflow-hidden rounded-lg bg-mq-black sm:aspect-[4/3]">
-                          <ServiceCoverThumb service={service} />
-                        </div>
+                        <AutoCycleCardImage
+                          images={serviceImages}
+                          alt={service.name}
+                          aspectRatio="aspect-square"
+                          staggerIndex={index}
+                        />
 
-                        {/* Meta compacta apenas em telas maiores (limpo no mobile) */}
-                        <div className="mt-2 hidden items-center justify-between gap-1.5 text-[11px] text-mq-muted sm:flex">
-                          <span className="truncate font-medium text-mq-gold">
-                            {service.categoryName}
-                          </span>
-                          {showcase.show_duration && (
-                            <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
-                              <Clock size={11} aria-hidden="true" />
-                              {formatDuration(service.durationMinutes)}
-                            </span>
-                          )}
-                        </div>
-
-                        <h3 className="mt-1.5 line-clamp-2 min-h-[24px] text-[10px] leading-[1.2] font-medium text-mq-white transition-colors group-hover:text-mq-gold sm:mt-1 sm:min-h-[38px] sm:font-display sm:text-base sm:leading-snug sm:font-semibold lg:text-lg">
+                        <h3 className="mt-2 line-clamp-2 min-h-[32px] font-sans text-xs leading-snug font-medium text-mq-white transition-colors group-hover:text-mq-gold sm:min-h-[40px] sm:text-sm">
                           {service.name}
                         </h3>
 
-                        {showcase.show_prices ? (
-                          <p className="mt-1 font-mono text-[11px] font-bold text-mq-gold tabular-nums whitespace-nowrap sm:mt-1.5 sm:text-base">
-                            {formatPriceBRL(service.price)}
-                          </p>
-                        ) : (
-                          <p className="mt-1 truncate text-[10px] text-mq-muted sm:text-xs">
-                            Consulte
-                          </p>
-                        )}
+                        <div className="mt-1 flex min-h-[20px] items-center justify-between gap-1.5 sm:min-h-[24px]">
+                          {showcase.show_prices ? (
+                            <p className="font-mono text-xs font-bold text-mq-gold tabular-nums whitespace-nowrap sm:text-base">
+                              {formatPriceBRL(service.price)}
+                            </p>
+                          ) : (
+                            <p className="truncate text-[11px] text-mq-muted sm:text-xs">
+                              Consulte
+                            </p>
+                          )}
+
+                          {ratingSummary && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              data-testid={`service-rating-badge-${service.id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleFilterReviewsByService(
+                                  ratingSummary.serviceId,
+                                );
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  handleFilterReviewsByService(
+                                    ratingSummary.serviceId,
+                                  );
+                                }
+                              }}
+                              aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
+                              className="hidden items-center gap-0.5 rounded border border-mq-gold/30 bg-mq-black px-1.5 py-0.5 text-[10px] font-semibold text-mq-gold transition-colors hover:border-mq-gold sm:inline-flex"
+                            >
+                              <Star
+                                size={10}
+                                className="fill-mq-gold text-mq-gold"
+                                aria-hidden="true"
+                              />
+                              <span className="font-mono tabular-nums">
+                                {formatRatingBR(ratingSummary.averageRating)}
+                              </span>
+                            </span>
+                          )}
+                        </div>
                       </button>
-
-                      {/* Rodapé discreto apenas para telas sm/Desktop (Mobile mantém mini-card limpo estilo iFood) */}
-                      <div className="hidden items-center justify-between gap-2 border-t border-mq-border/80 px-2.5 py-2 sm:flex lg:px-3 lg:py-2.5">
-                        {ratingSummary ? (
-                          <button
-                            type="button"
-                            data-testid={`service-rating-badge-${service.id}`}
-                            onClick={() =>
-                              handleFilterReviewsByService(
-                                ratingSummary.serviceId,
-                              )
-                            }
-                            aria-label={`Ver avaliações de ${service.name}, nota média ${formatRatingBR(ratingSummary.averageRating)}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-mq-gold/30 bg-mq-black px-1.5 py-0.5 text-[10px] font-medium text-mq-gold transition-colors hover:border-mq-gold hover:bg-mq-gold/10 lg:px-2 lg:text-[11px]"
-                          >
-                            <Star
-                              size={10}
-                              className="fill-mq-gold text-mq-gold"
-                              aria-hidden="true"
-                            />
-                            <span className="font-mono font-semibold tabular-nums">
-                              {formatRatingBR(ratingSummary.averageRating)}
-                            </span>
-                            <span className="hidden text-mq-muted xl:inline">
-                              {formatReviewCountLabel(
-                                ratingSummary.reviewsCount,
-                              )}
-                            </span>
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-mq-muted">
-                            {showcase.show_duration
-                              ? formatDuration(service.durationMinutes)
-                              : 'Detalhes'}
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => onBookService(service)}
-                          className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-mq-gold px-2.5 text-[11px] font-semibold text-mq-black transition-opacity duration-150 hover:opacity-90 whitespace-nowrap lg:h-9 lg:px-3 lg:text-xs"
-                        >
-                          <Calendar size={13} aria-hidden="true" />
-                          <span>{ctaLabel}</span>
-                        </button>
-                      </div>
                     </article>
                   );
                 })}
@@ -491,7 +457,7 @@ export function PublicServicesShowcase({
             )}
           </section>
 
-          {/* Galeria de Trabalhos organizada em pastas por serviço */}
+          {/* Galerias de Fotos padronizadas no tamanho EXATO dos quadros de Serviços */}
           {mediaCfg.show_portfolio_gallery && (
             <PortfolioGalleryFolders
               services={services}

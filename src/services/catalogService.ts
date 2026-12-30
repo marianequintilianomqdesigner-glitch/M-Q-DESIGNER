@@ -199,13 +199,20 @@ function parseShowcaseRpcPayload(
     ? (payload.categories as RawCategoryRow[])
     : [];
   const rawServices = Array.isArray(payload.services)
-    ? (payload.services as Array<RawServiceRow & { media?: RawMediaRow[] }>)
+    ? (payload.services as Array<
+        RawServiceRow & {
+          media?: RawMediaRow[];
+          image_url?: string | null;
+          images?: unknown[];
+          gallery_urls?: unknown[];
+        }
+      >)
     : [];
   const rawMedia = Array.isArray(payload.media)
     ? (payload.media as RawMediaRow[])
     : [];
 
-  // Coleta mídia inline caso a RPC retorne `media` dentro de cada serviço
+  // Coleta mídia inline caso a RPC retorne `media`, `images`, `gallery_urls` ou `image_url` dentro de cada serviço
   const mergedMedia: RawMediaRow[] = [...rawMedia];
   for (const svc of rawServices) {
     if (Array.isArray(svc.media)) {
@@ -220,6 +227,36 @@ function parseShowcaseRpcPayload(
           });
         }
       }
+    }
+    const extraImageArrays = [
+      ...(Array.isArray(svc.images) ? svc.images : []),
+      ...(Array.isArray(svc.gallery_urls) ? svc.gallery_urls : []),
+      ...(typeof svc.image_url === 'string' && svc.image_url.trim()
+        ? [svc.image_url]
+        : []),
+    ];
+    for (let idx = 0; idx < extraImageArrays.length; idx += 1) {
+      const entry = extraImageArrays[idx];
+      const url =
+        typeof entry === 'string'
+          ? entry.trim()
+          : entry &&
+              typeof entry === 'object' &&
+              typeof (entry as Record<string, unknown>).media_url === 'string'
+            ? String((entry as Record<string, unknown>).media_url).trim()
+            : entry &&
+                typeof entry === 'object' &&
+                typeof (entry as Record<string, unknown>).url === 'string'
+              ? String((entry as Record<string, unknown>).url).trim()
+              : '';
+      if (!url) continue;
+      mergedMedia.push({
+        id: `${svc.id}-img-${idx}-${mergedMedia.length}`,
+        service_id: svc.id,
+        media_url: url,
+        media_type: 'image',
+        sort_order: idx,
+      });
     }
   }
 

@@ -3,6 +3,7 @@ import App from './App.tsx';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary.tsx';
 import { ToastProvider } from './components/ui/ToastProvider.tsx';
 import { initPwaSelfHeal } from './utils/pwaSelfHeal.ts';
+import { initAppAutoUpdater } from './utils/appAutoUpdater.ts';
 import { initGlobalPwaListeners } from './utils/pwaRuntime.ts';
 import { installGlobalApiCsrfInterceptor } from './lib/apiFetch.ts';
 import './index.css';
@@ -26,6 +27,14 @@ try {
 // nova versão aguardando. Ver src/utils/pwaSelfHeal.ts.
 try {
   initPwaSelfHeal();
+} catch {
+  // Não bloqueia inicialização em ambientes restritos
+}
+
+// Motor global de auto-atualização inteligente (Desktop e Mobile PWA)
+// compara /version.json (buildId) sem apagar sessão nem assinatura Push.
+try {
+  initAppAutoUpdater();
 } catch {
   // Não bloqueia inicialização em ambientes restritos
 }

@@ -15,6 +15,8 @@ export interface DevicePwaEnvironment {
   readonly isIPhone: boolean;
   readonly isIPad: boolean;
   readonly isIOSChromeOrInApp: boolean;
+  readonly isInAppBrowser: boolean;
+  readonly isAndroidInAppBrowser: boolean;
   readonly inAppBrowserName: string | null;
   readonly isIOSSafari: boolean;
   readonly isStandalone: boolean;
@@ -27,24 +29,37 @@ export interface DevicePwaEnvironment {
   readonly isPreviewOverride: boolean;
 }
 
-function detectInAppOrAltIosBrowserName(uaLower: string): string | null {
+function detectSocialInAppBrowserName(uaLower: string): string | null {
   if (/instagram/.test(uaLower)) return 'Instagram';
   if (/fban|fbav|fb_iab|messenger/.test(uaLower)) return 'Facebook';
   if (/whatsapp/.test(uaLower)) return 'WhatsApp';
   if (/tiktok|musical_ly|bytedance/.test(uaLower)) return 'TikTok';
   if (/line\//.test(uaLower)) return 'Line';
+  if (/gsa\//.test(uaLower)) return 'App do Google';
+  return null;
+}
+
+function detectInAppOrAltIosBrowserName(uaLower: string): string | null {
+  const social = detectSocialInAppBrowserName(uaLower);
+  if (social) return social;
   if (/crios/.test(uaLower)) return 'Chrome no iPhone';
   if (/fxios/.test(uaLower)) return 'Firefox no iPhone';
   if (/edgios/.test(uaLower)) return 'Edge no iPhone';
   if (/opios|opt\//.test(uaLower)) return 'Opera no iPhone';
-  if (/gsa\//.test(uaLower)) return 'App do Google';
+  return null;
+}
+
+function detectAndroidInAppBrowserName(uaLower: string): string | null {
+  const social = detectSocialInAppBrowserName(uaLower);
+  if (social) return social;
+  if (/;\s*wv\)/.test(uaLower)) return 'Navegador Interno';
   return null;
 }
 
 /**
  * Detecção pura, determinística e testável de dispositivo e contexto PWA.
  * Reconhece automaticamente iPhone, iPad (inclusive iPadOS com MacIntel + touch),
- * navegadores internos no iOS (Chrome, Instagram, WhatsApp, Facebook, etc.),
+ * navegadores internos no iOS e no Android (Instagram, WhatsApp, Facebook, TikTok, WebView),
  * modo standalone instalado, Android e Computador (Desktop).
  *
  * Suporta `?previewIos=1` (e opcional `&previewIosInApp=1` / `&previewStandalone=1`)
@@ -83,13 +98,31 @@ export function detectDevicePwaEnvironment(
     ? previewStandalone
     : Boolean(signals.matchMediaStandalone || signals.navigatorStandalone);
 
-  const detectedInAppName = isIOS
+  const detectedIosAltOrInApp = isIOS
     ? previewIosInApp
       ? 'Instagram'
       : detectInAppOrAltIosBrowserName(ua)
     : null;
+  const detectedAndroidInApp =
+    isAndroid && !isStandalone ? detectAndroidInAppBrowserName(ua) : null;
+  const detectedSocialInApp =
+    !isStandalone && !isIOS && !isAndroid
+      ? detectSocialInAppBrowserName(ua)
+      : null;
 
-  const isIOSChromeOrInApp = isIOS && !isStandalone && detectedInAppName !== null;
+  const detectedInAppName =
+    detectedIosAltOrInApp ?? detectedAndroidInApp ?? detectedSocialInApp;
+
+  const isIOSChromeOrInApp =
+    isIOS && !isStandalone && detectedIosAltOrInApp !== null;
+  const isAndroidInAppBrowser =
+    isAndroid && !isStandalone && detectedAndroidInApp !== null;
+  const isInAppBrowser =
+    !isStandalone &&
+    (isAndroidInAppBrowser ||
+      Boolean(detectedSocialInApp) ||
+      (isIOS &&
+        (previewIosInApp || detectSocialInAppBrowserName(ua) !== null)));
   const isIOSSafari = isIOS && !isStandalone && !isIOSChromeOrInApp;
   const isIOSBrowser = isIOS && !isStandalone;
   const isIOSStandalone = isIOS && isStandalone;
@@ -105,6 +138,8 @@ export function detectDevicePwaEnvironment(
     isIPhone,
     isIPad,
     isIOSChromeOrInApp,
+    isInAppBrowser,
+    isAndroidInAppBrowser,
     inAppBrowserName: detectedInAppName,
     isIOSSafari,
     isStandalone,

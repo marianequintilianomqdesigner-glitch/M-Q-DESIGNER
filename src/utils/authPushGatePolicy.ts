@@ -6,6 +6,7 @@ export type SyncPushGateStatus =
   | 'prompt'
   | 'needs_subscription'
   | 'denied'
+  | 'in_app_browser'
   | 'ios_safari_required'
   | 'unsupported';
 
@@ -17,6 +18,7 @@ export interface PushDeviceCacheRecord {
 
 export interface PushEnvironmentSnapshot {
   readonly isIosBrowser: boolean;
+  readonly isInAppBrowser?: boolean;
   readonly hasNotificationApi: boolean;
   readonly hasServiceWorker: boolean;
   readonly hasPushManager: boolean;
@@ -107,6 +109,9 @@ export function resolveSyncPushGateStatus(
 ): SyncPushGateStatus {
   if (env.isIosBrowser) {
     return 'ios_safari_required';
+  }
+  if (env.isInAppBrowser) {
+    return 'in_app_browser';
   }
   if (!env.hasNotificationApi || !env.hasServiceWorker || !env.hasPushManager) {
     return 'unsupported';

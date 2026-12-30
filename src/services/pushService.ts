@@ -85,9 +85,14 @@ function isStandaloneMode(): boolean {
   );
 }
 
+export function getCachedPublicVapidKey(): string | null {
+  return sanitizeVapidKey(appEnv.vapidPublicKey) ?? cachedRuntimeVapidKey;
+}
+
 export async function resolvePublicVapidKey(): Promise<string | null> {
   const fromBuild = sanitizeVapidKey(appEnv.vapidPublicKey);
   if (fromBuild) {
+    cachedRuntimeVapidKey = fromBuild;
     return fromBuild;
   }
   if (cachedRuntimeVapidKey) {
@@ -123,20 +128,22 @@ export async function resolvePublicVapidKey(): Promise<string | null> {
 }
 
 async function resolveSwRegistrationForPush(
-  timeoutMs = 4000,
+  timeoutMs = 5000,
 ): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing?.pushManager) {
+    const existing = await navigator.serviceWorker
+      .getRegistration('/')
+      .catch(() => navigator.serviceWorker.getRegistration().catch(() => undefined));
+    if (existing?.active && existing.pushManager) {
       return existing;
     }
     const registered = await navigator.serviceWorker
       .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .catch(() => null);
-    if (registered?.pushManager) {
+    if (registered?.active && registered.pushManager) {
       return registered;
     }
     const ready = await Promise.race<ServiceWorkerRegistration | null>([
@@ -145,10 +152,34 @@ async function resolveSwRegistrationForPush(
         window.setTimeout(() => resolve(null), timeoutMs),
       ),
     ]);
-    return ready?.pushManager ? ready : null;
+    if (ready?.pushManager) {
+      return ready;
+    }
+    return registered?.pushManager ? registered : existing?.pushManager ? existing : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Pré-carrega silenciosamente o Service Worker (`/sw.js`) e a chave pública VAPID
+ * ao montar a tela, garantindo que o clique em "Permitir Notificações Agora"
+ * invoque `Notification.requestPermission()` sincronamente sem nenhum `await` prévio.
+ */
+export async function preloadPushRuntime(): Promise<{
+  readonly registration: ServiceWorkerRegistration | null;
+  readonly vapidPublicKey: string | null;
+}> {
+  if (typeof window === 'undefined') {
+    return { registration: null, vapidPublicKey: null };
+  }
+  const [registration, vapidPublicKey] = await Promise.all([
+    'serviceWorker' in navigator
+      ? resolveSwRegistrationForPush(4500).catch(() => null)
+      : Promise.resolve(null),
+    resolvePublicVapidKey().catch(() => null),
+  ]);
+  return { registration, vapidPublicKey };
 }
 
 export function resolvePushSubscriptionDeviceType(
@@ -174,11 +205,12 @@ export function resolvePushSubscriptionDeviceType(
 
 /**
  * Garante uma PushSubscription válida no navegador para a chave pública VAPID atual.
- * Registra `/sw.js` automaticamente quando ainda não houver Service Worker ativo (timeout 4s).
+ * Registra `/sw.js` automaticamente quando ainda não houver Service Worker ativo
+ * e trata automaticamente conflitos de chave (`InvalidStateError`) recriando a inscrição.
  */
 export async function ensureBrowserPushSubscription(
   vapidPublicKey: string,
-  timeoutMs = 4000,
+  timeoutMs = 5000,
 ): Promise<PushSubscription | null> {
   if (
     typeof window === 'undefined' ||
@@ -193,21 +225,48 @@ export async function ensureBrowserPushSubscription(
   if (!registration?.pushManager) {
     return null;
   }
-  let subscription = await registration.pushManager.getSubscription();
+  let subscription = await registration.pushManager
+    .getSubscription()
+    .catch(() => null);
 
   if (subscription) {
     const existingAppServerKey = subscription.options?.applicationServerKey;
-    if (existingAppServerKey && !compareVapidKeys(existingAppServerKey, expectedKey)) {
+    if (
+      existingAppServerKey &&
+      !compareVapidKeys(existingAppServerKey, expectedKey)
+    ) {
       await subscription.unsubscribe().catch(() => undefined);
       subscription = null;
     }
   }
 
   if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: expectedKey,
-    });
+    try {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKey,
+      });
+    } catch (err) {
+      const errorName = err instanceof Error ? err.name : '';
+      const errorMessage = err instanceof Error ? err.message : '';
+      if (
+        errorName === 'InvalidStateError' ||
+        /different\s+applicationServerKey|already\s+subscribed/i.test(errorMessage)
+      ) {
+        const staleSub = await registration.pushManager
+          .getSubscription()
+          .catch(() => null);
+        if (staleSub) {
+          await staleSub.unsubscribe().catch(() => undefined);
+        }
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: expectedKey,
+        });
+      } else {
+        throw err;
+      }
+    }
   }
 
   return subscription;
