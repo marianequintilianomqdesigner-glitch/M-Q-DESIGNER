@@ -301,3 +301,33 @@ fila de espera, avaliações e moderação, pagamentos e recibos.
 - `/version.json` = `{"version": "...", "releasedAt": "..."}` sincronizado no build a partir de `APP_VERSION` em `src/config/appVersion.ts`. Incrementar a constante a cada publicacao de frontend para disparar o auto-update dos clientes instalados.
 - CSP: `script-src` inclui o `sha256` do script inline de boot do `index.html`. QUALQUER alteracao nesse script exige recalcular o hash sobre o conteudo exato entre `<script>` e `</script>` (o Vite preserva o script verbatim: source igual a dist) e atualizar `vercel.json` no mesmo commit. Hash vigente: `sha256-X3xgDoLgVAQdwECtetvMl1pjyFy4QKQ5aicBUvgSPqs=`.
 - Hobby confirmado: 9 funcoes em `/api` (`account/[...path]`, `admin/[...path]`, `attendance/respond`, `auth/[...path]`, `bot/[...path]`, `client/[...path]`, `health`, `pre-registration/[...path]`, `push/[...path]`), no maximo 12. Zero cron sub-diario na Vercel (unico cron: backup diario).
+
+
+## 10. Adendo 2026-12-30 (2) — Contrato CRT-MQ-2026-0001: conclusao da assinatura do Desenvolvedor
+
+Diagnostico em producao (Cenario B): `developer_signed_at` preenchido em 27/12/2026, mas `developer_signature_data_url`, `developer_signature_hash_sha256`, `developer_signature_ip`, `developer_signature_user_agent` e `developer_signature_name` estavam NULL, sem evento correspondente em `audit_logs` e sem bucket de assinaturas no Storage. A assinatura da proprietaria (28/12/2026, imagem integra, SHA-256 `70f10c87edf2fb699f8a6831cda071f87ac31f41a5957b90e78fab0fa3160dad`, IP real) permanece 100% intacta.
+
+### 10.1 Campos exatos retornados por `public.admin_get_copyright_contract()`
+Topo (alem de `ok, authorized, party, viewer_party, status, contract_id, contract_code, owner_user_id, developer_user_id, owner_full_name, developer_full_name, created_at, updated_at, contract`):
+- `owner_signed_at`, `developer_signed_at`
+- `owner_signature_data_url`, `developer_signature_data_url` (imagem grafica data URL; `null` quando ausente)
+- `owner_signature_sha256`, `developer_signature_sha256` (64 hex; `null` quando ausente)
+- `owner_signature_ip`, `developer_signature_ip` e aliases `owner_signed_ip`, `developer_signed_ip`
+- `owner_signature_user_agent`, `developer_signature_user_agent`
+- `canonical_text_sha256` (= `canonical_text_hash_sha256` da tabela)
+- `sealed_document_sha256` e `final_document_hash_sha256` (mesmo valor: selo final do documento)
+- `sealed_at` e `fully_signed_at` (mesmo valor)
+- `owner_needs_signature_completion`, `developer_needs_signature_completion` (booleanos): true somente quando a parte ja tem `signed_at` mas falta imagem grafica ou SHA-256
+- `can_sign_now`: true para a parte que ainda nao assinou OU que precisa concluir a assinatura incompleta; false apos a conclusao
+- `viewer_pending` = mesmo valor de `can_sign_now`; `viewer_already_signed`, `other_party_signed`, `can_download_pdf`, `owner_pendency_snoozed_until`, `developer_pendency_snoozed_until` mantidos.
+- O objeto aninhado `contract` continua sendo a linha completa menos as duas data URLs (hashes e IPs tambem presentes nele).
+
+### 10.2 Conclusao unica da assinatura (Weslei)
+- Estado atual para o Desenvolvedor: `can_sign_now = true`, `developer_needs_signature_completion = true`, pendencia `copyright_contract_signature` visivel com `needs_signature_completion = true` ate concluir.
+- Acao necessaria: UMA nova assinatura grafica na tela do contrato (quadro de assinatura reexibido). O backend grava imagem, SHA-256 real gerado no servidor, IP real (x-forwarded-for/x-real-ip no handler `/api/admin/copyright`) e user_agent, preserva o `developer_signed_at` original de 27/12/2026, recalcula o selo final com os dois hashes reais e registra em `audit_logs` com acao `copyright_contract_signature_completed` (inclui `preserved_signed_at` e `previous_final_document_hash_sha256`).
+- Apos concluir: `developer_needs_signature_completion = false`, `can_sign_now = false`, pendencia some imediatamente; qualquer nova tentativa de alterar a assinatura (da proprietaria ou do desenvolvedor) e bloqueada pela trigger `trg_protect_copyright_contract_signatures` (fill-once por campo; DELETE proibido em contrato assinado).
+
+### 10.3 Contrato das funcoes envolvidas
+- `public.admin_sign_copyright_contract(p_signature_data_url text, p_accepted_terms boolean DEFAULT true, p_signer_ip text DEFAULT NULL, p_signer_user_agent text DEFAULT NULL) RETURNS jsonb`: assinatura normal na primeira vez; modo conclusao quando `signed_at` existe mas faltam imagem ou hash. Retorno = `admin_get_copyright_contract()` + `{ok, signed, signed_just_now, signature_completed, party, signed_at, signature_hash_sha256, final_document_hash_sha256}`.
+- `public.get_viewer_copyright_pendency_item()`: retorna o item tambem quando a parte precisa concluir (chaves extras `needs_signature_completion` e `signature_completion` no topo e em `metadata`); retorna `null` assim que a parte esta completa.
+- Isolamento mantido: clientes, outros administradores e usuarios sem ser proprietaria/desenvolvedor recebem erro 42501 em `admin_get_copyright_contract()` e `null` na pendencia.
