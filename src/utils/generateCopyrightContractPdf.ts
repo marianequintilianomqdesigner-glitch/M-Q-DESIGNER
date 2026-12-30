@@ -14,9 +14,19 @@ import {
   drawOfficialPdfBrandLogo,
   loadOfficialPdfLogoDataUrl,
 } from './pdfBrandLogo.js';
+import {
+  computeContainBox,
+  normalizeSignatureImage,
+  type NormalizedSignatureImage,
+} from './signatureImageFit.js';
 
 export const COPYRIGHT_CONTRACT_PDF_FILENAME =
   'Contrato_Direitos_Autorais_Mariane_Quintiliano_Assinado.pdf';
+
+export interface PreparedPdfSignatureAssets {
+  readonly owner?: NormalizedSignatureImage | null;
+  readonly developer?: NormalizedSignatureImage | null;
+}
 
 /**
  * Trava obrigatória de segurança: impede a emissão do PDF oficial antes que
@@ -49,20 +59,43 @@ function sanitizePdfText(value: string | null | undefined): string {
     .trim();
 }
 
-function tryAddSignatureImage(
+function tryAddContainedSignatureImage(
   doc: jsPDF,
   dataUrl: string | null,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
+  imgW: number,
+  imgH: number,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  padX: number,
+  padY: number,
   alias: string,
 ): boolean {
   if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
     return false;
   }
   try {
-    doc.addImage(dataUrl, 'PNG', x, y, width, height, alias, 'FAST');
+    const fit = computeContainBox(
+      imgW,
+      imgH,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      padX,
+      padY,
+    );
+    doc.addImage(
+      dataUrl,
+      'PNG',
+      fit.x,
+      fit.y,
+      fit.width,
+      fit.height,
+      alias,
+      'FAST',
+    );
     return true;
   } catch {
     return false;
@@ -72,11 +105,13 @@ function tryAddSignatureImage(
 /**
  * Constrói o documento PDF A4 oficial completo do Contrato de Direitos Autorais
  * já assinado e selado por ambas as partes, usando a Logo Oficial atual (`pdfBrandLogo.ts`),
- * quebra inteligente de página, assinaturas lado a lado e Certificado de Autenticidade.
+ * quebra inteligente de página, assinaturas simétricas perfeitamente centralizadas
+ * via `computeContainBox` e Certificado de Autenticidade com tipografia limpa.
  */
 export function buildCopyrightContractPdfDocument(
   contract: CopyrightContractData,
   logoDataUrl?: string | null,
+  preparedSignatures?: PreparedPdfSignatureAssets | null,
 ): jsPDF {
   assertContractReadyForPdf(contract);
 
@@ -232,7 +267,11 @@ export function buildCopyrightContractPdfDocument(
   }
 
   // Local, data e bloco indivisível de assinaturas lado a lado
-  ensureSpace(72);
+  const gap = 8;
+  const colWidth = (contentWidth - gap) / 2;
+  const sigBoxHeight = 64;
+
+  ensureSpace(sigBoxHeight + 18);
   cursorY += 3;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
@@ -245,10 +284,6 @@ export function buildCopyrightContractPdfDocument(
   );
   cursorY += 8;
 
-  const gap = 8;
-  const colWidth = (contentWidth - gap) / 2;
-  const sigBoxHeight = 56;
-
   const drawPartySignatureBox = (options: {
     readonly x: number;
     readonly y: number;
@@ -257,57 +292,82 @@ export function buildCopyrightContractPdfDocument(
     readonly cpf: string;
     readonly signedAt: string | null;
     readonly signatureDataUrl: string | null;
+    readonly normalizedImage: NormalizedSignatureImage | null | undefined;
     readonly signatureHash: string | null;
     readonly alias: string;
   }) => {
     const { x, y } = options;
+
+    // Moldura externa dourada elegante (idêntica para Mariane e Weslei)
     doc.setFillColor(252, 249, 241);
     doc.setDrawColor(201, 162, 75);
-    doc.setLineWidth(0.4);
-    doc.roundedRect(x, y, colWidth, sigBoxHeight, 2, 2, 'FD');
+    doc.setLineWidth(0.45);
+    doc.roundedRect(x, y, colWidth, sigBoxHeight, 2.2, 2.2, 'FD');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.6);
     doc.setTextColor(145, 108, 32);
-    doc.text(sanitizePdfText(options.roleHeading), x + colWidth / 2, y + 5.5, {
+    doc.text(sanitizePdfText(options.roleHeading), x + colWidth / 2, y + 5.8, {
       align: 'center',
     });
 
-    // Área da assinatura manuscrita PNG
-    const sigImgY = y + 8;
-    const sigImgW = colWidth - 14;
-    const sigImgH = 19;
+    // Caixa interna branca padronizada de assinatura gráfica
+    const signatureBoxX = x + 6;
+    const signatureBoxY = y + 8.5;
+    const signatureBoxW = colWidth - 12;
+    const signatureBoxH = 23;
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(225, 214, 185);
-    doc.setLineWidth(0.25);
-    doc.roundedRect(x + 7, sigImgY, sigImgW, sigImgH, 1.5, 1.5, 'FD');
+    doc.setLineWidth(0.28);
+    doc.roundedRect(
+      signatureBoxX,
+      signatureBoxY,
+      signatureBoxW,
+      signatureBoxH,
+      1.6,
+      1.6,
+      'FD',
+    );
 
-    const addedImage = tryAddSignatureImage(
+    const effectiveSrc =
+      options.normalizedImage?.dataUrl || options.signatureDataUrl;
+    const effectiveW = options.normalizedImage?.width ?? 420;
+    const effectiveH = options.normalizedImage?.height ?? 140;
+
+    // Centralização exata com respiro confortável (padX = 8mm, padY = 4mm)
+    const addedImage = tryAddContainedSignatureImage(
       doc,
-      options.signatureDataUrl,
-      x + 9,
-      sigImgY + 1.5,
-      sigImgW - 4,
-      sigImgH - 3,
+      effectiveSrc,
+      effectiveW,
+      effectiveH,
+      signatureBoxX,
+      signatureBoxY,
+      signatureBoxW,
+      signatureBoxH,
+      8,
+      4,
       options.alias,
     );
+
     if (!addedImage) {
       doc.setFont('helvetica', 'italic');
-      doc.setFontSize(8);
-      doc.setTextColor(95, 95, 95);
+      doc.setFontSize(7.6);
+      doc.setTextColor(115, 105, 84);
       doc.text(
-        'Assinatura eletrônica autenticada',
+        'Assinatura gráfica pendente de selo definitivo',
         x + colWidth / 2,
-        sigImgY + sigImgH / 2 + 1,
+        signatureBoxY + signatureBoxH / 2 + 1,
         { align: 'center' },
       );
     }
 
-    // Linha de assinatura
+    // Linha dourada abaixo do quadro da assinatura
+    const goldLineY = signatureBoxY + signatureBoxH + 3.2;
     doc.setDrawColor(180, 146, 72);
     doc.setLineWidth(0.35);
-    doc.line(x + 7, y + 30.5, x + colWidth - 7, y + 30.5);
+    doc.line(x + 7, goldLineY, x + colWidth - 7, goldLineY);
 
+    // Nome completo centralizado
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.4);
     doc.setTextColor(22, 22, 22);
@@ -315,14 +375,17 @@ export function buildCopyrightContractPdfDocument(
       sanitizePdfText(options.fullName),
       colWidth - 8,
     );
-    doc.text(nameLines.slice(0, 2), x + colWidth / 2, y + 35, {
+    const visibleNameLines = nameLines.slice(0, 2);
+    const nameStartY = goldLineY + 4.5;
+    doc.text(visibleNameLines, x + colWidth / 2, nameStartY, {
       align: 'center',
     });
 
-    const metaStartY = y + 35 + nameLines.slice(0, 2).length * 3.6 + 0.5;
+    // CPF, Data/Hora (RO) e Selo SHA-256 real
+    const metaStartY = nameStartY + visibleNameLines.length * 3.6 + 1;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
-    doc.setTextColor(65, 65, 65);
+    doc.setTextColor(62, 62, 62);
     doc.text(
       `CPF: ${sanitizePdfText(options.cpf)}`,
       x + colWidth / 2,
@@ -332,18 +395,19 @@ export function buildCopyrightContractPdfDocument(
     doc.text(
       `Assinado em: ${formatCopyrightSignatureDateTime(options.signedAt)} (RO)`,
       x + colWidth / 2,
-      metaStartY + 3.8,
+      metaStartY + 3.9,
       { align: 'center' },
     );
+
+    const shaLabel = options.signatureHash
+      ? `SHA-256: ${formatShortSha256(options.signatureHash, 26)}`
+      : 'SHA-256: Pendente de selo criptográfico';
     doc.setFont('courier', 'normal');
-    doc.setFontSize(6.8);
+    doc.setFontSize(6.6);
     doc.setTextColor(100, 82, 42);
-    doc.text(
-      `SHA-256: ${formatShortSha256(options.signatureHash, 22)}`,
-      x + colWidth / 2,
-      metaStartY + 7.6,
-      { align: 'center' },
-    );
+    doc.text(shaLabel, x + colWidth / 2, metaStartY + 7.9, {
+      align: 'center',
+    });
   };
 
   drawPartySignatureBox({
@@ -354,6 +418,7 @@ export function buildCopyrightContractPdfDocument(
     cpf: contract.ownerCpf,
     signedAt: contract.ownerSignedAt,
     signatureDataUrl: contract.ownerSignatureDataUrl,
+    normalizedImage: preparedSignatures?.owner,
     signatureHash: contract.ownerSignatureHashSha256,
     alias: 'owner-signature-png',
   });
@@ -366,6 +431,7 @@ export function buildCopyrightContractPdfDocument(
     cpf: contract.developerCpf,
     signedAt: contract.developerSignedAt,
     signatureDataUrl: contract.developerSignatureDataUrl,
+    normalizedImage: preparedSignatures?.developer,
     signatureHash: contract.developerSignatureHashSha256,
     alias: 'developer-signature-png',
   });
@@ -373,7 +439,27 @@ export function buildCopyrightContractPdfDocument(
   cursorY += sigBoxHeight + 8;
 
   // Bloco final: Certificado de Autenticidade e Integridade Eletrônica
-  const certHeight = 48;
+  const certEntries = [
+    `Código de Verificação: ${contractCode}  |  Selado definitivamente em: ${formatCopyrightSignatureDateTime(contract.fullySignedAt)} (America/Porto_Velho)`,
+    `Hash SHA-256 do Texto Canônico: ${contract.canonicalTextHashSha256 ?? 'Registrado no banco de dados oficial'}`,
+    `Hash SHA-256 do Documento Selado: ${contract.finalDocumentHashSha256 ?? 'Registrado no banco de dados oficial'}`,
+    `IP Cliente Proprietária: ${contract.ownerSignatureIp ?? 'Pendente de registro'}  |  IP Desenvolvedor: ${contract.developerSignatureIp ?? 'Pendente de registro'}`,
+    `SHA-256 Assinatura Mariane: ${contract.ownerSignatureHashSha256 ?? 'Pendente de selo criptográfico'}`,
+    `SHA-256 Assinatura Weslei: ${contract.developerSignatureHashSha256 ?? 'Pendente de selo criptográfico'}`,
+  ];
+
+  doc.setFont('courier', 'normal');
+  doc.setFontSize(6.6);
+  const certInnerWidth = contentWidth - 10;
+  const wrappedCertEntries = certEntries.map((entry) =>
+    doc.splitTextToSize(sanitizePdfText(entry), certInnerWidth),
+  );
+  const certLinesHeight = wrappedCertEntries.reduce(
+    (acc, lines) => acc + lines.length * 3.6 + 1.5,
+    0,
+  );
+  const certHeight = Math.max(54, 18.5 + certLinesHeight + 3);
+
   ensureSpace(certHeight + 2);
 
   doc.setFillColor(20, 20, 20);
@@ -399,22 +485,13 @@ export function buildCopyrightContractPdfDocument(
     cursorY + 11.5,
   );
 
-  const certLines = [
-    `Código de Verificação: ${contractCode}   |   Selado definitivamente em: ${formatCopyrightSignatureDateTime(contract.fullySignedAt)} (America/Porto_Velho)`,
-    `Hash SHA-256 do Texto Canônico: ${contract.canonicalTextHashSha256 ?? 'Registrado no banco de dados oficial'}`,
-    `Hash SHA-256 do Documento Selado: ${contract.finalDocumentHashSha256 ?? 'Registrado no banco de dados oficial'}`,
-    `IP Cliente Proprietária: ${contract.ownerSignatureIp ?? 'Registrado no servidor'}   |   IP Desenvolvedor: ${contract.developerSignatureIp ?? 'Registrado no servidor'}`,
-    `SHA-256 Assinatura Mariane: ${formatShortSha256(contract.ownerSignatureHashSha256, 24)}   |   SHA-256 Assinatura Weslei: ${formatShortSha256(contract.developerSignatureHashSha256, 24)}`,
-  ];
-
   doc.setFont('courier', 'normal');
-  doc.setFontSize(6.9);
-  doc.setTextColor(210, 198, 172);
+  doc.setFontSize(6.6);
+  doc.setTextColor(216, 205, 180);
   let certY = cursorY + 17.5;
-  for (const line of certLines) {
-    const wrapped = doc.splitTextToSize(sanitizePdfText(line), contentWidth - 10);
+  for (const wrapped of wrappedCertEntries) {
     doc.text(wrapped, marginX + 5, certY);
-    certY += wrapped.length * 3.8 + 1.4;
+    certY += wrapped.length * 3.6 + 1.5;
   }
 
   // Rodapé institucional com paginação "Página X de Y" em todas as páginas
@@ -445,7 +522,8 @@ export function buildCopyrightContractPdfDocument(
 }
 
 /**
- * Carrega a Logo Oficial atual (`pdfBrandLogo.ts`), gera o PDF jurídico oficial
+ * Carrega a Logo Oficial atual (`pdfBrandLogo.ts`), normaliza e centraliza
+ * ambas as assinaturas via `normalizeSignatureImage(...)`, gera o PDF jurídico oficial
  * e inicia o download com nome padronizado.
  * Recusa gerar o arquivo caso o contrato não esteja em `fully_signed`.
  */
@@ -453,8 +531,21 @@ export async function generateCopyrightContractPdf(
   contract: CopyrightContractData,
 ): Promise<string> {
   assertContractReadyForPdf(contract);
-  const logoDataUrl = await loadOfficialPdfLogoDataUrl();
-  const doc = buildCopyrightContractPdfDocument(contract, logoDataUrl);
+
+  const [logoDataUrl, ownerSignature, developerSignature] = await Promise.all([
+    loadOfficialPdfLogoDataUrl(),
+    contract.ownerSignatureDataUrl
+      ? normalizeSignatureImage(contract.ownerSignatureDataUrl)
+      : Promise.resolve(null),
+    contract.developerSignatureDataUrl
+      ? normalizeSignatureImage(contract.developerSignatureDataUrl)
+      : Promise.resolve(null),
+  ]);
+
+  const doc = buildCopyrightContractPdfDocument(contract, logoDataUrl, {
+    owner: ownerSignature,
+    developer: developerSignature,
+  });
   doc.save(COPYRIGHT_CONTRACT_PDF_FILENAME);
   return COPYRIGHT_CONTRACT_PDF_FILENAME;
 }

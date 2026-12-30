@@ -472,6 +472,7 @@ export function normalizeCopyrightContractPayload(
         ) === null ||
           pickNonEmptyString(
             merged.owner_signature_hash_sha256,
+            merged.owner_signature_sha256,
             merged.ownerSignatureHashSha256,
           ) === null);
   const developerNeedsSignatureCompletion =
@@ -484,6 +485,7 @@ export function normalizeCopyrightContractPayload(
         ) === null ||
           pickNonEmptyString(
             merged.developer_signature_hash_sha256,
+            merged.developer_signature_sha256,
             merged.developerSignatureHashSha256,
           ) === null);
   const viewerNeedsSignatureCompletion =
@@ -547,6 +549,7 @@ export function normalizeCopyrightContractPayload(
     clauses: normalizeClausesList(merged.contract_clauses ?? merged.clauses),
     canonicalTextHashSha256: pickNonEmptyString(
       merged.canonical_text_hash_sha256,
+      merged.canonical_text_sha256,
       merged.canonicalTextHashSha256,
     ),
     status,
@@ -640,6 +643,7 @@ export function normalizeCopyrightContractPayload(
     ),
     ownerSignatureIp: pickNonEmptyString(
       merged.owner_signature_ip,
+      merged.owner_signed_ip,
       merged.ownerSignatureIp,
     ),
     ownerSignatureUserAgent: pickNonEmptyString(
@@ -648,6 +652,7 @@ export function normalizeCopyrightContractPayload(
     ),
     ownerSignatureHashSha256: pickNonEmptyString(
       merged.owner_signature_hash_sha256,
+      merged.owner_signature_sha256,
       merged.ownerSignatureHashSha256,
     ),
     developerSignatureName: pickNonEmptyString(
@@ -660,6 +665,7 @@ export function normalizeCopyrightContractPayload(
     ),
     developerSignatureIp: pickNonEmptyString(
       merged.developer_signature_ip,
+      merged.developer_signed_ip,
       merged.developerSignatureIp,
     ),
     developerSignatureUserAgent: pickNonEmptyString(
@@ -668,10 +674,12 @@ export function normalizeCopyrightContractPayload(
     ),
     developerSignatureHashSha256: pickNonEmptyString(
       merged.developer_signature_hash_sha256,
+      merged.developer_signature_sha256,
       merged.developerSignatureHashSha256,
     ),
     fullySignedAt: pickNonEmptyString(
       merged.fully_signed_at,
+      merged.sealed_at,
       merged.fullySignedAt,
       bothSigned
         ? ownerSignedAt && developerSignedAt
@@ -683,6 +691,7 @@ export function normalizeCopyrightContractPayload(
     ),
     finalDocumentHashSha256: pickNonEmptyString(
       merged.final_document_hash_sha256,
+      merged.sealed_document_sha256,
       merged.finalDocumentHashSha256,
     ),
     ownerPendencySnoozedUntil: pickNonEmptyString(

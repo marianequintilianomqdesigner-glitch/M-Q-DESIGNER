@@ -434,13 +434,14 @@ export async function signCopyrightContract(
                 current.ownerSignatureHashSha256 ??
                 'a14f90c2b7e158d3c94a62e0f8135b4c7d2e901a3b5c7d9e1f2a4b6c8d0e2f4a',
               ownerPendencySnoozedUntil: null,
-              fullySignedAt: willBothBeSigned ? nowIso : null,
+              fullySignedAt: current.fullySignedAt ?? (willBothBeSigned ? nowIso : null),
               finalDocumentHashSha256: willBothBeSigned
                 ? '5c8e2a1f9b4d7036e2a5c8f1b4d7e0a3c6f9b2d5e8a1c4f7b0d3e6a9c2f5b8d1'
                 : null,
               viewerAlreadySigned: true,
               viewerPending: false,
               canSignNow: false,
+              ownerNeedsSignatureCompletion: false,
               canDownloadPdf: willBothBeSigned,
               bothSigned: willBothBeSigned,
               updatedAt: nowIso,
@@ -459,13 +460,14 @@ export async function signCopyrightContract(
                 current.developerSignatureHashSha256 ??
                 'f72e41b9c8a063d5e12b74c9a3085f6d1e4a8b2c9d0f3a5b7c1e2d4f6a8b0c2e',
               developerPendencySnoozedUntil: null,
-              fullySignedAt: willBothBeSigned ? nowIso : null,
+              fullySignedAt: current.fullySignedAt ?? (willBothBeSigned ? nowIso : null),
               finalDocumentHashSha256: willBothBeSigned
                 ? '5c8e2a1f9b4d7036e2a5c8f1b4d7e0a3c6f9b2d5e8a1c4f7b0d3e6a9c2f5b8d1'
                 : null,
               viewerAlreadySigned: true,
               viewerPending: false,
               canSignNow: false,
+              developerNeedsSignatureCompletion: false,
               canDownloadPdf: willBothBeSigned,
               bothSigned: willBothBeSigned,
               updatedAt: nowIso,
@@ -564,11 +566,21 @@ export async function signCopyrightContract(
     viewer_already_signed: true,
     viewer_pending: false,
     can_sign_now: false,
-    ...(partyHint === 'owner' && signatureDataUrl
-      ? { owner_signature_data_url: signatureDataUrl }
+    ...(partyHint === 'owner'
+      ? {
+          owner_needs_signature_completion: false,
+          ...(signatureDataUrl
+            ? { owner_signature_data_url: signatureDataUrl }
+            : {}),
+        }
       : {}),
-    ...(partyHint === 'developer' && signatureDataUrl
-      ? { developer_signature_data_url: signatureDataUrl }
+    ...(partyHint === 'developer'
+      ? {
+          developer_needs_signature_completion: false,
+          ...(signatureDataUrl
+            ? { developer_signature_data_url: signatureDataUrl }
+            : {}),
+        }
       : {}),
   };
 

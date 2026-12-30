@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   Eye,
   FileSignature,
@@ -27,6 +30,7 @@ import {
   COPYRIGHT_CONTRACT_DATE_BR,
   COPYRIGHT_CONTRACT_DATE_LONG,
   COPYRIGHT_CONTRACT_SUPPORT_PERIOD_BR,
+  COPYRIGHT_CONTRACT_TIMEZONE,
   COPYRIGHT_CONTRACT_TITLE,
   formatCopyrightSignatureDateTime,
   formatCurrencyBrl,
@@ -41,6 +45,7 @@ import {
   drawOfficialPdfBrandLogo,
   preloadOfficialPdfLogo,
 } from '../../utils/pdfBrandLogo';
+import { normalizeSignatureImage } from '../../utils/signatureImageFit';
 import { toast } from '../../utils/toastBus';
 import { SignaturePadModal } from './SignaturePadModal';
 
@@ -81,6 +86,242 @@ function getStatusBadgeMeta(status: CopyrightContractStatus): {
   };
 }
 
+function formatDateOnlyRondonia(
+  iso: string | null | undefined,
+  fallback = '27/12/2026',
+): string {
+  if (!iso) return fallback;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: COPYRIGHT_CONTRACT_TIMEZONE,
+    }).format(parsed);
+  } catch {
+    return fallback;
+  }
+}
+
+function useNormalizedSignatureSrc(rawSrc: string | null | undefined): string | null {
+  const [normalizedSrc, setNormalizedSrc] = useState<string | null>(
+    rawSrc ?? null,
+  );
+
+  useEffect(() => {
+    let active = true;
+    const trimmed = String(rawSrc ?? '').trim();
+    if (!trimmed) {
+      setNormalizedSrc(null);
+      return;
+    }
+
+    setNormalizedSrc(trimmed);
+
+    void normalizeSignatureImage(trimmed)
+      .then((result) => {
+        if (active && result.dataUrl) {
+          setNormalizedSrc(result.dataUrl);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setNormalizedSrc(trimmed);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [rawSrc]);
+
+  return normalizedSrc;
+}
+
+interface PartySignatureCardProps {
+  readonly testId: string;
+  readonly roleHeading: string;
+  readonly fullName: string;
+  readonly cpfLine: string;
+  readonly signedAt: string | null;
+  readonly signatureSrc: string | null;
+  readonly signatureAlt: string;
+  readonly signatureHash: string | null;
+  readonly signatureIp: string | null;
+  readonly needsCompletion: boolean;
+  readonly canViewerCompleteNow: boolean;
+  readonly copiedHashKey: string | null;
+  readonly hashCopyKey: string;
+  readonly onCopyHash: (hash: string, key: string) => void;
+  readonly onOpenCompletionModal: () => void;
+}
+
+const PartySignatureCard: React.FC<PartySignatureCardProps> = ({
+  testId,
+  roleHeading,
+  fullName,
+  cpfLine,
+  signedAt,
+  signatureSrc,
+  signatureAlt,
+  signatureHash,
+  signatureIp,
+  needsCompletion,
+  canViewerCompleteNow,
+  copiedHashKey,
+  hashCopyKey,
+  onCopyHash,
+  onOpenCompletionModal,
+}) => {
+  const badgeLabel = needsCompletion
+    ? 'Completar assinatura gráfica'
+    : signedAt
+      ? 'Assinado'
+      : 'Pendente';
+
+  const badgeClassName = needsCompletion
+    ? 'bg-amber-500/15 text-amber-200 border border-amber-400/40'
+    : signedAt
+      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+      : 'bg-amber-500/15 text-amber-200 border border-amber-500/30';
+
+  const signedDateShort = formatDateOnlyRondonia(signedAt, '27/12/2026');
+  const isCopied = copiedHashKey === hashCopyKey;
+
+  return (
+    <div
+      data-testid={testId}
+      className="h-full flex flex-col justify-between rounded-2xl border border-[#C9A24B]/25 bg-[#141414] p-4 sm:p-5 gap-3.5"
+    >
+      {/* Topo: Papel + Selo + Identificação + Data */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#C9A24B]">
+            {roleHeading}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClassName}`}
+          >
+            {badgeLabel}
+          </span>
+        </div>
+
+        <div className="space-y-0.5">
+          <p className="text-sm font-semibold text-[#F7F1E3]">{fullName}</p>
+          <p className="text-xs font-mono text-[#C4B89E]">{cpfLine}</p>
+        </div>
+
+        <p className="text-xs text-[#D7CEBC]">
+          {signedAt
+            ? `Assinado em ${formatCopyrightSignatureDateTime(signedAt)} (RO)`
+            : 'Pendente de assinatura'}
+        </p>
+      </div>
+
+      {/* Centro e Rodapé: Quadro Padronizado de Assinatura + Selo SHA-256 / IP abaixo */}
+      <div className="space-y-3">
+        {/* Quadro da Assinatura Gráfica — SEMPRE centralizado e sem texto sobreposto */}
+        <div
+          data-testid={`${testId}-signature-box`}
+          className="h-32 sm:h-36 w-full rounded-xl bg-[#FAF8F3] border border-[#D4AF55]/40 p-3 flex items-center justify-center overflow-hidden relative"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-5 bottom-3 h-px bg-[#C9A24B]/25"
+          />
+          {signatureSrc ? (
+            <img
+              src={signatureSrc}
+              alt={signatureAlt}
+              className="relative z-10 max-w-full max-h-full w-auto h-auto object-contain select-none pointer-events-none"
+            />
+          ) : needsCompletion ? (
+            <span className="relative z-10 text-center text-xs font-medium text-[#7A6330] px-3">
+              Assinatura gráfica pendente de selo definitivo
+            </span>
+          ) : (
+            <span className="relative z-10 text-center text-xs font-medium text-[#8B7952] px-3">
+              Aguardando assinatura eletrônica
+            </span>
+          )}
+        </div>
+
+        {/* Fluxo de Regularização Única (Cenário B) */}
+        {needsCompletion && canViewerCompleteNow && (
+          <div
+            data-testid={`${testId}-completion-box`}
+            className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2.5"
+          >
+            <p className="text-xs leading-relaxed text-amber-100">
+              Assinatura registrada em {signedDateShort} sem imagem gráfica e selo SHA-256. Conclua agora sua assinatura gráfica definitiva para selar o contrato e o PDF.
+            </p>
+            <button
+              type="button"
+              data-testid="complete-graphic-signature-btn"
+              onClick={onOpenCompletionModal}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-4 py-2.5 text-xs font-semibold text-[#111111] shadow-[0_6px_18px_rgba(201,162,75,0.32)] hover:brightness-110 transition-all"
+            >
+              <PenTool className="w-3.5 h-3.5 shrink-0" />
+              Registrar Assinatura Gráfica e Selar
+            </button>
+          </div>
+        )}
+
+        {needsCompletion && !canViewerCompleteNow && (
+          <div className="rounded-xl border border-amber-400/25 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
+            Assinatura registrada em {signedDateShort}. Aguardando o registro da assinatura gráfica definitiva para concluir o selo SHA-256.
+          </div>
+        )}
+
+        {/* Rodapé do Selo Criptográfico (FORA e ABAIXO da caixa branca da assinatura) */}
+        <div
+          data-testid={`${testId}-crypto-footer`}
+          className="rounded-xl border border-white/10 bg-[#181713] px-3 py-2.5 space-y-1.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 truncate font-mono text-[#E7DEC8]">
+              <span className="text-[#A99E86]">SHA-256: </span>
+              <span title={signatureHash ?? undefined}>
+                {signatureHash
+                  ? formatShortSha256(signatureHash, 24)
+                  : 'Pendente de selo criptográfico'}
+              </span>
+            </div>
+            {signatureHash && (
+              <button
+                type="button"
+                onClick={() => onCopyHash(signatureHash, hashCopyKey)}
+                title="Copiar hash SHA-256 completo"
+                aria-label="Copiar hash SHA-256 completo"
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-[#C9A24B]/30 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-[#E6C677] hover:bg-white/10 transition-colors"
+              >
+                {isCopied ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Copiar
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          <div className="font-mono text-[#C4B89E] truncate">
+            <span className="text-[#A99E86]">IP: </span>
+            <span>{signatureIp ?? 'Aguardando registro'}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
   user,
   autoOpenSignModal = false,
@@ -101,8 +342,16 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
   const [signModalOpen, setSignModalOpen] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [copiedHashKey, setCopiedHashKey] = useState<string | null>(null);
 
   const autoOpenConsumedRef = useRef<boolean>(false);
+
+  const normalizedOwnerSignatureSrc = useNormalizedSignatureSrc(
+    contract?.ownerSignatureDataUrl,
+  );
+  const normalizedDeveloperSignatureSrc = useNormalizedSignatureSrc(
+    contract?.developerSignatureDataUrl,
+  );
 
   useEffect(() => {
     preloadOfficialPdfLogo();
@@ -163,9 +412,31 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [viewerModalOpen]);
 
+  const handleCopyHash = useCallback((hash: string, key: string) => {
+    if (!hash) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(hash)
+        .then(() => {
+          setCopiedHashKey(key);
+          toast.success('Selo SHA-256 copiado para a área de transferência.');
+          window.setTimeout(() => {
+            setCopiedHashKey((current) => (current === key ? null : current));
+          }, 2200);
+        })
+        .catch(() => {
+          toast.info('Não foi possível copiar automaticamente o selo SHA-256.');
+        });
+    }
+  }, []);
+
   const handleConfirmSign = useCallback(
     async (signatureDataUrl: string) => {
       if (!party || !contract) return;
+      const wasCompletionFlow =
+        (party === 'developer' && contract.developerNeedsSignatureCompletion) ||
+        (party === 'owner' && contract.ownerNeedsSignatureCompletion);
+
       setSubmitting(true);
       try {
         const result = await signCopyrightContract({
@@ -176,7 +447,11 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
         });
         setContract(result.contract);
         setSignModalOpen(false);
-        if (result.contract.status === 'fully_signed') {
+        if (wasCompletionFlow) {
+          toast.success(
+            'Assinatura gráfica definitiva e selo SHA-256 registrados com sucesso. O contrato e o PDF agora estão 100% selados.',
+          );
+        } else if (result.contract.status === 'fully_signed') {
           toast.success(
             'Contrato assinado por ambas as partes com sucesso. O download em PDF já está liberado.',
           );
@@ -205,7 +480,16 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
     setExportingPdf(true);
     try {
       await generateCopyrightContractPdf(contract);
-      toast.success('Contrato assinado em PDF gerado com sucesso.');
+      if (
+        contract.ownerNeedsSignatureCompletion ||
+        contract.developerNeedsSignatureCompletion
+      ) {
+        toast.info(
+          'PDF gerado. Assim que a assinatura gráfica pendente for registrada, o documento contará com o selo definitivo completo.',
+        );
+      } else {
+        toast.success('Contrato assinado em PDF gerado com sucesso.');
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -243,6 +527,24 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
 
   const statusMeta = contract ? getStatusBadgeMeta(contract.status) : null;
   const pdfDisabled = !contract?.bothSigned || !contract?.canDownloadPdf || exportingPdf;
+
+  const viewerNeedsCompletion = Boolean(
+    contract &&
+      ((effectiveParty === 'developer' &&
+        contract.developerNeedsSignatureCompletion) ||
+        (effectiveParty === 'owner' && contract.ownerNeedsSignatureCompletion)),
+  );
+
+  const anyMissingGraphicOrSeal = Boolean(
+    contract &&
+      (contract.ownerNeedsSignatureCompletion ||
+        contract.developerNeedsSignatureCompletion ||
+        (contract.bothSigned &&
+          (!contract.ownerSignatureDataUrl ||
+            !contract.developerSignatureDataUrl ||
+            !contract.ownerSignatureHashSha256 ||
+            !contract.developerSignatureHashSha256))),
+  );
 
   return (
     <section
@@ -301,7 +603,7 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
               Visualizar Contrato
             </button>
 
-            {/* Botão 2 — Assinar Contrato (EXCLUSIVO quando canSignNow === true) */}
+            {/* Botão 2 — Assinar Contrato ou Regularizar Assinatura Gráfica (EXCLUSIVO quando canSignNow === true) */}
             {contract?.canSignNow && (
               <button
                 type="button"
@@ -310,7 +612,9 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#111111] shadow-[0_6px_20px_rgba(201,162,75,0.35)] hover:brightness-110 transition-all"
               >
                 <PenTool className="w-4 h-4" />
-                Assinar Contrato
+                {viewerNeedsCompletion
+                  ? 'Registrar Assinatura Gráfica e Selar'
+                  : 'Assinar Contrato'}
               </button>
             )}
 
@@ -353,6 +657,18 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
               </span>
             </p>
           )}
+
+          {contract && contract.canDownloadPdf && anyMissingGraphicOrSeal && (
+            <div
+              data-testid="copyright-pdf-incomplete-seal-notice"
+              className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300 mt-0.5" />
+              <span>
+                Uma das partes ainda possui pendência de imagem gráfica ou selo SHA-256. O arquivo PDF exibirá o selo definitivo completo assim que a assinatura gráfica pendente for registrada.
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -390,109 +706,49 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
               </div>
             )}
 
-          {/* Cards de Status das Duas Partes */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Card Cliente Proprietária */}
-            <div
-              data-testid="copyright-party-card-owner"
-              className="rounded-2xl border border-[#C9A24B]/25 bg-[#141414] p-4 sm:p-5 space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#C9A24B]">
-                  Cliente Proprietária (Cessionária)
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                    contract.ownerSignedAt
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-200 border border-amber-500/30'
-                  }`}
-                >
-                  {contract.ownerSignedAt ? 'Assinado' : 'Pendente'}
-                </span>
-              </div>
+          {/* Cards Simétricos e Alinhados das Duas Partes */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <PartySignatureCard
+              testId="copyright-party-card-owner"
+              roleHeading="Cliente Proprietária (Cessionária)"
+              fullName={contract.ownerFullName}
+              cpfLine={`CPF ${contract.ownerCpf}`}
+              signedAt={contract.ownerSignedAt}
+              signatureSrc={normalizedOwnerSignatureSrc}
+              signatureAlt="Assinatura eletrônica da Cliente Proprietária"
+              signatureHash={contract.ownerSignatureHashSha256}
+              signatureIp={contract.ownerSignatureIp}
+              needsCompletion={contract.ownerNeedsSignatureCompletion}
+              canViewerCompleteNow={
+                contract.ownerNeedsSignatureCompletion &&
+                effectiveParty === 'owner'
+              }
+              copiedHashKey={copiedHashKey}
+              hashCopyKey="owner-hash"
+              onCopyHash={handleCopyHash}
+              onOpenCompletionModal={() => setSignModalOpen(true)}
+            />
 
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-[#F7F1E3]">
-                  {contract.ownerFullName}
-                </p>
-                <p className="text-xs font-mono text-[#C4B89E]">
-                  CPF {contract.ownerCpf}
-                </p>
-              </div>
-
-              <p className="text-xs text-[#D7CEBC]">
-                {contract.ownerSignedAt
-                  ? `Assinado em ${formatCopyrightSignatureDateTime(contract.ownerSignedAt)}`
-                  : 'Pendente de assinatura'}
-              </p>
-
-              {contract.ownerSignatureDataUrl && (
-                <div className="rounded-xl border border-[#C9A24B]/25 bg-[#FCF9F1] p-2.5 space-y-1">
-                  <img
-                    src={contract.ownerSignatureDataUrl}
-                    alt="Assinatura eletrônica da Cliente Proprietária"
-                    className="h-14 w-auto mx-auto object-contain"
-                  />
-                  {contract.ownerSignatureHashSha256 && (
-                    <p className="text-center font-mono text-[10px] text-[#7A6330]">
-                      SHA-256: {formatShortSha256(contract.ownerSignatureHashSha256, 20)}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Card Desenvolvedor */}
-            <div
-              data-testid="copyright-party-card-developer"
-              className="rounded-2xl border border-[#C9A24B]/25 bg-[#141414] p-4 sm:p-5 space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#C9A24B]">
-                  Desenvolvedor (Cedente)
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                    contract.developerSignedAt
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-200 border border-amber-500/30'
-                  }`}
-                >
-                  {contract.developerSignedAt ? 'Assinado' : 'Pendente'}
-                </span>
-              </div>
-
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-[#F7F1E3]">
-                  {contract.developerFullName}
-                </p>
-                <p className="text-xs font-mono text-[#C4B89E]">
-                  CPF {contract.developerCpf} · {contract.developerMaritalStatus}
-                </p>
-              </div>
-
-              <p className="text-xs text-[#D7CEBC]">
-                {contract.developerSignedAt
-                  ? `Assinado em ${formatCopyrightSignatureDateTime(contract.developerSignedAt)}`
-                  : 'Pendente de assinatura'}
-              </p>
-
-              {contract.developerSignatureDataUrl && (
-                <div className="rounded-xl border border-[#C9A24B]/25 bg-[#FCF9F1] p-2.5 space-y-1">
-                  <img
-                    src={contract.developerSignatureDataUrl}
-                    alt="Assinatura eletrônica do Desenvolvedor"
-                    className="h-14 w-auto mx-auto object-contain"
-                  />
-                  {contract.developerSignatureHashSha256 && (
-                    <p className="text-center font-mono text-[10px] text-[#7A6330]">
-                      SHA-256: {formatShortSha256(contract.developerSignatureHashSha256, 20)}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+            <PartySignatureCard
+              testId="copyright-party-card-developer"
+              roleHeading="Desenvolvedor (Cedente)"
+              fullName={contract.developerFullName}
+              cpfLine={`CPF ${contract.developerCpf} · ${contract.developerMaritalStatus}`}
+              signedAt={contract.developerSignedAt}
+              signatureSrc={normalizedDeveloperSignatureSrc}
+              signatureAlt="Assinatura eletrônica do Desenvolvedor"
+              signatureHash={contract.developerSignatureHashSha256}
+              signatureIp={contract.developerSignatureIp}
+              needsCompletion={contract.developerNeedsSignatureCompletion}
+              canViewerCompleteNow={
+                contract.developerNeedsSignatureCompletion &&
+                effectiveParty === 'developer'
+              }
+              copiedHashKey={copiedHashKey}
+              hashCopyKey="developer-hash"
+              onCopyHash={handleCopyHash}
+              onOpenCompletionModal={() => setSignModalOpen(true)}
+            />
           </div>
 
           {/* Card de Resumo Comercial e Jurídico */}
@@ -663,76 +919,100 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
                 {contract.forumCity}, {COPYRIGHT_CONTRACT_DATE_LONG}.
               </p>
 
-              {/* Quadro de Assinaturas ao Vivo */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-2xl border border-[#C9A24B]/30 bg-[#171510] p-4 space-y-2.5 text-center">
+              {/* Quadro de Assinaturas ao Vivo (Simétrico e Centralizado) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-stretch">
+                <div className="flex flex-col justify-between rounded-2xl border border-[#C9A24B]/30 bg-[#171510] p-4 space-y-2.5 text-center">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#C9A24B]">
                     Cliente Proprietária (Cessionária)
                   </p>
-                  <div className="rounded-xl border border-[#C9A24B]/20 bg-[#FCF9F1] h-20 flex items-center justify-center p-2">
-                    {contract.ownerSignatureDataUrl ? (
+                  <div className="h-28 w-full rounded-xl border border-[#D4AF55]/35 bg-[#FAF8F3] p-3 flex items-center justify-center overflow-hidden relative">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-4 bottom-2.5 h-px bg-[#C9A24B]/25"
+                    />
+                    {normalizedOwnerSignatureSrc ? (
                       <img
-                        src={contract.ownerSignatureDataUrl}
+                        src={normalizedOwnerSignatureSrc}
                         alt="Assinatura da Cliente Proprietária"
-                        className="max-h-16 w-auto object-contain"
+                        className="relative z-10 max-w-full max-h-full w-auto h-auto object-contain select-none pointer-events-none"
                       />
                     ) : (
-                      <span className="text-xs text-[#8B7952]">
+                      <span className="relative z-10 text-xs text-[#8B7952]">
                         Pendente de assinatura
                       </span>
                     )}
                   </div>
-                  <p className="text-xs font-semibold text-[#F7F1E3]">
-                    {contract.ownerFullName}
-                  </p>
-                  <p className="text-[11px] font-mono text-[#C4B89E]">
-                    CPF {contract.ownerCpf}
-                  </p>
-                  <p className="text-[11px] text-[#D7CEBC]">
-                    {contract.ownerSignedAt
-                      ? `Assinado em ${formatCopyrightSignatureDateTime(contract.ownerSignedAt)} (RO)`
-                      : 'Pendente de assinatura'}
-                  </p>
-                  {contract.ownerSignatureHashSha256 && (
-                    <p className="font-mono text-[10px] text-[#C9A24B]">
-                      SHA-256: {formatShortSha256(contract.ownerSignatureHashSha256, 20)}
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-[#F7F1E3]">
+                      {contract.ownerFullName}
                     </p>
-                  )}
+                    <p className="text-[11px] font-mono text-[#C4B89E]">
+                      CPF {contract.ownerCpf}
+                    </p>
+                    <p className="text-[11px] text-[#D7CEBC]">
+                      {contract.ownerSignedAt
+                        ? `Assinado em ${formatCopyrightSignatureDateTime(contract.ownerSignedAt)} (RO)`
+                        : 'Pendente de assinatura'}
+                    </p>
+                    <p className="font-mono text-[10px] text-[#C9A24B] truncate">
+                      SHA-256:{' '}
+                      {contract.ownerSignatureHashSha256
+                        ? formatShortSha256(contract.ownerSignatureHashSha256, 22)
+                        : 'Pendente de selo criptográfico'}
+                    </p>
+                    <p className="font-mono text-[10px] text-[#A99E86]">
+                      IP: {contract.ownerSignatureIp ?? 'Aguardando registro'}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#C9A24B]/30 bg-[#171510] p-4 space-y-2.5 text-center">
+                <div className="flex flex-col justify-between rounded-2xl border border-[#C9A24B]/30 bg-[#171510] p-4 space-y-2.5 text-center">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#C9A24B]">
                     Desenvolvedor (Cedente)
                   </p>
-                  <div className="rounded-xl border border-[#C9A24B]/20 bg-[#FCF9F1] h-20 flex items-center justify-center p-2">
-                    {contract.developerSignatureDataUrl ? (
+                  <div className="h-28 w-full rounded-xl border border-[#D4AF55]/35 bg-[#FAF8F3] p-3 flex items-center justify-center overflow-hidden relative">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-4 bottom-2.5 h-px bg-[#C9A24B]/25"
+                    />
+                    {normalizedDeveloperSignatureSrc ? (
                       <img
-                        src={contract.developerSignatureDataUrl}
+                        src={normalizedDeveloperSignatureSrc}
                         alt="Assinatura do Desenvolvedor"
-                        className="max-h-16 w-auto object-contain"
+                        className="relative z-10 max-w-full max-h-full w-auto h-auto object-contain select-none pointer-events-none"
                       />
+                    ) : contract.developerNeedsSignatureCompletion ? (
+                      <span className="relative z-10 text-xs text-[#7A6330]">
+                        Assinatura gráfica pendente de selo definitivo
+                      </span>
                     ) : (
-                      <span className="text-xs text-[#8B7952]">
+                      <span className="relative z-10 text-xs text-[#8B7952]">
                         Pendente de assinatura
                       </span>
                     )}
                   </div>
-                  <p className="text-xs font-semibold text-[#F7F1E3]">
-                    {contract.developerFullName}
-                  </p>
-                  <p className="text-[11px] font-mono text-[#C4B89E]">
-                    CPF {contract.developerCpf}
-                  </p>
-                  <p className="text-[11px] text-[#D7CEBC]">
-                    {contract.developerSignedAt
-                      ? `Assinado em ${formatCopyrightSignatureDateTime(contract.developerSignedAt)} (RO)`
-                      : 'Pendente de assinatura'}
-                  </p>
-                  {contract.developerSignatureHashSha256 && (
-                    <p className="font-mono text-[10px] text-[#C9A24B]">
-                      SHA-256: {formatShortSha256(contract.developerSignatureHashSha256, 20)}
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-[#F7F1E3]">
+                      {contract.developerFullName}
                     </p>
-                  )}
+                    <p className="text-[11px] font-mono text-[#C4B89E]">
+                      CPF {contract.developerCpf}
+                    </p>
+                    <p className="text-[11px] text-[#D7CEBC]">
+                      {contract.developerSignedAt
+                        ? `Assinado em ${formatCopyrightSignatureDateTime(contract.developerSignedAt)} (RO)`
+                        : 'Pendente de assinatura'}
+                    </p>
+                    <p className="font-mono text-[10px] text-[#C9A24B] truncate">
+                      SHA-256:{' '}
+                      {contract.developerSignatureHashSha256
+                        ? formatShortSha256(contract.developerSignatureHashSha256, 22)
+                        : 'Pendente de selo criptográfico'}
+                    </p>
+                    <p className="font-mono text-[10px] text-[#A99E86]">
+                      IP: {contract.developerSignatureIp ?? 'Aguardando registro'}
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -756,6 +1036,14 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
                   <div>
                     <span className="text-[#A99E86]">Status: </span>
                     {statusMeta?.label}
+                  </div>
+                  <div>
+                    <span className="text-[#A99E86]">IP Cliente Proprietária: </span>
+                    {contract.ownerSignatureIp ?? 'Aguardando registro'}
+                  </div>
+                  <div>
+                    <span className="text-[#A99E86]">IP Desenvolvedor: </span>
+                    {contract.developerSignatureIp ?? 'Aguardando registro'}
                   </div>
                   <div className="sm:col-span-2 break-all">
                     <span className="text-[#A99E86]">Hash Canônico SHA-256: </span>
@@ -792,7 +1080,9 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-4 py-2 text-xs font-semibold text-[#111111] hover:brightness-110 transition-all"
                   >
                     <PenTool className="w-3.5 h-3.5" />
-                    Assinar Contrato
+                    {viewerNeedsCompletion
+                      ? 'Registrar Assinatura Gráfica e Selar'
+                      : 'Assinar Contrato'}
                   </button>
                 )}
 
@@ -825,6 +1115,7 @@ export const CopyrightContractTab: React.FC<CopyrightContractTabProps> = ({
         signerName={signerName}
         signerCpf={signerCpf}
         signerRoleLabel={signerRoleLabel}
+        completionMode={viewerNeedsCompletion}
         submitting={submitting}
         onClose={() => setSignModalOpen(false)}
         onViewContract={() => {

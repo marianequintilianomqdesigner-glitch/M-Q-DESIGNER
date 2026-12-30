@@ -16,6 +16,7 @@ import {
   COPYRIGHT_CONTRACT_OWNER_NAME,
   type ContractParty,
 } from '../../utils/copyrightContract';
+import { normalizeSignatureImage } from '../../utils/signatureImageFit';
 
 export interface SignaturePadModalProps {
   readonly open: boolean;
@@ -24,11 +25,15 @@ export interface SignaturePadModalProps {
   readonly signerName: string;
   readonly signerCpf?: string;
   readonly signerRoleLabel?: string;
+  readonly completionMode?: boolean;
   readonly submitting?: boolean;
   readonly onClose: () => void;
   readonly onViewContract?: () => void;
   readonly onConfirmSign: (signatureDataUrl: string) => Promise<void> | void;
 }
+
+const MIN_SERVER_SIGNATURE_LENGTH = 500;
+const MAX_SERVER_SIGNATURE_LENGTH = 250000;
 
 export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   open,
@@ -36,18 +41,25 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   viewerParty,
   signerName,
   signerCpf,
+  completionMode = false,
   submitting = false,
   onClose,
   onViewContract,
   onConfirmSign,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dprRef = useRef<number>(1);
+  const cssSizeRef = useRef<{ width: number; height: number }>({
+    width: 480,
+    height: 190,
+  });
   const drawingRef = useRef<boolean>(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const strokeCountRef = useRef<number>(0);
 
   const [hasStroke, setHasStroke] = useState(false);
   const [agreed, setAgreed] = useState(false);
+  const [processingExport, setProcessingExport] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const resolvedName =
@@ -70,38 +82,34 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const cssWidth = Math.max(280, Math.min(540, Math.round(rect.width || 480)));
-    const cssHeight = Math.max(160, Math.round(rect.height || 185));
-    // Mantém alta nitidez (HiDPI) preservando o PNG compacto dentro do limite de 250 KB do banco
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    const cssWidth = Math.max(260, Math.round(rect.width || 480));
+    const cssHeight = Math.max(160, Math.round(rect.height || 190));
+    // Respeita devicePixelRatio exato preservando nitidez e PNG leve (< 250 KB)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    dprRef.current = dpr;
+    cssSizeRef.current = { width: cssWidth, height: cssHeight };
 
     canvas.width = Math.round(cssWidth * dpr);
     canvas.height = Math.round(cssHeight * dpr);
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    // Mantém o canvas 100% transparente (a linha-guia fica em camada visual CSS separada)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#FCF9F1';
-    ctx.fillRect(0, 0, cssWidth, cssHeight);
-
-    // Linha-guia sutil de assinatura
-    ctx.strokeStyle = 'rgba(180, 146, 72, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(24, cssHeight - 32);
-    ctx.lineTo(cssWidth - 24, cssHeight - 32);
-    ctx.stroke();
-
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#141414';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.6;
   }, []);
 
   useEffect(() => {
     if (!open) return;
     setHasStroke(false);
     setAgreed(false);
+    setProcessingExport(false);
     setLocalError(null);
     strokeCountRef.current = 0;
     const raf = window.requestAnimationFrame(() => {
@@ -113,13 +121,13 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting) {
+      if (event.key === 'Escape' && !submitting && !processingExport) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, submitting, onClose]);
+  }, [open, submitting, processingExport, onClose]);
 
   const getPoint = (
     event: React.PointerEvent<HTMLCanvasElement>,
@@ -127,8 +135,9 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? canvas.width / Math.min(window.devicePixelRatio || 1, 1.75) / rect.width : 1;
-    const scaleY = rect.height > 0 ? canvas.height / Math.min(window.devicePixelRatio || 1, 1.75) / rect.height : 1;
+    const { width: logicalW, height: logicalH } = cssSizeRef.current;
+    const scaleX = rect.width > 0 ? logicalW / rect.width : 1;
+    const scaleY = rect.height > 0 ? logicalH / rect.height : 1;
     return {
       x: (event.clientX - rect.left) * scaleX,
       y: (event.clientY - rect.top) * scaleY,
@@ -136,38 +145,56 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (submitting) return;
+    if (submitting || processingExport) return;
+    event.preventDefault();
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    canvas.setPointerCapture(event.pointerId);
+
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // ignora se o ambiente não suportar pointer capture
+    }
+
     const point = getPoint(event);
     drawingRef.current = true;
     lastPointRef.current = point;
+
+    ctx.setTransform(dprRef.current, 0, 0, dprRef.current, 0, 0);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#141414';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(point.x, point.y);
     ctx.lineTo(point.x + 0.1, point.y + 0.1);
     ctx.stroke();
+
     strokeCountRef.current += 1;
     if (!hasStroke) setHasStroke(true);
     if (localError) setLocalError(null);
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current || submitting) return;
+    if (!drawingRef.current || submitting || processingExport) return;
+    event.preventDefault();
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     const prev = lastPointRef.current;
     if (!canvas || !ctx || !prev) return;
+
     const point = getPoint(event);
+    ctx.setTransform(dprRef.current, 0, 0, dprRef.current, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#141414';
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(prev.x, prev.y);
     ctx.lineTo(point.x, point.y);
     ctx.stroke();
+
     lastPointRef.current = point;
     strokeCountRef.current += 1;
     if (!hasStroke) setHasStroke(true);
@@ -185,7 +212,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   };
 
   const handleClear = () => {
-    if (submitting) return;
+    if (submitting || processingExport) return;
     strokeCountRef.current = 0;
     setHasStroke(false);
     setLocalError(null);
@@ -193,7 +220,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
   };
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    if (submitting || processingExport) return;
     if (!hasStroke || strokeCountRef.current < 1) {
       setLocalError('Desenhe sua assinatura no quadro acima antes de confirmar.');
       return;
@@ -205,16 +232,50 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
       return;
     }
     const canvas = canvasRef.current;
-    const dataUrl = canvas ? canvas.toDataURL('image/png') : '';
-    if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
+    const rawDataUrl = canvas ? canvas.toDataURL('image/png') : '';
+    if (!rawDataUrl || !rawDataUrl.startsWith('data:image/png;base64,')) {
       setLocalError('Não foi possível capturar o traço da assinatura. Tente novamente.');
       return;
     }
+
     setLocalError(null);
-    await onConfirmSign(dataUrl);
+    setProcessingExport(true);
+
+    try {
+      // Recorta espaços vazios e centraliza automaticamente o traço antes de salvar no servidor
+      const normalized = await normalizeSignatureImage(rawDataUrl, {
+        minExportWidth: 420,
+        minExportHeight: 140,
+        maxExportWidth: 900,
+        maxExportHeight: 360,
+        skipCache: true,
+      });
+
+      let finalDataUrl = normalized.dataUrl || rawDataUrl;
+      if (
+        !finalDataUrl.startsWith('data:image/png;base64,') ||
+        finalDataUrl.length < MIN_SERVER_SIGNATURE_LENGTH ||
+        finalDataUrl.length > MAX_SERVER_SIGNATURE_LENGTH
+      ) {
+        finalDataUrl = rawDataUrl;
+      }
+
+      if (finalDataUrl.length < MIN_SERVER_SIGNATURE_LENGTH) {
+        setLocalError(
+          'O traço da assinatura ficou muito curto. Escreva sua assinatura completa no quadro acima.',
+        );
+        return;
+      }
+
+      await onConfirmSign(finalDataUrl);
+    } finally {
+      setProcessingExport(false);
+    }
   };
 
   if (!open) return null;
+
+  const busy = submitting || processingExport;
 
   return (
     <div
@@ -230,13 +291,17 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#C9A24B]/40 bg-[#C9A24B]/15 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#E6C677]">
               <PenTool className="w-3 h-3" />
-              Assinatura Eletrônica Única
+              {completionMode
+                ? 'Selo Gráfico Definitivo'
+                : 'Assinatura Eletrônica Única'}
             </div>
             <h3
               id="signature-pad-modal-title"
               className="mt-2 font-serif text-lg sm:text-xl font-semibold text-[#F7F1E3]"
             >
-              Assinar Contrato de Direitos Autorais
+              {completionMode
+                ? 'Registrar Assinatura Gráfica e Selar'
+                : 'Assinar Contrato de Direitos Autorais'}
             </h3>
             <p
               data-testid="signature-modal-party-identity"
@@ -252,7 +317,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            disabled={submitting}
+            disabled={busy}
             className="shrink-0 rounded-xl border border-white/10 bg-white/5 p-2 text-[#C4B89E] hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
             aria-label="Fechar janela de assinatura"
           >
@@ -263,12 +328,12 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
         {/* Conteúdo */}
         <div className="p-5 space-y-4 overflow-y-auto">
           <div className="flex items-center justify-between gap-2 text-xs text-[#C4B89E]">
-            <span>Desenhe sua assinatura com o dedo ou mouse no quadro abaixo:</span>
+            <span>Desenhe sua assinatura centralizada sobre a linha-guia abaixo:</span>
             <button
               type="button"
               data-testid="clear-signature-btn"
               onClick={handleClear}
-              disabled={submitting || !hasStroke}
+              disabled={busy || !hasStroke}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-[#E6C677] hover:bg-white/10 transition-colors disabled:opacity-40 shrink-0"
             >
               <Eraser className="w-3.5 h-3.5" />
@@ -276,7 +341,13 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
             </button>
           </div>
 
-          <div className="relative rounded-2xl border-2 border-[#C9A24B]/45 bg-[#FCF9F1] overflow-hidden shadow-inner">
+          <div className="relative rounded-2xl border-2 border-[#C9A24B]/45 bg-[#FAF8F3] overflow-hidden shadow-inner">
+            {/* Linha-guia centralizada sutil (fora do bitmap exportado) */}
+            <div
+              aria-hidden="true"
+              data-testid="signature-pad-center-guide"
+              className="pointer-events-none absolute inset-x-7 top-[58%] border-b border-dashed border-[#C9A24B]/50"
+            />
             <canvas
               ref={canvasRef}
               data-testid="signature-pad-canvas"
@@ -284,10 +355,10 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="block w-full h-[180px] sm:h-[195px] cursor-crosshair touch-none select-none"
+              className="relative z-10 block w-full h-[184px] sm:h-[200px] cursor-crosshair touch-none select-none"
             />
             {!hasStroke && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-[#8B7952]/75 px-4 text-center">
+              <div className="pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center text-[#8B7952]/75 px-4 text-center pb-5">
                 <PenTool className="w-5 h-5 mb-1.5" />
                 <span className="text-xs font-medium">
                   Assine aqui ({resolvedName})
@@ -301,7 +372,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               type="checkbox"
               data-testid="signature-agreement-checkbox"
               checked={agreed}
-              disabled={submitting}
+              disabled={busy}
               onChange={(event) => {
                 setAgreed(event.target.checked);
                 if (localError) setLocalError(null);
@@ -345,7 +416,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
               <button
                 type="button"
                 onClick={onViewContract}
-                disabled={submitting}
+                disabled={busy}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#C9A24B]/30 bg-white/5 px-3.5 py-2.5 text-xs font-medium text-[#E6C677] hover:bg-white/10 transition-colors disabled:opacity-50"
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -355,7 +426,7 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              disabled={submitting}
+              disabled={busy}
               className="inline-flex items-center justify-center rounded-xl border border-white/10 bg-transparent px-3.5 py-2.5 text-xs font-medium text-[#C4B89E] hover:bg-white/5 hover:text-white transition-colors disabled:opacity-50"
             >
               Cancelar
@@ -366,10 +437,10 @@ export const SignaturePadModal: React.FC<SignaturePadModalProps> = ({
             type="button"
             data-testid="confirm-copyright-sign-btn"
             onClick={() => void handleSubmit()}
-            disabled={submitting || !hasStroke || !agreed}
+            disabled={busy || !hasStroke || !agreed}
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D4AF55] via-[#C9A24B] to-[#B08935] px-5 py-2.5 text-xs sm:text-sm font-semibold text-[#111111] shadow-[0_6px_22px_rgba(201,162,75,0.35)] hover:brightness-110 transition-all disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            {submitting ? (
+            {busy ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Registrando assinatura...
